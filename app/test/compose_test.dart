@@ -280,6 +280,45 @@ void main() {
     expect(find.byType(ComposeScreen), findsNothing);
   });
 
+  testWidgets('leaving while the node prepares the post hands it to Home', (
+    tester,
+  ) async {
+    await openUnsent(tester);
+    app.sending.add(progress(PostStage.sending, sent: 500, total: 1000));
+    await settle(tester);
+    // Not while the phone still has some of it to send.
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.byType(ComposeScreen), findsOneWidget);
+    expect(find.text('Please wait until your post is sent.'), findsOneWidget);
+
+    app.sending.add(progress(PostStage.processing, sent: 1000, total: 1000));
+    await settle(tester);
+    expect(find.textContaining('You can leave this screen'), findsOneWidget);
+
+    app.nodeSays = UnsentStatus(
+      stage: UnsentStage.preparing,
+      received: 0,
+      total: 0,
+    );
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.byType(ComposeScreen), findsNothing);
+    expect(node.uploading, isFalse);
+    expect(node.unsent, same(unsent));
+    expect(node.unsentStatus?.stage, UnsentStage.preparing);
+    expect(background.last.method, 'stop');
+
+    app.pending = null;
+    app.sending.add(progress(PostStage.done, message: 'post-id'));
+    await settle(tester, files: true);
+    expect(node.unsent, isNull);
+    expect(node.unsentPublished, isTrue);
+    expect(find.text('Posted.'), findsNothing);
+    expect(find.text('below'), findsOneWidget);
+    expect(File(unsent.files.single.path).existsSync(), isFalse);
+  });
+
   testWidgets('Home offers to carry on with an unsent post', (tester) async {
     node.unsent = unsent;
     await tester.pumpWidget(MaterialApp(home: AppShell(node: node)));
