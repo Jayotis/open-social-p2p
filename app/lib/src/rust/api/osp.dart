@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -322,6 +322,11 @@ abstract class OspApp implements RustOpaqueInterface {
   /// after `since`, the highest `seq` held, or the last day's with none.
   /// Answered by the node alone.
   Future<List<UniverseEvent>> universeEvents({BigInt? since});
+
+  /// Asks the node how far the pending post got, without sending any of
+  /// it: `None` if no post is pending. One the node published is
+  /// forgotten on the phone. Fails on a node from before this question.
+  Future<UnsentStatus?> unsentStatus();
 
   /// Stops trusting someone, on every node they were trusted on.
   Future<void> untrust({required String identity});
@@ -2490,4 +2495,55 @@ class UnsentPost {
           text == other.text &&
           files == other.files &&
           started == other.started;
+}
+
+enum UnsentStage {
+  /// The node doesn't have it: it never arrived, or was dropped after a
+  /// day untouched. Carrying on starts it over.
+  unknown,
+
+  /// Part of it is on the node; carrying on sends the rest.
+  receiving,
+
+  /// The node has all of it and is preparing it; it can't be stopped.
+  preparing,
+
+  /// The node published it. The phone has forgotten it.
+  posted,
+
+  /// The node couldn't publish it.
+  failed,
+}
+
+/// How far a post that didn't finish sending got, by the node's account.
+class UnsentStatus {
+  final UnsentStage stage;
+
+  /// While receiving: bytes the node has, of `total`.
+  final PlatformInt64 received;
+  final PlatformInt64 total;
+
+  /// The post's ID once posted, or why it failed.
+  final String? message;
+
+  const UnsentStatus({
+    required this.stage,
+    required this.received,
+    required this.total,
+    this.message,
+  });
+
+  @override
+  int get hashCode =>
+      stage.hashCode ^ received.hashCode ^ total.hashCode ^ message.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UnsentStatus &&
+          runtimeType == other.runtimeType &&
+          stage == other.stage &&
+          received == other.received &&
+          total == other.total &&
+          message == other.message;
 }

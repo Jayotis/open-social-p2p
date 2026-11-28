@@ -90,6 +90,14 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   /// A post that didn't finish sending, kept to carry on or discard.
   UnsentPost? unsent;
 
+  /// How far [unsent] got, by the node's last account: null until asked,
+  /// or if the node can't say (one from before the question).
+  UnsentStatus? unsentStatus;
+
+  /// The node published a post the phone had stopped waiting for: Home
+  /// says so until the owner closes the note.
+  bool unsentPublished = false;
+
   /// Something to tell the owner on the pairing screen.
   String? notice;
 
@@ -521,6 +529,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
         savedAt = null;
       }
       _reached();
+      await askAboutUnsent();
     } catch (e) {
       _failed(e);
     }
@@ -544,6 +553,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
       _reached();
       status = await app.status();
       unawaited(loadMe());
+      await askAboutUnsent();
     } catch (e) {
       _failed(e);
       _showSaved();
@@ -772,6 +782,35 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   /// Looks again for a post that didn't finish sending.
   void checkUnsent() {
     unsent = app.pendingPost();
+    unsentStatus = null;
+    notifyListeners();
+  }
+
+  /// Asks the node how far [unsent] got, so Home can say the node is still
+  /// finishing it, or published it after the phone stopped waiting. Keeps
+  /// the last answer if the node can't be asked.
+  Future<void> askAboutUnsent() async {
+    final asked = unsent;
+    if (asked == null || uploading) return;
+    try {
+      final status = await app.unsentStatus();
+      // A post started meanwhile has its own progress.
+      if (uploading || !identical(unsent, asked)) return;
+      unsent = app.pendingPost();
+      unsentStatus = status;
+      if (status?.stage == UnsentStage.posted) {
+        unsentPublished = true;
+        await uploads.release([for (final f in asked.files) f.path]);
+      }
+    } catch (e) {
+      // An older node doesn't know the question: the card stays as it was.
+      debugPrint('Unsent post status not read: $e');
+    }
+  }
+
+  /// Closes the note that a post was published.
+  void closePublishedNote() {
+    unsentPublished = false;
     notifyListeners();
   }
 
@@ -794,6 +833,8 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     await app.forget();
     await uploads.clean();
     unsent = null;
+    unsentStatus = null;
+    unsentPublished = false;
     paired = null;
     firstRun = false;
     people = null;

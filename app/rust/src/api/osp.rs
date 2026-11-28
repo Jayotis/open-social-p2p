@@ -805,6 +805,32 @@ pub struct PostProgress {
     pub no_contact: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UnsentStage {
+    /// The node doesn't have it: it never arrived, or was dropped after a
+    /// day untouched. Carrying on starts it over.
+    Unknown,
+    /// Part of it is on the node; carrying on sends the rest.
+    Receiving,
+    /// The node has all of it and is preparing it; it can't be stopped.
+    Preparing,
+    /// The node published it. The phone has forgotten it.
+    Posted,
+    /// The node couldn't publish it.
+    Failed,
+}
+
+/// How far a post that didn't finish sending got, by the node's account.
+#[derive(Clone)]
+pub struct UnsentStatus {
+    pub stage: UnsentStage,
+    /// While receiving: bytes the node has, of `total`.
+    pub received: i64,
+    pub total: i64,
+    /// The post's ID once posted, or why it failed.
+    pub message: Option<String>,
+}
+
 /// A post that didn't finish sending, kept on the phone until the node
 /// publishes it or the owner discards it.
 pub struct UnsentPost {
@@ -1183,6 +1209,39 @@ impl OspApp {
                 .collect(),
             started: p.started,
         })
+    }
+
+    /// Asks the node how far the pending post got, without sending any of
+    /// it: `None` if no post is pending. One the node published is
+    /// forgotten on the phone. Fails on a node from before this question.
+    pub async fn unsent_status(&self) -> Result<Option<UnsentStatus>> {
+        use osp_client::osp_proto::rpc::UploadStatus;
+        let Some(status) = self.client.pending_post_status().await? else {
+            return Ok(None);
+        };
+        let at = |stage| UnsentStatus {
+            stage,
+            received: 0,
+            total: 0,
+            message: None,
+        };
+        Ok(Some(match status {
+            UploadStatus::Unknown => at(UnsentStage::Unknown),
+            UploadStatus::Receiving { received, total } => UnsentStatus {
+                received: received as i64,
+                total: total as i64,
+                ..at(UnsentStage::Receiving)
+            },
+            UploadStatus::Preparing => at(UnsentStage::Preparing),
+            UploadStatus::Posted { id } => UnsentStatus {
+                message: Some(id.to_string()),
+                ..at(UnsentStage::Posted)
+            },
+            UploadStatus::Failed { reason } => UnsentStatus {
+                message: Some(reason),
+                ..at(UnsentStage::Failed)
+            },
+        }))
     }
 
     /// Carries on sending the pending post where it stopped.

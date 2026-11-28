@@ -111,6 +111,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UnsentPost dco_decode_box_autoadd_unsent_post(dynamic raw);
 
   @protected
+  UnsentStatus dco_decode_box_autoadd_unsent_status(dynamic raw);
+
+  @protected
   CardLine dco_decode_card_line(dynamic raw);
 
   @protected
@@ -306,6 +309,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UnsentPost? dco_decode_opt_box_autoadd_unsent_post(dynamic raw);
 
   @protected
+  UnsentStatus? dco_decode_opt_box_autoadd_unsent_status(dynamic raw);
+
+  @protected
   PathHop dco_decode_path_hop(dynamic raw);
 
   @protected
@@ -397,6 +403,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UnsentPost dco_decode_unsent_post(dynamic raw);
+
+  @protected
+  UnsentStage dco_decode_unsent_stage(dynamic raw);
+
+  @protected
+  UnsentStatus dco_decode_unsent_status(dynamic raw);
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
@@ -494,6 +506,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UnsentPost sse_decode_box_autoadd_unsent_post(SseDeserializer deserializer);
+
+  @protected
+  UnsentStatus sse_decode_box_autoadd_unsent_status(
+    SseDeserializer deserializer,
+  );
 
   @protected
   CardLine sse_decode_card_line(SseDeserializer deserializer);
@@ -731,6 +748,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  UnsentStatus? sse_decode_opt_box_autoadd_unsent_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PathHop sse_decode_path_hop(SseDeserializer deserializer);
 
   @protected
@@ -822,6 +844,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UnsentPost sse_decode_unsent_post(SseDeserializer deserializer);
+
+  @protected
+  UnsentStage sse_decode_unsent_stage(SseDeserializer deserializer);
+
+  @protected
+  UnsentStatus sse_decode_unsent_status(SseDeserializer deserializer);
 
   @protected
   BigInt sse_decode_usize(SseDeserializer deserializer);
@@ -943,6 +971,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_unsent_post(
     UnsentPost self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_unsent_status(
+    UnsentStatus self,
     SseSerializer serializer,
   );
 
@@ -1232,6 +1266,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_unsent_status(
+    UnsentStatus? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_path_hop(PathHop self, SseSerializer serializer);
 
   @protected
@@ -1335,6 +1375,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unsent_post(UnsentPost self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_unsent_stage(UnsentStage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_unsent_status(UnsentStatus self, SseSerializer serializer);
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);

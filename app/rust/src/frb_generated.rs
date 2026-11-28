@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 322887748;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 663155241;
 
 // Section: executor
 
@@ -3857,6 +3857,62 @@ fn wire__crate__api__osp__OspApp_universe_events_impl(
         },
     )
 }
+fn wire__crate__api__osp__OspApp_unsent_status_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "OspApp_unsent_status",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OspApp>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let mut api_that_guard = None;
+                        let decode_indices_ =
+                            flutter_rust_bridge::for_generated::lockable_compute_decode_order(
+                                vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                    &api_that, 0, false,
+                                )],
+                            );
+                        for i in decode_indices_ {
+                            match i {
+                                0 => {
+                                    api_that_guard =
+                                        Some(api_that.lockable_decode_async_ref().await)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let api_that_guard = api_that_guard.unwrap();
+                        let output_ok =
+                            crate::api::osp::OspApp::unsent_status(&*api_that_guard).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__osp__OspApp_untrust_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5198,6 +5254,17 @@ impl SseDecode for Option<crate::api::osp::UnsentPost> {
     }
 }
 
+impl SseDecode for Option<crate::api::osp::UnsentStatus> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::osp::UnsentStatus>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for crate::api::osp::PathHop {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5787,6 +5854,37 @@ impl SseDecode for crate::api::osp::UnsentPost {
     }
 }
 
+impl SseDecode for crate::api::osp::UnsentStage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::osp::UnsentStage::Unknown,
+            1 => crate::api::osp::UnsentStage::Receiving,
+            2 => crate::api::osp::UnsentStage::Preparing,
+            3 => crate::api::osp::UnsentStage::Posted,
+            4 => crate::api::osp::UnsentStage::Failed,
+            _ => unreachable!("Invalid variant for UnsentStage: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::osp::UnsentStatus {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_stage = <crate::api::osp::UnsentStage>::sse_decode(deserializer);
+        let mut var_received = <i64>::sse_decode(deserializer);
+        let mut var_total = <i64>::sse_decode(deserializer);
+        let mut var_message = <Option<String>>::sse_decode(deserializer);
+        return crate::api::osp::UnsentStatus {
+            stage: var_stage,
+            received: var_received,
+            total: var_total,
+            message: var_message,
+        };
+    }
+}
+
 impl SseDecode for usize {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5864,9 +5962,10 @@ fn pde_ffi_dispatcher_primary_impl(
         64 => wire__crate__api__osp__OspApp_unfollow_impl(port, ptr, rust_vec_len, data_len),
         65 => wire__crate__api__osp__OspApp_universe_impl(port, ptr, rust_vec_len, data_len),
         66 => wire__crate__api__osp__OspApp_universe_events_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__osp__OspApp_untrust_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__osp__OspApp_wait_for_media_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__osp__init_app_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__osp__OspApp_unsent_status_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__osp__OspApp_untrust_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__osp__OspApp_wait_for_media_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__osp__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5886,11 +5985,11 @@ fn pde_ffi_dispatcher_sync_impl(
         40 => wire__crate__api__osp__OspApp_recent_log_impl(ptr, rust_vec_len, data_len),
         46 => wire__crate__api__osp__OspApp_saved_feed_impl(ptr, rust_vec_len, data_len),
         47 => wire__crate__api__osp__OspApp_saved_universe_impl(ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__osp__find_osp_code_impl(ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__osp__is_follow_ticket_impl(ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__osp__is_pairing_ticket_impl(ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__osp__new_device_key_impl(ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__osp__read_osp_code_impl(ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__osp__find_osp_code_impl(ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__osp__is_follow_ticket_impl(ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__osp__is_pairing_ticket_impl(ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__osp__new_device_key_impl(ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__osp__read_osp_code_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -7053,6 +7152,47 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::UnsentPost>
         self
     }
 }
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::osp::UnsentStage {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Unknown => 0.into_dart(),
+            Self::Receiving => 1.into_dart(),
+            Self::Preparing => 2.into_dart(),
+            Self::Posted => 3.into_dart(),
+            Self::Failed => 4.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::osp::UnsentStage {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::UnsentStage>
+    for crate::api::osp::UnsentStage
+{
+    fn into_into_dart(self) -> crate::api::osp::UnsentStage {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::osp::UnsentStatus {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.stage.into_into_dart().into_dart(),
+            self.received.into_into_dart().into_dart(),
+            self.total.into_into_dart().into_dart(),
+            self.message.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::osp::UnsentStatus {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::UnsentStatus>
+    for crate::api::osp::UnsentStatus
+{
+    fn into_into_dart(self) -> crate::api::osp::UnsentStatus {
+        self
+    }
+}
 
 impl SseEncode for flutter_rust_bridge::for_generated::anyhow::Error {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -7867,6 +8007,16 @@ impl SseEncode for Option<crate::api::osp::UnsentPost> {
     }
 }
 
+impl SseEncode for Option<crate::api::osp::UnsentStatus> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::osp::UnsentStatus>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for crate::api::osp::PathHop {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -8262,6 +8412,35 @@ impl SseEncode for crate::api::osp::UnsentPost {
         <String>::sse_encode(self.text, serializer);
         <Vec<crate::api::osp::UnsentFile>>::sse_encode(self.files, serializer);
         <String>::sse_encode(self.started, serializer);
+    }
+}
+
+impl SseEncode for crate::api::osp::UnsentStage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::osp::UnsentStage::Unknown => 0,
+                crate::api::osp::UnsentStage::Receiving => 1,
+                crate::api::osp::UnsentStage::Preparing => 2,
+                crate::api::osp::UnsentStage::Posted => 3,
+                crate::api::osp::UnsentStage::Failed => 4,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::osp::UnsentStatus {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::osp::UnsentStage>::sse_encode(self.stage, serializer);
+        <i64>::sse_encode(self.received, serializer);
+        <i64>::sse_encode(self.total, serializer);
+        <Option<String>>::sse_encode(self.message, serializer);
     }
 }
 

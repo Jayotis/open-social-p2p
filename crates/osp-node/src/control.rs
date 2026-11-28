@@ -491,7 +491,8 @@ impl Core {
             ClientRequest::Pair { .. }
             | ClientRequest::ReadBlob { .. }
             | ClientRequest::ResumeUpload { .. }
-            | ClientRequest::CancelUpload { .. } => {
+            | ClientRequest::CancelUpload { .. }
+            | ClientRequest::UploadStatus { .. } => {
                 bail!("this request is only accepted over osp/client/0")
             }
         })

@@ -43,6 +43,15 @@ class FakeApp implements OspApp {
     if (discardError case final e?) throw e;
   }
 
+  /// What the node says of the unsent post.
+  UnsentStatus? nodeSays;
+
+  @override
+  Future<UnsentStatus?> unsentStatus() async {
+    if (nodeSays?.stage == UnsentStage.posted) pending = null;
+    return nodeSays;
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
@@ -290,6 +299,80 @@ void main() {
     expect(find.byType(ComposeScreen), findsOneWidget);
     expect(app.sends, hasLength(1));
   });
+
+  testWidgets('Home says the node is still finishing a post, then that it '
+      'published it', (tester) async {
+    node.unsent = unsent;
+    app.nodeSays = UnsentStatus(
+      stage: UnsentStage.preparing,
+      received: 0,
+      total: 0,
+    );
+    await node.askAboutUnsent();
+    await tester.pumpWidget(MaterialApp(home: AppShell(node: node)));
+    await settle(tester);
+    expect(find.text('Still finishing on your node'), findsOneWidget);
+    // Nothing to send, and too late to discard.
+    expect(find.text('Continue'), findsNothing);
+    expect(find.text('Discard'), findsNothing);
+
+    app.nodeSays = UnsentStatus(
+      stage: UnsentStage.posted,
+      received: 0,
+      total: 0,
+      message: 'post-id',
+    );
+    await tester.runAsync(node.askAboutUnsent);
+    await tester.pumpWidget(MaterialApp(home: AppShell(node: node)));
+    await settle(tester);
+    expect(find.text('Still finishing on your node'), findsNothing);
+    expect(node.unsent, isNull);
+    expect(find.textContaining('published it'), findsOneWidget);
+    expect(File(unsent.files.single.path).existsSync(), isFalse);
+
+    await tester.tap(find.text('OK'));
+    expect(node.unsentPublished, isFalse);
+    // The app's ListenableBuilder sits above the shell.
+    await tester.pumpWidget(MaterialApp(home: AppShell(node: node)));
+    await settle(tester);
+    expect(find.textContaining('published it'), findsNothing);
+  });
+
+  testWidgets("a post the node couldn't publish says why, and can only be "
+      'discarded', (tester) async {
+    node.unsent = unsent;
+    app.nodeSays = UnsentStatus(
+      stage: UnsentStage.failed,
+      received: 0,
+      total: 0,
+      message: 'the video could not be read',
+    );
+    await node.askAboutUnsent();
+    await tester.pumpWidget(MaterialApp(home: AppShell(node: node)));
+    await settle(tester);
+    expect(find.text("Your node couldn't publish a post"), findsOneWidget);
+    expect(find.text('the video could not be read'), findsOneWidget);
+    expect(find.text('Continue'), findsNothing);
+    expect(find.text('Discard'), findsOneWidget);
+  });
+
+  testWidgets('a node that can\'t say leaves the card as it was', (
+    tester,
+  ) async {
+    node.unsent = unsent;
+    final old = _OldNodeApp()..pending = unsent;
+    final oldNode = HomeNode.forTests(old, node.uploads)..unsent = unsent;
+    await oldNode.askAboutUnsent();
+    expect(oldNode.unsent, same(unsent));
+    expect(oldNode.unsentStatus, isNull);
+  });
+}
+
+/// An app talking to a node from before `UploadStatus`.
+class _OldNodeApp extends FakeApp {
+  @override
+  Future<UnsentStatus?> unsentStatus() async =>
+      throw Exception('update your home node');
 }
 
 /// Lets screens and dialogs come and go. (Progress bars that never stop
