@@ -169,8 +169,8 @@ class _UnsentCard extends StatelessWidget {
     final (title, note) = switch (stage) {
       UnsentStage.preparing => (
         'Still finishing on your node',
-        'Your node has all of it and is preparing it. '
-            'It will be published when that’s done.',
+        'Your node received everything and is getting your post ready to '
+            'publish.',
       ),
       UnsentStage.failed => (
         "Your node couldn't publish a post",

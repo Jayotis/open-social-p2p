@@ -808,6 +808,31 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// The owner left the post's screen while the node prepares it: the
+  /// phone stops waiting in the foreground, and Home shows how the post is
+  /// getting on, as it does after the phone gave up waiting.
+  void leftWhilePreparing() {
+    uploading = false;
+    unsent = app.pendingPost();
+    // What the phone last heard, until the node answers.
+    unsentStatus = UnsentStatus(
+      stage: UnsentStage.preparing,
+      received: 0,
+      total: 0,
+    );
+    notifyListeners();
+    unawaited(askAboutUnsent().then((_) => notifyListeners()));
+  }
+
+  /// A post the owner left while the node prepared it was published.
+  Future<void> publishedAfterLeaving(List<String> files) async {
+    unsent = app.pendingPost();
+    unsentStatus = null;
+    unsentPublished = true;
+    await uploads.release(files);
+    await refresh();
+  }
+
   /// Closes the note that a post was published.
   void closePublishedNote() {
     unsentPublished = false;

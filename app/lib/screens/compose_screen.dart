@@ -55,6 +55,13 @@ class _ComposeScreenState extends State<ComposeScreen> {
   /// Lost contact with the home node; trying again.
   bool _waiting = false;
   bool _discarding = false;
+
+  /// The picker is handing over what was picked: on Android it first
+  /// copies each file, which takes a while for a long video.
+  bool _picking = false;
+
+  /// The owner left while the node prepared the post: Home follows it now.
+  bool _left = false;
   String? _error;
 
   /// The post is kept on the phone after failing: try again or discard.
@@ -103,17 +110,32 @@ class _ComposeScreenState extends State<ComposeScreen> {
 
   Future<void> _pick() async {
     final room = _maxAttachments - _files.length;
-    if (room <= 0) return;
-    final picked = await ImagePicker().pickMultipleMedia(
-      limit: room > 1 ? room : null,
-      requestFullMetadata: false,
-    );
+    if (room <= 0 || _picking) return;
+    setState(() => _picking = true);
     final added = <_Picked>[];
-    for (final file in picked.take(room)) {
-      added.add(_Picked(file, await File(file.path).length()));
+    try {
+      final picked = await ImagePicker().pickMultipleMedia(
+        limit: room > 1 ? room : null,
+        requestFullMetadata: false,
+      );
+      for (final file in picked.take(room)) {
+        added.add(_Picked(file, await File(file.path).length()));
+      }
+    } finally {
+      if (mounted) setState(() => _picking = false);
     }
     if (!mounted) return;
     setState(() => _files.addAll(added));
+  }
+
+  /// Leaving while the node prepares the post: the node has all of it and
+  /// finishes it without the phone, so the phone stops waiting here and
+  /// Home shows how it's going. A failure shows there too, as the node
+  /// keeps its reason.
+  void _leave() {
+    _left = true;
+    _background.stop();
+    widget.node.leftWhilePreparing();
   }
 
   Future<void> _post() async {
@@ -179,6 +201,10 @@ class _ComposeScreenState extends State<ComposeScreen> {
     _background.start();
     _sending = stream.listen(
       (p) {
+        if (_left) {
+          _afterLeaving(p);
+          return;
+        }
         switch (p.stage) {
           case PostStage.done:
             _finish(null);
@@ -195,11 +221,29 @@ class _ComposeScreenState extends State<ComposeScreen> {
             _notify();
         }
       },
-      onError: (Object e) => _finish(
-        describeError(e),
-        kept: widget.node.app.pendingPost() != null,
-      ),
+      onError: (Object e) => _left
+          ? widget.node.leftWhilePreparing()
+          : _finish(
+              describeError(e),
+              kept: widget.node.app.pendingPost() != null,
+            ),
     );
+  }
+
+  /// The end of a post the owner left while it was being prepared.
+  void _afterLeaving(PostProgress p) {
+    switch (p.stage) {
+      case PostStage.done:
+        _sending?.cancel();
+        widget.node.publishedAfterLeaving([
+          for (final f in _files) f.file.path,
+        ]);
+      case PostStage.failed:
+        // Lost contact, say: the node may still finish it, and says so.
+        _sending?.cancel();
+        widget.node.leftWhilePreparing();
+      default:
+    }
   }
 
   String _failure(PostProgress p) {
@@ -323,9 +367,12 @@ class _ComposeScreenState extends State<ComposeScreen> {
         !_frozen && (_text.text.trim().isNotEmpty || _files.isNotEmpty);
     final preparing = _progress?.stage == PostStage.processing;
     return PopScope(
-      canPop: !_busy,
+      canPop: !_busy || (preparing && !_discarding),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) {
+        // Not after the post finished: that closes the screen too.
+        if (didPop && preparing && _sending != null) {
+          _leave();
+        } else if (!didPop) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text('Please wait until your post is sent.'),
@@ -389,7 +436,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
                       : () => setState(() => _files.remove(f)),
                 ),
               ),
-            if (_files.length < _maxAttachments && !_frozen)
+            if (_picking)
+              const _Working(text: 'Adding what you picked…')
+            else if (_files.length < _maxAttachments && !_frozen)
               OutlinedButton.icon(
                 onPressed: _pick,
                 icon: const Icon(Icons.add_photo_alternate_outlined),
@@ -416,7 +465,14 @@ class _ComposeScreenState extends State<ComposeScreen> {
               const _Working(text: 'Discarding…')
             else if (_sending != null) ...[
               _ProgressView(progress: _progress, waiting: _waiting),
-              if (!preparing)
+              if (preparing) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'You can leave this screen: your node finishes the post '
+                  'without your phone, and Home shows when it’s published.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ] else
                 Align(
                   alignment: Alignment.centerRight,
                   child: TextButton(
