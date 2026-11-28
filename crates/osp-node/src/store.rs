@@ -67,10 +67,16 @@ use crate::{
 /// and ask the next: its connection may have dropped out. Longer than a busy node takes to
 /// refuse (`BUSY_WAIT`), so a refusal is still heard as one.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Give up on a whole download once no new bytes of the blob have come
+/// from any node for this long: every node asked has stalled, refused or
+/// couldn't be reached for that long. A download still moving, however
+/// slowly (a carrier, Tor), goes on.
+const DOWNLOAD_IDLE: Duration = Duration::from_secs(10 * 60);
 /// Give up on a whole download after this long, however it's going, so a
-/// node sending just enough not to stall can't hold it forever. A download
-/// that is merely slow, from slow or lossy connections, has time to finish.
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// node sending just enough not to stall can't hold it forever. A ten-minute
+/// video, about 110 MB at the media profile's cap (ADR 0005), still arrives
+/// at 8 KB/s.
+const DOWNLOAD_CAP: Duration = Duration::from_secs(4 * 60 * 60);
 /// How long to wait for a connection to a node that may have a blob. Long
 /// enough for a first connection through a relay, so a node that is merely
 /// slow to reach isn't taken for one that can't be reached.
@@ -406,7 +412,7 @@ impl ContentStore {
                 h,
                 &sources,
                 declared,
-                Instant::now() + DOWNLOAD_TIMEOUT,
+                &Deadline::new(DOWNLOAD_IDLE, DOWNLOAD_CAP),
                 via,
             )
             .await
@@ -604,7 +610,8 @@ impl ContentStore {
     }
 
     /// Fetches what is still missing of a blob from `sources`, until it is
-    /// complete or `deadline` passes. A large one comes in parts from
+    /// complete or `deadline` passes (no new bytes for a while, or the
+    /// cap: [`Deadline`]). A large one comes in parts from
     /// several of `sources.at_once` (`fetch_in_parts`); then the nodes that
     /// didn't fail there, and `sources.in_turn`, are asked one at a time,
     /// each only for what the ones before it didn't send. How each attempt
@@ -617,7 +624,7 @@ impl ContentStore {
         hash: Hash,
         sources: &Sources,
         declared: u64,
-        deadline: Instant,
+        deadline: &Deadline,
         via: Option<&ConnectionPool>,
     ) -> Result<Tally> {
         let mut tally = Tally::default();
@@ -672,7 +679,7 @@ impl ContentStore {
             if !matches!(attempt.outcome, Outcome::Unreachable | Outcome::NotTried) {
                 answered.push(node.node);
             }
-            if Instant::now() >= deadline {
+            if deadline.passed() {
                 return Err(Unsent("it timed out").into());
             }
         }
@@ -704,7 +711,7 @@ impl ContentStore {
         hash: Hash,
         nodes: &[Source],
         declared: u64,
-        deadline: Instant,
+        deadline: &Deadline,
         via: Option<&ConnectionPool>,
         tally: &mut Tally,
     ) -> Result<Vec<(Source, Outcome)>> {
@@ -719,7 +726,7 @@ impl ContentStore {
         let mut attempts = FuturesUnordered::new();
         let mut failed = Vec::new();
         loop {
-            while Instant::now() < deadline {
+            while !deadline.passed() {
                 // The first few nodes not asked yet start the parts; after
                 // that, one is asked only when no node is fetching.
                 let asked = nodes.len() - unasked.len();
@@ -780,7 +787,7 @@ impl ContentStore {
         hash: Hash,
         node: Source,
         part: Arc<Part>,
-        deadline: Instant,
+        deadline: &Deadline,
         via: Option<&ConnectionPool>,
     ) -> (Arc<Part>, Attempt) {
         let ranges = ChunkRanges::bytes(part.start..part.end());
@@ -816,7 +823,7 @@ impl ContentStore {
         source: Source,
         request: GetRequest,
         stop: Stop<'_>,
-        deadline: Instant,
+        deadline: &Deadline,
         via: Option<&ConnectionPool>,
     ) -> Attempt {
         let started = Instant::now();
@@ -828,7 +835,7 @@ impl ContentStore {
             took: Duration::ZERO,
             first_byte: None,
         };
-        let left = || deadline.saturating_duration_since(Instant::now());
+        let left = || deadline.left();
         let pool = via.unwrap_or_else(|| self.pool_for(&source));
         let blob = request.hash.fmt_short();
         debug!(node = %node.fmt_short(), %blob, carriers = via.is_some(), "download attempt starts");
@@ -912,6 +919,7 @@ impl ContentStore {
                             attempt.first_byte.get_or_insert_with(|| started.elapsed());
                             last_item = Some(Instant::now());
                             if bytes > attempt.bytes {
+                                deadline.moved();
                                 stalls_at = Instant::now() + STALL_TIMEOUT;
                                 items_without_bytes = 0;
                             } else {
@@ -1419,6 +1427,60 @@ fn split_slowest(running: &[Arc<Part>], rate: Option<f64>) -> Option<Range<u64>>
     }
     part.end.store(middle, Ordering::Relaxed);
     Some(middle..end)
+}
+
+/// When a whole download gives up: once `idle` has passed with no new
+/// bytes of the blob from any of its nodes, or at `cap`, whichever is
+/// sooner. Its attempts, in parts at once or one after another, share it,
+/// and each new byte any of them gets puts the idle end off.
+#[derive(Debug)]
+struct Deadline {
+    idle: Duration,
+    cap: Instant,
+    /// When the last new bytes came, or the download started.
+    moved: Mutex<Instant>,
+}
+
+impl Deadline {
+    fn new(idle: Duration, cap: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            idle,
+            cap: now + cap,
+            moved: Mutex::new(now),
+        }
+    }
+
+    /// Ends at `at`, however the download goes.
+    #[cfg(test)]
+    fn at(at: Instant) -> Self {
+        Self {
+            idle: Duration::MAX,
+            cap: at,
+            moved: Mutex::new(Instant::now()),
+        }
+    }
+
+    /// New bytes came.
+    fn moved(&self) {
+        *self.moved.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    fn end(&self) -> Instant {
+        let moved = *self.moved.lock().unwrap_or_else(|e| e.into_inner());
+        moved
+            .checked_add(self.idle)
+            .map_or(self.cap, |idle| idle.min(self.cap))
+    }
+
+    /// How long until it ends: zero once it has.
+    fn left(&self) -> Duration {
+        self.end().saturating_duration_since(Instant::now())
+    }
+
+    fn passed(&self) -> bool {
+        self.left().is_zero()
+    }
 }
 
 /// When an attempt stops before the node has sent all it was asked for.
@@ -2675,11 +2737,11 @@ mod tests {
         let just_the_size = f.serve(Fake(KB.to_le_bytes().to_vec())).await;
         let nowhere = SecretKey::generate().public();
 
-        let soon = Instant::now() + Duration::from_secs(30);
+        let soon = Deadline::at(Instant::now() + Duration::from_secs(30));
         let attempt = async |node: EndpointId, declared: u64| {
             let stop = Stop::PastDeclared { local: 0, declared };
             store
-                .attempt(node.into(), GetRequest::blob(hash), stop, soon, None)
+                .attempt(node.into(), GetRequest::blob(hash), stop, &soon, None)
                 .await
         };
         assert_eq!(attempt(busy.id(), KB).await.outcome, Outcome::Busy);
@@ -2821,7 +2883,7 @@ mod tests {
                 other,
                 &providers,
                 KB / 2,
-                Instant::now() + Duration::from_secs(30),
+                &Deadline::at(Instant::now() + Duration::from_secs(30)),
                 None,
             )
             .await
@@ -2835,7 +2897,7 @@ mod tests {
         let (late, unseen) = f.provider(&[9; KB as usize], None).await;
         let providers = in_turn(vec![late.id(), late.id()]);
         let err = store
-            .fetch(unseen, &providers, KB, Instant::now(), None)
+            .fetch(unseen, &providers, KB, &Deadline::at(Instant::now()), None)
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("timed out"), "{err:#}");
@@ -3119,7 +3181,7 @@ mod tests {
     async fn what_arrived_is_kept_while_a_fetch_waits_to_be_tried_again() {
         let f = Fixture::new().await;
         let store = f.open_with_quotas(64).await;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = &Deadline::at(Instant::now() + Duration::from_secs(30));
         // A fetch that got the first half of a file and failed, then waits
         // while the collector runs, before it's tried again.
         let got_half_then_waited = |keep: bool| {
@@ -3163,6 +3225,55 @@ mod tests {
     /// that's being written out of the collector's sweep by itself, so this
     /// passes without the download's temp tag too; that tag covers the
     /// moments between writes, as before `keep` gives the blob its class.)
+    /// A slow download that keeps moving goes on past the idle time, as
+    /// each new byte puts the idle end off (a carrier or Tor path); the cap
+    /// still ends it, however it's going.
+    #[tokio::test]
+    async fn a_download_still_moving_outlasts_the_idle_time_until_the_cap() {
+        let f = Fixture::new().await;
+        let store = f.open().await;
+        // 16 blocks of 16 KiB at 150 ms each: about 2.4 s, almost five
+        // times the idle time.
+        let size = 256 * KB;
+        // A different blob each time: the first one is here after.
+        let fetch = async |byte: u8, cap: Duration| {
+            let data = vec![byte; size as usize];
+            let (slow, hash) = f.slow_provider(&data, Duration::from_millis(150)).await;
+            let sources = plain_sources(Vec::new(), vec![slow.id()]);
+            let deadline = Deadline::new(Duration::from_millis(500), cap);
+            store.fetch(hash, &sources, size, &deadline, None).await
+        };
+        let started = Instant::now();
+        fetch(1, Duration::from_secs(30)).await.unwrap();
+        assert!(started.elapsed() > Duration::from_millis(1500));
+
+        let started = Instant::now();
+        let err = fetch(2, Duration::from_secs(1)).await.unwrap_err();
+        assert!(format!("{err:#}").contains("timed out"), "{err:#}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_download_deadline_moves_with_new_bytes_up_to_its_cap() {
+        let idle = Duration::from_millis(200);
+        let deadline = Deadline::new(idle, Duration::from_secs(60));
+        let first = deadline.end();
+        std::thread::sleep(Duration::from_millis(20));
+        deadline.moved();
+        assert!(deadline.end() > first);
+        assert!(!deadline.passed());
+        std::thread::sleep(idle + Duration::from_millis(20));
+        assert!(deadline.passed(), "nothing new for the idle time");
+
+        let capped = Deadline::new(Duration::from_secs(60), Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(60));
+        capped.moved();
+        assert!(capped.passed(), "new bytes don't put off the cap");
+
+        let fixed = Deadline::at(Instant::now());
+        assert!(fixed.passed());
+    }
+
     #[tokio::test]
     async fn a_download_in_progress_survives_the_collector_and_a_full_cache() {
         let f = Fixture::new().await;
@@ -3199,7 +3310,7 @@ mod tests {
     }
 
     /// Stage D's n0 step (2026-11-22, 23): a node sent 83.7 MB of a video,
-    /// then no more of it, and the download waited out its 30 minutes on it
+    /// then no more of it, and the download waited out its then 30 minutes on it
     /// without asking the next node. One node here stops sending mid-blob;
     /// the other trickles the blob's hashes and never a block of it, so
     /// progress items come with no new bytes. Each is left for the next
@@ -3253,7 +3364,7 @@ mod tests {
     async fn a_fetch_with_no_node_left_ends_on_what_arrived() {
         let f = Fixture::new().await;
         let store = f.open_with_quotas(64).await;
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = &Deadline::at(Instant::now() + Duration::from_secs(30));
         let nobody = Sources::default();
 
         // All of it is here.
