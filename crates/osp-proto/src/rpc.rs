@@ -239,7 +239,8 @@ pub enum ClientRequest {
     /// arrived. A `Resume` reply says how many bytes the node has; the
     /// device sends the rest, counting the files back to back, and then gets
     /// the reply a `Post` gets. If the upload was published already, the
-    /// first reply is `Posted`.
+    /// first reply is `Posted`. One the node is preparing gets `Resume` with
+    /// every byte at once, and the final reply once the post is ready.
     ResumeUpload {
         upload: UploadId,
         content: String,
@@ -248,6 +249,11 @@ pub enum ClientRequest {
     /// Drop an unfinished upload and the bytes the node holds of it
     /// (`osp/client/0` only).
     CancelUpload {
+        upload: UploadId,
+    },
+    /// How far an upload got, without sending any of it (`osp/client/0`
+    /// only). The answer is `UploadStatus`.
+    UploadStatus {
         upload: UploadId,
     },
     /// Write an encrypted backup of this identity to a file on the home
@@ -543,6 +549,30 @@ pub struct Upload {
     pub size: u64,
 }
 
+/// How far an upload got (`UploadStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum UploadStatus {
+    /// The node has no such upload: it never arrived, was dropped after a
+    /// day untouched, or its outcome was forgotten after 30 days.
+    Unknown,
+    /// Still arriving: the node has `received` of `total` bytes.
+    Receiving {
+        received: u64,
+        total: u64,
+    },
+    /// Every byte is here and the node is preparing the post. It can't be
+    /// stopped now.
+    Preparing,
+    Posted {
+        id: ObjectId,
+    },
+    /// The node couldn't publish it, and why.
+    Failed {
+        reason: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum ClientResponse {
@@ -623,6 +653,9 @@ pub enum ClientResponse {
     /// sends the rest (`ResumeUpload`).
     Resume {
         received: u64,
+    },
+    UploadStatus {
+        status: UploadStatus,
     },
     BackedUp {
         path: PathBuf,

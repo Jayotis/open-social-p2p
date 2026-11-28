@@ -35,7 +35,7 @@ use osp_proto::{
     framing::{read_frame, write_frame},
     rpc::{
         ClientRequest, ClientResponse, FeedItem, IconChange, PersonInfo, ProfileInfo,
-        ProfileItemKind, Upload, UploadId,
+        ProfileItemKind, Upload, UploadId, UploadStatus,
     },
     types::ProfileLink,
     universe::{Event, Layer, Level, Snapshot},
@@ -801,6 +801,30 @@ impl Client {
     /// or was interrupted by the app stopping.
     pub fn pending_post(&self) -> Option<PendingPost> {
         read_json(&self.dir.join(PENDING_POST)).ok().flatten()
+    }
+
+    /// Asks the home node how far the pending post got, without sending any
+    /// of it: `None` if no post is pending. One the node has published is
+    /// forgotten on this device, as if it had been sent from here. Fails on
+    /// a node from before this request.
+    pub async fn pending_post_status(&self) -> Result<Option<UploadStatus>> {
+        let Some(pending) = self.pending_post() else {
+            return Ok(None);
+        };
+        let req = ClientRequest::UploadStatus {
+            upload: pending.upload,
+        };
+        let ClientResponse::UploadStatus { status } = self.request(&req).await? else {
+            bail!("unexpected reply to UploadStatus");
+        };
+        if matches!(status, UploadStatus::Posted { .. })
+            && self
+                .pending_post()
+                .is_some_and(|p| p.upload == pending.upload)
+        {
+            std::fs::remove_file(self.dir.join(PENDING_POST)).ok();
+        }
+        Ok(Some(status))
     }
 
     /// Carries on with the pending post where it stopped.

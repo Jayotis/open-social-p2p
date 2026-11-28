@@ -26,7 +26,7 @@ use iroh::{
 use osp_proto::{
     ObjectId,
     framing::write_frame,
-    rpc::{ClientResponse, Upload, UploadId},
+    rpc::{ClientResponse, Upload, UploadId, UploadStatus},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -408,14 +408,37 @@ impl Core {
         outcome
     }
 
+    /// Answers `UploadStatus`: how far one of this device's uploads got.
+    pub(crate) fn upload_status(&self, device: EndpointId, id: &UploadId) -> Result<UploadStatus> {
+        let Some(row) = self.db.upload(&device, id)? else {
+            return Ok(UploadStatus::Unknown);
+        };
+        Ok(match row.state {
+            UploadState::Receiving => UploadStatus::Receiving {
+                received: received_bytes(&self.upload_dir(&(device, *id)), &row.files),
+                total: total_size(&row.files),
+            },
+            UploadState::Preparing => UploadStatus::Preparing,
+            UploadState::Posted(id) => UploadStatus::Posted { id },
+            UploadState::Failed(reason) => UploadStatus::Failed { reason },
+        })
+    }
+
     /// The final reply for an upload that is finished or being prepared,
-    /// waiting for the outcome unless the device stops waiting.
+    /// waiting for the outcome unless the device stops waiting. One being
+    /// prepared is first answered `Resume` with every byte, so the device
+    /// hears from the node at once and waits as for a `Post` (a device from
+    /// before this sends nothing more and waits just the same).
     async fn upload_outcome(
         &self,
         row: &UploadRow,
         send: &mut SendStream,
     ) -> Result<ClientResponse> {
         let mut state = row.state.clone();
+        if state == UploadState::Preparing {
+            let received = total_size(&row.files);
+            write_frame(send, &ClientResponse::Resume { received }).await?;
+        }
         loop {
             match state {
                 UploadState::Posted(id) => return Ok(ClientResponse::Posted { id }),

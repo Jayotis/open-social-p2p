@@ -2619,6 +2619,7 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
         ClientResponse::Paired { name, .. } => println!("Paired with {name}'s node."),
         ClientResponse::Blob { size: bytes } => println!("{}", size(bytes)),
         ClientResponse::Resume { received } => println!("{} received", size(received)),
+        ClientResponse::UploadStatus { status } => println!("{status:?}"),
         ClientResponse::BackedUp { path, info } => {
             println!("Wrote {} ({}):", path.display(), size(info.bytes));
             println!(

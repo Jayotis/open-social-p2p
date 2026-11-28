@@ -16,7 +16,7 @@ use std::{
 
 use osp_client::{Client, ClientOptions, NoContact, Pairing, PostProgress};
 use osp_node::{Config, Node};
-use osp_proto::rpc::{ClientRequest, ClientResponse, Upload, UploadId};
+use osp_proto::rpc::{ClientRequest, ClientResponse, Upload, UploadId, UploadStatus};
 
 async fn start_node(home: &Path, name: &str) -> Node {
     Node::init(home, &Config::local_test(name)).unwrap();
@@ -412,10 +412,14 @@ async fn a_drop_after_sending_gets_the_same_post_without_sending_again() {
     );
     let id = posted.unwrap();
 
-    // The phone asked again and got the post's ID, without sending more.
+    // The phone asked again and heard at once that the node had every
+    // byte, then got the post's ID, without sending more.
     let seen = seen.lock().unwrap().clone();
     assert!(seen.contains(&PostProgress::Waiting), "{seen:?}");
-    assert_eq!(resumed_at(&seen), None, "{seen:?}");
+    let PostProgress::Sending { total, .. } = seen[0] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(resumed_at(&seen), Some(total), "{seen:?}");
     assert_eq!(posts_saying(&node, "prepared once").await, 1);
     let ClientResponse::Item { item } = node.handle(ClientRequest::Show { id }).await else {
         panic!("post not found");
@@ -424,6 +428,102 @@ async fn a_drop_after_sending_gets_the_same_post_without_sending_again() {
 
     phone.shutdown().await;
     node.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_stopped_waiting_hears_its_node_is_still_finishing_the_post() {
+    init_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("alice");
+    let node = start_node(&home, "Alice").await;
+    let phone = paired_phone(&node, &dir.path().join("phone")).await;
+    let clip = make_big_clip(dir.path()).await;
+    let slow = make_slow_clip(dir.path()).await;
+
+    // A slow transcode keeps the node busy, so the phone's post waits to be
+    // prepared. The app closes once the node has every byte of it.
+    let slow_post = node.handle(ClientRequest::Post {
+        content: "slow".into(),
+        attachments: vec![slow],
+        uploads: Vec::new(),
+        upload: None,
+    });
+    let (slow_posted, ()) = tokio::join!(slow_post, closed_while_preparing(&phone, &home, &clip));
+    assert!(
+        matches!(slow_posted, ClientResponse::Posted { .. }),
+        "{slow_posted:?}"
+    );
+
+    // Once it's published, asking again tells the phone so and forgets the
+    // post there, as if it had been sent from the phone.
+    let mut status = None;
+    for _ in 0..600 {
+        status = phone.pending_post_status().await.unwrap();
+        if status != Some(UploadStatus::Preparing) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let Some(UploadStatus::Posted { id }) = status else {
+        panic!("{status:?}");
+    };
+    assert!(phone.pending_post().is_none());
+    assert_eq!(phone.pending_post_status().await.unwrap(), None);
+    assert_eq!(posts_saying(&node, "still finishing").await, 1);
+    let ClientResponse::Item { item } = node.handle(ClientRequest::Show { id }).await else {
+        panic!("post not found");
+    };
+    assert_eq!(item.content, "still finishing");
+
+    phone.shutdown().await;
+    node.shutdown().await.unwrap();
+}
+
+/// Posts `clip` and closes the app once the node has every byte of it,
+/// then checks that the node, busy with another transcode, says it's
+/// preparing the post.
+async fn closed_while_preparing(phone: &Arc<Client>, home: &Path, clip: &Path) {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let stop = Mutex::new(Some(stop));
+    let files = [clip.to_path_buf()];
+    let watched = home.to_path_buf();
+    let progress = move |p| {
+        if let PostProgress::Sending { sent, total } = p
+            && sent == total
+        {
+            for _ in 0..1000 {
+                match uploaded_bytes(&watched) {
+                    Some(n) if n < total => std::thread::sleep(Duration::from_millis(5)),
+                    _ => break,
+                }
+            }
+            if let Some(stop) = stop.lock().unwrap().take() {
+                let _ = stop.send(());
+            }
+        }
+    };
+    tokio::select! {
+        posted = phone.post_with("still finishing".into(), &files, progress) => {
+            panic!("the post finished before the app closed: {posted:?}")
+        }
+        _ = stopped => {}
+    }
+    assert!(phone.pending_post().is_some());
+
+    // Asked later, the node says it's preparing the post: nothing to send,
+    // nothing to discard. The phone keeps it until the node is done.
+    let mut status = None;
+    for _ in 0..100 {
+        status = phone.pending_post_status().await.unwrap();
+        // Marked preparing just after the last byte is on the disk.
+        if !matches!(status, Some(UploadStatus::Receiving { .. })) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(status, Some(UploadStatus::Preparing));
+    assert!(phone.pending_post().is_some());
 }
 
 /// Starts a post and stops it half way, as if the app had been closed.
@@ -543,6 +643,15 @@ async fn a_pending_post_can_be_discarded_expired_or_stopped_by_a_changed_file() 
     // Discarding drops the files on both sides.
     post_stopped_half_way(&phone, "discarded", std::slice::from_ref(&clip)).await;
     assert_eq!(upload_folders(&home), 1);
+    let half = node_holds_the_start_of(&home, &clip).await;
+    let size = std::fs::metadata(&clip).unwrap().len();
+    assert_eq!(
+        phone.pending_post_status().await.unwrap(),
+        Some(UploadStatus::Receiving {
+            received: half,
+            total: size
+        })
+    );
     phone.discard_post().await.unwrap();
     assert!(phone.pending_post().is_none());
     assert_eq!(upload_folders(&home), 0);
@@ -551,6 +660,10 @@ async fn a_pending_post_can_be_discarded_expired_or_stopped_by_a_changed_file() 
     // then starts over, still published once.
     post_stopped_half_way(&phone, "expired", std::slice::from_ref(&clip)).await;
     expire_uploads(&node, &home).await;
+    assert_eq!(
+        phone.pending_post_status().await.unwrap(),
+        Some(UploadStatus::Unknown)
+    );
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
     phone

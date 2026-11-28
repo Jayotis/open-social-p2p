@@ -229,6 +229,13 @@ async fn serve_stream(
                 );
                 write_frame(&mut send, &resp).await?;
             }
+            ClientRequest::UploadStatus { upload } => {
+                let resp = reply(
+                    core.upload_status(device, &upload)
+                        .map(|status| ClientResponse::UploadStatus { status }),
+                );
+                write_frame(&mut send, &resp).await?;
+            }
             req => {
                 let resp = core.handle_client(req, Origin::Device).await;
                 write_frame(&mut send, &resp).await?;
