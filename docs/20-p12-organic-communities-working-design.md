@@ -50,7 +50,7 @@ Research questions: how to handle overlapping clusters; distinguish a new commun
 
 ## 4. Roles, leadership and capacity
 
-The working roles are visitor, reader, writer, moderator and founder/admin. A person may occupy more than one. Public reading is open to visitors without earned membership. A recognized reader earns membership through sharing and hosting community content, analogous to nodes earning standing through network work. A writer contributes original posts and can earn writer standing through replies and sharing, with a route for a newcomer to propose a starter through a moderator or sponsor (section 6). Readers and writers are distinct participation roles; readers drive delivery demand, writers drive discussion and moderation demand. Hosting/mirroring is also a capability; it does not by itself grant governance votes or moderation authority.
+The working levels are Visitor (public reading outside membership), Subscriber, Reader, Writer, Moderator and Founder/Admin. The membership roles are cumulative: Founder inherits Moderator, Writer, Reader and Subscriber; Moderator inherits Writer and lower levels; Writer inherits Reader and Subscriber; Reader inherits Subscriber. Count each identity once in any applicable electorate or approval roster. See [Doc 22](22-p12-2-community-identity-and-founding-agreement.md) for the initial roles and founding bootstrap. Public reading is open to visitors without earned membership. A recognized reader earns membership through sharing and hosting community content, analogous to nodes earning standing through network work. A writer contributes original posts and can earn writer standing through replies and sharing, with a route for a newcomer to propose a starter through a moderator or sponsor (section 6). Readers and writers are distinct participation roles; readers drive delivery demand, writers drive discussion and moderation demand. Hosting/mirroring is also a capability; it does not by itself grant governance votes or moderation authority.
 
 ### Subscription and continuing participation
 
@@ -208,7 +208,8 @@ Each P12 step receives its own scoped specification after its substeps have been
 | Step | Scoped specification | Design status |
 | --- | --- | --- |
 | P12.1 | [Doc 21 — Community discovery and organic formation](21-p12-1-discovery-and-organic-formation.md) | A–F agreed; implementation details and measured gates remain |
-| P12.2–P12.10 | To be documented individually as their substeps are agreed | Pending |
+| P12.2 | [Doc 22 — Community identity and founding agreement](22-p12-2-community-identity-and-founding-agreement.md) | A–F agreed; election integration and exact selection/verification details remain |
+| P12.3–P12.10 | To be documented individually as their substeps are agreed | Pending |
 
 ## 9. Design baseline and remaining gates
 
@@ -227,7 +228,7 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 ## 10. Next design sessions
 
 1. P12.1 organic formation, existing-community suggestions, overlapping same-tag groups and voluntary forks: scope agreed and recorded in [Doc 21](21-p12-1-discovery-and-organic-formation.md); implementation details and measured gates remain.
-2. Founding agreement and roles: permanent identity, founding record, initial governance, reader/writer roles, growth and succession.
+2. P12.2 founding agreement and roles: scope agreed and recorded in [Doc 22](22-p12-2-community-identity-and-founding-agreement.md); initial electorate, standard template, permanent identity, cumulative roles and atomic activation; exact protocol and secure founding election integration remain. Next scoped session: P12.3 subscriptions, synchronization and hosting.
 3. Community trust, earned reader/writer membership and thread sponsorship: reuse existing vouches and machine protections without leaking private information or giving hosting governance rights.
 4. Governance: adapt the recovered anonymous-vote/public-validation ledger, settle the electorate, 85% validation and two-thirds result rules, annual rules review, founder confidence and retention, three-moderator appeals and founder escalation, conflicting decisions and recovery.
 5. Thread and replication design: approvals, hosting, nested replies, moderation scope, offline operation and bounded synchronization.
