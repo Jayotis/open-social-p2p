@@ -1619,12 +1619,18 @@ impl Core {
 }
 
 /// A random number from 0 to 1.
-/// The nodes a swarm download asks at once (ADR 0023): partners in all but
-/// one of the places, the last going to a node the trackers named that this
-/// node hasn't worked with, so the swarm keeps mixing; then the rest of the
-/// named, to take a busy partner's place; then the other partners.
+/// The places partners take in a swarm download (ADR 0023): 1 of
+/// `MAX_SOURCES`, so the other 2 go to nodes not worked with. With 2 of 3,
+/// fewer followers served a post than without partners (the gate run of
+/// 2026-11-29).
+const PARTNER_PLACES: usize = 1;
+
+/// The nodes a swarm download asks at once (ADR 0023): partners in
+/// `PARTNER_PLACES`, the rest going to nodes the trackers named that this
+/// node hasn't worked with, so the swarm keeps mixing; then the other
+/// partners, to take a busy node's place.
 fn with_partners(mut partners: Vec<Source>, named: Vec<Source>) -> Vec<Source> {
-    let first = partners.len().min(store::MAX_SOURCES - 1);
+    let first = partners.len().min(PARTNER_PLACES);
     let later = partners.split_off(first);
     partners.extend(named);
     partners.extend(later);
@@ -1711,7 +1717,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn partners_take_two_places_and_leave_the_third_to_a_node_not_worked_with() {
+    fn a_partner_takes_one_place_and_leaves_two_to_nodes_not_worked_with() {
         let source = |_| Source::from(iroh::SecretKey::generate().public());
         let partners: Vec<Source> = (0..4).map(source).collect();
         let named: Vec<Source> = (0..3).map(source).collect();
@@ -1719,7 +1725,7 @@ mod tests {
         let ids = |s: &[Source]| s.iter().map(|s| s.node).collect::<Vec<_>>();
         assert_eq!(
             ids(&at_once),
-            ids(&[&partners[..2], &named[..], &partners[2..]].concat())
+            ids(&[&partners[..1], &named[..], &partners[1..]].concat())
         );
         // Nobody else named: partners take every place.
         assert_eq!(

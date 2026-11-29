@@ -96,7 +96,7 @@ Partners first passes when **all** of these hold, in its run:
 
 1. **B8's marks hold for every post:** the creator sends at most 10 copies (a tenth of the followers), 95% of followers hold it within 15 minutes, and all within 30.
 2. **Pairs work together again:** for each of posts 3 to 5, the share of what followers got from other followers that came from one they had worked with on an earlier post is higher than without partners. And as many pairs or more worked together both ways by the end.
-3. **Nobody is left out:** for each post, the followers that served any of it are at least 90% as many as without partners. The third place, for a node not worked with, is what keeps that.
+3. **Nobody is left out:** for each post, the followers that served any of it are at least 90% as many as without partners. The places for nodes not worked with are what keep that.
 
 Not covered: followers arriving between posts, ADR 0023's "newcomers serving their first copy no later than before". Every follower here starts with the first post, so mark 3 stands in for it.
 
