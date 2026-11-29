@@ -443,6 +443,7 @@ pub async fn run(s: &Scenario) -> Result<Report> {
                 delay: Duration::from_millis(r.delay_ms),
                 bps: r.mbps * MBPS,
                 burst_bytes: r.burst_bytes,
+                queue: osp_node::simnet::QUEUE,
             },
         ),
         None => SimNet::new(n.seed),
