@@ -900,6 +900,11 @@ pub struct StatusInfo {
     /// Carrying for other nodes, and the hops question (ADR 0043 §8).
     #[serde(default)]
     pub carrier: Option<Box<CarrierStatus>>,
+    /// The longest video the node takes in a post, in seconds
+    /// (`media.max_video_secs`), so a phone can say so before uploading
+    /// one. None from a node before 2026-11-28.
+    #[serde(default)]
+    pub max_video_secs: Option<u64>,
 }
 
 /// Carrying other nodes' encrypted video (ADR 0043 §8), as the owner set it

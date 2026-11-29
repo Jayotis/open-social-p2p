@@ -615,6 +615,7 @@ impl Core {
             served_lately_bytes: self.db.served_lately(day_of(now_ms()))?,
             space_bytes,
             carrier: Some(Box::new(self.carrier_status().await?)),
+            max_video_secs: Some(self.config.media.max_video_secs),
         })
     }
 

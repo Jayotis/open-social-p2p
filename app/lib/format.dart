@@ -31,6 +31,14 @@ String formatDuration(int ms) {
   return '$m:$s';
 }
 
+/// A limit given in seconds: `10 minutes`, `1 minute`, or `1:30` when it
+/// isn't whole minutes.
+String formatLimit(int secs) {
+  if (secs <= 0 || secs % 60 != 0) return formatDuration(secs * 1000);
+  final minutes = secs ~/ 60;
+  return minutes == 1 ? '1 minute' : '$minutes minutes';
+}
+
 /// `just now`, `5 min ago`, `3 h ago`, `2 d ago`, then the date.
 String formatAgo(DateTime time, {DateTime? now}) {
   final diff = (now ?? DateTime.now()).difference(time);

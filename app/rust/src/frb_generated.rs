@@ -5072,6 +5072,7 @@ impl SseDecode for crate::api::osp::NodeStatus {
         let mut var_spaceBytes = <i64>::sse_decode(deserializer);
         let mut var_carrier = <Option<crate::api::osp::CarrierState>>::sse_decode(deserializer);
         let mut var_lookedForPeople = <bool>::sse_decode(deserializer);
+        let mut var_maxVideoSecs = <Option<u32>>::sse_decode(deserializer);
         return crate::api::osp::NodeStatus {
             name: var_name,
             version: var_version,
@@ -5094,6 +5095,7 @@ impl SseDecode for crate::api::osp::NodeStatus {
             space_bytes: var_spaceBytes,
             carrier: var_carrier,
             looked_for_people: var_lookedForPeople,
+            max_video_secs: var_maxVideoSecs,
         };
     }
 }
@@ -6530,6 +6532,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::NodeStatus {
             self.space_bytes.into_into_dart().into_dart(),
             self.carrier.into_into_dart().into_dart(),
             self.looked_for_people.into_into_dart().into_dart(),
+            self.max_video_secs.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -7864,6 +7867,7 @@ impl SseEncode for crate::api::osp::NodeStatus {
         <i64>::sse_encode(self.space_bytes, serializer);
         <Option<crate::api::osp::CarrierState>>::sse_encode(self.carrier, serializer);
         <bool>::sse_encode(self.looked_for_people, serializer);
+        <Option<u32>>::sse_encode(self.max_video_secs, serializer);
     }
 }
 

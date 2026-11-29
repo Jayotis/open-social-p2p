@@ -5,6 +5,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:osp_app/node.dart';
 import 'package:osp_app/screens/compose_screen.dart';
 import 'package:osp_app/shell.dart';
@@ -319,6 +320,71 @@ void main() {
     expect(File(unsent.files.single.path).existsSync(), isFalse);
   });
 
+  testWidgets('a video longer than the node takes is left out when picked', (
+    tester,
+  ) async {
+    node.status = nodeStatus(maxVideoSecs: 600);
+    final picked = <XFile>[];
+    for (final name in ['long.mp4', 'short.mp4', 'photo.jpg']) {
+      final file = File('${root.path}/cache/$name')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(List.filled(10, 0));
+      picked.add(XFile(file.path));
+    }
+    const lengths = {
+      'long.mp4': Duration(minutes: 11),
+      'short.mp4': Duration(minutes: 9, seconds: 50),
+    };
+    final asked = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ComposeScreen(
+          node: node,
+          pickMedia: (_) async => picked,
+          videoLength: (path) async {
+            final name = path.split('/').last;
+            asked.add(name);
+            return lengths[name];
+          },
+        ),
+      ),
+    );
+    await tester.tap(find.text('Add photos or videos'));
+    await waitForPicked(tester);
+    expect(
+      find.text(
+        'Not added: long.mp4 is 11:00 long. Videos can be up to 10 minutes.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('long.mp4'), findsNothing);
+    expect(find.text('short.mp4'), findsOneWidget);
+    expect(find.text('photo.jpg'), findsOneWidget);
+    expect(asked, ['long.mp4', 'short.mp4'], reason: 'only videos are read');
+  });
+
+  testWidgets('a node that doesn\'t give its limit leaves the check to it', (
+    tester,
+  ) async {
+    node.status = nodeStatus(maxVideoSecs: null);
+    final file = File('${root.path}/cache/long.mp4')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync(List.filled(10, 0));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ComposeScreen(
+          node: node,
+          pickMedia: (_) async => [XFile(file.path)],
+          videoLength: (_) async => const Duration(hours: 1),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Add photos or videos'));
+    await waitForPicked(tester);
+    expect(find.text('long.mp4'), findsOneWidget);
+    expect(find.textContaining('Not added'), findsNothing);
+  });
+
   testWidgets('Home offers to carry on with an unsent post', (tester) async {
     node.unsent = unsent;
     await tester.pumpWidget(MaterialApp(home: AppShell(node: node)));
@@ -407,11 +473,44 @@ void main() {
   });
 }
 
+NodeStatus nodeStatus({required int? maxVideoSecs}) => NodeStatus(
+  name: 'Alice',
+  version: '0.1.0',
+  uptimeSecs: 3600,
+  follows: 0,
+  followers: 0,
+  devices: 1,
+  relayConnected: true,
+  problems: const [],
+  path: 'direct',
+  trustRequests: 0,
+  replyRequests: 0,
+  activityUnread: 0,
+  overTor: false,
+  torStarting: false,
+  hostedPosts: 0,
+  servedLatelyBytes: 0,
+  spaceBytes: 0,
+  lookedForPeople: true,
+  maxVideoSecs: maxVideoSecs,
+);
+
 /// An app talking to a node from before `UploadStatus`.
 class _OldNodeApp extends FakeApp {
   @override
   Future<UnsentStatus?> unsentStatus() async =>
       throw Exception('update your home node');
+}
+
+/// Waits until what was picked is added: reading the files takes real
+/// time.
+Future<void> waitForPicked(WidgetTester tester) async {
+  for (var i = 0; i < 50; i++) {
+    await tester.runAsync(() => Future.delayed(Duration(milliseconds: 20)));
+    await tester.pump();
+    if (find.text('Adding what you picked…').evaluate().isEmpty) return;
+  }
+  fail('still adding what was picked');
 }
 
 /// Lets screens and dialogs come and go. (Progress bars that never stop

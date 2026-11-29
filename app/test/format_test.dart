@@ -16,6 +16,12 @@ void main() {
     expect(formatDuration(3723000), '1:02:03');
   });
 
+  test('limit', () {
+    expect(formatLimit(600), '10 minutes');
+    expect(formatLimit(60), '1 minute');
+    expect(formatLimit(90), '1:30');
+  });
+
   test('ago', () {
     final now = DateTime.utc(2026, 10, 21, 12);
     expect(
