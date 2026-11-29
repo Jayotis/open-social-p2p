@@ -1,6 +1,6 @@
 # Front Page and Public Communities
 
-**Status:** Post-Product-Alpha product and implementation plan. The first community prototype is proposed in [ADR 0041](decisions/0041-public-communities-and-stewards.md). This document does not make ADR 0041 accepted and does not change the current Home · Universe · You Product Alpha.
+**Status:** Planned for P12 before the Product Alpha release; subject to scoped review, including Bitsocial research before implementation. The first community prototype is proposed in [ADR 0041](decisions/0041-public-communities-and-stewards.md). This document does not make ADR 0041 accepted and does not change the current Home · Universe · You Product Alpha.
 
 Front Page is OSP's public discussion experience: people discover communities, subscribe to them, start discussions and participate in nested conversations. Communities are public in the first version.
 
