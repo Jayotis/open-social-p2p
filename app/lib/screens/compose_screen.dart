@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:video_player/video_player.dart';
 
 import '../background_upload.dart';
 import '../format.dart';
@@ -16,16 +17,51 @@ const _maxAttachments = 4;
 /// Ask before uploading more than this on mobile data.
 const _mobileDataWarnBytes = 20 << 20;
 
+/// Opens the phone's picker for up to `room` photos or videos.
+typedef PickMedia = Future<List<XFile>> Function(int room);
+
+/// How long a video on the phone is, or null if it can't be read.
+typedef VideoLength = Future<Duration?> Function(String path);
+
+Future<List<XFile>> _pickMedia(int room) => ImagePicker().pickMultipleMedia(
+  limit: room > 1 ? room : null,
+  requestFullMetadata: false,
+);
+
+/// Reads the length the way the phone's player would, without playing it.
+/// One it can't read is left for the node to judge.
+Future<Duration?> _videoLength(String path) async {
+  final player = VideoPlayerController.file(File(path));
+  try {
+    await player.initialize().timeout(const Duration(seconds: 10));
+    final length = player.value.duration;
+    return length > Duration.zero ? length : null;
+  } catch (e) {
+    debugPrint("Couldn't read the length of a picked video: $e");
+    return null;
+  } finally {
+    await player.dispose();
+  }
+}
+
 /// Writes a post. Photos and videos go to the home node as they are; the
 /// node makes smaller copies (photos up to 2048 pixels, videos 720p) and
 /// strips their metadata before publishing.
 ///
 /// With [unsent], it carries on sending a post that didn't finish instead.
 class ComposeScreen extends StatefulWidget {
-  const ComposeScreen({super.key, required this.node, this.unsent});
+  const ComposeScreen({
+    super.key,
+    required this.node,
+    this.unsent,
+    this.pickMedia = _pickMedia,
+    this.videoLength = _videoLength,
+  });
 
   final HomeNode node;
   final UnsentPost? unsent;
+  final PickMedia pickMedia;
+  final VideoLength videoLength;
 
   @override
   State<ComposeScreen> createState() => _ComposeScreenState();
@@ -63,6 +99,9 @@ class _ComposeScreenState extends State<ComposeScreen> {
   /// The owner left while the node prepared the post: Home follows it now.
   bool _left = false;
   String? _error;
+
+  /// Picked videos left out for being too long, and why.
+  final _leftOut = <String>[];
 
   /// The post is kept on the phone after failing: try again or discard.
   bool _kept = false;
@@ -111,21 +150,38 @@ class _ComposeScreenState extends State<ComposeScreen> {
   Future<void> _pick() async {
     final room = _maxAttachments - _files.length;
     if (room <= 0 || _picking) return;
-    setState(() => _picking = true);
+    setState(() {
+      _picking = true;
+      _leftOut.clear();
+    });
     final added = <_Picked>[];
+    final leftOut = <String>[];
+    // The node's own limit; it checks too, after the upload.
+    final limit = widget.node.status?.maxVideoSecs;
     try {
-      final picked = await ImagePicker().pickMultipleMedia(
-        limit: room > 1 ? room : null,
-        requestFullMetadata: false,
-      );
+      final picked = await widget.pickMedia(room);
       for (final file in picked.take(room)) {
-        added.add(_Picked(file, await File(file.path).length()));
+        final f = _Picked(file, await File(file.path).length());
+        if (limit != null && f.isVideo) {
+          final length = await widget.videoLength(file.path);
+          if (length != null && length > Duration(seconds: limit)) {
+            leftOut.add(
+              '${file.name} is ${formatDuration(length.inMilliseconds)} long. '
+              'Videos can be up to ${formatLimit(limit)}.',
+            );
+            continue;
+          }
+        }
+        added.add(f);
       }
     } finally {
       if (mounted) setState(() => _picking = false);
     }
     if (!mounted) return;
-    setState(() => _files.addAll(added));
+    setState(() {
+      _files.addAll(added);
+      _leftOut.addAll(leftOut);
+    });
   }
 
   /// Leaving while the node prepares the post: the node has all of it and
@@ -436,6 +492,14 @@ class _ComposeScreenState extends State<ComposeScreen> {
                       : () => setState(() => _files.remove(f)),
                 ),
               ),
+            for (final why in _leftOut)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Not added: $why',
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
             if (_picking)
               const _Working(text: 'Adding what you picked…')
             else if (_files.length < _maxAttachments && !_frozen)
@@ -449,7 +513,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
               Text(
                 'Your node makes smaller copies (photos up to 2048 pixels, videos '
                 '720p) and removes location and camera details before publishing. '
-                'Videos can be up to 10 minutes.',
+                'Videos can be up to ${formatLimit(widget.node.status?.maxVideoSecs ?? 600)}.',
                 style: theme.textTheme.bodySmall,
               ),
               if (widget.node.onMobileData)

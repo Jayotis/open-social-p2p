@@ -339,6 +339,8 @@ async fn phone_pairs_posts_plays_and_is_revoked() {
     let s = status(&phone).await;
     assert_eq!(s.devices, 1);
     assert!(!s.version.is_empty());
+    // So the phone can refuse a longer video before uploading it.
+    assert_eq!(s.max_video_secs, Some(600));
     assert!(
         s.peers
             .iter()

@@ -1189,6 +1189,10 @@ class NodeStatus {
   /// nobody, nobody is listed yet: it has looked, not only begun to.
   final bool lookedForPeople;
 
+  /// The longest video the node takes in a post, in seconds. None from
+  /// a node that doesn't say: then only the node checks.
+  final int? maxVideoSecs;
+
   const NodeStatus({
     required this.name,
     required this.version,
@@ -1211,6 +1215,7 @@ class NodeStatus {
     required this.spaceBytes,
     this.carrier,
     required this.lookedForPeople,
+    this.maxVideoSecs,
   });
 
   @override
@@ -1235,7 +1240,8 @@ class NodeStatus {
       servedLatelyBytes.hashCode ^
       spaceBytes.hashCode ^
       carrier.hashCode ^
-      lookedForPeople.hashCode;
+      lookedForPeople.hashCode ^
+      maxVideoSecs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1262,7 +1268,8 @@ class NodeStatus {
           servedLatelyBytes == other.servedLatelyBytes &&
           spaceBytes == other.spaceBytes &&
           carrier == other.carrier &&
-          lookedForPeople == other.lookedForPeople;
+          lookedForPeople == other.lookedForPeople &&
+          maxVideoSecs == other.maxVideoSecs;
 }
 
 /// One hop, from whoever the hop before reached, to `identity`.

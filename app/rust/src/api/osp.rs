@@ -160,6 +160,9 @@ pub struct NodeStatus {
     /// A directory has answered the node since it started, so if it found
     /// nobody, nobody is listed yet: it has looked, not only begun to.
     pub looked_for_people: bool,
+    /// The longest video the node takes in a post, in seconds. None from
+    /// a node that doesn't say: then only the node checks.
+    pub max_video_secs: Option<u32>,
 }
 
 /// Carrying for other nodes (ADR 0043 §8), as the owner set it and as it
@@ -926,6 +929,7 @@ impl OspApp {
             space_bytes: s.space_bytes as i64,
             carrier: s.carrier.map(|c| carrier_state(*c)),
             looked_for_people: s.directories_answered_secs_ago.is_some(),
+            max_video_secs: s.max_video_secs.map(|s| s.min(u32::MAX as u64) as u32),
         })
     }
 
