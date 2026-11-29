@@ -177,7 +177,7 @@ Keep disciplinary records separate from earned reputation. Reputation establishe
 
 ## 7. Replication, growth and fading
 
-The community group distributes and synchronizes among its own nodes, starting with founders/admin and moderators maintaining and mirroring threads. Member nodes share and host community content as part of earned participation; other willing nodes may replicate within their limits. Reuse existing follower-style synchronization and verified work where appropriate; no particular transport or topology is decided. Approval evidence and verified availability are separate. No mandatory project-operated community server. Decide how signed approvals, replies, moderation and elections synchronize and converge when nodes disagree, go offline or return with stale data. Test whether normal operation can continue with an offline founder or minority of moderators.
+The community group distributes and synchronizes among its own nodes, starting with founders/admin and moderators maintaining and mirroring threads. Member nodes share and host community content as part of earned participation; other willing nodes may replicate within their limits. Reuse existing follower-style synchronization, swarm-specific partners and verified work, existing OSP media transport and independent storage holds. Use distributed partial replication, scarcity-first community retention and randomized staggered retirement with fresh availability checks where practical. One owner-defined community storage budget is allocated automatically across communities, with optional advanced limits or priorities. Founders maintain essential governance records and inherit moderator responsibilities; moderators maintain thread/moderation records and a portion of media; subscribers and other members host portions within their resources. See [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md) for scope permissions, consent, fair allocation, withdrawal, recovery and test gates. Approval evidence and verified availability are separate. No mandatory project-operated community server. Decide how signed approvals, replies, moderation and elections synchronize and converge when nodes disagree, go offline or return with stale data. Test whether normal operation can continue with an offline founder or minority of moderators.
 
 ### Logical synchronization scopes
 
@@ -209,7 +209,8 @@ Each P12 step receives its own scoped specification after its substeps have been
 | --- | --- | --- |
 | P12.1 | [Doc 21 — Community discovery and organic formation](21-p12-1-discovery-and-organic-formation.md) | A–F agreed; implementation details and measured gates remain |
 | P12.2 | [Doc 22 — Community identity and founding agreement](22-p12-2-community-identity-and-founding-agreement.md) | A–F agreed; election integration and exact selection/verification details remain |
-| P12.3–P12.10 | To be documented individually as their substeps are agreed | Pending |
+| P12.3 | [Doc 23 — Subscriptions, synchronization and hosting](23-p12-3-subscriptions-synchronization-and-hosting.md) | A–G agreed; dependency integration, exact algorithms and measured gates remain |
+| P12.4–P12.10 | To be documented individually as their substeps are agreed | Pending |
 
 ## 9. Design baseline and remaining gates
 
@@ -228,7 +229,7 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 ## 10. Next design sessions
 
 1. P12.1 organic formation, existing-community suggestions, overlapping same-tag groups and voluntary forks: scope agreed and recorded in [Doc 21](21-p12-1-discovery-and-organic-formation.md); implementation details and measured gates remain.
-2. P12.2 founding agreement and roles: scope agreed and recorded in [Doc 22](22-p12-2-community-identity-and-founding-agreement.md); initial electorate, standard template, permanent identity, cumulative roles and atomic activation; exact protocol and secure founding election integration remain. Next scoped session: P12.3 subscriptions, synchronization and hosting.
+2. P12.2 founding agreement and roles: scope agreed and recorded in [Doc 22](22-p12-2-community-identity-and-founding-agreement.md); initial electorate, standard template, permanent identity, cumulative roles and atomic activation; exact protocol and secure founding election integration remain. P12.3 subscriptions, synchronization and hosting is now scoped in [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md). Next scoped session: P12.4 layered standing and sponsorship.
 3. Community trust, earned reader/writer membership and thread sponsorship: reuse existing vouches and machine protections without leaking private information or giving hosting governance rights.
 4. Governance: adapt the recovered anonymous-vote/public-validation ledger, settle the electorate, 85% validation and two-thirds result rules, annual rules review, founder confidence and retention, three-moderator appeals and founder escalation, conflicting decisions and recovery.
 5. Thread and replication design: approvals, hosting, nested replies, moderation scope, offline operation and bounded synchronization.
