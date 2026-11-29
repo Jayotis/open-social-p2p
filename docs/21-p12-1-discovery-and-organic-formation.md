@@ -2,6 +2,8 @@
 
 **Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not implemented or an accepted ADR. Parent design: [Doc 20 — P12 organic communities](20-p12-organic-communities-working-design.md). Numerical values below are starting values for simulation, not validated production thresholds. Resolve the protocol and test details in the relevant substep before building it.
 
+**Technical review:** [Doc 31](31-p12-technical-discovery-and-formation.md) records agreed bounded local seed expansion, scheduling, matching and tentative proposal direction. Exact parser and protocol details and measured gates remain open.
+
 ## Objective and boundary
 
 A home node recognizes sustained relationships around a community interest through its normal background discovery and synchronization, looks for suitable established communities first, and suggests subscribing or helping form a new community. Emerging communities are local observations, not network-created institutions. No user must be online or actively searching for the node to discover one. People decide whether to join, coordinate or form; no automatic membership, invitations sent without consent, founder appointments, or community creation.
