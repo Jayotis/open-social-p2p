@@ -129,6 +129,10 @@ Technical gate: agreed snapshot/ledger/certificate protocol must support mandato
 
 **Gate:** refusal/deletion by founders cannot veto a properly supported mandatory election; stale or dissenting administrators cannot override certified authority; surviving replicas can verify governing lineage and safely catch up.
 
+### P12.7 integration
+
+[Doc 27](27-p12-7-moderation-discipline-and-appeals.md) extends mandatory membership-election pathways to moderator confidence challenges, exceptional appeal fallback when impartial reviewers are insufficient, and disciplinary permanent membership exclusion (only a certified general membership election can authorize it). Ordinary moderation cannot disenfranchise or alter a frozen electorate. Exact initiation authority for fallback/exclusion, exclusion and appeal decision thresholds/turnout, evidence privacy, unresolved outcomes and review of membership-certified exclusion require joint P12.6/P12.7 technical design. No new thresholds inferred.
+
 ## P12.6I — Security, simulation and validation
 
 After all P12 design stages, research/prototype candidate mechanisms and conduct exploratory simulations during development, then set numerical validation marks before acceptance runs. Record changes to marks rather than tuning silently after failure. No simulations requested now.
