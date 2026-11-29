@@ -241,7 +241,26 @@ async fn a_post_carries_on_where_it_stopped_after_the_connection_drops() {
                 upload: Some(pending.upload),
             };
             let refused = tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(reader.request(&again))
+                tokio::runtime::Handle::current().block_on(async {
+                    // What counts as sent may still be in QUIC's buffers,
+                    // the node not yet on the first `Post`: then this one
+                    // would get there first and take the upload over
+                    // (failed twice on CI, 2026-11-27 and -28). The repeat
+                    // goes once the node has the upload.
+                    for _ in 0..200 {
+                        let status = ClientRequest::UploadStatus {
+                            upload: pending.upload,
+                        };
+                        match reader.request(&status).await.unwrap() {
+                            ClientResponse::UploadStatus {
+                                status: UploadStatus::Unknown,
+                            } => tokio::time::sleep(Duration::from_millis(50)).await,
+                            ClientResponse::UploadStatus { .. } => break,
+                            other => panic!("{other:?}"),
+                        }
+                    }
+                    reader.request(&again).await
+                })
             });
             let err = refused.unwrap_err();
             assert!(err.to_string().contains("started already"), "{err:#}");
