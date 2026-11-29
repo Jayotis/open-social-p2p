@@ -38,6 +38,7 @@ pub mod deleting;
 pub mod meeting;
 pub mod month;
 pub mod newcomers;
+pub mod posts;
 pub mod vouching;
 
 /// Bytes per second of video the node's encoder makes from noise: its
@@ -140,6 +141,12 @@ pub struct Scenario {
     pub recent_host_place: bool,
     /// Then newcomers find the post through a directory, and some share it.
     pub newcomers: Option<newcomers::Newcomers>,
+    /// Videos the creator posts in all, each once the last has spread
+    /// (`posts`). Only with followers alone: no strangers, latecomers,
+    /// newcomers, drop-outs or outages.
+    pub posts: usize,
+    /// Whether followers try their partners first (ADR 0023).
+    pub partners_first: bool,
     /// Free text kept with the report, such as the commit tested.
     pub label: String,
 }
@@ -301,6 +308,7 @@ pub struct Report {
     /// The simulated network, if the run had one.
     pub network: Option<NetworkReport>,
     pub newcomers: Option<newcomers::NewcomersReport>,
+    pub posts: Option<posts::PostsReport>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -432,6 +440,16 @@ pub async fn run(s: &Scenario) -> Result<Report> {
         );
         ensure!(n.share_percent <= 100, "sharing is a percentage");
     }
+    if s.posts > 1 {
+        ensure!(
+            s.strangers == 0
+                && s.latecomers == 0
+                && s.newcomers.is_none()
+                && s.drop_out == 0
+                && s.network.as_ref().is_none_or(|n| n.flaky == 0),
+            "several posts are run with followers alone"
+        );
+    }
     std::fs::create_dir_all(&s.dir)?;
     let started = osp_proto::now_rfc3339();
     let source = make_video(&s.dir, s.video_bytes).await?;
@@ -485,6 +503,7 @@ pub async fn run(s: &Scenario) -> Result<Report> {
     let spread = SimSettings {
         prefetch_spread: s.prefetch_spread,
         download_sources: s.download_sources,
+        partners_first: s.partners_first,
         // The resharer gathered its followers over time too.
         new_followers_per_hour: s
             .strangers
@@ -715,6 +734,13 @@ pub async fn run(s: &Scenario) -> Result<Report> {
             .filter(|p| stranger_ids.contains(&p.node))
             .map(|p| p.counts.sent_bytes),
     );
+    let posts = match s.posts > 1 {
+        true => {
+            let live: Vec<&Node> = followers.iter().flatten().collect();
+            Some(posts::more(s, &creator, &live).await?)
+        }
+        false => None,
+    };
 
     if !latecomers.is_empty() {
         tokio::time::sleep(s.latecomers_after.saturating_sub(posted.elapsed())).await;
@@ -840,6 +866,7 @@ pub async fn run(s: &Scenario) -> Result<Report> {
             packets: net.stats(),
         }),
         newcomers,
+        posts,
     })
 }
 
@@ -1318,6 +1345,9 @@ impl Report {
             };
             let _ = writeln!(out, "Place for a recently verified host: {place}.");
             out.push_str(&newcomers.summary());
+        }
+        if let Some(posts) = &self.posts {
+            out.push_str(&posts.summary());
         }
         out
     }
@@ -2155,6 +2185,8 @@ mod tests {
             relay_only_percent: 0,
             recent_host_place: false,
             newcomers: None,
+            posts: 1,
+            partners_first: true,
             label: String::new(),
         };
         let net = SimNet::new(1);

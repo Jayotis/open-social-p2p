@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// Counts halve in this long.
-const HALF_LIFE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+pub(crate) const HALF_LIFE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Most rows kept in each group: nodes this node contacted, and nodes that
 /// only contacted it. Kept apart so a crowd of strangers, whose node IDs
 /// cost nothing, can't push out the record of the nodes this node relies on.

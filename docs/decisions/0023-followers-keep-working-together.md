@@ -43,21 +43,24 @@ Doc 13 left this open: "The downloading node then picks sources using its peer a
 
 A **swarm** is the set of nodes that may be named to one another for one node's posts: the followers of a creator, or of a resharer that hosts (doc 13: "a node is named only to nodes that follow the same node it does"). A P12 community's subscribers are a swarm too, once that design says who's in it and who names them. Partners are kept for each swarm, and a node in several swarms has partners in each.
 
+**For a creator's posts, the swarm is keyed by the media's author** (the maintainer, 2026-11-29). When Jimmy sends Alice part of Kim's video, his node knows the file is Kim's, not which tracker named him to Alice, Kim's node or a resharer's. The author is the one key both sides know. So a resharer's followers fetching Kim's posts are in Kim's swarm. A community's ID goes in the same place later.
+
 ### Partners
 
 - **A partner** is a node of the same swarm with a completed download, every chunk checked, from it or to it, of that swarm's media. When Jimmy serves Alice, Alice checks every chunk and credits Jimmy in her own record; when Alice serves Jimmy, Jimmy credits Alice in his. Neither tells the other: no receipt leaves a node.
 - **At most 4 partners for each swarm** (a starting value), keeping those with the most work done, both directions together. One that sends bad data stops being a partner, and isn't one again for 30 days.
+- **Not a partner:** the author's own nodes, the nodes Jimmy follows, and the hosts their posts name, such as a resharer that hosts. Everyone asks those, so they're asked last, as now, and take no partner's place.
 - **Partners fade** with ADR 0011's record (half every 14 days), so one that stops serving drops out.
 - **Each direction is kept apart:** for each partner, the faded bytes it served Jimmy and Jimmy served it, and the days in the last 30 on which each happened, as ADR 0018 counts its layers. Days, not times: the record still holds no blobs and no times of day.
 
 ### Fetching
 
 1. Kim posts again. Jimmy's node waits its random moment, as now: that spreads the first fetches, so Kim sends 25 copies, not 300.
-2. It asks its partners for Kim's swarm whether they hold this file (a new, small request), and Kim's node `WhoHosts`, all at once, and waits at most 2 seconds (a starting value) for partners, so asking doesn't hold the download up.
-3. It fetches from partners that hold it in 2 of its 3 places. The third goes to a node Kim's node named that Jimmy hasn't worked with, if there is one, so the swarm keeps mixing and newcomers get picked.
+2. It asks Kim's node `WhoHosts`, as now, and puts its partners for Kim's swarm first among the nodes it fetches from at once.
+3. It fetches from partners in 2 of its 3 places. The third goes to a node Kim's node named that Jimmy hasn't worked with, if there is one, so the swarm keeps mixing and newcomers get picked.
 4. If a partner is busy or doesn't hold the file yet, the nodes Kim named take its place. If nobody holds it yet, Jimmy fetches from Kim within her upload limits, or tries again as copies spread, as now.
 
-- **Answering a partner.** A node answers a partner's question only for a file it holds and would serve to that swarm, and only to nodes it holds as partners for that swarm. Anyone else gets the same answer as for a file it doesn't have.
+- **No question of its own** (the maintainer, 2026-11-29, in place of a first draft's "do you hold this?" request with a 2-second wait). The download is the question: a partner without the file answers as for any file it doesn't have, and gives its place at once to the next node. A node that shares what it prefetches serves it to anyone who asks already, so a question of its own would hide nothing more, and no message changes.
 - **Kim's node names followers as it does now.** It isn't told who Jimmy's partners are, and nothing about partners changes what it names.
 - **Who has the file first changes with each post,** as each follower's wait is drawn afresh. So work goes both ways when speeds allow. A fast follower serving a slow one more often is how the swarm should work, so how evenly it goes is measured, not required.
 
@@ -89,7 +92,7 @@ A node should prefer machines that worked for it over strangers (the maintainer,
 | Step | Work | Gate |
 | --- | --- | --- |
 | 1 | Done 2026-11-09: in ADR 0017's stage A model ([hops model](../testing/hops-model.md)) | Marks 4 and 6 missed, mark 5 met. Revised as above |
-| 2 | Partners first, in the node: the record by swarm and direction, the partner question and its answer, the places | Tests: a partner is made only by a completed, checked download, either way; at most 4 per swarm, the most work kept; bad data drops one; a partner's question about another swarm's file, or a stranger's, is answered as for a missing file; a partner that doesn't answer in 2 s doesn't hold the download up; the third place goes to a node not worked with. B8's swarm on the simulated network (`--swarm --net`) with several posts: its marks held; pairs working together again, each direction counted; and newcomers serving their first copy no later than before |
+| 2 | Partners first, in the node: the record by swarm and direction, the places | Tests: a partner is made only by a completed, checked download, either way; at most 4 per swarm, the most work kept; bad data drops one; a partner without the file gives its place at once; the third place goes to a node not worked with; a resharer that hosts isn't one. B8's swarm on the simulated network (`--swarm --net`) with several posts: its marks held; pairs working together again, each direction counted; and newcomers serving their first copy no later than before |
 | 3 | P12's communities as swarms | P12's |
 
 ## Validation

@@ -874,9 +874,18 @@ impl Core {
                 }
             }
             named.retain(|source| !sources.contains(&source.node));
-            let offered = self.named_offers(blob, &named, &offers, wanted.size).await;
+            // Partners first (ADR 0023), whether or not anyone named them;
+            // one that everyone asks stays with them, last.
+            let mut partners = self.partner_sources(&wanted.author)?;
+            partners.retain(|p| !sources.contains(&p.node));
+            let is_partner = |s: &Source| partners.iter().any(|p| p.node == s.node);
+            named.retain(|s| !is_partner(s));
+            let at_once = with_partners(partners, named);
+            let offered = self
+                .named_offers(blob, &at_once, &offers, wanted.size)
+                .await;
             offers.extend(offered);
-            sources.at_once = named;
+            sources.at_once = at_once;
             // The author's own nodes, which a resharer names too, after
             // everyone else: they're the ones to spare.
             let authors = self.nodes_of(&wanted.author);
@@ -910,6 +919,34 @@ impl Core {
             }
         }
         Ok(untold)
+    }
+
+    /// How to fetch from this node's partners for `author`'s swarm (ADR
+    /// 0023), the most work first: as each told us, else at the endpoint it
+    /// was last reached at. Never the author's own nodes: they're asked last.
+    fn partner_sources(&self, author: &PublicKey) -> Result<Vec<Source>> {
+        let me = self.endpoint.id();
+        let authors = self.nodes_of(author);
+        let mut sources = Vec::new();
+        if !self.sim.partners_first {
+            return Ok(sources);
+        }
+        for (node, endpoint) in self.db.partners(author, now_ms())? {
+            if node == me || node == *author || authors.contains(&node) {
+                continue;
+            }
+            let source = self
+                .sources_of(&node)?
+                .into_iter()
+                .next()
+                .unwrap_or(Source {
+                    node,
+                    endpoint,
+                    from_direct: false,
+                });
+            sources.push(source);
+        }
+        Ok(sources)
     }
 
     /// The home nodes `actor`'s profile lists, if we have it.
@@ -1582,6 +1619,18 @@ impl Core {
 }
 
 /// A random number from 0 to 1.
+/// The nodes a swarm download asks at once (ADR 0023): partners in all but
+/// one of the places, the last going to a node the trackers named that this
+/// node hasn't worked with, so the swarm keeps mixing; then the rest of the
+/// named, to take a busy partner's place; then the other partners.
+fn with_partners(mut partners: Vec<Source>, named: Vec<Source>) -> Vec<Source> {
+    let first = partners.len().min(store::MAX_SOURCES - 1);
+    let later = partners.split_off(first);
+    partners.extend(named);
+    partners.extend(later);
+    partners
+}
+
 pub(crate) fn random_fraction() -> f64 {
     let mut bytes = [0; 8];
     // Without random numbers, the middle is as good as anything.
@@ -1660,6 +1709,26 @@ mod tests {
     use osp_proto::{Attachment, BlobRef, MediaKind};
 
     use super::*;
+
+    #[test]
+    fn partners_take_two_places_and_leave_the_third_to_a_node_not_worked_with() {
+        let source = |_| Source::from(iroh::SecretKey::generate().public());
+        let partners: Vec<Source> = (0..4).map(source).collect();
+        let named: Vec<Source> = (0..3).map(source).collect();
+        let at_once = with_partners(partners.clone(), named.clone());
+        let ids = |s: &[Source]| s.iter().map(|s| s.node).collect::<Vec<_>>();
+        assert_eq!(
+            ids(&at_once),
+            ids(&[&partners[..2], &named[..], &partners[2..]].concat())
+        );
+        // Nobody else named: partners take every place.
+        assert_eq!(
+            ids(&with_partners(partners.clone(), Vec::new())),
+            ids(&partners)
+        );
+        // No partners yet: as before.
+        assert_eq!(ids(&with_partners(Vec::new(), named.clone())), ids(&named));
+    }
 
     #[test]
     fn prefetches_go_smallest_first_each_once() {

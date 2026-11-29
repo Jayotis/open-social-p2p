@@ -42,6 +42,7 @@ The defaults are the scenario below; `osp-sim --help` lists the options (followe
 - **Fewer followers:** `--followers 100`.
 - **Followers dropping out:** `--drop-out 60` stops 60 followers, the last of each group of five, so every upload speed loses some. By default they stop 8 minutes after posting (`--drop-out-secs`), when about 40% of followers held the video in the swarm run and the creator had sent all it would. The times count only the followers that stayed.
 - **Strangers after a reshare:** `--strangers 200` adds 200 nodes that follow only the first follower. It reshares the post, hosting its media, as soon as it holds the video. The summary gives the strangers' times, from posting and from the reshare, what the resharer sent, how many copies the creator sent strangers, and the strangers' [marks](#strangers-once-resharers-keep-track-of-copies).
+- **Several posts:** `--posts 5` has the creator post 5 videos, each once the last has spread (or `--minutes` passed for it), with followers alone. For each post after the first, the summary gives the creator's copies, the times, and the share of what followers got from other followers that came from one they had worked with on an earlier post; then how many pairs of followers worked together, one way and both. Followers try their partners first ([ADR 0023](../decisions/0023-followers-keep-working-together.md)); `--no-partners` turns that off, for the rules before.
 - **Latecomers:** `--latecomers 10` adds 10 nodes that follow the creator once the run is over, one after another. Each fetches the video at once, without spreading its fetch out, and the summary gives how long half of them and all of them took, from following to holding it, and what the creator sent them. Nothing else in the summary counts them. `--sources 1` makes every node fetch from one node at a time, as before downloads in parts.
 
 What loopback can't show: delay, packet loss, slow downloads and connections dropping out, NAT and relays. `--net` runs the nodes over a simulated network of home connections instead, with all of these but NAT and relays; its runs and marks have [their own plan](network-conditions.md).
@@ -86,6 +87,18 @@ Downloads in parts pass when **all** of these hold:
 3. **The creator is still spared:** in the run in parts, it sends the latecomers at most 0.1 copies between them, which leaves room for their thumbnails only.
 
 The first version met these marks but slowed the spread while hosts were busy, which no mark covered. After a change, both runs were repeated on the new code the same day, with the marks unchanged ([results](#results)).
+
+### Several posts, partners first
+
+Fixed on 2026-11-29, before measuring: [ADR 0023](../decisions/0023-followers-keep-working-together.md)'s step 2 gate. Followers try first the followers they swapped the creator's media with. The scenario is the swarm on the simulated network (`--swarm --net`), with **100 followers and a 20 MB video** (300 followers and 52 MB over 5 posts would need about 78 GB of disk), and **5 posts**, each once the last has spread (`--posts 5`). It runs twice on the same code, the same day, with the same seed: once with partners first, and once without (`--no-partners`), as before.
+
+Partners first passes when **all** of these hold, in its run:
+
+1. **B8's marks hold for every post:** the creator sends at most 10 copies (a tenth of the followers), 95% of followers hold it within 15 minutes, and all within 30.
+2. **Pairs work together again:** for each of posts 3 to 5, the share of what followers got from other followers that came from one they had worked with on an earlier post is higher than without partners. And as many pairs or more worked together both ways by the end.
+3. **Nobody is left out:** for each post, the followers that served any of it are at least 90% as many as without partners. The third place, for a node not worked with, is what keeps that.
+
+Not covered: followers arriving between posts, ADR 0023's "newcomers serving their first copy no later than before". Every follower here starts with the first post, so mark 3 stands in for it.
 
 ## Runs
 
