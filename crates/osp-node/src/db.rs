@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS profiles (
     signed TEXT NOT NULL
 );
 
--- Why we keep each blob: own > replica > prefetch > cache (ADR 0003).
+-- Each blob we keep. `class` is the strongest of its holds (`holds`, ADR
+-- 0026): own > replica > distribute > prefetch > cache.
 CREATE TABLE IF NOT EXISTS blobs (
     hash        TEXT PRIMARY KEY,
     class       TEXT NOT NULL,
@@ -789,6 +790,26 @@ const MIGRATIONS: &[&str] = &[
         day   INTEGER NOT NULL,
         PRIMARY KEY (swarm, node, way, day)
     );",
+    // Why each file is kept, one row per reason (ADR 0026 step 1): a file
+    // held for several stays until the last goes. `post` is the post a
+    // hosting reshare or a distribution commitment is for, '' for the
+    // others. Each file kept so far has the one reason it had; a replica is
+    // for the post this node reshared, when that's known.
+    "CREATE TABLE holds (
+        hash     TEXT NOT NULL,
+        kind     TEXT NOT NULL,
+        post     TEXT NOT NULL DEFAULT '',
+        added_ms INTEGER NOT NULL,
+        PRIMARY KEY (hash, kind, post)
+    );
+    CREATE INDEX holds_by_kind ON holds(kind);
+    INSERT INTO holds (hash, kind, post, added_ms)
+        SELECT hash, class,
+               CASE class WHEN 'replica' THEN COALESCE(
+                   (SELECT post FROM shared_served WHERE shared_served.blob = blobs.hash), '')
+               ELSE '' END,
+               added_ms
+        FROM blobs;",
 ];
 
 /// Withdrawals from being listed kept (`withdrawn_people`), the newest: about
@@ -936,6 +957,9 @@ pub enum BlobClass {
     /// (`swarm.share_prefetched`), otherwise only to my devices. Evicted
     /// after `Cache`.
     Prefetch,
+    /// Media I help distribute (ADR 0026): served only by the hosting key,
+    /// never by the media endpoint or the public ID. Not evicted.
+    Distribute,
     /// Media I chose to host by resharing. Served to anyone.
     Replica,
     /// Media of my own posts. Served to anyone; never evicted.
@@ -947,6 +971,7 @@ impl BlobClass {
         match self {
             BlobClass::Cache => "cache",
             BlobClass::Prefetch => "prefetch",
+            BlobClass::Distribute => "distribute",
             BlobClass::Replica => "replica",
             BlobClass::Own => "own",
         }
@@ -956,6 +981,7 @@ impl BlobClass {
         Ok(match s {
             "cache" => BlobClass::Cache,
             "prefetch" => BlobClass::Prefetch,
+            "distribute" => BlobClass::Distribute,
             "replica" => BlobClass::Replica,
             "own" => BlobClass::Own,
             other => anyhow::bail!("unknown blob class {other}"),
@@ -977,6 +1003,69 @@ impl BlobClass {
     /// Whether it counts against the cache quota and is evicted to make room.
     pub fn is_evictable(&self) -> bool {
         matches!(self, BlobClass::Cache | BlobClass::Prefetch)
+    }
+}
+
+/// One reason to keep a file (ADR 0026): its kind, and for a hosting
+/// reshare or a distribution commitment, the post it's for. A node
+/// reshares a post only once, so the post stands for the reshare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlobHold {
+    pub class: BlobClass,
+    pub post: Option<ObjectId>,
+}
+
+impl BlobHold {
+    /// Hosting `post`'s files, reshared by this node.
+    pub fn replica(post: ObjectId) -> Self {
+        Self {
+            class: BlobClass::Replica,
+            post: Some(post),
+        }
+    }
+
+    /// Helping distribute `post`'s files. Commitments come in ADR 0026
+    /// step 2; until then only tests make one.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn distribute(post: ObjectId) -> Self {
+        Self {
+            class: BlobClass::Distribute,
+            post: Some(post),
+        }
+    }
+
+    fn post_key(&self) -> String {
+        self.post.map(|p| p.to_string()).unwrap_or_default()
+    }
+}
+
+impl From<BlobClass> for BlobHold {
+    fn from(class: BlobClass) -> Self {
+        Self { class, post: None }
+    }
+}
+
+/// Which files an endpoint serves (ADR 0026's table). A refused file is
+/// answered as one the node doesn't have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServingList {
+    /// The media endpoint, or the public ID on a node without others: own
+    /// posts, hosting reshares, and prefetched copies when the owner shares
+    /// them (ADR 0012). The node's own devices get anything held.
+    Public,
+    /// The hosting key: the files of the posts it distributes, nothing else.
+    /// It gets an endpoint in ADR 0026 step 2, and is tested on its own.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Hosting,
+}
+
+impl ServingList {
+    /// Whether a file held under `held` is on this list.
+    pub fn serves(self, held: &[BlobClass], share_prefetched: bool) -> bool {
+        held.iter().any(|class| match self {
+            ServingList::Public => class.served_to_anyone(share_prefetched),
+            ServingList::Hosting => *class == BlobClass::Distribute,
+        })
     }
 }
 
@@ -1401,22 +1490,39 @@ impl Db {
             .is_some())
     }
 
-    /// Stops hosting `blobs` for others, now that the owner deleted the
-    /// reshare that promised to host them (ADR 0019): those in `ahead` are
-    /// kept as fetched ahead of time, as a follow would have fetched them,
-    /// the rest as cache.
-    pub fn stop_hosting(&self, blobs: &[BlobHash], ahead: &[BlobHash]) -> Result<()> {
+    /// Stops hosting `post`'s files `blobs` for others, now that the owner
+    /// deleted the reshare that promised to host them (ADR 0019): that hold
+    /// goes. A file nothing else keeps is kept as fetched ahead of time if
+    /// it's in `ahead`, as a follow would have fetched it, otherwise as
+    /// cache; one that was cached already stays counted there (ADR 0026).
+    pub fn stop_hosting(
+        &self,
+        post: &ObjectId,
+        blobs: &[BlobHash],
+        ahead: &[BlobHash],
+    ) -> Result<()> {
         let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
         for blob in blobs {
-            let class = match ahead.contains(blob) {
-                true => BlobClass::Prefetch,
-                false => BlobClass::Cache,
-            };
-            conn.execute(
-                "UPDATE blobs SET class = ?2 WHERE hash = ?1 AND class = 'replica'",
-                params![blob.to_string(), class.as_str()],
+            let hex = blob.to_string();
+            // Or kept from before holds, when the post wasn't noted.
+            let dropped = tx.execute(
+                "DELETE FROM holds WHERE hash = ?1 AND kind = 'replica' AND post IN (?2, '')",
+                params![hex, post.to_string()],
             )?;
+            if dropped == 0 {
+                continue;
+            }
+            if !held_kinds(&tx, &hex)?.iter().any(|c| !c.is_evictable()) {
+                let class = match ahead.contains(blob) {
+                    true => BlobClass::Prefetch,
+                    false => BlobClass::Cache,
+                };
+                add_hold(&tx, &hex, class.into())?;
+            }
+            refresh_class(&tx, &hex)?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -3294,36 +3400,73 @@ impl Db {
             .transpose()
     }
 
-    /// Records that we hold a blob. A blob's class only ever moves up
-    /// (cache -> prefetch -> replica -> own), never down.
-    pub fn put_blob(&self, hash: &BlobHash, class: BlobClass, size: u64) -> Result<()> {
+    /// The kinds a blob is held under, strongest first, and its size, if
+    /// we hold it (ADR 0026).
+    pub fn holds(&self, hash: &BlobHash) -> Result<Option<(Vec<BlobClass>, u64)>> {
         let conn = self.conn();
-        let current: Option<String> = conn
+        let hex = hash.to_string();
+        let size: Option<i64> = conn
             .query_row(
-                "SELECT class FROM blobs WHERE hash = ?1",
-                params![hash.to_string()],
+                "SELECT size FROM blobs WHERE hash = ?1",
+                params![hex],
                 |row| row.get(0),
             )
             .optional()?;
-        let class = match current.map(|c| BlobClass::parse(&c)).transpose()? {
-            Some(existing) => existing.max(class),
-            None => class,
+        let Some(size) = size else {
+            return Ok(None);
         };
-        let now = now_ms();
-        conn.execute(
+        let held = held_kinds(&conn, &hex)?;
+        Ok((!held.is_empty()).then_some((held, size as u64)))
+    }
+
+    /// Records that we hold a blob, for one more reason (ADR 0026). A blob
+    /// kept for something else takes no cache room for being opened too,
+    /// and has at most one of cache and prefetch, which share a quota: the
+    /// stronger. So its class, its strongest hold, only moves up here.
+    pub fn put_blob(&self, hash: &BlobHash, hold: impl Into<BlobHold>, size: u64) -> Result<()> {
+        let hold = hold.into();
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let hex = hash.to_string();
+        tx.execute(
             "INSERT INTO blobs (hash, class, size, added_ms, accessed_ms) VALUES (?1, ?2, ?3, ?4, ?4)
-             ON CONFLICT(hash) DO UPDATE SET class = excluded.class, accessed_ms = excluded.accessed_ms",
-            params![hash.to_string(), class.as_str(), size as i64, now],
+             ON CONFLICT(hash) DO UPDATE SET accessed_ms = excluded.accessed_ms",
+            params![hex, hold.class.as_str(), size as i64, now_ms()],
         )?;
+        add_hold(&tx, &hex, hold)?;
+        refresh_class(&tx, &hex)?;
+        tx.commit()?;
         Ok(())
     }
 
-    /// Forgets a blob, whatever its class.
-    pub fn remove_blob(&self, hash: &BlobHash) -> Result<()> {
-        self.conn().execute(
-            "DELETE FROM blobs WHERE hash = ?1",
-            params![hash.to_string()],
+    /// Drops one reason to keep a blob. Returns whether it was the last, so
+    /// the blob is forgotten and its bytes may go; the others stay as they
+    /// were. Withdrawing from distributing uses it (ADR 0026 step 2); a
+    /// deleted reshare goes through `stop_hosting`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn drop_hold(&self, hash: &BlobHash, hold: impl Into<BlobHold>) -> Result<bool> {
+        let hold = hold.into();
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let hex = hash.to_string();
+        tx.execute(
+            "DELETE FROM holds WHERE hash = ?1 AND kind = ?2 AND post = ?3",
+            params![hex, hold.class.as_str(), hold.post_key()],
         )?;
+        let gone = !refresh_class(&tx, &hex)?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// Forgets a blob, whatever it's held for.
+    pub fn remove_blob(&self, hash: &BlobHash) -> Result<()> {
+        let conn = self.conn();
+        for table in ["holds", "blobs"] {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE hash = ?1"),
+                params![hash.to_string()],
+            )?;
+        }
         Ok(())
     }
 
@@ -3341,20 +3484,25 @@ impl Db {
         .collect()
     }
 
-    /// Total size of the blobs kept under `class`.
+    /// Total size of the blobs held under `class`, whatever else holds
+    /// them: each quota counts its own holds (ADR 0026).
     pub fn class_bytes(&self, class: BlobClass) -> Result<u64> {
         let n: i64 = self.conn().query_row(
-            "SELECT COALESCE(SUM(size), 0) FROM blobs WHERE class = ?1",
+            "SELECT COALESCE(SUM(size), 0) FROM blobs WHERE EXISTS
+                 (SELECT 1 FROM holds WHERE holds.hash = blobs.hash AND kind = ?1)",
             params![class.as_str()],
             |row| row.get(0),
         )?;
         Ok(n as u64)
     }
 
-    /// Total size of the blobs under the cache quota: cached and prefetched.
+    /// Total size of the blobs under the cache quota: cached and
+    /// prefetched, whatever else holds them.
     pub fn evictable_bytes(&self) -> Result<u64> {
         let n: i64 = self.conn().query_row(
-            "SELECT COALESCE(SUM(size), 0) FROM blobs WHERE class IN ('cache', 'prefetch')",
+            "SELECT COALESCE(SUM(size), 0) FROM blobs WHERE EXISTS
+                 (SELECT 1 FROM holds WHERE holds.hash = blobs.hash
+                  AND kind IN ('cache', 'prefetch'))",
             [],
             |row| row.get(0),
         )?;
@@ -3374,31 +3522,39 @@ impl Db {
 
     /// Forgets cached blobs, then prefetched ones, each in the order they
     /// were used, longest ago first, until at least `bytes` are freed or
-    /// none are left (doc 13). Returns them, so their data can be released.
-    /// Never touches other classes.
+    /// none are left (doc 13). That frees their room in the cache quota.
+    /// Returns those held for nothing else, so their data can be released:
+    /// one also held for another reason stays, as that holds it.
     pub fn evict_cache(&self, bytes: u64) -> Result<Vec<BlobHash>> {
         let conn = self.conn();
-        let mut evicted = Vec::new();
+        let tx = conn.unchecked_transaction()?;
+        let mut picked = Vec::new();
         let mut freed = 0;
         {
-            let mut stmt = conn.prepare(
-                "SELECT hash, size FROM blobs WHERE class IN ('cache', 'prefetch')
-                 ORDER BY class = 'prefetch', accessed_ms, added_ms",
+            let mut stmt = tx.prepare(
+                "SELECT blobs.hash, size FROM blobs JOIN holds ON holds.hash = blobs.hash
+                 WHERE kind IN ('cache', 'prefetch')
+                 ORDER BY kind = 'prefetch', accessed_ms, blobs.added_ms",
             )?;
             let mut rows = stmt.query([])?;
             while freed < bytes
                 && let Some(row) = rows.next()?
             {
-                evicted.push(row.get::<_, String>(0)?.parse::<BlobHash>()?);
+                picked.push(row.get::<_, String>(0)?);
                 freed += row.get::<_, i64>(1)? as u64;
             }
         }
-        for hash in &evicted {
-            conn.execute(
-                "DELETE FROM blobs WHERE hash = ?1",
-                params![hash.to_string()],
+        let mut evicted = Vec::new();
+        for hex in picked {
+            tx.execute(
+                "DELETE FROM holds WHERE hash = ?1 AND kind IN ('cache', 'prefetch')",
+                params![hex],
             )?;
+            if !refresh_class(&tx, &hex)? {
+                evicted.push(hex.parse::<BlobHash>()?);
+            }
         }
+        tx.commit()?;
         Ok(evicted)
     }
 
@@ -4787,10 +4943,65 @@ fn hide_held_object(conn: &Connection, obj: &SignedObject) -> bool {
         .is_ok_and(|p| hide::hides_object(conn, &obj.id(), &p).unwrap_or(false))
 }
 
-/// Forgets a file: its record, who hosts it, its swarm and declared size.
+/// The kinds `hash` is held under, strongest first.
+fn held_kinds(conn: &Connection, hash: &str) -> Result<Vec<BlobClass>> {
+    let mut stmt = conn.prepare_cached("SELECT DISTINCT kind FROM holds WHERE hash = ?1")?;
+    let rows = stmt.query_map(params![hash], |row| row.get::<_, String>(0))?;
+    let mut held = rows
+        .map(|r| BlobClass::parse(&r?))
+        .collect::<Result<Vec<_>>>()?;
+    held.sort_by(|a, b| b.cmp(a));
+    Ok(held)
+}
+
+/// Adds a hold to a blob already recorded. Being opened or fetched ahead
+/// adds nothing to a blob kept for something else, and of cache and
+/// prefetch, which share a quota, a blob keeps only the stronger.
+fn add_hold(tx: &Connection, hash: &str, hold: BlobHold) -> Result<()> {
+    if hold.class.is_evictable() {
+        let held = held_kinds(tx, hash)?;
+        if held.iter().any(|c| !c.is_evictable() || *c >= hold.class) {
+            return Ok(());
+        }
+        tx.execute(
+            "DELETE FROM holds WHERE hash = ?1 AND kind IN ('cache', 'prefetch')",
+            params![hash],
+        )?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO holds (hash, kind, post, added_ms) VALUES (?1, ?2, ?3, ?4)",
+        params![hash, hold.class.as_str(), hold.post_key(), now_ms()],
+    )?;
+    Ok(())
+}
+
+/// Sets a blob's class to its strongest hold, or forgets it when nothing
+/// holds it any more. Returns whether it's still held.
+fn refresh_class(tx: &Connection, hash: &str) -> Result<bool> {
+    match held_kinds(tx, hash)?.first() {
+        Some(strongest) => {
+            tx.execute(
+                "UPDATE blobs SET class = ?2 WHERE hash = ?1",
+                params![hash, strongest.as_str()],
+            )?;
+            Ok(true)
+        }
+        None => {
+            tx.execute("DELETE FROM blobs WHERE hash = ?1", params![hash])?;
+            Ok(false)
+        }
+    }
+}
+
+/// Forgets a file: its record and holds, who hosts it, its swarm and
+/// declared size.
 fn forget_blob(tx: &Connection, blob_hex: &str) -> Result<()> {
-    for table in ["blobs", "hosts", "swarm", "declared_sizes"] {
-        let column = if table == "blobs" { "hash" } else { "blob" };
+    for table in ["blobs", "holds", "hosts", "swarm", "declared_sizes"] {
+        let column = if matches!(table, "blobs" | "holds") {
+            "hash"
+        } else {
+            "blob"
+        };
         tx.execute(
             &format!("DELETE FROM {table} WHERE {column} = ?1"),
             params![blob_hex],
@@ -5319,7 +5530,7 @@ fn format_ms(ms: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use iroh::SecretKey;
     use osp_proto::{Attachment, EndpointBinding};
 
@@ -5340,6 +5551,122 @@ mod tests {
         assert_eq!(db.blob_class(&h).unwrap(), Some(BlobClass::Replica));
         db.put_blob(&h, BlobClass::Prefetch, 10).unwrap();
         assert_eq!(db.blob_class(&h).unwrap(), Some(BlobClass::Replica));
+    }
+
+    /// Jimmy watched Kim's video, shared it with hosting, and helps
+    /// distribute it: three holds on one file (ADR 0026). Each goes on its
+    /// own, and the bytes go only with the last.
+    #[test]
+    fn a_file_held_for_several_reasons_stays_until_the_last_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let h = BlobHash::from_bytes([7; 32]);
+        let post = ObjectId::from_bytes([8; 32]);
+        db.put_blob(&h, BlobClass::Cache, 10).unwrap();
+        db.put_blob(&h, BlobHold::replica(post), 10).unwrap();
+        db.put_blob(&h, BlobHold::distribute(post), 10).unwrap();
+        assert_eq!(
+            db.holds(&h).unwrap(),
+            Some((
+                vec![BlobClass::Replica, BlobClass::Distribute, BlobClass::Cache],
+                10
+            ))
+        );
+
+        assert!(!db.drop_hold(&h, BlobHold::distribute(post)).unwrap());
+        assert_eq!(db.blob_class(&h).unwrap(), Some(BlobClass::Replica));
+        // Deleting the reshare leaves the cache's hold, which was there.
+        db.stop_hosting(&post, &[h], &[]).unwrap();
+        assert_eq!(db.holds(&h).unwrap(), Some((vec![BlobClass::Cache], 10)));
+        assert!(db.drop_hold(&h, BlobClass::Cache).unwrap());
+        assert_eq!(db.blob(&h).unwrap(), None);
+        assert_eq!(db.holds(&h).unwrap(), None);
+    }
+
+    /// Each quota counts its own holds, so withdrawing one commitment never
+    /// pushes another over its quota (ADR 0026, the maintainer's decision of
+    /// 2026-11-29: the cache counts a hosted file it holds too).
+    #[test]
+    fn withdrawing_one_hold_never_pushes_another_over_its_quota() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let [watched, distributed] = [1u8, 2].map(|b| BlobHash::from_bytes([b; 32]));
+        let post = ObjectId::from_bytes([8; 32]);
+        db.put_blob(&watched, BlobClass::Cache, 100).unwrap();
+        db.put_blob(&watched, BlobHold::replica(post), 100).unwrap();
+        db.put_blob(&distributed, BlobHold::replica(post), 50)
+            .unwrap();
+        db.put_blob(&distributed, BlobHold::distribute(post), 50)
+            .unwrap();
+        assert_eq!(db.evictable_bytes().unwrap(), 100);
+        assert_eq!(db.class_bytes(BlobClass::Replica).unwrap(), 150);
+        assert_eq!(db.class_bytes(BlobClass::Distribute).unwrap(), 50);
+
+        db.stop_hosting(&post, &[watched, distributed], &[])
+            .unwrap();
+        assert_eq!(db.class_bytes(BlobClass::Replica).unwrap(), 0);
+        // The cache counted the watched file already, and gains nothing
+        // from the one still held for distribution.
+        assert_eq!(db.evictable_bytes().unwrap(), 100);
+        assert_eq!(db.class_bytes(BlobClass::Distribute).unwrap(), 50);
+        assert_eq!(
+            db.blob_class(&distributed).unwrap(),
+            Some(BlobClass::Distribute)
+        );
+    }
+
+    /// Files kept before holds each get the one they had, a replica for the
+    /// post this node reshared; deleting that reshare then frees it.
+    #[test]
+    fn files_kept_before_holds_move_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let [own, hosted] = [1u8, 2].map(|b| BlobHash::from_bytes([b; 32]));
+        let post = ObjectId::from_bytes([8; 32]);
+        {
+            let db = Db::open(&path).unwrap();
+            db.put_blob(&own, BlobClass::Own, 10).unwrap();
+            db.put_blob(&hosted, BlobClass::Replica, 20).unwrap();
+            db.note_shared(&hosted, &post).unwrap();
+            db.conn()
+                .execute_batch(&format!(
+                    "DROP TABLE holds; PRAGMA user_version = {};",
+                    MIGRATIONS.len() - 1
+                ))
+                .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.holds(&own).unwrap(), Some((vec![BlobClass::Own], 10)));
+        assert_eq!(
+            db.holds(&hosted).unwrap(),
+            Some((vec![BlobClass::Replica], 20))
+        );
+        assert!(db.drop_hold(&hosted, BlobHold::replica(post)).unwrap());
+        assert_eq!(db.blob(&hosted).unwrap(), None);
+    }
+
+    /// A file kept for something else takes no cache room for being opened
+    /// as well, and the cache letting go of one it shares keeps the file.
+    #[test]
+    fn the_cache_lets_go_of_its_hold_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let [hosted, watched] = [1u8, 2].map(|b| BlobHash::from_bytes([b; 32]));
+        let post = ObjectId::from_bytes([8; 32]);
+        db.put_blob(&hosted, BlobHold::replica(post), 100).unwrap();
+        db.put_blob(&hosted, BlobClass::Cache, 100).unwrap();
+        assert_eq!(db.evictable_bytes().unwrap(), 0);
+
+        db.put_blob(&watched, BlobClass::Cache, 100).unwrap();
+        db.put_blob(&watched, BlobHold::replica(post), 100).unwrap();
+        assert_eq!(db.evictable_bytes().unwrap(), 100);
+        // Room is made, but the file stays: the reshare holds it.
+        assert_eq!(db.evict_cache(1).unwrap(), vec![]);
+        assert_eq!(db.evictable_bytes().unwrap(), 0);
+        assert_eq!(
+            db.holds(&watched).unwrap(),
+            Some((vec![BlobClass::Replica], 100))
+        );
     }
 
     #[test]
@@ -5921,7 +6248,7 @@ mod tests {
         assert_eq!(db.follow_infos().unwrap()[0].last_error, None);
     }
 
-    fn note_with_media(
+    pub(crate) fn note_with_media(
         key: &iroh::SecretKey,
         media: &[(BlobHash, u64)],
     ) -> (SignedObject, Payload) {
@@ -7773,6 +8100,7 @@ mod tests {
                      DROP TABLE withdrawn_people;
                      DROP TABLE held_vouches; DROP TABLE given_vouches;
                      DROP TABLE partners; DROP TABLE partner_days;
+                     DROP TABLE holds;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

@@ -328,7 +328,7 @@ impl Core {
         let over_circuit = |offer: Option<CircuitOffer>| async move {
             match author_node {
                 Some(node) => {
-                    self.try_over_circuit(blob, node, offer.as_ref(), class, declared)
+                    self.try_over_circuit(blob, node, offer.as_ref(), class.into(), declared)
                         .await
                 }
                 None => None,
@@ -379,7 +379,7 @@ impl Core {
                 blob,
                 sources,
                 offers,
-                (class, declared),
+                (class.into(), declared),
                 Some(&lease.inner.pool),
             )
             .await

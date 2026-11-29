@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::{
-    db::{BlobClass, Follow, now_ms},
+    db::{BlobClass, BlobHold, Follow, now_ms},
     hops::Offers,
     node::{Core, check_addr, remember},
     social::profile_date,
@@ -897,7 +897,7 @@ impl Core {
                 blob,
                 sources,
                 offers,
-                (BlobClass::Prefetch, wanted.size),
+                (BlobClass::Prefetch.into(), wanted.size),
                 None,
             )
             .await?;
@@ -1058,9 +1058,11 @@ impl Core {
     pub(crate) async fn ensure_blob(
         &self,
         blob: &BlobHash,
-        class: BlobClass,
+        hold: impl Into<BlobHold>,
         declared: u64,
     ) -> Result<u64> {
+        let hold = hold.into();
+        let class = hold.class;
         // A found post that its owner hasn't followed or shared is fetched
         // only through viewing endpoints, never from here (ADR 0024). Hosting
         // it is sharing it, which is public, so that goes on as usual.
@@ -1091,7 +1093,7 @@ impl Core {
             (Sources::one_at_a_time(known), offers)
         };
         match self
-            .download_offered(blob, sources.clone(), offers, (class, declared), None)
+            .download_offered(blob, sources.clone(), offers, (hold, declared), None)
             .await
         {
             Ok(size) => self.still_named(blob, size).await,
@@ -1107,7 +1109,7 @@ impl Core {
                     return Err(first_error);
                 }
                 let found = Sources::one_at_a_time(found);
-                let size = self.store.download(blob, found, class, declared).await?;
+                let size = self.store.download(blob, found, hold, declared).await?;
                 self.still_named(blob, size).await
             }
         }
@@ -1139,7 +1141,10 @@ impl Core {
                 if held.is_some_and(|c| c.is_public()) {
                     continue;
                 }
-                match self.ensure_blob(&blob, BlobClass::Replica, size).await {
+                match self
+                    .ensure_blob(&blob, BlobHold::replica(announce.object), size)
+                    .await
+                {
                     Ok(_) => info!(blob = %blob.fmt_short(), "fetched media we host again"),
                     Err(e) => warn!(blob = %blob.fmt_short(), "media we host is missing: {e:#}"),
                 }

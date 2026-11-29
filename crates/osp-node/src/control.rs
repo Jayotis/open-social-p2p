@@ -33,7 +33,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     config::RelayChoice,
-    db::{BlobClass, Choice, day_of, now_ms},
+    db::{BlobClass, BlobHold, Choice, day_of, now_ms},
     directory, health, machine, media, network,
     node::{Core, check_addr, remember},
     social::FOLLOWER_SILENCE,
@@ -819,7 +819,8 @@ impl Core {
         self.db.found_post_stays(&note_id)?;
         if host {
             for (blob, size) in note.sized_blobs() {
-                self.ensure_blob(&blob, BlobClass::Replica, size).await?;
+                self.ensure_blob(&blob, BlobHold::replica(note_id), size)
+                    .await?;
                 self.db.note_shared(&blob, &note_id)?;
             }
         }
@@ -897,7 +898,7 @@ impl Core {
                     .collect(),
                 false => Vec::new(),
             };
-            self.db.stop_hosting(&files, &ahead)?;
+            self.db.stop_hosting(&post, &files, &ahead)?;
         }
         self.db.insert_object(&delete, &payload)?;
         let seq = self.db.append_outbox(&delete.id())?;
