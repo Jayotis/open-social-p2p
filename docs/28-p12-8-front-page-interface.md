@@ -1,6 +1,6 @@
 # P12.8 — Front Page interface
 
-**Status:** A–I scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not an accepted ADR, implemented UI or authorization to begin development/testing. Parent [Doc 20](20-p12-organic-communities-working-design.md). Depends on P12.1–P12.7 ([Docs 21–27](20-p12-organic-communities-working-design.md#scoped-p12-specifications)); P12.9 supplies recovery and P12.10 integrated validation.
+**Status:** A–I scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not an accepted ADR, implemented UI or authorization to begin development/testing. Parent [Doc 20](20-p12-organic-communities-working-design.md). Depends on P12.1–P12.7 ([Docs 21–27](20-p12-organic-communities-working-design.md#scoped-p12-specifications)); P12.9 supplies recovery and P12.10 integrated validation. Navigation direction has since been explicitly recorded in the 2026-11-29 staged revision of ADR 0031; implementation remains pending technical review.
 
 ## Objective and responsibilities
 
@@ -167,6 +167,8 @@ After all ten P12 design scopes are agreed, run exploratory development measurem
 | Accessibility journeys | Text scale, screen reader, contrast, touch and light/dark usability |
 
 Test large feeds, thousands of nested replies, large moderation queues, simultaneous elections and competing media/community synchronization. Measure frame times/missed frames, memory, input/scroll and node response latency, pagination, network/CPU/disk overhead, recovery and ordinary OSP regression. Set device/build, datasets, workload, baseline and numerical marks before acceptance runs. Use clearly labeled fixtures for unfinished protocol dependencies, never bypass verification in production.
+
+The agreed staged navigation is now recorded in ADR 0031; see Doc 30 for the mandatory technical review before implementation.
 
 ## Definition of done
 
