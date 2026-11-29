@@ -2,6 +2,8 @@
 
 **Status:** Accepted (2026-11-14), the maintainer's decision the day it was proposed. Replaces the roadmap's M5 and the invited mechanism alpha as the next release gate. The decisions for each part are in ADRs [0031](0031-app-shell-home-universe-you.md) to [0039](0039-sharing-your-universe.md).
 
+**Roadmap amendment (2026-11-28):** The P1–P11 foundation stays as built. The Product Alpha release moves from P12 to P16, with Front Page, Media, cross-platform distribution and integrated testing first. The [roadmap](../06-roadmap.md) defines the new sequence. Each new milestone gets its own scoped plan before implementation. Independent testers may participate when the applicable safety and installation requirements are met; their availability does not block development or the release gate. This amendment supersedes the original scheduling references below, not the architecture decisions.
+
 ## Context
 
 M0 to M4 and the first half of M5 built the network: a home node publishes, finds people through directories, follows, reshares, hosts and serves media, fetches from copies when the creator is offline, deletes, replies across Tor, and lets in strangers' replies when enough people near the creator vouched for them ([ADR 0029](0029-vouchers-within-six-steps.md)).
@@ -34,9 +36,13 @@ The app has three places, **Home · Universe · You**, with posting and activity
 | P9 | The visual pass: screenshots that look like OSP | roadmap only |
 | P10 | Sharing your Universe, a profile or a post | [0039](0039-sharing-your-universe.md) |
 | P11 | Hardening: fresh-node journeys, devices, failures | roadmap only |
-| P12 | The Product Alpha release and recruiting | roadmap only |
+| P12 | Front Page and public communities | scope placeholder; doc 16, proposed ADR 0041 |
+| P13 | Continuous Media experience | scope placeholder; doc 17 |
+| P14 | Accessibility and cross-platform distribution | scope placeholder; doc 14 |
+| P15 | Integrated testing | scope placeholder |
+| P16 | The Product Alpha release and recruiting | scope placeholder |
 
-P9, P11 and P12 decide nothing new about the protocol or privacy, so they have gates in the roadmap and no record of their own.
+P9 and P11 have gates in the roadmap. P12–P16 will be scoped individually; new protocol or privacy decisions require their own records.
 
 ### 3. What may interrupt the order
 
@@ -59,14 +65,14 @@ The working screens (pairing, posting, resumable uploads, feed, search, follows,
 
 The `v0.1.0-alpha.4` draft stays unpublished. It remains useful for clean-install checks on the lab machines. No release goes to testers until P11's gate is met.
 
-So no gate before P11 depends on people outside the project. P1 to P10 are checked with tests, and with the maintainer's own clean-device journeys. Watching people who didn't build OSP use it is part of P11.
+No development gate depends on people outside the project. Tests, simulations and the maintainer's clean-device journeys provide the engineering evidence; watching independent users, when available, supplements it.
 
 ### 6. Phones testers can actually install
 
-Someone who installs the node must be able to install the app. Before P12:
+Someone who installs the node must be able to install the app. Before P16:
 
 - **Android:** a signed APK, downloadable from the release, with its checksum.
-- **iPhone:** TestFlight, if its external testing is set up and has passed Apple's review by P11. Otherwise the Product Alpha is announced as **Android first**, and the install guide says so before anyone installs the node. Today's ad hoc build installs only on registered devices, so it doesn't count.
+- **iPhone:** TestFlight, if its external testing is set up and has passed Apple's review by P16. Otherwise the Product Alpha is announced as **Android first**, and the install guide says so before anyone installs the node. Today's ad hoc build installs only on registered devices, so it doesn't count.
 
 ### 7. What success looks like
 
