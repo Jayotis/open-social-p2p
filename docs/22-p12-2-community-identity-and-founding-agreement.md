@@ -76,7 +76,7 @@ Define canonical serialization, domain separation, hash, nonce generation, time 
 | Adopted initial rules template | Current authorized rules |
 | Founding election reference | Later decisions and elections |
 
-Changes of membership, rules or leadership do not change the community ID. Original founders may all leave; independently verifiable governance history carries authority forward. A voluntary fork has a new founding record and ID; an optional lineage reference does not transfer authority. Define version sequencing and conflicting update resolution in the relevant later steps; no silent last-writer-wins authority replacement.
+Changes of membership, rules or leadership do not change the community ID. [Doc 29](29-p12-9-community-division-dormancy-and-recovery.md) specifies certified changes to the odd authorized founder seat count (minimum three), legitimate revival preserving the original founding record, and restricted historical membership recovery distinct from new formation. The initial founding roster requirement is unchanged. Original founders may all leave; independently verifiable governance history carries authority forward. A voluntary fork has a new founding record and ID; an optional lineage reference does not transfer authority. Define version sequencing and conflicting update resolution in the relevant later steps; no silent last-writer-wins authority replacement.
 
 **Gate:** identical canonical records yield the same ID on all nodes; different independent founding records yield distinct IDs; modified founding content or mismatched approval is rejected; later authorized changes and original founder departure do not change the ID. Verification does not require contacting the original founders.
 
