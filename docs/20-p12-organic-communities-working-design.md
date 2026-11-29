@@ -201,6 +201,15 @@ Keep local detection separate from community agreement. Keep community lifecycle
 
 Provisional technical parts: P12.1 tag parsing/discovery/formation; P12.2 community identity and shared governance state; P12.3 subscriptions, sync and hosting; P12.4 layered standing and sponsorship; P12.5 thread admission and nested replies; P12.6 elections and leadership/rule review; P12.7 moderation and appeals; P12.8 Front Page app; P12.9 division, dormancy and recovery; P12.10 simulation, hostile testing and real-node validation. Validate dependencies and scope before turning these into an implementation sequence.
 
+### Scoped P12 specifications
+
+Each P12 step receives its own scoped specification after its substeps have been discussed and agreed. Doc 20 remains the master design reference; scoped documents specify boundaries, requirements, dependencies and completion gates. Agreement on a scope is not evidence of implementation or passing tests.
+
+| Step | Scoped specification | Design status |
+| --- | --- | --- |
+| P12.1 | [Doc 21 — Community discovery and organic formation](21-p12-1-discovery-and-organic-formation.md) | A–F agreed; implementation details and measured gates remain |
+| P12.2–P12.10 | To be documented individually as their substeps are agreed | Pending |
+
 ## 9. Design baseline and remaining gates
 
 Agreed product/technical direction: organic discovery and voluntary formation/forks; at least three odd-numbered founders; earned subscriber-to-member progression and continuing standing; layered community vouchers with expiry and independent work; self-maintaining membership register and fixed election snapshot; role-specific electorates and founder-administered ordinary elections; anonymous voting/public validation; logical synchronization scopes; automated two-thirds thread admission; community-scoped reversible moderation and appeals; discipline separate from reputation; natural dormancy.
@@ -217,7 +226,7 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 
 ## 10. Next design sessions
 
-1. Organic formation, existing-community suggestions, overlapping same-tag groups and voluntary forks: inspect/reuse the graph machinery, agree on evidence and coordination, then design simulation gates.
+1. P12.1 organic formation, existing-community suggestions, overlapping same-tag groups and voluntary forks: scope agreed and recorded in [Doc 21](21-p12-1-discovery-and-organic-formation.md); implementation details and measured gates remain.
 2. Founding agreement and roles: permanent identity, founding record, initial governance, reader/writer roles, growth and succession.
 3. Community trust, earned reader/writer membership and thread sponsorship: reuse existing vouches and machine protections without leaking private information or giving hosting governance rights.
 4. Governance: adapt the recovered anonymous-vote/public-validation ledger, settle the electorate, 85% validation and two-thirds result rules, annual rules review, founder confidence and retention, three-moderator appeals and founder escalation, conflicting decisions and recovery.
