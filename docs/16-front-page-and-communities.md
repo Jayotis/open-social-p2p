@@ -4,7 +4,7 @@
 
 ## Product
 
-Front Page is the public community discussion experience. Communities develop around sustained ordinary conversations and relationships, with voluntary formation and independently verifiable collective founding, not permanent ownership by a creator. Names and caret tags are nonexclusive. People can belong to multiple communities, specialize or form independent alternatives without permission. Private groups are separate future work.
+Front Page is the public community discussion experience. Communities develop around sustained ordinary conversations and relationships, with voluntary formation and independently verifiable collective founding, not permanent ownership by a creator. Names and community-interest tags are nonexclusive. People can belong to multiple communities, specialize or form independent alternatives without permission. Private groups are separate future work.
 
 The staged shell direction is Home · Front Page · Media · Universe · You, with Post and Activity accessible globally ([ADR 0031](decisions/0031-app-shell-home-universe-you.md), [Doc 28](28-p12-8-front-page-interface.md)). P12 supplies Front Page and P13 supplies Media; current Product Alpha behavior remains until the relevant stages are built.
 
