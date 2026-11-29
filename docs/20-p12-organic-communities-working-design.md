@@ -13,11 +13,11 @@
 
 ## 2. Organic formation
 
-Use a caret tag such as `^gold` as the working notation for an interest in a community (distinct from a normal topical hashtag). People can use it before a formal community exists.
+Use a community-interest tag such as `@-gold` as the agreed notation for an interest in a community (distinct from a normal topical hashtag). People can use it before a formal community exists.
 
 Illustrative sequence:
 
-1. Jimmy publishes a prospecting post with `^gold`. Alice and Bob find it through normal exploration; Sam publishes his own related post.
+1. Jimmy publishes a prospecting post with `@-gold`. Alice and Bob find it through normal exploration; Sam publishes his own related post.
 2. People read, like, reply to, reshare and follow one another. They continue using and supporting the tag. Their nodes discover more related posts and participants while the phone is off.
 3. As repeated interactions and independent relationships develop, nodes identify an emerging cluster. Mere tag frequency, directory co-listing, or a burst of likes is not enough to establish a community.
 4. Nodes look for suitable established communities first and suggest them to their owners when found. If there is no suitable community, nodes suggest formation to people with relevant relationships and invite willing candidates to help found or moderate. Existing communities do not own the subject or tag and cannot prevent voluntary alternatives or forks. Nodes assist in coordination; no role or membership is automatically accepted.
@@ -29,7 +29,7 @@ The activity required to suggest a formation depends on whether suitable existin
 
 ## 3. Distinguishing communities that share a tag — next investigation
 
-Two groups might both use `^gold`, one discussing prospecting and one discussing investments. The tag supplies context; the pattern of actual interactions identifies possible groups. A person may participate in both. Do not merge communities or assign members solely by name or a graph partition.
+Two groups might both use `@-gold`, one discussing prospecting and one discussing investments. The tag supplies context; the pattern of actual interactions identifies possible groups. A person may participate in both. Do not merge communities or assign members solely by name or a graph partition.
 
 Existing implementation: [cluster.rs](../crates/osp-node/src/cluster.rs) is a pure weighted, undirected graph implementation using Louvain-style grouping. [ADR 0034](decisions/0034-a-universe-in-levels.md) makes social geography depend on real lines, not topics or directory co-listing; [ADR 0033](decisions/0033-what-the-universe-may-show.md) limits its data and keeps map drawing from making network requests. The code is a candidate for reuse, not a ready-made formation protocol.
 
