@@ -163,7 +163,7 @@ A thread starter identifies its community through an author-authorized placement
 
 A Writer reviews and signs a specific thread sponsorship using their earned publishing privileges. The author retains ownership; the sponsor is accountable for spam or rule violations in that contribution, not unrelated future actions. Successful sponsorship contributes to social recognition; restrictions use disciplinary process rather than erasing legitimate reputation. Moderators may configure scripts to flag potential violations for human review. Collective authority remains for permanent community removal and governance, not routine publishing. Reputation is not a guarantee of civility.
 
-Replies and nested replies inherit community/thread/root/parent context through signed references; a visible tag alone is insufficient. P12.5 defines reply eligibility, author controls, cross-posting and conflict handling. No change to ordinary reply privacy or author ownership.
+[Doc 25](25-p12-5-thread-admission-and-nested-replies.md) specifies independent author-authorized placements referencing the same original post, historical publication eligibility, subscriber reply access and nested replies with community/thread/parent context. Community participants collectively operate distributed discussions; moderators maintain them but are not mandatory intermediaries. Active discussions sync incrementally, older history on demand or through background replication. The exact distributed topology, record reconciliation, historical eligibility evidence and long-term retention require deeper technical design. Each contribution remains author-owned; parent or root deletion removes that author's content but preserves independently authored descendants. Root deletion does not automatically close a community discussion; authorized closure and removal are distinct. Ordinary ADR 0028 reply privacy and creator policies remain unchanged.
 
 ### Post-publication moderation and disciplinary restrictions
 
@@ -207,7 +207,8 @@ Each P12 step receives its own scoped specification after its substeps have been
 | P12.2 | [Doc 22 — Community identity and founding agreement](22-p12-2-community-identity-and-founding-agreement.md) | A–F agreed; election integration and exact selection/verification details remain |
 | P12.3 | [Doc 23 — Subscriptions, synchronization and hosting](23-p12-3-subscriptions-synchronization-and-hosting.md) | A–G agreed; dependency integration, exact algorithms and measured gates remain |
 | P12.4 | [Doc 24 — Layered standing and sponsorship](24-p12-4-layered-standing-and-sponsorship.md) | A–G agreed; exact thresholds, protocol and measured gates remain |
-| P12.5–P12.10 | To be documented individually as their substeps are agreed | Pending |
+| P12.5 | [Doc 25 — Thread admission and nested replies](25-p12-5-thread-admission-and-nested-replies.md) | A–G agreed; deeper distributed discussion design, historical proof and measured gates remain |
+| P12.6–P12.10 | To be documented individually as their substeps are agreed | Pending |
 
 ## 9. Design baseline and remaining gates
 
@@ -226,10 +227,10 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 ## 10. Next design sessions
 
 1. P12.1 organic formation, existing-community suggestions, overlapping same-tag groups and voluntary forks: scope agreed and recorded in [Doc 21](21-p12-1-discovery-and-organic-formation.md); implementation details and measured gates remain.
-2. P12.2 founding agreement and roles: scope agreed and recorded in [Doc 22](22-p12-2-community-identity-and-founding-agreement.md); initial electorate, standard template, permanent identity, cumulative roles and atomic activation; exact protocol and secure founding election integration remain. P12.3 subscriptions, synchronization and hosting is now scoped in [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md). P12.4 is scoped in [Doc 24](24-p12-4-layered-standing-and-sponsorship.md). Next: P12.5 eligible thread placement and nested replies.
+2. P12.2 founding agreement and roles: scope agreed and recorded in [Doc 22](22-p12-2-community-identity-and-founding-agreement.md); initial electorate, standard template, permanent identity, cumulative roles and atomic activation; exact protocol and secure founding election integration remain. P12.3 subscriptions, synchronization and hosting is now scoped in [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md). P12.4 is scoped in [Doc 24](24-p12-4-layered-standing-and-sponsorship.md). P12.5 eligible thread placement and nested replies is scoped in [Doc 25](25-p12-5-thread-admission-and-nested-replies.md). Next: P12.6 electoral ledger and governance.
 3. P12.4 community standing and sponsorship: scope agreed in Doc 24; automatic renewal, independent work, accountable sponsorship, nominations and promotions, signed ledger. Exploratory simulations and predefined validation marks are development work after the P12 design is complete.
 4. Governance: adapt the recovered anonymous-vote/public-validation ledger, settle the electorate, 85% validation and two-thirds result rules, annual rules review, founder confidence and retention, three-moderator appeals and founder escalation, conflicting decisions and recovery.
-5. Thread and replication design: eligibility verification, hosting, nested replies, reactive moderation, offline operation and bounded synchronization.
+5. P12.5 thread and replication scope agreed in Doc 25: independent placements, historical eligibility, distributed nested conversations, incremental sync and preserved replies after author deletion. Detailed discussion-space architecture and implementation gates remain open.
 6. Front Page product experience and testing: navigation, emerging and established communities, real-device journeys and hostile/scale simulations.
 
 The sequence is a discussion aid, not final implementation stages. Continue the Bitsocial research before committing to a protocol; record useful ideas, component licensing and compatibility. Do not import its backend simply because it is open source. Once the design is agreed, revise Doc 16 and replace or substantially amend proposed ADR 0041 through the normal decision process. Independent testers are welcome but are not a prerequisite for development.
