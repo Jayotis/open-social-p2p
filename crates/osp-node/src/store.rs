@@ -23,7 +23,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use iroh::{Endpoint, EndpointId};
+use iroh::{
+    Endpoint, EndpointId,
+    endpoint::Connection,
+    protocol::{AcceptError, ProtocolHandler},
+};
 use iroh_blobs::{
     BlobsProtocol, Hash,
     api::{
@@ -146,13 +150,11 @@ const MIN_TRANSFERS: usize = 2;
 /// With no upload cap, the media the node serves is measured over this long
 /// at a time. (The owner's phone reads media another way, which isn't.)
 const MEASURE_OVER: Duration = Duration::from_secs(5);
-/// The first this many bytes of each transfer aren't measured: QUIC takes
-/// them at once, into its send buffer, faster than a home connection can
-/// send them. It's as much as the node fetching lets us send ahead, OSP's
-/// stream window ([`osp_carrier::STREAM_WINDOW`]); after that, each byte is
-/// taken as one arrives. A small blob is all taken at once, so it is never
-/// measured.
-const SEND_AHEAD: u64 = osp_carrier::STREAM_WINDOW as u64;
+/// How often what has left on each connection serving media is read. What
+/// a transfer hands QUIC isn't what has left: QUIC takes up to the fetcher's
+/// window at once, faster than a home connection sends it, and a photo is
+/// all handed over before much of it has gone.
+const READ_SENT_EVERY: Duration = Duration::from_millis(500);
 /// Most at once for any one node.
 const MAX_TRANSFERS_PER_NODE: usize = 2;
 /// How long a request over one of those limits waits for a place. After
@@ -273,7 +275,7 @@ impl ContentStore {
         &self,
         serving: &ServingConfig,
         swarm: &SwarmConfig,
-    ) -> (BlobsProtocol, JoinHandle<()>) {
+    ) -> (ServedBlobs, JoinHandle<()>) {
         let pacer = (serving.max_upload_mbps > 0).then(|| Pacer::new(serving.max_upload_mbps));
         let mask = EventMask {
             // Then every 16 KiB sent waits for our go-ahead, which costs a
@@ -288,14 +290,25 @@ impl ContentStore {
         let (events, rx) = EventSender::channel(64, mask);
         let places = Places::new(serving.max_upload_mbps);
         let _ = self.large_places.set(places.large.clone());
-        let task = tokio::spawn(enforce_serving_rules(
-            rx,
-            self.db.clone(),
-            pacer,
-            places,
-            swarm.share_prefetched,
-        ));
-        (BlobsProtocol::new(&self.store, Some(events)), task)
+        let connections = Connections::default();
+        // With a cap, nothing is measured.
+        let measure =
+            (pacer.is_none()).then(|| measure_sent(connections.clone(), places.large.clone()));
+        let rules =
+            enforce_serving_rules(rx, self.db.clone(), pacer, places, swarm.share_prefetched);
+        let task = tokio::spawn(async move {
+            match measure {
+                Some(measure) => {
+                    tokio::select! {
+                        () = rules => {}
+                        () = measure => {}
+                    }
+                }
+                None => rules.await,
+            }
+        });
+        let blobs = BlobsProtocol::new(&self.store, Some(events));
+        (ServedBlobs { blobs, connections }, task)
     }
 
     /// Large transfers served at once, and with no upload cap, the fastest
@@ -1756,9 +1769,84 @@ fn to_blob_hash(hash: Hash) -> BlobHash {
 /// transfer limits, and is refused as busy if none frees up in time. A
 /// small blob, or a block of a large one, needs only a small place
 /// (`SMALL_BLOB`, `SMALL_REQUEST`). A node's places are
+/// The blobs protocol, keeping each connection it serves for as long as
+/// it lasts, so that what has really left on it can be read
+/// ([`measure_sent`]).
+#[derive(Debug, Clone)]
+pub struct ServedBlobs {
+    blobs: BlobsProtocol,
+    connections: Connections,
+}
+
+impl ProtocolHandler for ServedBlobs {
+    async fn accept(&self, conn: Connection) -> std::result::Result<(), AcceptError> {
+        let id = self.connections.add(&conn);
+        let served = self.blobs.accept(conn).await;
+        self.connections.remove(id);
+        served
+    }
+
+    async fn shutdown(&self) {
+        self.blobs.shutdown().await;
+    }
+}
+
+/// The connections being served, by their `stable_id`, with how much of
+/// what each sent has been counted.
+#[derive(Debug, Clone, Default)]
+struct Connections(Arc<Mutex<HashMap<usize, (Connection, u64)>>>);
+
+impl Connections {
+    fn add(&self, conn: &Connection) -> usize {
+        let id = conn.stable_id();
+        let sent = left(conn);
+        self.lock().insert(id, (conn.clone(), sent));
+        id
+    }
+
+    fn remove(&self, id: usize) {
+        self.lock().remove(&id);
+    }
+
+    /// What has left on all of them since last asked.
+    fn newly_sent(&self) -> u64 {
+        let mut connections = self.lock();
+        let mut newly = 0;
+        for (conn, counted) in connections.values_mut() {
+            let now = left(conn);
+            newly += now.saturating_sub(*counted);
+            // Bytes found lost later were counted when sent; their resending
+            // isn't counted again.
+            *counted = now.max(*counted);
+        }
+        newly
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<usize, (Connection, u64)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// What has left on `conn`: the QUIC packets sent, less those lost.
+fn left(conn: &Connection) -> u64 {
+    let stats = conn.stats();
+    stats.sent_bytes.saturating_sub(stats.lost_bytes)
+}
+
+/// Counts what leaves on the connections serving media, for the places
+/// (`LargePlaces`), every `READ_SENT_EVERY`.
+async fn measure_sent(connections: Connections, large: LargePlaces) {
+    let mut every = tokio::time::interval(READ_SENT_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        large.count(connections.newly_sent(), Instant::now());
+    }
+}
+
 /// kept for its next request for a blob it is fetching in parts
 /// (`KEEP_PLACES`). With an upload cap, `pacer` spaces out what is sent;
-/// with none, what is sent is measured, for the places (`LargePlaces`).
+/// with none, what is sent is measured, for the places (`measure_sent`).
 async fn enforce_serving_rules(
     mut rx: mpsc::Receiver<ProviderMessage>,
     db: Arc<Db>,
@@ -1770,10 +1858,10 @@ async fn enforce_serving_rules(
     while let Some(msg) = rx.recv().await {
         // Requests for data: who asked, whether the rules allow it, whether
         // it is small, the large blob it is for and whether it asks for
-        // only part of it, the ranges of the blob it asks for, and the
-        // channels for the answer and for news of the transfer; and the
-        // blob, if it asks for one, to count what's sent of a shared post.
-        let (peer, allowed, small, large, part, ranges, answer, updates, served) = match msg {
+        // only part of it, and the channels for the answer and for news of
+        // the transfer; and the blob, if it asks for one, to count what's
+        // sent of a shared post.
+        let (peer, allowed, small, large, part, answer, updates, served) = match msg {
             ProviderMessage::GetRequestReceived(msg) => {
                 let peer = peers.get(&msg.inner.connection_id).copied().flatten();
                 let request = &msg.inner.request;
@@ -1793,7 +1881,7 @@ async fn enforce_serving_rules(
                 let large = (!small).then_some(request.hash);
                 let (ok, part) = (size.is_some(), !whole);
                 let served = ok.then_some(request.hash);
-                (peer, ok, small, large, part, ranges, msg.tx, msg.rx, served)
+                (peer, ok, small, large, part, msg.tx, msg.rx, served)
             }
             ProviderMessage::GetManyRequestReceived(msg) => {
                 let peer = peers.get(&msg.inner.connection_id).copied().flatten();
@@ -1803,8 +1891,7 @@ async fn enforce_serving_rules(
                     .hashes
                     .iter()
                     .all(|h| may_serve(&db, *h, peer, share_prefetched).is_some());
-                let all = ChunkRanges::all();
-                (peer, ok, false, None, false, all, msg.tx, msg.rx, None)
+                (peer, ok, false, None, false, msg.tx, msg.rx, None)
             }
             ProviderMessage::ClientConnected(msg) => {
                 peers.insert(msg.inner.connection_id, msg.inner.endpoint_id);
@@ -1847,7 +1934,6 @@ async fn enforce_serving_rules(
         let key = peer.zip(large);
         let needed = places.needed(peer, small, &db);
         let keep = places.kept.clone();
-        let meter = places.large.clone();
         let db = db.clone();
         tokio::spawn(async move {
             let held = match key {
@@ -1874,21 +1960,8 @@ async fn enforce_serving_rules(
                 // are given back then. The last update has what was sent.
                 let mut updates = updates;
                 let mut sent = None;
-                // How far into the blob the bytes sent so far reach, and
-                // how many have been sent.
-                let mut reached = None;
-                let mut written = 0;
-                let past_ahead = |bytes: u64| bytes.saturating_sub(SEND_AHEAD);
                 while let Ok(Some(update)) = updates.recv().await {
                     match update {
-                        RequestUpdate::Progress(progress) => {
-                            let end = progress.end_offset;
-                            let from = reached.replace(end).unwrap_or(end);
-                            let before = written;
-                            written += sent_between(&ranges, from, end);
-                            let measured = past_ahead(written) - past_ahead(before);
-                            meter.count(measured, Instant::now());
-                        }
                         RequestUpdate::Completed(done) => {
                             sent = Some(done.stats.payload_bytes_sent)
                         }

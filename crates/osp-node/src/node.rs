@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use crate::store::ServedBlobs;
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, PublicKey, RelayMap, RelayMode, SecretKey,
@@ -16,7 +17,6 @@ use iroh::{
     endpoint::{Builder, Connection, QuicTransportConfig, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
-use iroh_blobs::BlobsProtocol;
 use osp_proto::{
     BlobHash, BlobRef, EarlierKeys, EndpointBinding, EndpointKind, ObjectId, Payload, Person,
     ProfileLink, SignedObject,
@@ -199,10 +199,10 @@ impl Default for SimSettings {
     }
 }
 
-/// Serves blobs on an endpoint that isn't the last to stop. `BlobsProtocol`
+/// Serves blobs on an endpoint that isn't the last to stop. `ServedBlobs`
 /// shuts its store down when its router stops, and a store shuts down once.
 #[derive(Debug, Clone)]
-pub(crate) struct SharedBlobs(pub BlobsProtocol);
+pub(crate) struct SharedBlobs(pub ServedBlobs);
 
 impl ProtocolHandler for SharedBlobs {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
