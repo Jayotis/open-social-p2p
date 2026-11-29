@@ -170,6 +170,21 @@ struct MediaRequest {
 }
 
 async fn handle(stream: TcpStream, client: &Weak<Client>, token: &str) -> Result<()> {
+    respond(stream, token, async |blob, offset, len| {
+        let client = client.upgrade()?;
+        Some(client.read_blob(&blob, offset, len).await)
+    })
+    .await
+}
+
+/// Answers one request, with `read` asking the home node for the bytes:
+/// `None` if there's no client any more. Dropping what `read` returns, or
+/// the future still waiting for it, tells the node to stop.
+async fn respond<B: AsyncRead + Unpin>(
+    stream: TcpStream,
+    token: &str,
+    read: impl AsyncFnOnce(BlobHash, u64, Option<u64>) -> Option<Result<(u64, B)>>,
+) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader).take(MAX_HEAD as u64);
     let head = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut reader))
@@ -181,9 +196,6 @@ async fn handle(stream: TcpStream, client: &Weak<Client>, token: &str) -> Result
             debug!("refused a media request: {status}");
             return respond_error(&mut writer, status).await;
         }
-    };
-    let Some(client) = client.upgrade() else {
-        return respond_error(&mut writer, "503 Service Unavailable").await;
     };
     // Without the head's size limit, so it's only the player hanging up
     // that ends a read.
@@ -198,12 +210,13 @@ async fn handle(stream: TcpStream, client: &Weak<Client>, token: &str) -> Result
     // The node may be waiting for bytes still on their way to it. A player
     // that seeks elsewhere meanwhile hangs up, and the node can stop.
     let found = tokio::select! {
-        found = client.read_blob(&req.blob, offset, len) => found,
+        found = read(req.blob, offset, len) => found,
         () = hung_up(&mut reader) => return Ok(()),
     };
     let (size, body) = match found {
-        Ok(found) => found,
-        Err(e) => {
+        None => return respond_error(&mut writer, "503 Service Unavailable").await,
+        Some(Ok(found)) => found,
+        Some(Err(e)) => {
             debug!("home node couldn't serve {}: {e:#}", req.blob.fmt_short());
             return respond_error(&mut writer, "502 Bad Gateway").await;
         }
@@ -412,6 +425,80 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(server.url(&blob(), "video/mp4"), url);
         assert!(status_line(&url).await.unwrap().contains("503"));
+    }
+
+    /// A player that sent its request for a video, and the server's side
+    /// of the connection answering it with `read`, to be run alongside.
+    async fn player<B: AsyncRead + Unpin>(
+        read: impl AsyncFnOnce(BlobHash, u64, Option<u64>) -> Option<Result<(u64, B)>>,
+    ) -> (TcpStream, impl Future<Output = Result<()>>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut player = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let head = format!("GET /{TOKEN}/{}.mp4 HTTP/1.1\r\n\r\n", blob());
+        player.write_all(head.as_bytes()).await.unwrap();
+        (player, respond(stream, TOKEN, read))
+    }
+
+    /// Long enough for a server that stops when the player hangs up.
+    const PROMPTLY: Duration = Duration::from_secs(5);
+
+    /// A player that seeks elsewhere while the node is still fetching what
+    /// it asked for hangs up before any of it came: the read the node is
+    /// answering is dropped, so the node stops (`send.stopped()` there).
+    #[tokio::test]
+    async fn a_player_hanging_up_before_the_bytes_come_stops_the_read() {
+        let (held, dropped) = tokio::sync::oneshot::channel::<()>();
+        let (player, server) = player(async move |_, _, _| {
+            // The node hasn't got the bytes yet, and never does here.
+            let _held = held;
+            std::future::pending::<Option<Result<(u64, tokio::io::Empty)>>>().await
+        })
+        .await;
+        let hanging_up = async {
+            // The server is waiting on the read before the player goes.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(player);
+        };
+        let (served, ()) =
+            tokio::time::timeout(PROMPTLY, async { tokio::join!(server, hanging_up) })
+                .await
+                .expect("still waiting on the read");
+        served.unwrap();
+        assert!(dropped.await.is_err(), "the read is dropped");
+    }
+
+    /// One that hangs up partway through, while the node is waiting for
+    /// more of the video, so nothing is being written that could fail:
+    /// the stream from the node is dropped all the same.
+    #[tokio::test]
+    async fn a_player_hanging_up_partway_stops_the_stream() {
+        let (mut node, body) = tokio::io::duplex(64 * 1024);
+        node.write_all(b"the first bytes").await.unwrap();
+        let (mut player, server) = player(async move |_, _, _| Some(Ok((1_000_000, body)))).await;
+        let watching = async {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !got.ends_with(b"the first bytes") {
+                let n = player.read(&mut buf).await.unwrap();
+                assert!(n > 0, "closed early: {}", String::from_utf8_lossy(&got));
+                got.extend_from_slice(&buf[..n]);
+            }
+            assert!(
+                got.starts_with(b"HTTP/1.1 200 OK"),
+                "{}",
+                String::from_utf8_lossy(&got)
+            );
+            drop(player);
+        };
+        let (served, ()) = tokio::time::timeout(PROMPTLY, async { tokio::join!(server, watching) })
+            .await
+            .expect("still serving");
+        served.unwrap();
+        // The server's end of the node's stream is gone.
+        assert!(node.write_all(b"more").await.is_err());
     }
 
     #[test]
