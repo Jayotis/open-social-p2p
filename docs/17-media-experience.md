@@ -1,6 +1,6 @@
 # Media Experience
 
-**Status:** Post-Product-Alpha product and implementation plan. This document describes the future continuous media experience, including short-form video. It does not create a new protocol by itself and does not change the current Product Alpha shell.
+**Status:** Planned for P13 before the Product Alpha release; subject to scoped review. This document describes the future continuous media experience, including short-form video. It does not create a new protocol by itself and does not change the current Product Alpha shell.
 
 Media should feel immediate on the phone while preserving OSP's architecture: the phone is a viewer/editor for its own home node, and the node discovers, ranks, prepares and retrieves content in the background.
 
