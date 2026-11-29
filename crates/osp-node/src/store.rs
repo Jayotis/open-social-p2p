@@ -64,6 +64,7 @@ use crate::{
     config::{ServingConfig, StorageConfig, SwarmConfig},
     db::{BlobClass, Db, day_of, now_ms},
     health,
+    network::round_trip,
     peers::{self, Event},
 };
 
@@ -150,6 +151,12 @@ const MIN_TRANSFERS: usize = 2;
 /// With no upload cap, the media the node serves is measured over this long
 /// at a time. (The owner's phone reads media another way, which isn't.)
 const MEASURE_OVER: Duration = Duration::from_secs(5);
+/// And over at least this many round trips of the slowest connection that
+/// sent in it. What has left the node may still be waiting in a queue
+/// along the way, a relay's or a VPN's: up to a round trip's worth, as the
+/// round trip includes the wait. Over this many it reads an eighth fast at
+/// most. Under 625 ms, as at home and on most relayed paths, 5 s is longer.
+const MEASURE_ROUND_TRIPS: u32 = 8;
 /// How often what has left on each connection serving media is read. What
 /// a transfer hands QUIC isn't what has left: QUIC takes up to the fetcher's
 /// window at once, faster than a home connection sends it, and a photo is
@@ -1808,18 +1815,24 @@ impl Connections {
         self.lock().remove(&id);
     }
 
-    /// What has left on all of them since last asked.
-    fn newly_sent(&self) -> u64 {
+    /// What has left on all of them since last asked, and the longest round
+    /// trip of those it left on.
+    fn newly_sent(&self) -> (u64, Duration) {
         let mut connections = self.lock();
         let mut newly = 0;
+        let mut slowest = Duration::ZERO;
         for (conn, counted) in connections.values_mut() {
             let now = left(conn);
-            newly += now.saturating_sub(*counted);
+            let sent = now.saturating_sub(*counted);
+            if sent > 0 {
+                newly += sent;
+                slowest = slowest.max(round_trip(conn).unwrap_or_default());
+            }
             // Bytes found lost later were counted when sent; their resending
             // isn't counted again.
             *counted = now.max(*counted);
         }
-        newly
+        (newly, slowest)
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<usize, (Connection, u64)>> {
@@ -1840,7 +1853,8 @@ async fn measure_sent(connections: Connections, large: LargePlaces) {
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
-        large.count(connections.newly_sent(), Instant::now());
+        let (sent, round_trip) = connections.newly_sent();
+        large.count(sent, round_trip, Instant::now());
     }
 }
 
@@ -2124,14 +2138,16 @@ struct Large {
 }
 
 /// What the node has sent to other nodes, measured over `MEASURE_OVER` at
-/// a time. A measurement that spans a quiet spell reads slow, so it adds
-/// no places.
+/// a time, or `MEASURE_ROUND_TRIPS` if longer. A measurement that spans a
+/// quiet spell reads slow, so it adds no places.
 #[derive(Default)]
 struct Meter {
     /// When the current measurement began.
     since: Option<Instant>,
     /// Bytes sent since then.
     bytes: u64,
+    /// The longest round trip of the connections they were sent on.
+    slowest: Duration,
     /// The fastest measured, in Mbit/s.
     fastest: Option<f64>,
 }
@@ -2165,14 +2181,16 @@ impl LargePlaces {
         (large.places, large.meter.as_ref().and_then(|m| m.fastest))
     }
 
-    /// Counts `bytes` sent to another node, at `now`. Adds places if a
-    /// measurement ends faster than any before.
-    fn count(&self, bytes: u64, now: Instant) {
+    /// Counts `bytes` sent to other nodes, at `now`, on connections whose
+    /// longest round trip is `round_trip`. Adds places if a measurement ends
+    /// faster than any before.
+    fn count(&self, bytes: u64, round_trip: Duration, now: Instant) {
         if bytes == 0 {
             return;
         }
         let mut large = self.lock();
-        let Some(mbps) = large.meter.as_mut().and_then(|m| m.count(bytes, now)) else {
+        let measured = large.meter.as_mut();
+        let Some(mbps) = measured.and_then(|m| m.count(bytes, round_trip, now)) else {
             return;
         };
         let places = transfer_places(mbps);
@@ -2195,9 +2213,11 @@ impl LargePlaces {
 }
 
 impl Meter {
-    /// Counts `bytes` sent at `now`. When a measurement ends faster than
-    /// any before, its speed in Mbit/s.
-    fn count(&mut self, bytes: u64, now: Instant) -> Option<f64> {
+    /// Counts `bytes` sent at `now` on connections whose longest round trip
+    /// is `round_trip`. When a measurement ends faster than any before, its
+    /// speed in Mbit/s.
+    fn count(&mut self, bytes: u64, round_trip: Duration, now: Instant) -> Option<f64> {
+        self.slowest = self.slowest.max(round_trip);
         let Some(since) = self.since else {
             // The first bytes start the clock: when they began isn't known.
             self.since = Some(now);
@@ -2205,12 +2225,13 @@ impl Meter {
         };
         self.bytes += bytes;
         let took = now.duration_since(since);
-        if took < MEASURE_OVER {
+        if took < MEASURE_OVER.max(self.slowest * MEASURE_ROUND_TRIPS) {
             return None;
         }
         let mbps = self.bytes as f64 * 8.0 / took.as_secs_f64() / 1e6;
         self.since = Some(now);
         self.bytes = 0;
+        self.slowest = round_trip;
         if self.fastest.is_some_and(|fastest| fastest >= mbps) {
             return None;
         }
@@ -2422,12 +2443,12 @@ mod tests {
         // tenth.
         let send = |mbps: u64, from: u64, tenths: u64| {
             for tenth in from + 1..=from + tenths {
-                large.count(mbps * MB_PER_MBIT / 10, at(tenth));
+                large.count(mbps * MB_PER_MBIT / 10, Duration::ZERO, at(tenth));
             }
         };
         // Nothing sent doesn't start the clock; the first bytes do.
-        large.count(0, at(0));
-        large.count(10_000_000, at(10));
+        large.count(0, Duration::ZERO, at(0));
+        large.count(10_000_000, Duration::ZERO, at(10));
         assert_eq!(large.now(), (2, None));
 
         // Not until a measurement has taken `MEASURE_OVER`.
@@ -2460,19 +2481,48 @@ mod tests {
             all.try_acquire_many(2).unwrap(),
             strangers.try_acquire().unwrap(),
         );
-        large.count(1, at(0));
-        large.count(20 * MB_PER_MBIT * 5, at(50));
+        large.count(1, Duration::ZERO, at(0));
+        large.count(20 * MB_PER_MBIT * 5, Duration::ZERO, at(50));
         assert_eq!(free(&large), (6, 3));
         drop(held);
         assert_eq!(free(&large), (8, 4));
     }
 
     #[test]
+    fn over_a_slow_path_a_measurement_lasts_its_round_trips() {
+        const MB_PER_MBIT: u64 = 1_000_000 / 8;
+        let large = LargePlaces::new(0);
+        let start = Instant::now();
+        let at = |halves: u64| start + Duration::from_millis(halves * 500);
+        let round_trip = Duration::from_secs(10);
+        // `mbps` sent for `halves` of a second from `from`, counted every
+        // half second.
+        let send = |mbps: u64, from: u64, halves: u64| {
+            for half in from + 1..=from + halves {
+                large.count(mbps * MB_PER_MBIT / 2, round_trip, at(half));
+            }
+        };
+        large.count(1, round_trip, at(0));
+        // 12 Mbit/s leave in the first 5 s, filling a relay's queue, then 3
+        // as the relay passes them. Over 5 s, that would be 12.
+        send(12, 0, 10);
+        assert_eq!(large.now(), (2, None));
+        // Eight round trips, 80 s: not yet a second before.
+        send(3, 10, 149);
+        assert_eq!(large.now(), (2, None));
+        send(3, 159, 1);
+        let (places, measured) = large.now();
+        let measured = measured.unwrap();
+        assert!((measured - 3.5625).abs() < 0.01, "{measured}");
+        assert_eq!(places, 2);
+    }
+
+    #[test]
     fn with_a_cap_nothing_is_measured() {
         let large = LargePlaces::new(5);
         let start = Instant::now();
-        large.count(1, start);
-        large.count(100_000_000, start + MEASURE_OVER);
+        large.count(1, Duration::ZERO, start);
+        large.count(100_000_000, Duration::ZERO, start + MEASURE_OVER);
         assert_eq!(large.now(), (3, None));
     }
 
