@@ -138,13 +138,14 @@ async fn a_round_trip_takes_both_delays_twice() {
 #[tokio::test]
 async fn transfers_go_at_the_slower_ends_speed() {
     let net = SimNet::new(1);
-    // 1 MB is 8 Mbit: at least a second at 8 Mbit/s, whichever end is slow.
+    // 1 MB is 8 Mbit: at least two seconds at 4 Mbit/s, whichever end is
+    // slow.
     let slow_upload = Link {
-        up_bps: 8 * MBPS,
+        up_bps: 4 * MBPS,
         ..delay(5)
     };
     let slow_download = Link {
-        down_bps: 8 * MBPS,
+        down_bps: 4 * MBPS,
         ..delay(5)
     };
     for (client, server) in [(delay(5), slow_upload), (slow_download, delay(5))] {
@@ -153,15 +154,17 @@ async fn transfers_go_at_the_slower_ends_speed() {
         assert_eq!(fetch(&conn, 1_000_000).await.len(), 1_000_000);
         let took = start.elapsed();
         assert!(
-            took >= Duration::from_secs(1) && took < Duration::from_secs(5),
+            took >= Duration::from_secs(2) && took < Duration::from_secs(10),
             "{took:?}"
         );
     }
-    // Neither end limited: much quicker.
+    // Neither end limited: much quicker. About 0.2 s here, but once over
+    // 0.9 s on a busy CI runner (2026-11-28).
     let (_client, _server, conn) = connected(&net, delay(5), delay(5)).await;
     let start = Instant::now();
     fetch(&conn, 1_000_000).await;
-    assert!(start.elapsed() < Duration::from_millis(900));
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(1500), "{took:?}");
 }
 
 #[tokio::test]
