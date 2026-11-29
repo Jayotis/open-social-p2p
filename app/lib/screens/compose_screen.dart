@@ -79,6 +79,15 @@ class _Picked {
     final name = file.name.toLowerCase();
     return ['.mp4', '.mov', '.mkv', '.webm', '.3gp'].any(name.endsWith);
   }
+
+  /// The name to show. On iOS the picker hands over a copy named
+  /// `image_picker_<UUID>…`, which means nothing to the owner.
+  bool get _named => !file.name.startsWith('image_picker_');
+
+  String get label => _named ? file.name : (isVideo ? 'Video' : 'Photo');
+
+  /// [label] at the start of a sentence about a video.
+  String get videoSubject => _named ? file.name : 'A video';
 }
 
 class _ComposeScreenState extends State<ComposeScreen> {
@@ -166,7 +175,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
           final length = await widget.videoLength(file.path);
           if (length != null && length > Duration(seconds: limit)) {
             leftOut.add(
-              '${file.name} is ${formatDuration(length.inMilliseconds)} long. '
+              '${f.videoSubject} is ${formatDuration(length.inMilliseconds)} long. '
               'Videos can be up to ${formatLimit(limit)}.',
             );
             continue;
@@ -483,7 +492,7 @@ class _ComposeScreenState extends State<ComposeScreen> {
                               const Icon(Icons.broken_image_outlined, size: 40),
                         ),
                       ),
-                title: Text(f.file.name, overflow: TextOverflow.ellipsis),
+                title: Text(f.label, overflow: TextOverflow.ellipsis),
                 subtitle: Text(formatBytes(f.size)),
                 trailing: IconButton(
                   icon: const Icon(Icons.close),
