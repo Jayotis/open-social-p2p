@@ -363,6 +363,47 @@ void main() {
     expect(asked, ['long.mp4', 'short.mp4'], reason: 'only videos are read');
   });
 
+  testWidgets('iOS picker copies show as Video or Photo, not their names', (
+    tester,
+  ) async {
+    node.status = nodeStatus(maxVideoSecs: 600);
+    const long =
+        'image_picker_F60F7619-2412-410D-AE17-E80A55A37417-1IMG_0112.mov';
+    const short =
+        'image_picker_0A1B2C3D-0000-1111-2222-333344445555-1IMG_0113.mov';
+    const photo =
+        'image_picker_99887766-5544-3322-1100-AABBCCDDEEFF-1IMG_0114.jpg';
+    final picked = <XFile>[];
+    for (final name in [long, short, photo]) {
+      final file = File('${root.path}/cache/$name')
+        ..createSync(recursive: true)
+        ..writeAsBytesSync(List.filled(10, 0));
+      picked.add(XFile(file.path));
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ComposeScreen(
+          node: node,
+          pickMedia: (_) async => picked,
+          videoLength: (path) async => path.endsWith(long)
+              ? const Duration(seconds: 627)
+              : const Duration(seconds: 5),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Add photos or videos'));
+    await waitForPicked(tester);
+    expect(
+      find.text(
+        'Not added: A video is 10:27 long. Videos can be up to 10 minutes.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Video'), findsOneWidget);
+    expect(find.text('Photo'), findsOneWidget);
+    expect(find.textContaining('image_picker_'), findsNothing);
+  });
+
   testWidgets('a node that doesn\'t give its limit leaves the check to it', (
     tester,
   ) async {
