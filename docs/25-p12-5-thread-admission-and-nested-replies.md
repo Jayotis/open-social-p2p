@@ -87,15 +87,15 @@ Private visitor/on-demand reading must use appropriate existing privacy boundari
 | Original author deletes root post | Signed Delete applies to all placements and ordinary post; remove root content/media access for that post, retain independent community discussion |
 | Author withdraws a placement | Withdraw that placement from the selected community only; other placements and original post unaffected |
 | Reply author deletes own reply | Remove its content; preserve descendants with structural placeholder |
-| Moderator temporarily hides | Community-scoped reversible restriction |
-| Authorized community removal | Collective permanent removal within that community, not deletion of author-owned original or other communities |
+| Member report threshold or moderator temporarily hides | Community-scoped reversible restriction, per Doc 27 |
+| Authorized community removal | Two distinct authorized moderators agree; removal within that community, not deletion of author-owned original or other communities |
 | Authorized closure | Retain discussion, prevent new replies under defined cutoff |
 | Personal block/mute | Local experience only |
 | Participant leaves/standing lapses | Previously valid contributions remain |
 
 Root deletion differs from ordinary ADR 0028, where the root deletion closes the creator-operated discussion. In a community, replace deleted root with a minimal placeholder such as "Original post deleted by author"; preserve independently authored replies and allow eligible discussion to continue unless appropriately closed/removed by the community. Do not keep serving the deleted original through a stale placement or its media holds. Preserve unrelated legitimate references/holds to identical bytes per P12.3. Signed deletes and tombstones prevent stale resurrection. Placeholder identifiers must not retain deleted text/media.
 
-Author withdrawal is a placement-scoped action, not power to delete other people's replies. Specify its precise discussion visibility/continuation, retention and handling of withdrawn placement versus root deletion before implementation; no silent ownership transfer. Close and remove are separate operations. P12.7 defines authorization thresholds, cutoff, temporary hide, permanent removal, appeal/restoration, treatment of replies to hidden/removed contributions and races with delayed publication/deletion. No moderator signs an author Delete on someone else's behalf. Preserve the user's ability to delete their own contribution; community moderation is not global censorship or erasure of earned reputation.
+Author withdrawal is a placement-scoped action, not power to delete other people's replies. Specify its precise discussion visibility/continuation, retention and handling of withdrawn placement versus root deletion before implementation; no silent ownership transfer. Close and remove are separate operations. See [Doc 27](27-p12-7-moderation-discipline-and-appeals.md) for agreed temporary hide/removal authority and appeal/restoration. Exact closure authorization, cutoff, combined expiry, treatment of replies to hidden/removed contributions and races with delayed publication/deletion remain technical gates. No moderator signs an author Delete on someone else's behalf. Preserve the user's ability to delete their own contribution; community moderation is not global censorship or erasure of earned reputation.
 
 **Gate:** root deletion removes original content across placements while replies remain and may continue; parent deletion preserves descendants; closure blocks new replies under the defined rule; community removal affects only its scope; delayed/replayed records cannot restore deleted content or override valid moderation.
 
