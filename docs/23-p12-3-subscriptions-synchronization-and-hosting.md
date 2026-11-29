@@ -45,7 +45,7 @@ These are logical record permissions on the same OSP network, not separate netwo
 | Scope | Participants | Typical data |
 | --- | --- | --- |
 | Administration | Founders | Administrative deliberations, rule proposals, escalated appeals |
-| Moderation | Moderators and founders | Pending starters, approval evidence, moderation and appeals |
+| Moderation | Moderators and founders | Reports, flags, moderation actions and appeals |
 | Membership | Readers and higher | Membership evidence, roles and applicable electoral verification records |
 | Content | Subscribers and higher | Admitted threads, replies, updates and eligible hosting information |
 | Discovery | Wider OSP network | Public descriptors and eligible discoverable content |
@@ -60,7 +60,7 @@ Apply per-peer/per-community limits plus node-wide bounds, fairly schedule catch
 
 ## P12.3D — Distributed hosting and replica retention
 
-The author publishes an ordinary signed post; P12.5 supplies its authorized community placement and collective moderator admission. Moderator nodes prioritize maintaining thread records and mirroring admitted content. Members and subscribers fetch verified copies and become useful sources. Once available, any eligible participating node can serve within its scope; distribution is not a permanent author/moderator/member hierarchy. Author ownership, authorized admission and actual availability are distinct.
+The author publishes an ordinary signed post; P12.5 supplies its authorized community placement and independently verified publishing eligibility (see [Doc 24](24-p12-4-layered-standing-and-sponsorship.md)). Moderator nodes prioritize maintaining thread records and mirroring eligible content, but their approval or mirroring is not a prerequisite for propagation. Members and subscribers fetch verified copies and become useful sources. Once available, any eligible participating node can serve within its scope; distribution is not a permanent author/moderator/member hierarchy. Author ownership, authorized admission and actual availability are distinct.
 
 **Agreed storage responsibilities:**
 
