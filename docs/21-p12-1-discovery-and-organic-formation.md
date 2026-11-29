@@ -20,7 +20,7 @@ P12.1 covers detection, matching and opt-in tentative proposal coordination. P12
 
 ## P12.1A — Community tag recognition and indexing
 
-**Agreed behavior:** a caret tag expresses community interest before a formal community exists. For example, `#gold` is a content topic, `^gold` is community interest and `^gold-prospecting` is a more specific interest. Multiple caret tags may occur in one post. Recognize case-insensitively and support international characters. A tag is not a unique community identifier, a membership claim or an assertion of thread admission.
+**Agreed behavior (prefix revised 2026-11-29):** use `@-`, replacing the earlier caret notation. A community-interest tag expresses community interest before a formal community exists. For example, `#gold` is a content topic, `@-gold` is community interest and `@-gold-prospecting` is a more specific interest. Multiple community-interest tags may occur in one post. Recognize case-insensitively and support international characters. A tag is not a unique community identifier, a membership claim or an assertion of thread admission.
 
 - Extract from verified signed Note text on the node; do not change the signed content. Older clients can display the ordinary text.
 - Maintain a bounded local index referencing existing post IDs and authors; avoid duplicate post storage. Use canonical matching keys separately from display spelling.
@@ -97,7 +97,7 @@ Extend existing simulation fixtures before changing production thresholds. Recor
 | Unrelated people publish the same tag or appear in one directory | No community suggestion based on coincidence alone |
 | Established relationships repeatedly share tagged posts across three days | Emerging group detected when evidence and candidate requirements are met |
 | Suitable established community is discovered | Subscription suggested first (fixture until P12.2/P12.3) |
-| Prospecting and investment groups share `^gold` | Distinct candidates recognized |
+| Prospecting and investment groups share `@-gold` | Distinct candidates recognized |
 | A bridge participant is active in both | Both affiliations retained without automatic merge |
 | Same-purpose separate groups or explicit governance fork | Independent alternatives allowed; no veto or automatic division |
 | One author or coordinated short-lived burst floods tags | No automatic authority; bound work and measure false suggestions |
