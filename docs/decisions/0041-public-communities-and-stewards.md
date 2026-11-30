@@ -1,6 +1,6 @@
 # ADR 0041: Public communities, one owner and accepted co-moderators
 
-**Status:** Proposed (2026-11-16). Post-Product-Alpha. This record deliberately decides only the first community prototype. Shared ownership, permanent community bans, appeals, succession and recovery wait for real community use.
+**Status:** Proposed (2026-11-16). Scheduled for P12 scope review, before the Product Alpha; not accepted. Bitsocial research precedes implementation. This record deliberately decides only the first community prototype. Shared ownership, permanent community bans, appeals, succession and recovery wait for real community use.
 
 Builds on [ADR 0004](0004-signed-objects-and-ids.md), [ADR 0010](0010-signing-keys-and-revocation.md), [ADR 0019](0019-taking-posts-and-media-down.md), [ADR 0028](0028-replies-let-in-by-the-creator.md) and the app/node split in [ADR 0001](0001-home-node-architecture.md).
 

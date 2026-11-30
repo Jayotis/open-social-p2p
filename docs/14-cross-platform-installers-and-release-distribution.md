@@ -1,8 +1,8 @@
 # Cross-platform installers and release distribution
 
-**Status:** Planned and deliberately deferred. Do not start this work until the Product Alpha roadmap reaches **P12** and the first Product Alpha release has been published, except for a packaging/security problem that blocks P11 or P12.
+**Status:** Planned for **P14 — Accessibility and distribution**, before the Product Alpha release at P16. Detailed scope will be reviewed at P14, including macOS in addition to the existing Windows and Linux plan. Earlier work is limited to packaging/security problems that block the current milestone.
 
-This document is a handoff for the agent that picks up distribution work after the current Product Alpha roadmap. It is a plan, not an ADR: packaging tools may change. Any choice that changes OSP's security, identity ownership, always-on behaviour or update trust model should get an ADR before implementation.
+This document is a handoff for the agent that picks up distribution work at P14 in the Product Alpha roadmap. It is a plan, not an ADR: packaging tools may change. Any choice that changes OSP's security, identity ownership, always-on behaviour or update trust model should get an ADR before implementation.
 
 ## Goal
 
@@ -254,7 +254,7 @@ For Windows, add a test that no interactive user has logged in after reboot. For
 When the Product Alpha roadmap is complete:
 
 1. Read ADRs [0005](decisions/0005-media-profile-v1.md), [0006](decisions/0006-desktop-first-always-on-node.md), [0008](decisions/0008-device-pairing-and-client-protocol.md), [0009](decisions/0009-identity-backup-and-recovery.md) and [0010](decisions/0010-signing-keys-and-revocation.md).
-2. Read `docs/install.md`, `scripts/install.sh`, `.github/workflows/release.yml` and the latest P11/P12 testing record.
+2. Read `docs/install.md`, `scripts/install.sh`, `.github/workflows/release.yml` and the latest relevant testing records.
 3. Start with **D0 only**. Do not immediately add five package formats.
 4. Open ADRs for the Windows service/data ownership model and automatic-update trust model if those decisions are not already settled elsewhere.
 5. Get the first vertical slice — Windows x64 `.exe`, Debian amd64 `.deb`, Debian arm64 `.deb` — through the clean-machine gates.

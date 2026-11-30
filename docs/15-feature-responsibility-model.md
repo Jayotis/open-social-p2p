@@ -128,4 +128,4 @@ Likewise, more CPU, disk or bandwidth lets a node do more work; it does not gran
 
 ## Product Alpha
 
-[ADR 0030](decisions/0030-product-alpha-before-testers.md) remains the current release gate. This guide is for work that follows it and does not change P9-P12.
+[ADR 0030](decisions/0030-product-alpha-before-testers.md) remains the current release gate. This guide applies to P12 and later work under the revised Product Alpha roadmap; it does not itself approve feature or protocol decisions.
