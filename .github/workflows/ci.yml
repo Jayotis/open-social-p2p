@@ -34,7 +34,11 @@ jobs:
           fetch-depth: 0
       - id: paths
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # On a pull request HEAD is GitHub's merge commit, whose first parent
+          # is main as it is now. The event's base.sha can be main as it was
+          # when the PR opened, and diffing against that counts main's later
+          # changes as the PR's (#338, a docs PR, ran every job).
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: |
           if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             files=$(git diff --name-only "$BASE" HEAD)
