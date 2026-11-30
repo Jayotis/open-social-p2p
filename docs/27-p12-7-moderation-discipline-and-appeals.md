@@ -4,6 +4,8 @@
 
 **Technical dependency:** [Doc 37](37-p12-technical-electoral-ledger-and-governance.md) records the anonymous electoral ledger, target-specific confidence-register and mandatory election initiation direction. Reuse these for membership accountability and exceptional electoral pathways; exact exclusion/appeal policy and report-threshold privacy remain open.
 
+**Technical follow-up:** [Doc 38](38-p12-technical-moderation-discipline-and-appeals.md) records agreed decisions 51–60, including the combined 72-hour maximum hide from initial incident, two-thirds moderator approval to propose exclusion and certified two-thirds membership decision to exclude, and membership-only reversal of exclusion after impartial review. Anonymous reporting proofs reuse the Semaphore candidate in Doc 37. Exact thresholds, denominators, proof contracts and remaining policy gates are identified there.
+
 ## Objective
 
 Communities protect their discussions and regulate participation under their established rules, while authors retain ownership and moderators remain accountable to the membership. Reactive moderation, not collective publication preapproval. Community actions never become network-wide deletion, global reputation sanctions or project-wide bans merely because the community has issued them. Preserve existing ordinary OSP author controls, signed deletion, privacy, safety and protocol-level abuse protections. Distinguish community decisions from private local block/mute and automatic rejection of malformed records or resource-abusive traffic.
