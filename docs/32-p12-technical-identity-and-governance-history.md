@@ -42,6 +42,8 @@ A simple two-thirds set of ordinary signatures does not guarantee a unique histo
 
 If certification cannot progress, governance waits and authorized social operation continues. Nonexclusive leadership certification does not guarantee liveness if enough member nodes withhold participation or go offline. Define failure/partition assumptions, minimum roster, membership cutoff/roster transitions and bootstrap, reconfiguration, durable voting/locking across restart, quorum intersection, proposal scheduling/rotation, finality, equivocation, evidence retrieval, recovery and scaling. Do not assume every reachable subset can safely redefine the roster. Preserve legitimate mandatory decisions and reconcile pending/certified changes with Doc 29 recovery. No protocol is yet approved.
 
+**Follow-up:** [Doc 33](33-p12-technical-consensus-and-recovery.md) records decisions 6–10 on preferred consensus architecture, automatic roster changes and recovery; exact protocol remains open.
+
 ## Remaining technical research and validation
 
 - Exact founding and governance schemas, canonical representation, domain separation, election binding and independent historical authority verification.
