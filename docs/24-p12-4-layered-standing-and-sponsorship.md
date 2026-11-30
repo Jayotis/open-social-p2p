@@ -4,6 +4,8 @@
 
 **Important revision:** supersedes the earlier P12 proposal for two-thirds moderator preapproval of every thread. Receiving nodes independently verify publishing eligibility; moderators respond to violations after publication. P12.5 specifies placement/replies and P12.7 sanctions/appeals. Collective permanent community removal and collective governance remain. Do not silently change accepted ADRs or author ownership.
 
+**Technical dependency:** [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) records the agreed community-scoped first-hand useful-work and synchronization authorization foundations. P12.4 must define independently verifiable standing without exporting detailed work histories.
+
 ## P12.4A — Community reputation and evidence
 
 Machine, social and community standing are distinct. Existing OSP relationships can help a participant find opportunities, not automatically confer membership or transport privileges. Community evidence is scoped to the permanent community ID. Recognize both technical and social contributions; no single popularity score.
