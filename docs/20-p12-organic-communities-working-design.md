@@ -221,4 +221,11 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 
 ## 11. Next stage — technical architecture review, before development
 
+| Technical review | Status |
+| --- | --- |
+| [Doc 31 — Discovery and tentative formation](31-p12-technical-discovery-and-formation.md) | Agreed direction: @- tags, bounded local seed expansion, persistent background processing, local matching and consent-gated replicated proposals; exact algorithms, grammar and gates open |
+| [Doc 32 — Identity and governance history](32-p12-technical-identity-and-governance-history.md) | Five agreed directions: BLAKE3 founding identity, canonical JSON and named approvals, per-community certified history, concurrent proposals, member-node certification; consensus, election and wire details open |
+
+Continue technical research before local-agent handoff.
+
 The maintainer and design/research assistant audit the actual OSP repository, determine reusable infrastructure and dependency status, research technical alternatives and agree decisions one at a time. Follow the review areas and handoff gate in Doc 30. Record source commits, implementation/test status, protocol contracts, security/privacy assumptions, licensing, resource cost and explicit decisions. Resolve architectural questions before giving the local agent scoped development tasks. No P12 production implementation is authorized by completion of the product design. Existing independent backlog work may continue. Exploratory measurements inform later acceptance gates; no simulations or tests have passed by virtue of these documents.
