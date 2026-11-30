@@ -2,6 +2,8 @@
 
 **Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not an accepted ADR, implemented protocol or authorization to start testing now. Parent: [Doc 20](20-p12-organic-communities-working-design.md). Dependencies: [P12.2 identity](22-p12-2-community-identity-and-founding-agreement.md), [P12.3 subscriptions/sync/hosting](23-p12-3-subscriptions-synchronization-and-hosting.md), [P12.4 standing/sponsorship](24-p12-4-layered-standing-and-sponsorship.md). P12.6 supplies electoral proof, P12.7 moderation and appeals, P12.8 the full app, P12.9 recovery and P12.10 integrated gates.
 
+**Technical dependencies:** [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) records community-scoped multi-author synchronization and authorization; [Doc 35](35-p12-technical-standing-and-sponsorship.md) records earned standing and exact-post sponsorship. Historical publication eligibility remains a protocol gate.
+
 ## Objective and boundaries
 
 Allow communities to operate independent, distributed discussions around author-owned posts. No per-thread collective moderator preapproval, mandatory moderator mirroring before publication, designated thread server or dependency on the root author's ongoing availability. Eligible threads and replies propagate through participating nodes. Moderation is reactive, scoped to the community and separate from authorship and earned reputation.
