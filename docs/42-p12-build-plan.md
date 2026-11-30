@@ -47,7 +47,7 @@ All six accepted by the maintainer, 2026-11-29.
 1. **Drop the canonical JSON library (Doc 32, decision 2).** OSP never serializes an object a second time. Every record is kept and sent as the exact bytes its author signed, and its ID is the hash of those bytes. When Alice proposes a founding agreement, Bob and Kim approve that record's ID, so nobody has to produce the same bytes independently. Nodes do have to compute the same value independently for sets: the electorate, a closed ballot ledger, a roster. For those, hash the sorted 32-byte IDs behind a domain prefix. That gives the same guarantee with no new dependency and no second encoding to get wrong.
 2. **Test-only communities are kept out of release builds by the compiler.** A `community-fixtures` cargo feature lets tests and development nodes start a community without a founding election. Stages 4–6 can then be built before elections exist. Release builds are compiled without the feature, and CI checks that they are. Doc 16 already allows labeled fixtures; this makes "never in production" hold mechanically.
 3. **Test the two big dependencies before building on them.** Semaphore V4 (anonymous proofs) and Malachite (consensus) each get a short trial, with go/no-go marks set below. If either fails, the alternatives come back to the maintainer before any election or certification code is written.
-4. **Use the private viewing endpoint to submit anonymous records.** Ballots, ballot confirmations, disputes, confidence-register entries and member report proofs go out from a fresh relay-only key (ADR 0024). Decision 42 already asks for no identity-bearing envelope, and that endpoint already exists.
+4. **Use the private viewing endpoint to submit anonymous records.** Ballots, confidence-register entries and member report proofs go out from a fresh relay-only key (ADR 0024). Decision 42 already asks for no identity-bearing envelope, and that endpoint already exists.
 5. **Keep the test matrix bounded.** Doc 41's populations (5 to 10,000), hostile shares (1–50%) and outage levels (10–95%) are a menu for choosing scenarios. Run as a full cross product, they would come to about 150 long runs. Each stage picks the few scenarios that test what it built; the final lifecycle run picks a spread across the menu.
 6. **Build the core before the public release and the rare paths after it.** The rare paths are listed under [After the core](#after-the-core). They matter years into a community's life, and nothing in the core depends on them. Their specs stay as agreed in Docs 27 and 29.
 
@@ -58,7 +58,7 @@ Stages 4–6 run on test-only communities (change 2) until stage 9 founds real o
 ```mermaid
 graph TD
   S0[0 Prerequisites: partners, holds, design record] --> S4
-  S1a[1a Trial: Semaphore] --> S8
+  S1a[1a Trial: Semaphore] --> S10
   S1b[1b Trial: consensus] --> S7
   S2[2 Community records and sync] --> S3
   S2 --> S4
@@ -68,7 +68,7 @@ graph TD
   S5 --> S7
   S6[6 Threads and nested replies] --> S10
   S7[7 Governance history and certification] --> S8
-  S8[8 Anonymous elections] --> S9
+  S8[8 Elections] --> S9
   S8 --> S10
   S9[9 Founding] --> S10
   S10[10 Moderation and appeals] --> S11
@@ -87,9 +87,9 @@ graph TD
 | 5 | Community work, membership vouchers, roles, Writer, sponsorship | ADR 0048 | 7 |
 | 6 | Placements, receipts, nested replies, deletion, closure, Front Page views | ADR 0049 | 7 |
 | 7 | Governance revisions, named approvals, consensus, rosters | ADR 0050 | 6 |
-| 8 | Credentials, election definitions, ballots, ledger, validation, results | ADR 0051 | 8–10 |
+| 8 | Election definitions, ballots, ballot ledger, validation ledger, results | ADR 0051 | 8–10 |
 | 9 | Descriptors and matching, proposals, founding electorate and election, activation | ADR 0052 | 6 |
-| 10 | Actions, reports and threshold hides, removal, restrictions, appeals | ADR 0053 | 7 |
+| 10 | Membership proofs (Semaphore wrapper), actions, reports and threshold hides, removal, restrictions, appeals | ADR 0053 | 7 |
 | 11 | Confidence registers, rule changes and review, vacancies, annual review | ADR 0054 | 5 |
 | 12 | Lifecycle indicators, history retention, forks and related communities, limited governance | ADR 0055 | 4 |
 | 13 | Behavioral populations, lifecycle run, lab and phones | test plan | 5 |
@@ -116,6 +116,7 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 - **Go:** verify ≤ 50 ms on x86_64; prove ≤ 30 s and ≤ 1 GiB peak at depth 16 on arm64; no downloads at run time; licenses compatible; no open advisories; malformed input returns errors, never panics or hangs.
 - **Otherwise:** bring the options to the maintainer. RFC 9474 blind signatures need distributed issuers. Linkable ring signatures over Ristretto build on `curve25519-dalek`, already in the tree, but their proofs grow with group size, so they only suit small communities.
+- **Result, 2026-11-30** ([report](testing/p12-trial-semaphore.md)): as published it fetches its zkeys at run time, panics on malformed input and has two advisories; adapted on OSP's side it meets every speed and memory mark about 100 times over. The maintainer chose OSP's own wrapper (stage 10.0), for member reports and confidence registers only. Ballots don't use it (stage 8).
 
 **1b Malachite** (consensus core crates only, pinned). Check that it builds within the toolchain, its dependencies and licenses, and whether it fits OSP: a revision number as the height, a proposal's object ID as the value, a different roster at each height, OSP's signing keys, durable voting state, and timers driven by the test clock. Run 4 and 20 in-process validators through a decision, a crash and restart, and a 60/40 split where neither side should decide.
 
@@ -203,21 +204,22 @@ Needs trial 1b's go.
 
 **Decided in the spec:** the library (from trial 1b), the smallest roster, timeouts, and which key signs consensus votes (leaning: the member's certified signing key on their own node).
 
-## Stage 8 — anonymous elections (Docs 26, 37; ADR 0051)
+## Stage 8 — elections (Docs 26, 37; ADR 0051)
 
-Needs trial 1a's go.
+The maintainer's design, corrected 2026-11-30 (Doc 26, "Correction"): anonymous ballots on a ballot ledger, then validation under members' own names on a second ledger. Ballots carry no membership proof, so this stage doesn't depend on trial 1a.
 
-- **8.1 Credentials.** A node-held electoral identity for each community. Its commitment is registered by a record signed with the member's OSP identity. The group root for each snapshot is certified.
-- **8.2 Election definitions.** A certified record fixing the electorate root, choices, deadlines, thresholds and policy. Elections the protocol requires get a deterministic ID, so the same trigger can't start two.
-- **8.3 Ballots.** A proof, a nullifier and a choice, sent through the private viewing endpoint (change 4). Receipts, deduplication, and double votes treated as conflicts.
-- **8.4 Closing.** A reconciliation period, then a ledger commitment over the sorted nullifiers, certified. Confirmations reuse the ballot's nullifier under a different domain. Disputes. The dynamic-validation arithmetic is a pure function with exhaustive boundary tests, including the two-thirds form. Then the result certificate: certified, rejected, inconclusive or invalid.
-- **8.5 Founder election and vacancy replacement,** started by the protocol when needed.
-- **8.6 Measured run.** Electorates of 5, 100 and 1,000, with proof cost measured at each. Fraud: duplicates, forgeries, extra votes. A 60/40 split. Report: `docs/testing/p12-elections.md`.
-- **8.7 App.** The ballot screen; checking your own ballot, with consent to automatic validation; results after closing and never a live tally; the Governance section.
+- **8.1 Election definitions.** A certified record fixing the electorate (the member list at a snapshot), choices, deadlines, thresholds and policy. Elections the protocol requires get a deterministic ID, so the same trigger can't start two.
+- **8.2 Ballots.** A confidential ID the voter's node makes, and a choice, sent through the private viewing endpoint (change 4). The node keeps the ID to itself. Receipts and deduplication of identical copies.
+- **8.3 The ballot ledger.** A reconciliation period, then a ledger commitment over the ballots sorted by ID, certified. More ballots than eligible voters makes the election invalid.
+- **8.4 The validation ledger.** Each voter's node checks its own entry on the certified ballot ledger and, with the member's consent, signs "ballot ledger #… shows my vote correctly" under their OSP identity. One counted validation per member; it names the ledger, never the entry. These are collected and certified as a second ledger. A member whose vote is missing or wrong doesn't validate and can raise a dispute.
+- **8.5 The result.** The dynamic-validation arithmetic is a pure function with exhaustive boundary tests: unvalidated entries count against the winner; if the validations prove less than the decision's threshold but still a simple majority, the result falls back to a simple-majority win. Then the result certificate: certified, rejected, inconclusive or invalid.
+- **8.6 Founder election and vacancy replacement,** started by the protocol when needed.
+- **8.7 Measured run.** Electorates of 5, 100 and 1,000. Fraud: stuffed ballots, altered entries, false validations, more ballots than voters. A 60/40 split. Report: `docs/testing/p12-elections.md`.
+- **8.8 App.** The ballot screen; checking your own ballot, with consent to automatic validation; results after closing and never a live tally; the Governance section.
 
 **Exit:** the core rows of Doc 26's table.
 
-**Decided in the spec:** library and tree depth (from trial 1a); default voting and reconciliation periods for each kind of election; turnout and abstention rules for each kind of decision, brought with simulation results rather than invented; how ballots work when there are several candidates.
+**Decided in the spec:** default voting, reconciliation and validation periods for each kind of election; turnout and abstention rules for each kind of decision, brought with simulation results rather than invented; how ballots work when there are several candidates; how a ballot ID carrying two different choices is counted (leaning: as one unvalidatable entry, counted against the winner).
 
 ## Stage 9 — founding (Docs 21 E, 22; ADR 0052)
 
@@ -234,6 +236,9 @@ Needs trial 1a's go.
 
 ## Stage 10 — moderation and appeals (Docs 27, 38; ADR 0053)
 
+Needs trial 1a's go (given 2026-11-30, through OSP's own wrapper).
+
+- **10.0 Membership proofs.** An `osp-semaphore` crate wrapping Semaphore V4 as trial 1a describes: pinned zkeys shipped with OSP and checked by hash, never fetched; errors instead of panics, with proof points checked before verifying. A node-held proving identity for each community, its commitment registered by a record signed with the member's OSP identity, and a certified group root for each membership snapshot. Stage 11's registers reuse it.
 - **10.1 Formal actions.** Signed actions that name the rule and its version; collective approvals must match exactly; a derived view applies them in a fixed order of precedence.
 - **10.2 Reports and hides.** Reports are private to moderators. An anonymous threshold proof from members hides a contribution for 24 hours; one moderator can hide for 72 hours; the combined cap counts from the first hide. Dismissal. Hides expire even when every moderator is offline.
 - **10.3 Removal and restrictions.** Two moderators to remove permanently. Two moderators for restrictions up to 7 days; two-thirds of moderators for up to 30 days or to revoke Writer status. All scoped to the community, and all with expiry.
@@ -283,7 +288,7 @@ Specified in Docs 27 and 29 and scheduled after the public release (change 6, ac
 ## Risks
 
 - **Governance needs more than two-thirds of members' nodes reachable at the same time.** A member whose node is off counts against the quorum until their roster entry is removed, which can take up to their voucher's 30 days. Always-on home nodes make this workable, but stage 7 measures it. Doc 32's smaller certification committee is the fallback.
-- **Election and certification work grows with the electorate.** Each node handles a few signed messages per member per event: consensus votes, ballots, confirmations. Doc 41 asks for this to be measured separately; stages 7 and 8 do.
-- **A failed trial stops stages 7 and 8** until the maintainer picks an alternative. The stages before them don't depend on the trials.
+- **Election and certification work grows with the electorate.** Each node handles a few signed messages per member per event: consensus votes, ballots, validations. Doc 41 asks for this to be measured separately; stages 7 and 8 do.
+- **A failed consensus trial stops stage 7** (and so 8 onward) until the maintainer picks an alternative. Trial 1a passed through OSP's own wrapper, which stage 10.0 builds. The stages before 7 don't depend on the trials.
 - **Build weight and disk.** The cryptography crates are heavy to compile. Trials build outside the workspace, builds go one crate at a time, and disk space is checked first.
 - **Lab size.** Three home nodes plus relay1. Most multi-node runs use simulated nodes. The SBC arrives in December, and arm64 timings until then are stand-ins.
