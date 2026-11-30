@@ -2,7 +2,10 @@
 //! side opened it and whatever protocol it carries, and how the local NAT
 //! behaves.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, Watcher,
@@ -124,6 +127,16 @@ pub(crate) fn is_direct(conn: &Connection) -> Option<bool> {
         .iter()
         .find(|p| p.is_selected())
         .map(|p| !p.is_relay())
+}
+
+/// The round trip on a connection's selected path, as QUIC measures it:
+/// with the time packets wait in queues along the way. `None` while no
+/// path is selected.
+pub(crate) fn round_trip(conn: &Connection) -> Option<Duration> {
+    conn.paths()
+        .iter()
+        .find(|p| p.is_selected())
+        .map(|p| p.rtt())
 }
 
 fn selected_path(conn: &Connection) -> (String, Option<u64>) {

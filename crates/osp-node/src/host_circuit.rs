@@ -22,9 +22,9 @@ use std::{
     time::Duration,
 };
 
+use crate::store::ServedBlobs;
 use anyhow::{Context, Result, anyhow};
 use iroh::{Endpoint, EndpointId, SecretKey, TransportAddr, protocol::Router};
-use iroh_blobs::BlobsProtocol;
 use osp_carrier::{HostLink, HostSender, SETUP_TIMEOUT};
 use osp_proto::social::{CircuitOffer, MEDIA_HOSTS_ALPN, REPLIES_ALPN};
 use tokio::time::Instant;
@@ -133,7 +133,7 @@ impl Core {
     async fn link_to_a_hop(
         self: &Arc<Self>,
         circuit: &HostCircuit,
-        blobs: &BlobsProtocol,
+        blobs: &ServedBlobs,
         prefer: Option<EndpointId>,
     ) -> Result<(Live, u64)> {
         let mut seeds = self.seeds_in_own_order();
@@ -158,7 +158,7 @@ impl Core {
     async fn link_through(
         self: &Arc<Self>,
         circuit: &HostCircuit,
-        blobs: &BlobsProtocol,
+        blobs: &ServedBlobs,
         hop: EndpointId,
     ) -> Result<(Live, u64)> {
         let descriptor = self.hop_descriptor(hop, false).await?;
@@ -223,7 +223,7 @@ impl Core {
 /// Keeps a link to a hop while the node runs: builds one, hands it out, and
 /// builds another when it closes or its hop's circuit key is replaced. Only
 /// with seed carriers known.
-pub(crate) async fn keep_linked(core: Arc<Core>, blobs: BlobsProtocol) {
+pub(crate) async fn keep_linked(core: Arc<Core>, blobs: ServedBlobs) {
     let Some(circuit) = &core.host_circuit else {
         return;
     };
