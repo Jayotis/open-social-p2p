@@ -225,8 +225,8 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 | --- | --- |
 | [Doc 31 — Discovery and tentative formation](31-p12-technical-discovery-and-formation.md) | Agreed direction: @- tags, bounded local seed expansion, persistent background processing, local matching and consent-gated replicated proposals; exact algorithms, grammar and gates open |
 | [Doc 32 — Identity and governance history](32-p12-technical-identity-and-governance-history.md) | Five agreed directions: BLAKE3 founding identity, canonical JSON and named approvals, per-community certified history, concurrent proposals, member-node certification; consensus, election and wire details open |
-
 | [Doc 33 — Consensus and recovery](33-p12-technical-consensus-and-recovery.md) | Agreed direction: on-demand Tendermint-style BFT, Malachite candidate, certified roster changes, quorum-loss safeguards, planned dormancy and successor fallback; exact protocol and dependency verification open |
+| [Doc 34 — Subscriptions, sync and hosting](34-p12-technical-subscriptions-sync-and-hosting.md) | Decisions 11–20 agreed: multi-author sync, per-peer cursors/reconciliation, priorities, partners, scarcity/retirement, storage pool, scheduling, authorization and useful work; detailed protocols and measured gates open |
 
 Continue technical research before local-agent handoff.
 
