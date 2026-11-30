@@ -11,6 +11,9 @@ repository.workspace = true
 # A clock tests can move forward (`clock::advance`, ADR 0045). Never in a
 # release build: `osp-node` turns it on only with its `sim` feature and tests.
 test-clock = []
+# Test-only communities: the `fixture_*` community record kinds (ADR 0045).
+# Never in a release build, which can't parse, store or pass them on.
+community-fixtures = []
 
 [dependencies]
 anyhow.workspace = true
@@ -24,5 +27,5 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-# `tests/clock.rs` moves the clock (ADR 0045).
-osp-proto = { path = ".", features = ["test-clock"] }
+# `tests/clock.rs` moves the clock; the community tests use fixture kinds (ADR 0045).
+osp-proto = { path = ".", features = ["test-clock", "community-fixtures"] }

@@ -8,6 +8,7 @@
 pub mod binding;
 pub mod clock;
 pub mod code;
+pub mod community;
 pub mod connected;
 pub mod framing;
 pub mod lists;
@@ -24,6 +25,7 @@ use std::time::SystemTime;
 
 pub use binding::{BoundEndpoint, EndpointBinding, EndpointKind};
 pub use code::{CodeError, OspCode};
+pub use community::{CommunityBody, CommunityId, CommunityRecord, Scope};
 pub use iroh_base::{EndpointAddr, EndpointId, PublicKey, SecretKey};
 pub use object::{CertifiedKey, ObjectId, SignedObject};
 pub use ticket::{

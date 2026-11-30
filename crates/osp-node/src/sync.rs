@@ -405,6 +405,11 @@ impl Core {
                         debug!(%actor, "skipping a like in an outbox");
                         continue;
                     }
+                    // Carried only by community sync (ADR 0045).
+                    Payload::Community(_) => {
+                        debug!(%actor, "skipping a community record in an outbox");
+                        continue;
+                    }
                     _ => {}
                 }
                 // Deleted by its author, or the post it reshares: an old
@@ -459,7 +464,8 @@ impl Core {
                     | Payload::ForwardDelete(_)
                     | Payload::Vouch(_)
                     | Payload::Like(_)
-                    | Payload::Undo(_) => {}
+                    | Payload::Undo(_)
+                    | Payload::Community(_) => {}
                 }
             }
             self.db.set_follow_synced(&follow.actor, cursor)?;
