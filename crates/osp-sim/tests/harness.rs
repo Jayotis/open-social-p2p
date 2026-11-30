@@ -34,6 +34,8 @@ async fn a_small_run_measures_the_creators_upload() {
         relay_only_percent: 0,
         recent_host_place: false,
         newcomers: None,
+        posts: 1,
+        partners_first: true,
         label: "test".into(),
     };
     let report = osp_sim::run(&scenario).await.unwrap();
@@ -124,8 +126,32 @@ fn with_the_swarm(dir: &Path) -> Scenario {
         relay_only_percent: 0,
         recent_host_place: false,
         newcomers: None,
+        posts: 1,
+        partners_first: true,
         label: "test".into(),
     }
+}
+
+/// ADR 0023's gate, small: three posts. Each spreads, and followers fetch
+/// the later ones partly from nodes they worked with on an earlier one.
+#[tokio::test(flavor = "multi_thread")]
+async fn later_posts_come_partly_from_partners() {
+    let dir = tempfile::tempdir().unwrap();
+    let scenario = Scenario {
+        posts: 3,
+        ..with_the_swarm(dir.path())
+    };
+    let report = osp_sim::run(&scenario).await.unwrap();
+    let summary = report.summary();
+    println!("{summary}");
+    let posts = report.posts.expect("posts after the first");
+    assert_eq!(posts.posts.len(), 2, "{summary}");
+    for post in &posts.posts {
+        assert_eq!(post.missing, 0, "{summary}");
+    }
+    let last = &posts.posts[1];
+    assert!(last.from_worked_with_percent > 0.0, "{summary}");
+    assert!(posts.with_partners > 0, "{summary}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -347,6 +373,8 @@ fn half_behind_a_relay(dir: &Path) -> Scenario {
         relay_only_percent: 50,
         recent_host_place: false,
         newcomers: None,
+        posts: 1,
+        partners_first: true,
         prefetch_spread: Duration::from_secs(30),
         time_limit: Duration::from_secs(300),
         ..with_the_swarm(dir)

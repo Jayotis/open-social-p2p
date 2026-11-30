@@ -580,6 +580,45 @@ async fn a_node_in_the_swarm_fetches_from_other_followers_first() {
     }
 }
 
+/// ADR 0023: once Dave's node fetched Alice's photo from Bob's, each keeps
+/// the other as a partner for Alice's swarm, from its own side: Dave's
+/// because Bob served him, Bob's because he served Dave. Neither is a
+/// partner for anyone else's posts, and Alice's own node is no one's.
+#[tokio::test(flavor = "multi_thread")]
+async fn followers_that_swapped_a_creators_media_become_partners_for_her_posts() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = start(dir.path(), "Alice", false).await;
+    let photo = post_photo(&alice, dir.path(), false).await;
+    let bob = start(dir.path(), "Bob", true).await;
+    follow(&bob, &alice).await;
+    prefetched(&bob, &photo.blob).await;
+    let follower = Peer::follower(&alice.addr().await, false).await;
+    follower.wait_for_host(photo.blob, bob.node_id()).await;
+
+    let dave = start(dir.path(), "Dave", true).await;
+    follow(&dave, &alice).await;
+    prefetched(&dave, &photo.blob).await;
+    let alice_key = alice.identity();
+    // Each side is noted just after its end of the transfer: Dave's once
+    // the photo is stored, Bob's once the transfer has ended there.
+    let started = Instant::now();
+    while dave.partners_of(&alice_key).unwrap() != vec![bob.node_id()]
+        || bob.partners_of(&alice_key).unwrap() != vec![dave.node_id()]
+    {
+        assert!(
+            started.elapsed() < PROMPTLY,
+            "Dave and Bob never noted each other"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let someone_else = SecretKey::generate().public();
+    assert!(dave.partners_of(&someone_else).unwrap().is_empty());
+
+    for node in [alice, bob, dave] {
+        node.shutdown().await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resharer_that_hosts_names_its_followers_with_a_copy() {
     let dir = tempfile::tempdir().unwrap();

@@ -92,6 +92,9 @@ pub struct SimSettings {
     /// Most nodes a file is fetched from at once, each sending a part of
     /// it. The harness sets 1 to compare with fetching from one at a time.
     pub download_sources: usize,
+    /// Whether a swarm download tries partners first (ADR 0023). The
+    /// harness turns it off to compare with the rules before.
+    pub partners_first: bool,
     /// A follower that sent a request within this long is named as a host
     /// before those that didn't. Tests shorten it.
     pub heard_lately: Duration,
@@ -168,6 +171,7 @@ impl Default for SimSettings {
             tell_again_after: sync::TELL_AGAIN_AFTER,
             max_hold: sync::MAX_HOLD,
             download_sources: store::MAX_SOURCES,
+            partners_first: true,
             heard_lately: social::HEARD_LATELY,
             new_listings_per_hour: directory::MAX_NEW_LISTINGS_PER_HOUR,
             listed_read_every: directory::LISTED_READ_EVERY,
@@ -1100,6 +1104,13 @@ impl Node {
 
     pub fn blob_class(&self, hash: &BlobHash) -> Result<Option<BlobClass>> {
         self.core.db.blob_class(hash)
+    }
+
+    /// This node's partners for `author`'s swarm (ADR 0023), the most work
+    /// first. For tests and `osp-sim`.
+    pub fn partners_of(&self, author: &PublicKey) -> Result<Vec<EndpointId>> {
+        let partners = self.core.db.partners(author, crate::db::now_ms())?;
+        Ok(partners.into_iter().map(|(node, _)| node).collect())
     }
 
     /// The nodes this node remembers as hosts of `hash`. For tests.

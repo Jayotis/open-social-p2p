@@ -42,6 +42,7 @@ The defaults are the scenario below; `osp-sim --help` lists the options (followe
 - **Fewer followers:** `--followers 100`.
 - **Followers dropping out:** `--drop-out 60` stops 60 followers, the last of each group of five, so every upload speed loses some. By default they stop 8 minutes after posting (`--drop-out-secs`), when about 40% of followers held the video in the swarm run and the creator had sent all it would. The times count only the followers that stayed.
 - **Strangers after a reshare:** `--strangers 200` adds 200 nodes that follow only the first follower. It reshares the post, hosting its media, as soon as it holds the video. The summary gives the strangers' times, from posting and from the reshare, what the resharer sent, how many copies the creator sent strangers, and the strangers' [marks](#strangers-once-resharers-keep-track-of-copies).
+- **Several posts:** `--posts 5` has the creator post 5 videos, each once the last has spread (or `--minutes` passed for it), with followers alone. For each post after the first, the summary gives the creator's copies, the times, and the share of what followers got from other followers that came from one they had worked with on an earlier post; then how many pairs of followers worked together, one way and both. Followers try their partners first ([ADR 0023](../decisions/0023-followers-keep-working-together.md)); `--no-partners` turns that off, for the rules before.
 - **Latecomers:** `--latecomers 10` adds 10 nodes that follow the creator once the run is over, one after another. Each fetches the video at once, without spreading its fetch out, and the summary gives how long half of them and all of them took, from following to holding it, and what the creator sent them. Nothing else in the summary counts them. `--sources 1` makes every node fetch from one node at a time, as before downloads in parts.
 
 What loopback can't show: delay, packet loss, slow downloads and connections dropping out, NAT and relays. `--net` runs the nodes over a simulated network of home connections instead, with all of these but NAT and relays; its runs and marks have [their own plan](network-conditions.md).
@@ -87,6 +88,18 @@ Downloads in parts pass when **all** of these hold:
 
 The first version met these marks but slowed the spread while hosts were busy, which no mark covered. After a change, both runs were repeated on the new code the same day, with the marks unchanged ([results](#results)).
 
+### Several posts, partners first
+
+Fixed on 2026-11-29, before measuring: [ADR 0023](../decisions/0023-followers-keep-working-together.md)'s step 2 gate. Followers try first the followers they swapped the creator's media with. The scenario is the swarm on the simulated network (`--swarm --net`), with **100 followers and a 20 MB video** (300 followers and 52 MB over 5 posts would need about 78 GB of disk), and **5 posts**, each once the last has spread (`--posts 5`). It runs twice on the same code, the same day, with the same seed: once with partners first, and once without (`--no-partners`), as before.
+
+Partners first passes when **all** of these hold, in its run:
+
+1. **B8's marks hold for every post:** the creator sends at most 10 copies (a tenth of the followers), 95% of followers hold it within 15 minutes, and all within 30.
+2. **Pairs work together again:** for each of posts 3 to 5, the share of what followers got from other followers that came from one they had worked with on an earlier post is higher than without partners. And as many pairs or more worked together both ways by the end.
+3. **Nobody is left out:** for each post, the followers that served any of it are at least 90% as many as without partners. The places for nodes not worked with are what keep that.
+
+Not covered: followers arriving between posts, ADR 0023's "newcomers serving their first copy no later than before". Every follower here starts with the first post, so mark 3 stands in for it.
+
 ## Runs
 
 | Run | Code | What it shows |
@@ -116,6 +129,11 @@ Only the swarm run, the second strangers run and the two runs with latecomers ar
 | 2026-10-24 | Swarm, one at a time | `1641a35` | 300 of 300 after 13 minutes; latecomers: half within 42.0 s, all within 83.8 s | 491 s / 676 s / 750 s | 21.2 copies (1,107 MB), all in the first 9 minutes; 175 requests refused as busy; latecomers 0.01 | the comparison for the run above |
 | 2026-10-24 | **Swarm, in parts** | `5890a80` | 300 of 300 after 12 minutes; latecomers: half within 14.1 s, all within 23.6 s | 471 s / 610 s / 675 s | 18.2 copies (951 MB), all in the first 8 minutes; 161 requests refused as busy; latecomers 0.01 | **all met** |
 | 2026-10-24 | Swarm, one at a time | `5890a80` | 300 of 300 after 13 minutes; latecomers: half within 42.1 s, all within 84.0 s | 487 s / 687 s / 772 s | 20.2 copies (1,054 MB), all in the first 8 minutes; 166 requests refused as busy; latecomers 0.01 | the comparison for the run above |
+| 2026-11-29 | Several posts, partners first, first version | `1acbedf` | 100 of 100, every post | post 1: 328 s / 588 s / 598 s | post 1: 4.2 copies; posts 2–5: 1.2 to 8.2 | mark 3 missed on post 5 (below) |
+| 2026-11-29 | Several posts, without partners | `1acbedf` | 100 of 100, every post | post 1: 331 s / 583 s / 608 s | post 1: 2.2 copies; posts 2–5: 1.2 to 11.2 | the comparison for the run above |
+| 2026-11-29 | Several posts, partners first | `574b0f7` | 100 of 100, every post | post 1: 347 s / 584 s / 607 s | post 1: 10.2 copies; posts 2–5: 2.2 to 6.5 | mark 1 missed on post 1, by 0.2 copies (below) |
+| 2026-11-29 | **Several posts, partners first, again** | `574b0f7` | 100 of 100, every post | post 1: 341 s / 573 s / 607 s | post 1: 3.2 copies; posts 2–5: 2.8 to 6.2 | **all met** |
+| 2026-11-29 | Several posts, without partners | `574b0f7` | 100 of 100, every post | post 1: 304 s / 583 s / 594 s | post 1: 4.2 copies; posts 2–5: 3.2 to 8.7 | the comparison for the two runs above |
 
 **Baseline.** 300 followers subscribed in 5 seconds; the video came out at 52.2 MB.
 
@@ -170,3 +188,20 @@ Only the swarm run, the second strangers run and the two runs with latecomers ar
 - Latecomers: half held the video within 14.1 s and all within 23.6 s, against 42.1 s and 84.0 s one at a time, three times as fast. One at a time, a latecomer's time depends on the one host it draws: 52 MB takes about 21 s at 20 Mbit/s and 83 s at 5 Mbit/s. In parts, three hosts send at once, and a fast one takes over from a slow one.
 - More, smaller transfers: followers completed 1,541 downloads, against 600, since a copy now comes in three parts or more, and 75 followers sent nothing, against 167. Busy refusals were 861, against 669 one at a time: each node now asks three hosts at once, so more requests meet a full host. A refused part waits for one of the others, so this costs little time.
 - Still loopback: no delay, loss or slow peers, and every follower stayed online. The slow and flaky network harness, a later M3 item, is where the parts' handling of slow and vanishing hosts gets a harder test.
+
+**Several posts, partners first.** Judged on the [marks fixed for it](#several-posts-partners-first). Five runs on 2026-11-29, each of 100 followers and 5 posts of a 20 MB video on the simulated network.
+
+- The first version (`1acbedf`) gave partners 2 of a download's 3 places. Pairs worked together again far more: 39% to 46% of what followers got from followers came from a partner, against 9% to 17% without, and 108 pairs worked together both ways, against 62. But on post 5 only 68 followers served any of it, against 78 without: under the 70 that mark 3 asks. Partners took the places that nodes not worked with would have had.
+- The second version (`574b0f7`) gives partners one place in three and leaves two to nodes not worked with. Its first run missed mark 1 on post 1: the creator sent 10.2 copies, against at most 10. Post 1 comes before any follower has partners, and the run without partners on the same code sent 4.2; every later post of that run met all three marks. The maintainer chose to run partners first again, unchanged.
+- The rerun met every mark. Per post, against the run without partners:
+
+| Post | Creator sent | 95% / all held it | From a partner | Followers that served it |
+| --- | --- | --- | --- | --- |
+| 1 | 3.2 / 4.2 copies | 573 s / 607 s, against 583 s / 594 s | none yet | 100 / 100 |
+| 2 | 5.2 / 8.7 | 559 s / 596 s, against 597 s / 609 s | 25% / 7% | 74 / 76 |
+| 3 | 2.8 / 3.2 | 579 s / 606 s, against 586 s / 608 s | 27% / 12% | 72 / 72 |
+| 4 | 3.2 / 4.2 | 580 s / 604 s, against 561 s / 588 s | 29% / 12% | 72 / 77 |
+| 5 | 6.2 / 4.2 | 568 s / 592 s, against 580 s / 606 s | 35% / 15% | 79 / 76 |
+
+- Pairs that worked together both ways: 65, against 58 without. With one place in three, the share from partners still grows with each post, but more slowly than in the first version.
+- The creator's copies vary a lot from run to run: post 1 sent 3.2 and 10.2 copies in two runs of the same code, and 11.2 on post 3 of the first run without partners. A single run near the mark of 10 says little either way. Every follower starts with the first post here, so newcomers between posts are still untested (see the marks).

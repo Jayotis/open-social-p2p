@@ -31,6 +31,7 @@ pub(crate) mod carriers;
 mod hide;
 mod likes;
 mod opened;
+pub(crate) mod partners;
 mod profiles;
 mod replies;
 mod reply_backup;
@@ -766,6 +767,28 @@ const MIGRATIONS: &[&str] = &[
     DELETE FROM vouches WHERE kind = 'found_early';
     DELETE FROM side_vouches;
     DELETE FROM side_gathered;",
+    // Partners (ADR 0023, `db::partners`): for each swarm, the nodes this
+    // node swapped its media with, by a completed, checked download either
+    // way. Faded bytes each way, the endpoint to fetch from, until when one
+    // that sent bad data isn't a partner, and the days each way happened
+    // in the last 30. A swarm is the media's author, for now.
+    "CREATE TABLE partners (
+        swarm        TEXT NOT NULL,
+        node         TEXT NOT NULL,
+        endpoint     TEXT NOT NULL,
+        served_me    REAL NOT NULL DEFAULT 0,
+        served_it    REAL NOT NULL DEFAULT 0,
+        faded_ms     INTEGER NOT NULL,
+        bad_until_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (swarm, node)
+    );
+    CREATE TABLE partner_days (
+        swarm TEXT NOT NULL,
+        node  TEXT NOT NULL,
+        way   INTEGER NOT NULL,
+        day   INTEGER NOT NULL,
+        PRIMARY KEY (swarm, node, way, day)
+    );",
 ];
 
 /// Withdrawals from being listed kept (`withdrawn_people`), the newest: about
@@ -7749,6 +7772,7 @@ mod tests {
                      DROP TABLE review_pairing; ALTER TABLE devices DROP COLUMN review;
                      DROP TABLE withdrawn_people;
                      DROP TABLE held_vouches; DROP TABLE given_vouches;
+                     DROP TABLE partners; DROP TABLE partner_days;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

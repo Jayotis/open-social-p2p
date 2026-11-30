@@ -62,7 +62,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     config::{ServingConfig, StorageConfig, SwarmConfig},
-    db::{BlobClass, Db, day_of, now_ms},
+    db::{BlobClass, Db, day_of, now_ms, partners::Way},
     health,
     network::round_trip,
     peers::{self, Event},
@@ -450,7 +450,41 @@ impl ContentStore {
         {
             debug!("noting a fetch: {e:#}");
         }
+        // A file fetched ahead of time for a followed author, with no one
+        // waiting, is the swarm's work (ADR 0023).
+        if via.is_none()
+            && class == BlobClass::Prefetch
+            && let Err(e) = self.note_partners(hash, &tally)
+        {
+            debug!("noting partners: {e:#}");
+        }
         Ok(size)
+    }
+
+    /// Credits the nodes that sent part of `blob`, now complete and
+    /// checked, as partners for its author's swarm: the followers among
+    /// them. Not the author's nodes, nor the nodes followed and the hosts
+    /// their posts name: everyone asks those, so they're asked last.
+    fn note_partners(&self, blob: &BlobHash, tally: &Tally) -> Result<()> {
+        let Some(author) = self.db.blob_author(blob)? else {
+            return Ok(());
+        };
+        let authors = self.db.nodes_of(&author)?;
+        let public: Vec<EndpointId> = self.db.hosts(blob)?.iter().map(|a| a.id).collect();
+        let now = now_ms();
+        for (node, bytes) in &tally.sent {
+            if authors.contains(node) || *node == author || public.contains(node) {
+                continue;
+            }
+            let endpoint = tally
+                .reached_at
+                .iter()
+                .find(|(n, _)| n == node)
+                .map_or(*node, |(_, e)| *e);
+            self.db
+                .credit_partner(&author, node, &endpoint, Way::ServedMe, *bytes, now)?;
+        }
+        Ok(())
     }
 
     /// Notes a fetch the node made (ADR 0036 §1): whose media, how much
@@ -745,11 +779,14 @@ impl ContentStore {
         let mut running: Vec<Arc<Part>> = Vec::new();
         let mut attempts = FuturesUnordered::new();
         let mut failed = Vec::new();
+        // Nodes that said they don't have it, such as partners that don't
+        // yet (ADR 0023): each gives its place to the next node at once.
+        let mut not_hosting = 0;
         loop {
             while !deadline.passed() {
                 // The first few nodes not asked yet start the parts; after
                 // that, one is asked only when no node is fetching.
-                let asked = nodes.len() - unasked.len();
+                let asked = nodes.len() - unasked.len() - not_hosting;
                 let next = match done.last() {
                     Some(&(node, rate)) => Some((node, rate)),
                     None if asked < sources || attempts.is_empty() => {
@@ -792,6 +829,9 @@ impl ContentStore {
                 if attempt.outcome != Outcome::NotTried {
                     failed.push((attempt.source, attempt.outcome));
                 }
+                if attempt.outcome == Outcome::NotHosting {
+                    not_hosting += 1;
+                }
                 let rest = part.reached()..part.end();
                 if !rest.is_empty() {
                     todo.push_front(rest);
@@ -832,6 +872,23 @@ impl ContentStore {
                 first_byte: attempt.first_byte,
             },
         );
+        // Bad data ends a partner, whatever the fetch was for (ADR 0023).
+        if attempt.outcome == Outcome::BadData {
+            let source = attempt.source;
+            let marked = self
+                .db
+                .blob_author(&to_blob_hash(hash))
+                .and_then(|author| match author {
+                    Some(author) => {
+                        self.db
+                            .bad_partner(&author, &source.node, &source.endpoint, now_ms())
+                    }
+                    None => Ok(()),
+                });
+            if let Err(e) = marked {
+                debug!("marking a partner that sent bad data: {e:#}");
+            }
+        }
     }
 
     /// Asks one node for `request`: part or all of what is still missing
@@ -1532,11 +1589,16 @@ struct Attempt {
 struct Tally {
     sent: Vec<(EndpointId, u64)>,
     unreachable: Vec<EndpointId>,
+    /// The endpoint each node in `sent` first sent from.
+    reached_at: Vec<(EndpointId, EndpointId)>,
 }
 
 impl Tally {
     fn count(&mut self, attempt: &Attempt) {
         let node = attempt.source.node;
+        if attempt.bytes > 0 && !self.reached_at.iter().any(|(n, _)| *n == node) {
+            self.reached_at.push((node, attempt.source.endpoint));
+        }
         if attempt.bytes > 0 {
             match self.sent.iter_mut().find(|(n, _)| *n == node) {
                 Some((_, bytes)) => *bytes += attempt.bytes,
@@ -1974,9 +2036,11 @@ async fn enforce_serving_rules(
                 // are given back then. The last update has what was sent.
                 let mut updates = updates;
                 let mut sent = None;
+                let mut completed = false;
                 while let Ok(Some(update)) = updates.recv().await {
                     match update {
                         RequestUpdate::Completed(done) => {
+                            completed = true;
                             sent = Some(done.stats.payload_bytes_sent)
                         }
                         RequestUpdate::Aborted(cut) => sent = Some(cut.stats.payload_bytes_sent),
@@ -2004,6 +2068,11 @@ async fn enforce_serving_rules(
                 }
                 if let (Some(peer), Some(bytes)) = (peer, sent) {
                     peers::record(&db, &public_of(&db, peer), Event::Served { bytes });
+                }
+                if let (true, Some(hash), Some(peer), Some(bytes)) = (completed, served, peer, sent)
+                    && let Err(e) = note_served_partner(&db, &to_blob_hash(hash), peer, bytes)
+                {
+                    debug!("noting a partner served: {e:#}");
                 }
                 // The node may ask for another part of the blob now.
                 if part && let Some(key) = key {
@@ -2281,6 +2350,32 @@ pub(crate) fn is_follower_or_device(db: &Db, peer: Option<EndpointId>) -> bool {
     peer.is_some_and(|p| {
         db.is_follower(&public_of(db, p)).unwrap_or(false) || db.is_device(&p).unwrap_or(false)
     })
+}
+
+/// Credits `peer`, which was just sent all it asked for of `blob`, as a
+/// partner for the swarm of the followed author whose media it is (ADR
+/// 0023): only media this node fetched ahead of time or hosts for that
+/// author, never its own or what its owner opened, and never to its own
+/// devices. The endpoint it connected from is where it's fetched from later.
+fn note_served_partner(db: &Db, blob: &BlobHash, peer: EndpointId, bytes: u64) -> Result<()> {
+    if bytes == 0 || db.is_device(&peer)? {
+        return Ok(());
+    }
+    let swarm_media = matches!(
+        db.blob_class(blob)?,
+        Some(BlobClass::Prefetch | BlobClass::Replica)
+    );
+    let Some(author) = db.blob_author(blob)? else {
+        return Ok(());
+    };
+    if !swarm_media || !db.is_following(&author)? {
+        return Ok(());
+    }
+    let node = public_of(db, peer);
+    if node == author || db.nodes_of(&author)?.contains(&node) {
+        return Ok(());
+    }
+    db.credit_partner(&author, &node, &peer, Way::ServedIt, bytes, now_ms())
 }
 
 /// The public ID of the node a connecting endpoint serves for, if it told us
@@ -3246,6 +3341,36 @@ mod tests {
         assert!(took < Duration::from_secs(15), "{took:?}");
         rules.abort();
         router.shutdown().await.unwrap();
+    }
+
+    /// ADR 0023: partners go first, and may not hold the file yet. Each
+    /// that says so gives its place at once, so the nodes after them still
+    /// fetch side by side.
+    #[tokio::test]
+    async fn a_node_without_the_blob_gives_its_place_to_the_next_at_once() {
+        let f = Fixture::new().await;
+        let store = f.open_with_quotas(64).await;
+        let data = noise(6);
+        let size = data.len() as u64;
+        let (first, _) = f.provider(&data, Some(AbortReason::Permission)).await;
+        let (second, _) = f.provider(&data, Some(AbortReason::Permission)).await;
+        let (alice, hash) = f.provider(&data, None).await;
+        let (bob, _) = f.provider(&data, None).await;
+        let sources = plain_sources(
+            vec![first.id(), second.id(), alice.id(), bob.id()],
+            Vec::new(),
+        );
+        store
+            .download(&to_blob_hash(hash), sources, BlobClass::Cache, size)
+            .await
+            .unwrap();
+        for refused in [first.id(), second.id()] {
+            assert_eq!(f.record(refused).not_hosting.round(), 1.0);
+        }
+        for node in [alice.id(), bob.id()] {
+            let counts = f.record(node);
+            assert!(counts.received_bytes >= MIN_PART as f64, "{counts:?}");
+        }
     }
 
     #[tokio::test]

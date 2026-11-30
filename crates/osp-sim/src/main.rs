@@ -113,6 +113,15 @@ struct Cli {
     /// download from the swarm is.
     #[arg(long, default_value_t = 0)]
     latecomers: usize,
+    /// The creator posts this many videos in all, each once the last has
+    /// spread (or the time limit passed, counted for each), with followers
+    /// alone: ADR 0023's gate.
+    #[arg(long, default_value_t = 1)]
+    posts: usize,
+    /// Followers don't try their partners first (ADR 0023): the rules before,
+    /// to compare with.
+    #[arg(long)]
+    no_partners: bool,
     /// The first latecomer follows no sooner than this many seconds after
     /// posting, so followers that stopped have been gone a while.
     #[arg(long, default_value_t = 0, requires = "latecomers")]
@@ -221,6 +230,8 @@ async fn main() -> Result<()> {
             over: Duration::from_secs(cli.newcomers_over_mins * 60),
             share_percent: cli.newcomer_share_percent,
         }),
+        posts: cli.posts,
+        partners_first: !cli.no_partners,
         label: cli.label,
     };
     let result = osp_sim::run(&scenario).await;
