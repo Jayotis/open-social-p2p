@@ -2,6 +2,8 @@
 
 **Status:** A–I scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not an accepted ADR or authorization to implement or begin simulation. Numerical limits are working starting values to evaluate, not measured production limits. Parent [Doc 20](20-p12-organic-communities-working-design.md); dependencies [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md) synchronization, [Doc 24](24-p12-4-layered-standing-and-sponsorship.md) standing and sponsorship, [Doc 25](25-p12-5-thread-admission-and-nested-replies.md) placements/replies, [Doc 26](26-p12-6-electoral-ledger-and-governance.md) elections. P12.8 supplies Front Page UX, P12.9 recovery and P12.10 integrated validation.
 
+**Technical dependency:** [Doc 37](37-p12-technical-electoral-ledger-and-governance.md) records the anonymous electoral ledger, target-specific confidence-register and mandatory election initiation direction. Reuse these for membership accountability and exceptional electoral pathways; exact exclusion/appeal policy and report-threshold privacy remain open.
+
 ## Objective
 
 Communities protect their discussions and regulate participation under their established rules, while authors retain ownership and moderators remain accountable to the membership. Reactive moderation, not collective publication preapproval. Community actions never become network-wide deletion, global reputation sanctions or project-wide bans merely because the community has issued them. Preserve existing ordinary OSP author controls, signed deletion, privacy, safety and protocol-level abuse protections. Distinguish community decisions from private local block/mute and automatic rejection of malformed records or resource-abusive traffic.
