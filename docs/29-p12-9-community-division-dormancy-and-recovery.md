@@ -2,6 +2,8 @@
 
 **Status:** A–H scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not an accepted ADR, implemented protocol or authorization to start simulations. Parent [Doc 20](20-p12-organic-communities-working-design.md). Dependencies: [Doc 21](21-p12-1-discovery-and-organic-formation.md), [Doc 22](22-p12-2-community-identity-and-founding-agreement.md), [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md), [Doc 24](24-p12-4-layered-standing-and-sponsorship.md), [Doc 25](25-p12-5-thread-admission-and-nested-replies.md), [Doc 26](26-p12-6-electoral-ledger-and-governance.md), [Doc 27](27-p12-7-moderation-discipline-and-appeals.md), [Doc 28](28-p12-8-front-page-interface.md). P12.10 supplies integrated validation.
 
+**Technical review clarification:** [Doc 33](33-p12-technical-consensus-and-recovery.md) requires certified continuity for same-ID recovery. Historical membership and resumed work alone cannot replace a lost consensus quorum. Restore the quorum or follow previously certified recovery terms; otherwise preserve surviving history and form an independent successor with a new ID. Planned dormancy uses certified roster transition. Exact eligibility and recovery protocol remain open.
+
 ## Objective
 
 Communities grow, specialize, divide, decline, become quiet or dormant and potentially revive without a permanent owner, central community registry or mandatory project-operated infrastructure. Preserve author ownership, voluntary relationships and independent community identity. Separate social operation from governing authority. Preserve legitimate historical continuity where surviving evidence permits it; no automatic takeover of an inactive identity or guarantee of indefinite availability.
