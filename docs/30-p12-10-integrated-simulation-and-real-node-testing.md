@@ -2,6 +2,8 @@
 
 **Status:** A–H product and validation scope agreed, 2026-11-29. Completes the ten P12 product-design scopes, not the technical architecture, implementation or acceptance tests. Parent [Doc 20](20-p12-organic-communities-working-design.md); all scoped specifications [21–29](20-p12-organic-communities-working-design.md#scoped-p12-specifications) apply. No authorization for the local development agent to begin P12 implementation. The maintainer and design/research assistant first complete the technical review below.
 
+**Technical dependency:** [Doc 40](40-p12-technical-community-division-dormancy-and-recovery.md) records decisions 71–80. Integrated validation must distinguish ordinary social availability, political leadership recovery and technical certified continuity, including partitions, seat contraction through vacancies and new-ID successors where same-ID revival cannot be authorized.
+
 ## A — Simulation architecture
 
 Extend existing OSP simulation tools (including osp-world and osp-crowd, subject to code audit) rather than inventing a separate incompatible model. Reuse real verification, admission, work, election and state transition code wherever the mechanism is under test. Simulate behaviours (casual readers, active contributors, writers, moderation/governance work, inactivity and dishonest participants), not predetermined earned roles or outcomes. A fixture may deliberately establish preconditions for an isolated test; label it and replace it with actual mechanisms for integrated acceptance.
