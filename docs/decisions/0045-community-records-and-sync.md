@@ -1,6 +1,6 @@
 # ADR 0045: Community records, store and sync
 
-**Status:** Proposed (2026-11-30). The spec for stage 2 of the [P12 build plan](../42-p12-build-plan.md#stage-2--community-records-and-sync-docs-32-34-adr-0045). It builds on [ADR 0041](0041-public-communities-and-stewards.md) and carries out decisions 1–3 of [Doc 32](../32-p12-technical-identity-and-governance-history.md) and 11–13 and 19 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), as changed by Doc 42's change 1 (no canonical JSON) and change 2 (test-only communities behind a cargo feature). No code until it's accepted.
+**Status:** Accepted (2026-11-30), the maintainer took every leaning in [Choices](#choices-for-the-maintainer). The spec for stage 2 of the [P12 build plan](../42-p12-build-plan.md#stage-2--community-records-and-sync-docs-32-34-adr-0045). It builds on [ADR 0041](0041-public-communities-and-stewards.md) and carries out decisions 1–3 of [Doc 32](../32-p12-technical-identity-and-governance-history.md) and 11–13 and 19 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), as changed by Doc 42's change 1 (no canonical JSON) and change 2 (test-only communities behind a cargo feature). Code follows in parts 2.1–2.5, one PR each.
 
 ## Context
 
@@ -126,6 +126,8 @@ How Kim pulls from Bob:
 Stage 2 has no measured run. Its sync is a mechanism, and stage 4 measures it with subscriptions and real hosting.
 
 ## Choices for the maintainer
+
+All five accepted as leaned, 2026-11-30.
 
 1. **One payload type with inner kinds, or one per kind.** Leaning: **one**, `Community`, so the community code is the only code that reads community records and the rest of OSP passes them by. One per kind would put dozens of community variants in the enum every other part of the node matches on.
 2. **Read, write and relay rights per kind.** Leaning: **as in the table above**. Discovery, content and certified governance are open to read. Every other kind is closed until its stage says otherwise.

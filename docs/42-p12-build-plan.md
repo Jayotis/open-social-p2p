@@ -138,6 +138,8 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 **Decided in the spec:** one payload type with inner kinds, or one per kind (leaning: one, so the community code is the only code that reads them); read, write and relay rights per kind; pending-table limits (leaning: start at sync.rs's 1,000 records and 20 minutes).
 
+**Spec, 2026-11-30:** [ADR 0045](decisions/0045-community-records-and-sync.md), accepted with every leaning: one `Community` payload with inner kinds, rights per kind (discovery, content and certified governance open to read, the rest closed until their stages), pending limits of 1,000 a node, 200 a community and 20 minutes, one test clock per process, and sync on the media endpoint.
+
 ## Stage 3 — `@-` tags and emerging groups (Docs 21, 31; ADR 0046)
 
 - **3.1 Tags.** A parser for `@-` tags, with the grammar fixed in the spec, and an index of post IDs kept up to date as posts arrive and are deleted, blocked, hidden or evicted. Posts that were only opened are never indexed.
