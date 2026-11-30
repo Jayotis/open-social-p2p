@@ -3,11 +3,7 @@
 //! Blob contents live in the iroh-blobs store (see `store.rs`); this database
 //! only records which blobs we have and why.
 
-use std::{
-    path::Path,
-    sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{path::Path, sync::Mutex, time::UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
@@ -1184,11 +1180,9 @@ pub struct Db {
     conn: Mutex<Connection>,
 }
 
+/// The current time in Unix milliseconds, from the one clock (ADR 0045).
 pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    osp_proto::clock::now_ms()
 }
 
 impl Db {

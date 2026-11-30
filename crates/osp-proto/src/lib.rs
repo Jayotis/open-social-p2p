@@ -6,6 +6,7 @@
 //! and follow tickets. This crate does no networking of its own.
 
 pub mod binding;
+pub mod clock;
 pub mod code;
 pub mod connected;
 pub mod framing;
@@ -64,7 +65,7 @@ pub const MACHINE_ALPN: &[u8] = b"osp/machine/1";
 
 /// The current time as an RFC 3339 timestamp, the format used for `published`.
 pub fn now_rfc3339() -> String {
-    humantime::format_rfc3339_millis(SystemTime::now()).to_string()
+    clock::now_rfc3339()
 }
 
 /// Unix milliseconds as an RFC 3339 timestamp, like `published`.
