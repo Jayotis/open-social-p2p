@@ -1,13 +1,15 @@
 # P12 build plan: Front Page communities
 
-**Status:** Proposed 2026-11-29 for the maintainer's approval. It turns the agreed product scope ([Docs 20–30](20-p12-organic-communities-working-design.md)) and technical direction ([Docs 31–41](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development), decisions 1–90) into an order of work. It doesn't reopen those decisions. Where checking the code suggests a change, the change is listed under [Proposed changes](#proposed-changes) for the maintainer to accept or refuse one by one. Nothing in P12 is built yet.
+**Status:** Approved by the maintainer 2026-11-29, with all six proposed changes accepted and the rare paths after the core. It turns the agreed product scope ([Docs 20–30](20-p12-organic-communities-working-design.md)) and technical direction ([Docs 31–41](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development), decisions 1–90) into an order of work. It doesn't reopen those decisions. Where checking the code suggested a change, the change is listed under [Proposed changes](#proposed-changes); the maintainer accepted each. Nothing in P12 is built yet.
 
-## What approving this plan means
+## What approving this plan meant
 
 1. [ADR 0041](decisions/0041-public-communities-and-stewards.md), as revised on 2026-11-29, is accepted as the umbrella decision for communities.
 2. Work follows the stages below, and each stage ends at its exit check.
 3. Each proposed change is accepted or refused on its own.
-4. The rare-path features listed under [After the core](#after-the-core) wait until after the public release, unless the maintainer wants them before it.
+4. The rare-path features listed under [After the core](#after-the-core) wait until after the public release.
+
+The maintainer's note on liveness (2026-11-29): a node exists to work while its owner is away, at work, asleep or on holiday, so it's always on, working in the background for its standing. Stage 7 still measures how quorum behaves when nodes fail.
 
 ## How each stage runs
 
@@ -40,7 +42,7 @@ Checked on main at 6428fba and on the open branches, 2026-11-29.
 
 ## Proposed changes
 
-Each change can be accepted or refused separately.
+All six accepted by the maintainer, 2026-11-29.
 
 1. **Drop the canonical JSON library (Doc 32, decision 2).** OSP never serializes an object a second time. Every record is kept and sent as the exact bytes its author signed, and its ID is the hash of those bytes. When Alice proposes a founding agreement, Bob and Kim approve that record's ID, so nobody has to produce the same bytes independently. Nodes do have to compute the same value independently for sets: the electorate, a closed ballot ledger, a roster. For those, hash the sorted 32-byte IDs behind a domain prefix. That gives the same guarantee with no new dependency and no second encoding to get wrong.
 2. **Test-only communities are kept out of release builds by the compiler.** A `community-fixtures` cargo feature lets tests and development nodes start a community without a founding election. Stages 4–6 can then be built before elections exist. Release builds are compiled without the feature, and CI checks that they are. Doc 16 already allows labeled fixtures; this makes "never in production" hold mechanically.
@@ -269,7 +271,7 @@ Needs trial 1a's go.
 
 ## After the core
 
-Specified in Docs 27 and 29 and scheduled after the public release, unless the maintainer decides otherwise (change 6):
+Specified in Docs 27 and 29 and scheduled after the public release (change 6, accepted):
 
 - Changing the number of founder seats, including shrinking through natural vacancies (decision 74).
 - Recovery candidates from Writers, then Readers, when moderators are too few (decision 76).

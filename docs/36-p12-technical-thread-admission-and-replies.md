@@ -1,6 +1,6 @@
 # P12 technical review 6 — thread admission and distributed nested replies
 
-**Status:** Decisions 31–40 agreed by the maintainer, 2026-11-29. Architectural direction only; not an accepted ADR, final wire protocol, tested implementation or authorization to develop. Product scope [Doc 25](25-p12-5-thread-admission-and-nested-replies.md); dependencies [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md), [Doc 35](35-p12-technical-standing-and-sponsorship.md); handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Decisions 31–40 agreed by the maintainer, 2026-11-29. Architectural direction only; not a final wire protocol or tested implementation; built in [Doc 42](42-p12-build-plan.md)'s stage 6. Product scope [Doc 25](25-p12-5-thread-admission-and-nested-replies.md); dependencies [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md), [Doc 35](35-p12-technical-standing-and-sponsorship.md); build plan [Doc 42](42-p12-build-plan.md).
 
 ## Reuse and boundaries
 

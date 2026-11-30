@@ -1,6 +1,6 @@
 # P12 technical review 4 — subscriptions, synchronization and distributed hosting
 
-**Status:** Technical decisions 11–20 agreed by the maintainer, 2026-11-29. Architectural direction only; no accepted numbered ADR, final wire schema, measured acceptance claim or production implementation authorization. Product scope [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md); standing dependency [Doc 24](24-p12-4-layered-standing-and-sponsorship.md); earlier decisions [Docs 31](31-p12-technical-discovery-and-formation.md), [32](32-p12-technical-identity-and-governance-history.md), [33](33-p12-technical-consensus-and-recovery.md). Handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Technical decisions 11–20 agreed by the maintainer, 2026-11-29. Architectural direction only; no final wire schema or measured result; built in [Doc 42](42-p12-build-plan.md)'s stage 4. Product scope [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md); standing dependency [Doc 24](24-p12-4-layered-standing-and-sponsorship.md); earlier decisions [Docs 31](31-p12-technical-discovery-and-formation.md), [32](32-p12-technical-identity-and-governance-history.md), [33](33-p12-technical-consensus-and-recovery.md). Build plan [Doc 42](42-p12-build-plan.md).
 
 ## Reuse existing infrastructure
 

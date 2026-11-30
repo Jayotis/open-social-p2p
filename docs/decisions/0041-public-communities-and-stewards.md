@@ -1,6 +1,6 @@
 # ADR 0041: Organic public communities and collective governance
 
-**Status:** Proposed, substantially revised 2026-11-29 following maintainer agreement on P12 product design. Replaces the earlier proposed single-owner model (2026-11-16); that proposal was not accepted. Technical protocol decisions and formal acceptance remain pending the pre-development review in [Doc 30](../30-p12-10-integrated-simulation-and-real-node-testing.md). No authorization to build from this proposal alone.
+**Status:** Accepted 2026-11-29 as the umbrella decision for P12 communities, with the build plan in [Doc 42](../42-p12-build-plan.md). Substantially revised 2026-11-29 following maintainer agreement on P12 product design; replaces the earlier proposed single-owner model (2026-11-16), which was not accepted. Exact records and protocols are decided in each stage's spec ADR.
 
 ## Context
 
@@ -21,7 +21,7 @@ OSP needs public communities that develop from real social relationships, withou
 
 Detailed requirements, working numerical values, unresolved questions and gates are in [Docs 21–30](../20-p12-organic-communities-working-design.md#scoped-p12-specifications). Exact record schemas, sync topology, historical proofs, membership bootstrap, election protocol, conflict resolution, resource algorithms and app APIs are not selected here. Audit existing implementation and research alternatives, including cryptographic and open-source licensing/security review, before approved development tasks. Do not mistake a candidate library or test fixture for a production decision.
 
-[Doc 30](../30-p12-10-integrated-simulation-and-real-node-testing.md) requires real mechanisms in integrated simulation, hostile tests, partition/recovery and scale, real-node and physical-device validation, and ordinary OSP regressions. No claimed passing tests or implementation. The maintainer and design/research assistant complete the technical review before local-agent handoff; final roadmap requires approval.
+[Doc 30](../30-p12-10-integrated-simulation-and-real-node-testing.md) requires real mechanisms in integrated simulation, hostile tests, partition/recovery and scale, real-node and physical-device validation, and ordinary OSP regressions. No claimed passing tests or implementation. The technical review is recorded in Docs 31–41, and [Doc 42](../42-p12-build-plan.md) is the approved build plan.
 
 ## Rejected product directions
 

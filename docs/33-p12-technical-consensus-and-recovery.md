@@ -1,6 +1,6 @@
 # P12 technical review 3 — distributed agreement, roster transitions and recovery
 
-**Status:** Architectural directions 6–10 agreed in maintainer discussion, 2026-11-29, following [Doc 32](32-p12-technical-identity-and-governance-history.md). Preferred consensus architecture and first library candidate only; not an accepted ADR, final wire protocol, dependency selection or implementation authorization. Product scope [Doc 26](26-p12-6-electoral-ledger-and-governance.md), [Doc 29](29-p12-9-community-division-dormancy-and-recovery.md). Handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Architectural directions 6–10 agreed in maintainer discussion, 2026-11-29, following [Doc 32](32-p12-technical-identity-and-governance-history.md). Preferred consensus architecture and first library candidate only; not a final wire protocol or dependency selection; Malachite is tested first ([Doc 42](42-p12-build-plan.md), trial 1b). Product scope [Doc 26](26-p12-6-electoral-ledger-and-governance.md), [Doc 29](29-p12-9-community-division-dormancy-and-recovery.md). Build plan [Doc 42](42-p12-build-plan.md).
 
 ## 6 — On-demand Byzantine fault-tolerant agreement (agreed direction)
 

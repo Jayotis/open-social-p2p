@@ -1,6 +1,6 @@
 # P12 technical review 9 — Front Page interface
 
-**Status:** Decisions 61–70 agreed in maintainer discussion, 2026-11-29. Working architecture, not accepted ADRs, implemented UI, final API contract or permission to implement. Product scope [Doc 28](28-p12-8-front-page-interface.md); [Doc 15](15-feature-responsibility-model.md), staged [ADR 0031](decisions/0031-app-shell-home-universe-you.md), technical dependencies [Docs 31–38](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development). Handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md). Interface examples in discussion illustrate behavior, not approved visual designs or measured data.
+**Status:** Decisions 61–70 agreed in maintainer discussion, 2026-11-29. Working architecture, not an implemented UI or final API contract; built with each stage of [Doc 42](42-p12-build-plan.md). Product scope [Doc 28](28-p12-8-front-page-interface.md); [Doc 15](15-feature-responsibility-model.md), staged [ADR 0031](decisions/0031-app-shell-home-universe-you.md), technical dependencies [Docs 31–38](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development). Build plan [Doc 42](42-p12-build-plan.md). Interface examples in discussion illustrate behavior, not approved visual designs or measured data.
 
 ## 61 — App and home-node responsibilities (agreed)
 

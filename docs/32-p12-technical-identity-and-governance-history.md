@@ -1,6 +1,6 @@
 # P12 technical review 2 — identity, collective approval and governance history
 
-**Status:** Five architectural directions agreed by the maintainer in discussion, 2026-11-29. This is a technical decision record for the P12 working design, not a final consensus specification, accepted numbered ADR, or permission to implement. Product scope [Doc 22](22-p12-2-community-identity-and-founding-agreement.md), [Doc 26](26-p12-6-electoral-ledger-and-governance.md), [Doc 29](29-p12-9-community-division-dormancy-and-recovery.md); preceding technical review [Doc 31](31-p12-technical-discovery-and-formation.md); handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Five architectural directions agreed by the maintainer in discussion, 2026-11-29. This is a technical decision record for the P12 working design, not a final consensus specification; exact records come in the stage spec ADRs of [Doc 42](42-p12-build-plan.md), approved 2026-11-29. Product scope [Doc 22](22-p12-2-community-identity-and-founding-agreement.md), [Doc 26](26-p12-6-electoral-ledger-and-governance.md), [Doc 29](29-p12-9-community-division-dormancy-and-recovery.md); preceding technical review [Doc 31](31-p12-technical-discovery-and-formation.md); build plan [Doc 42](42-p12-build-plan.md).
 
 ## Existing infrastructure
 
@@ -19,6 +19,8 @@ Use canonical JSON following [RFC 8785 (JCS)](https://www.rfc-editor.org/rfc/rfc
 Named approvals are individual identity signatures referencing the exact canonical agreement commitment, not a shared key or a specialized aggregate signature. Each approval is scoped to its community, action, authority snapshot and decision/version context; certificate verifies distinct eligible signers, correct threshold, validity and matching commitment. Preserve applicable role and historical key evidence. Use for moderator appointments, rule proposals/approvals and other named collective moderation/appeal actions, respecting the different thresholds in Docs 24, 26 and 27. Do not count one person twice due to role inheritance or multiple nodes. Do not confuse named approval with anonymous ballot or history finalization.
 
 Rust library candidate: [serde_json_canonicalizer](https://docs.rs/serde_json_canonicalizer/latest/serde_json_canonicalizer/) ([source](https://github.com/evik42/serde-json-canonicalizer)), advertises RFC 8785-compatible output and MIT license. No dependency or version selected. Check OSP Rust 1.91 baseline and supported ARM64/platform targets, dependency tree/license/advisories, maintenance, strict input validation, RFC vectors and independent implementation interoperability. No compilation or benchmark performed in this review.
+
+**Changed 2026-11-29 ([Doc 42](42-p12-build-plan.md), change 1, accepted):** no canonical JSON library. OSP keeps every record as the exact bytes its author signed, so approvals reference a record's object ID and nobody has to reproduce its bytes. Where nodes compute the same value from a set (electorate, closed ledger, roster), they hash the sorted 32-byte IDs behind a domain prefix. Named approvals stay as described above.
 
 ## 3 — Per-community authoritative governance history (agreed)
 
@@ -53,4 +55,4 @@ If certification cannot progress, governance waits and authorized social operati
 - Anonymous entitlement, ballots, private receipts, dynamic validation, thresholds and dispute handling remain separate Doc 26 technical review.
 - Retention and fetch of necessary lineage/authority proof, selective withholding, competing proposals, stale certificates and equivocation. Tests must cover independent serialization, invalid/noncanonical inputs, duplicate signers, replay/cross-community reuse, offline founders, contradictory certificates, restart and old-history catch-up; define measurable gates before acceptance.
 
-No tests, production code or dependency changes made. Record final protocol decisions through the normal ADR process before implementation handoff. Next: continue technical research of distributed agreement and the remaining founding/record synchronization dependencies; agree decisions with the maintainer before approving local-agent tasks.
+No tests, production code or dependency changes made. Record final protocol decisions through the normal ADR process before each stage's code. Next: continue technical research of distributed agreement and the remaining founding/record synchronization dependencies; agree decisions with the maintainer in the stage spec.
