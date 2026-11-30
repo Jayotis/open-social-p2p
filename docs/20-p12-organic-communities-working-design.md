@@ -232,6 +232,7 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 | [Doc 37 — Electoral ledger and governance](37-p12-technical-electoral-ledger-and-governance.md) | Decisions 41–50 agreed: fixed electorate, Semaphore candidate, anonymous ballot IDs and confirmation, certified ledger, reconciliation, conflicts, dynamic validation, disputes and automatic challenges; cryptographic and protocol gates open |
 | [Doc 38 — Moderation, discipline and appeals](38-p12-technical-moderation-discipline-and-appeals.md) | Decisions 51–60 agreed: signed actions, anonymous report proofs, bounded hides, matching approvals, precedence, scoped restrictions, impartial appeals and membership exclusion/reversal; exact protocol and policy gates open |
 | [Doc 39 — Front Page interface](39-p12-technical-front-page-interface.md) | Decisions 61–70 agreed: node-owned state, indexed feeds, events, offline intent, unified publishing, nested replies, permissions, elections, Activity and resource controls; API audit and device performance gates open |
+| [Doc 40 — Community division, dormancy and recovery](40-p12-technical-community-division-dormancy-and-recovery.md) | Decisions 71–80 agreed: ordinary formation for division/forks, local related communities, certified seat changes through vacancies, action-specific limited governance, recovery candidates, local dormancy, history retention and certified continuity or new-ID successor; exact policy and protocol gates open |
 
 Continue technical research before local-agent handoff.
 
