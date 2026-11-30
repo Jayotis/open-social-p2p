@@ -1,6 +1,6 @@
 # P12 trial 1a: Semaphore V4
 
-**Status:** run once on 2026-11-30 ([Doc 42](../42-p12-build-plan.md), stage 1). The trial code is on a branch that is never merged. Only this report is. **As published, the library fails three of the Go conditions:** it downloads files at run time, it panics on malformed input, and one of its dependencies has an open advisory. **With a small adaptation on OSP's side, it meets every one of the speed and memory marks by a wide margin.** The maintainer decides between the options at the end.
+**Status:** run once on 2026-11-30 ([Doc 42](../42-p12-build-plan.md), stage 1). **Decided the same day: OSP's own wrapper, for member reports and confidence registers only ([below](#decision-2026-11-30)).** The trial code is on a branch that is never merged. Only this report is. **As published, the library fails three of the Go conditions:** it downloads files at run time, it panics on malformed input, and one of its dependencies has an open advisory. **With a small adaptation on OSP's side, it meets every one of the speed and memory marks by a wide margin.** The maintainer decides between the options at the end.
 
 ## What was tested
 
@@ -136,4 +136,8 @@ Semaphore proofs are Groth16 proofs. Their zkeys come from a multi-party ceremon
 
    Neither is needed on the numbers: Semaphore is about 100 times faster than the marks.
 
-**Question for the maintainer:** option 1, 2 or 3? If 1: which depths? 16 covers 65,536 members and 20 covers about a million.
+## Decision, 2026-11-30
+
+**Option 1, OSP's own wrapper** ([Doc 42](../42-p12-build-plan.md), stage 10.0). It is used only for **member reports** (the 24-hour hide threshold) and **confidence registers**. There, the fact that an entry exists is the opinion itself, so it has to be anonymous and still count each member once. In the maintainer's words, there's "no need to patch it later when a large community gets a large group of trolls who look at the code".
+
+**Ballots don't use it.** In the maintainer's election design, ballots are plain anonymous entries and validation is public, under members' own names, on a second ledger. That design was corrected in Docs 26 and 37 on the same day. Which depths to compile in is decided in stage 10's spec.
