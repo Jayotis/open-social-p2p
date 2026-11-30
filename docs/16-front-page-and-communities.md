@@ -39,5 +39,6 @@ The technical review specifies exact phone-node interfaces, canonical records, h
 | [28](28-p12-8-front-page-interface.md) | Front Page UI |
 | [29](29-p12-9-community-division-dormancy-and-recovery.md) | Lifecycle and recovery |
 | [30](30-p12-10-integrated-simulation-and-real-node-testing.md) | Integrated validation and pre-development technical review |
+| [42](42-p12-build-plan.md) | Build plan: order of work, stage specs and exit checks (proposed 2026-11-29) |
 
 Do not build a single-owner production prototype or defer shared governance until public use. The maintainer and design/research assistant resolve architecture first; the local agent receives an approved dependency-aware implementation roadmap. Fixtures can isolate tests but cannot authorize production formation or substitute for real mechanisms. Final acceptance requires isolated and integrated tests, real-node evidence, physical phone journeys and regression coverage under Doc 30. No independent external testers required for technical completion.

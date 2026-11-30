@@ -238,3 +238,5 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 The numbered technical direction review is recorded. Architecture consolidation, remaining protocol and dependency verification, and explicit roadmap approval are separate next steps before local-agent handoff.
 
 The maintainer and design/research assistant audit the actual OSP repository, determine reusable infrastructure and dependency status, research technical alternatives and agree decisions one at a time. Follow the review areas and handoff gate in Doc 30. Record source commits, implementation/test status, protocol contracts, security/privacy assumptions, licensing, resource cost and explicit decisions. Resolve architectural questions before giving the local agent scoped development tasks. No P12 production implementation is authorized by completion of the product design. Existing independent backlog work may continue. Exploratory measurements inform later acceptance gates; no simulations or tests have passed by virtue of these documents.
+
+**Build plan:** [Doc 42](42-p12-build-plan.md), proposed 2026-11-29, turns these decisions into an order of work for approval.
