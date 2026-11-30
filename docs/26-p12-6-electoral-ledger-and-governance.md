@@ -4,6 +4,8 @@
 
 **Technical review:** [Doc 32](32-p12-technical-identity-and-governance-history.md) distinguishes political approval from technical history finalization. All recognized member nodes are initially eligible for the fixed certification roster; actual consensus, quorum, roster transitions and anonymous electoral mechanisms remain research gates. No new political approval threshold is established by this direction.
 
+**Consensus follow-up:** [Doc 33](33-p12-technical-consensus-and-recovery.md) records preferred on-demand Tendermint-style BFT, Malachite as first candidate and automatic certified roster transitions; no library or exact quorum adopted. Technical certification is not an additional political approval.
+
 ## Objective
 
 Adapt the maintainer's recovered The Vote (Governance website, WordPress page 655, backup 2024-03-19; recovered Markdown Governance-The-Vote.md) to OSP community governance. The objective is to detect an unreliable or fraudulent election and prevent its result from changing governance, not to promise that fraud attempts are impossible. Verify one eligible entitlement per identity, detect duplicate/counterfeit votes, protect ballot privacy in normal operation and allow individual ballot checks and independent result verification. This is a social media community, not a national election: keep complexity proportionate; reuse OSP privacy and synchronization infrastructure where practical. No centralized electoral authority, money, transferable asset market, global blockchain or new project-operated election service required.
