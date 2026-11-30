@@ -4,6 +4,8 @@
 
 **Technical dependency:** [Doc 40](40-p12-technical-community-division-dormancy-and-recovery.md) records decisions 71–80. Integrated validation must distinguish ordinary social availability, political leadership recovery and technical certified continuity, including partitions, seat contraction through vacancies and new-ID successors where same-ID revival cannot be authorized.
 
+**Technical follow-up:** [Doc 41](41-p12-technical-integrated-simulation-and-real-node-testing.md) records agreed decisions 81–90, including reproducible behavioral simulation, accelerated clocks, fault injection, progressive scale, physical-device validation, versioned acceptance gates and dependency-aware implementation. No measurements, tests or production implementation are authorized by this record; architecture consolidation and explicit roadmap approval remain separate steps.
+
 ## A — Simulation architecture
 
 Extend existing OSP simulation tools (including osp-world and osp-crowd, subject to code audit) rather than inventing a separate incompatible model. Reuse real verification, admission, work, election and state transition code wherever the mechanism is under test. Simulate behaviours (casual readers, active contributors, writers, moderation/governance work, inactivity and dishonest participants), not predetermined earned roles or outcomes. A fixture may deliberately establish preconditions for an isolated test; label it and replace it with actual mechanisms for integrated acceptance.
