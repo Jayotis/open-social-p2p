@@ -2,6 +2,8 @@
 
 **Status:** Accepted (2026-11-14), the maintainer's decision the day it was proposed. Step P1 of the Product Alpha ([ADR 0030](0030-product-alpha-before-testers.md)). Changes the app only; the client protocol ([ADR 0008](0008-device-pairing-and-client-protocol.md)) is unchanged.
 
+**Revision 2026-11-29 (agreed P12/P13 product direction):** retain the original accepted P1 shell and its historical gates below. As P12 and P13 are implemented, extend the primary destinations in order to **Home · Front Page · Media · Universe · You**. P12 adds Front Page; P13 adds Media. Do not display an unimplemented destination as functional. Keep global Post and Activity, node summary access, plain language, first-run Universe and Home feed behavior. [Doc 28](../28-p12-8-front-page-interface.md) specifies Front Page, and [Doc 30](../30-p12-10-integrated-simulation-and-real-node-testing.md) requires technical review before implementation. The earlier rejection of a different five-tab arrangement is historical, not a rejection of this agreed layout. The revised navigation gate exercises every implemented destination and global action from every place, accessible layouts and physical phones; detailed API/interaction changes require technical review. This amendment does not assert the five-place shell is built.
+
 ## Context
 
 Today the app opens on a feed, with search, people, trust, reply requests and node status reached from buttons around it. The node's state is the most prominent thing on screen: a banner, Tor state, endpoint IDs. A new person sees software for running a node, and an empty feed until they follow someone (since 2026-11-14, that feed points to search).

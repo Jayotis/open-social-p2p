@@ -26,7 +26,7 @@ A person should be able to see why something was hidden and undo their own local
 
 ## Helping community moderators
 
-For the first public-community prototype in [ADR 0041](decisions/0041-public-communities-and-stewards.md), a moderator's node may help by:
+For P12 public communities in the revised proposed [ADR 0041](decisions/0041-public-communities-and-stewards.md), a moderator's node may help by:
 
 - grouping duplicate reports;
 - finding repeated/link spam;
@@ -36,7 +36,7 @@ For the first public-community prototype in [ADR 0041](decisions/0041-public-com
 
 By default, the moderator approves the action.
 
-Later, a moderator may explicitly allow a bounded automatic action for obvious, reversible cases. That should be learned from real moderation use rather than assumed now.
+For P12, scripts and AI flag for human review; no autonomous moderator authority is approved. The independent recognized-member report threshold in [Doc 27](27-p12-7-moderation-discipline-and-appeals.md) is a separate protocol-authorized temporary hide, not an automated helper's decision. Any future autonomous helper actions require a separate approved decision.
 
 ## What helpers never decide
 
@@ -166,7 +166,7 @@ Test at least:
 1. **Simple personal filters:** existing blocks/mutes plus duplicate/link/word rules.
 2. **Local helper interface:** one result format, limits and a review queue.
 3. **Optional local models:** sandbox/resource limits, advisory by default.
-4. **Community assistance:** only after ADR 0041's first community prototype exists.
+4. **Community assistance:** within the approved P12 moderation implementation sequence, after technical review and applicable authorization mechanisms exist.
 5. **Bounded automation:** only after real moderation use shows which reversible actions are safe to automate.
 
 ## Gate
@@ -176,6 +176,6 @@ Assisted moderation is ready when:
 - OSP works normally with it all switched off;
 - helpers cannot access unrestricted signing authority;
 - personal filtering cannot accidentally become public moderation;
-- automatic community actions, if enabled, are bounded and reversible;
+- scripts and AI do not autonomously exercise community moderation authority under P12; the separate verified member-report temporary hide follows Doc 27;
 - failures cannot stop the node's core work;
 - the person can understand and undo important local outcomes.

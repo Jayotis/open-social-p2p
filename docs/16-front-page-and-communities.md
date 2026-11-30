@@ -1,206 +1,43 @@
-# Front Page and Public Communities
+# Front Page and public communities
 
-**Status:** Planned for P12 before the Product Alpha release; subject to scoped review, including Bitsocial research before implementation. The first community prototype is proposed in [ADR 0041](decisions/0041-public-communities-and-stewards.md). This document does not make ADR 0041 accepted and does not change the current Home · Universe · You Product Alpha.
+**Status:** P12 product design agreed 2026-11-29. Replaces the previous single-owner F1/F2 prototype plan. See [Doc 20](20-p12-organic-communities-working-design.md) and scoped Docs 21–30 for the requirements; [ADR 0041](decisions/0041-public-communities-and-stewards.md) is the revised proposed architectural decision. Technical research and infrastructure review precede an approved local-agent development roadmap. No implementation authorization here.
 
-Front Page is OSP's public discussion experience: people discover communities, subscribe to them, start discussions and participate in nested conversations. Communities are public in the first version.
+## Product
 
-The implementation follows [doc 15](15-feature-responsibility-model.md): the app presents and captures intent; the home node maintains the person's community state and works in the background; independent nodes exchange signed community records.
+Front Page is the public community discussion experience. Communities develop around sustained ordinary conversations and relationships, with voluntary formation and independently verifiable collective founding, not permanent ownership by a creator. Names and community-interest tags are nonexclusive. People can belong to multiple communities, specialize or form independent alternatives without permission. Private groups are separate future work.
 
-**Navigation is not decided here.** [ADR 0031](decisions/0031-app-shell-home-universe-you.md) still defines Home · Universe · You. Before Front Page becomes another place, decide whether the shell changes or Front Page lives inside an existing place (see [Later](#later)).
+The staged shell direction is Home · Front Page · Media · Universe · You, with Post and Activity accessible globally ([ADR 0031](decisions/0031-app-shell-home-universe-you.md), [Doc 28](28-p12-8-front-page-interface.md)). P12 supplies Front Page and P13 supplies Media; current Product Alpha behavior remains until the relevant stages are built.
 
-## Product shape
+Front Page has Joined, chronological New and Discover (locally observed suggestions, emerging groups, related communities and potentially inactive communities). Discover is not a popularity ranking and does not change [ADR 0038](decisions/0038-likes-and-activity.md). Hot/Top or ranking changes need separate decisions. Show incomplete/freshness information honestly; no claim of complete global counts.
 
-The first Front Page prototype should be simple:
+## Community operation
 
-- **Joined:** discussions from communities the person follows;
-- **New:** chronological eligible community posts.
+- Voluntary subscription consents to bounded community hosting. Visitor reads publicly; Subscriber can participate in replies; Reader standing is earned through independently checked work and valid membership vouchers. Writers earn social recognition and can publish and sponsor; moderators and founders inherit lower roles. General recognized members have one vote each.
+- Founding requires an agreed electorate, immutable identity/genesis, approved rules and at least three willing founders in an odd initial roster, independently certified. No shared private key, single owner or mandatory project-operated community service.
+- Posts remain author-owned signed objects. Author-authorized placements reference originals, with separate community threads; independently verify publication eligibility, no routine moderator preapproval. Subscriber replies are nested, signed, distributed and independent of the root author's availability. Preserve independent descendants on author deletion.
+- Collective governance uses anonymous one-use electoral entitlement, open ledger, private individual verification and independently certified decisions. Ordinary official app hides live tallies. Annual and triggered confidence/rule review, promotions, vacancies, appeals and legitimate recovery are specified in Docs 24, 26, 27 and 29.
+- Reactive moderation is scoped to a community. Temporary hides, two-moderator removal, targeted discipline and impartial appeals follow Doc 27; no author Delete by moderators. Scripts flag for human review, except the separately authorized protocol mechanism for verified independent member-report temporary hides. Permanent membership exclusion requires certified membership election. Ordinary discipline does not erase earned reputation or voting rights.
+- Distributed partial replication, scarcity-first community retention, independent storage holds, owner budget and bounded incremental sync. No guarantee every historical file remains available. Preserve necessary identity/governance proof. Dormancy is not dissolution or permission to take over an identity. Legitimate recovery may use restricted historical membership bootstrap.
 
-**Hot, Top and Discover come later.** [ADR 0038 §2](decisions/0038-likes-and-activity.md#2-what-a-like-is-not) explicitly says Likes do not affect feed order, and changing that needs its own decision record. Front Page must not quietly turn Likes into votes or ranking input.
+## Responsibilities and privacy
 
-No view may imply that one node has a complete global count or ranking when it does not. [Doc 08](08-open-feed-algorithm.md) remains the proposal for transparent ranking once a later ADR allows ranking signals.
+Follow [Doc 15](15-feature-responsibility-model.md). Flutter shows state and captures intent; the home node verifies authority, maintains indexes and durable drafts/actions, signs appropriately authorized records and works while the phone is closed. Other nodes exchange authorized signed records and independently verify evidence; no leader required as sole intermediary. The phone contacts its own node, not community indexes.
 
-A community page shows:
+The technical review specifies exact phone-node interfaces, canonical records, historical eligibility, permissioned read/write/relay scopes, sync, replication, electoral agreement and limits. Preserve existing private reading and relationship boundaries, transport permissions and ordinary ADR 0028 threads. Do not export private viewing history, machine trust records or secret ballot mappings. Private reports and appeals do not become public dossiers. Separate personal filtering from community moderation. Durable retries do not duplicate actions. Missing evidence is not proof of emptiness or abandonment.
 
-- name, icon, description and public rules;
-- whether the owner has joined;
-- public discussions and nested replies;
-- its owner and co-moderators, and what they have hidden or muted;
-- moderation state where it affects what the viewer sees;
-- freshness/coverage when the local node does not have a complete current view.
+## Scope and gates
 
-## App work
+| Specification | Scope |
+| --- | --- |
+| [21](21-p12-1-discovery-and-organic-formation.md) | Organic discovery and formation |
+| [22](22-p12-2-community-identity-and-founding-agreement.md) | Founding identity and agreement |
+| [23](23-p12-3-subscriptions-synchronization-and-hosting.md) | Hosting, subscriptions and sync |
+| [24](24-p12-4-layered-standing-and-sponsorship.md) | Membership and sponsorship |
+| [25](25-p12-5-thread-admission-and-nested-replies.md) | Distributed discussions |
+| [26](26-p12-6-electoral-ledger-and-governance.md) | Electoral governance |
+| [27](27-p12-7-moderation-discipline-and-appeals.md) | Moderation and appeals |
+| [28](28-p12-8-front-page-interface.md) | Front Page UI |
+| [29](29-p12-9-community-division-dormancy-and-recovery.md) | Lifecycle and recovery |
+| [30](30-p12-10-integrated-simulation-and-real-node-testing.md) | Integrated validation and pre-development technical review |
 
-The Flutter app owns the interaction:
-
-- show the Front Page experience after its navigation placement is decided;
-- browse Joined/New in the first prototype;
-- open a community and its rules;
-- join/leave;
-- start a discussion;
-- read and write nested replies;
-- vote/react when that protocol is decided;
-- report content;
-- show community removal vs the owner's own local filter clearly;
-- create a community;
-- invite/accept co-moderators;
-- review a simple moderation queue;
-- show stale/incomplete community data in plain language.
-
-Normal screens should not expose hashes, keys, endpoints or Tor. Advanced may show the verifiable details.
-
-The app never contacts community index nodes directly. It requests community state from its own home node.
-
-## Client API work
-
-Exact names are provisional. The client API should express user intent and return durable state, for example:
-
-- `frontPage(mode, cursor)`
-- `community(id)`
-- `joinCommunity(id)` / `leaveCommunity(id)`
-- `communityThread(root, cursor)`
-- `createCommunity(draft)`
-- `placePost(community, postDraft)`
-- `replyInCommunity(parent, draft)`
-- `reportCommunityContent(target, reason)`
-- `moderationQueue(community)`
-- `moderateCommunity(action)`
-- `inviteModerator(community, person)` / `acceptModerator(invite)` / `removeModerator(community, person)`
-
-Long operations return a durable pending state. Reopening the app must not duplicate a post or moderation action.
-
-The API returns enough provenance for the app to explain "removed by community", "hidden by you" and "community data may be stale" without making Flutter verify protocol records itself.
-
-## Home-node work
-
-The node owns the persistent community experience:
-
-- community subscriptions;
-- verified Community IDs and current owner/co-moderator list;
-- rules and metadata;
-- discovery and synchronization of independent community indexes;
-- local community post/reply indexes;
-- nested-thread assembly;
-- moderation hides/restores and 24-hour mutes;
-- outgoing community actions and retry;
-- local Front Page candidates (Joined and New; ranking waits for a ranking ADR);
-- personal filtering before presentation;
-- bounded cache/storage and community-history retention;
-- background refresh while the app is closed;
-- optional assisted moderation under [doc 19](19-node-assisted-moderation.md).
-
-When the person is the community's owner or a co-moderator, their node checks that they still are before signing an action. The app asking for an action is not enough to make it valid.
-
-A community index that is missing records cannot cause the node to present "nothing exists" as a verified fact. Coverage/freshness are part of local state.
-
-## Protocol work
-
-[ADR 0041](decisions/0041-public-communities-and-stewards.md) proposes the first community foundation. The first protocol work should settle only what F1-F2 need:
-
-- Community ID and immutable founding record;
-- mutable community metadata/rules;
-- owner and accepted co-moderators;
-- community placement of an existing signed Note;
-- reversible community hides/restores and 24-hour mutes;
-- basic community index/catch-up;
-- nested replies with parent, root and community context;
-- author deletes interacting with community indexes;
-- rate/size/replay limits.
-
-Shared stewardship, permanent-ban voting, appeals, succession/recovery and conflicting governance histories are later work (see [Later](#later)), until real communities show which problems actually need solving.
-
-The author's original Note stays an ordinary OSP signed object. A community references it instead of rewriting ownership.
-
-The precise relationship between creator-controlled ADR 0028 threads and community-controlled nested discussion needs its own protocol decision before implementation.
-
-## Ranking and voting
-
-The first prototype uses **New**, chronological after eligibility and filtering, and **Joined**.
-
-Hot/Top/Discover are blocked on a later ADR because [ADR 0038 §2](decisions/0038-likes-and-activity.md#2-what-a-like-is-not) says Likes do not affect any feed order. That ADR must be deliberately changed or a different ranking/voting signal designed and tested first.
-
-When ranking is added later, it still runs on the owner's node and must keep moderation, personal blocks and network performance separate from popularity.
-
-## Moderation
-
-ADR 0041's first prototype uses immediate, reversible moderation:
-
-- the owner or an accepted co-moderator may hide/remove from the community immediately;
-- they may restore it;
-- they may mute someone from the community for at most 24 hours;
-- there is no permanent community ban in F1-F2;
-- community moderation never signs an author's Delete.
-
-Permanent bans, appeals and shared governance wait until real use shows what is needed.
-
-The home node may help the owner and co-moderators with local rules, scripts or AI, but a helper is not a moderator and acts only within the limits in doc 19. See [doc 19](19-node-assisted-moderation.md).
-
-## Privacy
-
-Public communities are not private groups.
-
-Reading should avoid exposing a stable public identity merely because someone opened a thread, following ADR 0024/0028's viewing principles where practical. Posting, replying, moderation actions and other signed public participation identify the signer.
-
-Private reports and appeal evidence must not be copied into public community indexes merely because the moderation outcome is public.
-
-Joined-community subscriptions are local state unless a later protocol explicitly makes them public.
-
-## Build order
-
-### F1 — Community identity and local subscriptions
-
-- create/read a public community;
-- join/leave locally;
-- signed community metadata and rules;
-- the creator as owner, and co-moderators who accept;
-- basic independent index discovery;
-- community page in the app.
-
-### F2 — Discussions
-
-- place existing posts into communities;
-- community feed;
-- nested replies;
-- author delete handling;
-- bounded pagination/catch-up;
-- real phone-to-node journeys.
-
-### F3 — Learn from real use
-
-Do not prebuild the full governance system. After F1-F2 have real users, measure:
-
-- how often one owner is not enough;
-- how co-moderators disagree;
-- whether 24-hour mutes are enough;
-- what spam/abuse actually reaches communities;
-- which index failures occur in practice.
-
-Only then decide shared stewardship, permanent bans, appeals and succession.
-
-### F4 — Ranking and discovery, after a ranking ADR
-
-Possible later work:
-
-- Hot/Top/Discover;
-- community search;
-- transparent local ranking;
-- abuse/Sybil tests for whichever public signals are chosen.
-
-## Gate
-
-The first Front Page prototype is ready for testing when:
-
-- a person can create/join a public community, read, post and reply from the phone while the node does the network work;
-- a community owner can add a co-moderator who explicitly accepts;
-- owner/co-moderators can hide, restore and apply a 24-hour mute;
-- a moderator cannot delete another person's original signed post;
-- a stale/incomplete index is shown as stale/incomplete rather than as an empty community;
-- personal filtering does not become a public moderation action;
-- resource limits hold under floods;
-- the same signed post may appear in multiple communities without changing authorship.
-
-## Later
-
-Kept here so they aren't lost, and not prerequisites for F1–F2. Revisit each only when real communities give a reason.
-
-- **Shared governance:** several stewards sharing control instead of one owner; majority approval for permanent community bans; shared approval for adding or removing stewards and changing important rules; independent appeals; succession when stewards leave; a recovery plan when too few remain; what to do if two different signed governance histories appear. Don't pick thresholds or recovery delays before there is real use to test them against.
-- **Where Front Page and Media go in the app:** [ADR 0031](decisions/0031-app-shell-home-universe-you.md) defines three places, Home, Universe and You. Before Front Page or Media changes that, decide from real use whether Media is a mode inside Home or its own place, whether Front Page is its own place, or whether another layout works better. A planning doc doesn't silently supersede ADR 0031; a new ADR does.
+Do not build a single-owner production prototype or defer shared governance until public use. The maintainer and design/research assistant resolve architecture first; the local agent receives an approved dependency-aware implementation roadmap. Fixtures can isolate tests but cannot authorize production formation or substitute for real mechanisms. Final acceptance requires isolated and integrated tests, real-node evidence, physical phone journeys and regression coverage under Doc 30. No independent external testers required for technical completion.
