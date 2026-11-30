@@ -4,6 +4,8 @@
 
 **Technical dependency:** [Doc 38](38-p12-technical-moderation-discipline-and-appeals.md) defines the agreed moderation and appeal architecture, including automatic hide expiry, scoped restrictions, enforceable appeal decisions and continued appeal access after exclusion. UI presents verified node state and captures intent, not independent authority.
 
+**Technical follow-up:** [Doc 39](39-p12-technical-front-page-interface.md) records decisions 61–70, including local indexed feeds, event-driven updates, bounded offline caching and durable queued intent, unified composer, progressive reply loading, shared permissions, election UI, Activity and automatic resource allocation. Exact app–node contracts and physical-device performance gates remain open.
+
 ## Objective and responsibilities
 
 OSP should feel like a social media application that happens to be decentralized, not a decentralized system that happens to provide social media. People discover and participate in public communities without needing to understand cryptographic proofs, distributed ledgers, replication or reputation algorithms. Preserve [Doc 15](15-feature-responsibility-model.md): Flutter presents state and captures intent; the person's home node owns durable community state, checks authority, signs records, synchronizes and performs background work. The app does not contact community peers/indexes directly or decide protocol validity. Ordinary screens use plain words; Advanced exposes useful independently verifiable details without disclosing private credentials or reading history.
