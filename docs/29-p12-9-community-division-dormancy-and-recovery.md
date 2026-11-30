@@ -6,6 +6,8 @@
 
 **Interface dependency:** [Doc 39](39-p12-technical-front-page-interface.md) records the agreed node-owned Front Page architecture. Lifecycle, recovery and related-community views should present verified local node state, with incomplete evidence and freshness made explicit; the app does not determine authority or initiate a takeover.
 
+**Technical follow-up:** [Doc 40](40-p12-technical-community-division-dormancy-and-recovery.md) records decisions 71–80, including contraction through natural vacancies, action-specific limited governance, historical participation and essential-record retention, and verified continuity or new-ID successor. Exact seat transition, historical bootstrap and retention/protocol gates remain open.
+
 ## Objective
 
 Communities grow, specialize, divide, decline, become quiet or dormant and potentially revive without a permanent owner, central community registry or mandatory project-operated infrastructure. Preserve author ownership, voluntary relationships and independent community identity. Separate social operation from governing authority. Preserve legitimate historical continuity where surviving evidence permits it; no automatic takeover of an inactive identity or guarantee of indefinite availability.
