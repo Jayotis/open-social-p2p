@@ -24,6 +24,7 @@ use opened::NOT_OPENED;
 mod activity;
 mod blocks;
 pub(crate) mod carriers;
+pub(crate) mod community;
 mod hide;
 mod likes;
 mod opened;
@@ -806,7 +807,96 @@ const MIGRATIONS: &[&str] = &[
                ELSE '' END,
                added_ms
         FROM blobs;",
+    // The community store (ADR 0045 §2.3, `db::community`). Every checked
+    // community record, by `seq`, this node's own order of arrival, which
+    // peers' cursors count along. `scope` is NULL only for a delete whose
+    // target hasn't arrived; `target` is set only on deletes. `epoch` changes
+    // if the records are ever rebuilt or trimmed, and `next_seq` hands out
+    // `seq`, so a delete can be given a new one when its scope is learned.
+    // Records missing something they depend on wait in `community_pending`,
+    // with what each waits for in `community_waits`. `community_cursors` and
+    // `community_carried` are for sync (§2.4). The views are derived, apart:
+    // `COMMUNITY_VIEWS_SCHEMA`.
+    "CREATE TABLE community_state (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        epoch    TEXT NOT NULL,
+        next_seq INTEGER NOT NULL
+    );
+    INSERT INTO community_state (singleton, epoch, next_seq)
+        VALUES (1, lower(hex(randomblob(16))), 1);
+    CREATE TABLE community_records (
+        id           TEXT PRIMARY KEY,
+        seq          INTEGER NOT NULL UNIQUE,
+        community    TEXT NOT NULL,
+        kind         TEXT NOT NULL,
+        scope        TEXT,
+        actor        TEXT NOT NULL,
+        target       TEXT,
+        published_ms INTEGER NOT NULL,
+        received_ms  INTEGER NOT NULL,
+        signed       TEXT NOT NULL
+    );
+    CREATE INDEX community_records_by_scope ON community_records(community, scope, seq);
+    CREATE INDEX community_records_by_target ON community_records(target) WHERE target IS NOT NULL;
+    CREATE TABLE community_pending (
+        id          TEXT PRIMARY KEY,
+        community   TEXT NOT NULL,
+        from_node   TEXT,
+        arrived_ms  INTEGER NOT NULL,
+        signed      TEXT NOT NULL
+    );
+    CREATE INDEX community_pending_by_community ON community_pending(community);
+    CREATE INDEX community_pending_by_arrival ON community_pending(arrived_ms);
+    CREATE TABLE community_waits (
+        missing TEXT NOT NULL,
+        waiting TEXT NOT NULL,
+        PRIMARY KEY (missing, waiting)
+    );
+    CREATE INDEX community_waits_by_waiting ON community_waits(waiting);
+    CREATE TABLE community_cursors (
+        peer      TEXT NOT NULL,
+        community TEXT NOT NULL,
+        scope     TEXT NOT NULL,
+        after_seq INTEGER NOT NULL,
+        epoch     TEXT NOT NULL,
+        PRIMARY KEY (peer, community, scope)
+    );
+    CREATE TABLE community_carried (
+        community TEXT NOT NULL,
+        peer      TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (community, peer)
+    );",
 ];
+
+/// What the community store derives from `community_records` alone (ADR
+/// 0045 §2.3): each community's founding fields and members, and its live
+/// records, those neither a delete nor deleted. Not in `MIGRATIONS`:
+/// `Db::open` builds them from the records whenever they're missing, so a
+/// migration that changes them drops them.
+const COMMUNITY_VIEWS_SCHEMA: &str = "
+CREATE TABLE community_founding (
+    community    TEXT PRIMARY KEY,
+    actor        TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    published_ms INTEGER NOT NULL
+);
+CREATE TABLE community_members (
+    community TEXT NOT NULL,
+    member    TEXT NOT NULL,
+    PRIMARY KEY (community, member)
+);
+CREATE TABLE community_live (
+    id           TEXT PRIMARY KEY,
+    community    TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    scope        TEXT NOT NULL,
+    actor        TEXT NOT NULL,
+    published_ms INTEGER NOT NULL,
+    seq          INTEGER NOT NULL
+);
+CREATE INDEX community_live_by_community ON community_live(community, seq);
+";
 
 /// Withdrawals from being listed kept (`withdrawn_people`), the newest: about
 /// a megabyte. Identities are free, so a directory could list many.
@@ -1193,6 +1283,8 @@ impl Db {
         migrate(&conn).with_context(|| format!("updating {}", path.display()))?;
         build_search_index(&conn)
             .with_context(|| format!("building the search index of {}", path.display()))?;
+        community::build_views(&conn)
+            .with_context(|| format!("building the community views of {}", path.display()))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -5656,10 +5748,23 @@ pub(crate) mod tests {
             db.put_blob(&own, BlobClass::Own, 10).unwrap();
             db.put_blob(&hosted, BlobClass::Replica, 20).unwrap();
             db.note_shared(&hosted, &post).unwrap();
+            // Back to just before the holds migration, dropping it and
+            // every table added after it.
+            let holds = MIGRATIONS
+                .iter()
+                .position(|m| m.contains("CREATE TABLE holds"))
+                .unwrap();
+            let later: String = MIGRATIONS[holds..]
+                .iter()
+                .flat_map(|m| m.split("CREATE TABLE ").skip(1))
+                .map(|rest| rest.split_whitespace().next().unwrap())
+                .map(|table| format!("DROP TABLE {table}; "))
+                .collect();
             db.conn()
                 .execute_batch(&format!(
-                    "DROP TABLE holds; PRAGMA user_version = {};",
-                    MIGRATIONS.len() - 1
+                    "DROP TABLE community_founding; DROP TABLE community_members;
+                     DROP TABLE community_live;
+                     {later}PRAGMA user_version = {holds};"
                 ))
                 .unwrap();
         }
@@ -8129,6 +8234,11 @@ pub(crate) mod tests {
                      DROP TABLE held_vouches; DROP TABLE given_vouches;
                      DROP TABLE partners; DROP TABLE partner_days;
                      DROP TABLE holds;
+                     DROP TABLE community_state; DROP TABLE community_records;
+                     DROP TABLE community_pending; DROP TABLE community_waits;
+                     DROP TABLE community_cursors; DROP TABLE community_carried;
+                     DROP TABLE community_founding; DROP TABLE community_members;
+                     DROP TABLE community_live;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

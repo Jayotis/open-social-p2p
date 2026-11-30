@@ -216,7 +216,7 @@ impl ProtocolHandler for SharedBlobs {
 
 /// A running home node.
 pub struct Node {
-    core: Arc<Core>,
+    pub(crate) core: Arc<Core>,
     router: Router,
     /// The media and direct endpoints' and the machine name's, when they're on.
     endpoint_routers: Vec<Router>,

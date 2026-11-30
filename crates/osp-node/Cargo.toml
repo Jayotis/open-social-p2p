@@ -11,6 +11,9 @@ repository.workspace = true
 # `Node::spawn_sim` and the simulated network, for the harness (`osp-sim`)
 # and tests only. Nothing in `config.toml` or the CLI reaches it.
 sim = ["osp-proto/test-clock", "iroh/unstable-custom-transports", "dep:iroh-base", "dep:n0-watcher", "dep:noq-udp"]
+# Test-only communities: the `fixture_*` community record kinds (ADR 0045).
+# Never in a release build, which can't parse, store or pass them on.
+community-fixtures = ["osp-proto/community-fixtures"]
 
 [dependencies]
 osp-proto.workspace = true
@@ -40,8 +43,8 @@ tracing.workspace = true
 [dev-dependencies]
 # Tests move the clock forward (ADR 0045).
 osp-proto = { workspace = true, features = ["test-clock"] }
-# The tests use `Node::spawn_sim` to shorten waits.
-osp-node = { path = ".", features = ["sim"] }
+# The tests use `Node::spawn_sim` to shorten waits, and test-only communities.
+osp-node = { path = ".", features = ["sim", "community-fixtures"] }
 iroh-relay = { workspace = true, features = ["server"] }
 tempfile.workspace = true
 # Paused time for tests of waits (`hops::race`).

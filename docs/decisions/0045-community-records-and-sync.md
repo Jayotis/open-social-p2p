@@ -135,6 +135,16 @@ All five accepted as leaned, 2026-11-30.
 4. **The test clock: one per process, or one per node.** Leaning: **one per process**. It covers all 174 `now_ms()` callers with a change inside one function. One per node would carry a clock through every node and database call: a much larger change, needed only if a test wants two nodes with different times. Tests that move time get a file of their own.
 5. **Where `osp/community/0` is served.** Leaning: **the media endpoint**, which is relay-only and already serves the follower swarm's files and replies. The other choice is the machine endpoint (ADR 0015), which would put community work under the machine name. But carrying a community is the person's declared choice (stage 4), not something the machine does on its own.
 
+## Decided while building
+
+Code is built from this ADR, so details settled while writing 2.3 are recorded here.
+
+- **A delete whose target hasn't arrived has no scope yet, and isn't served.** A delete's scope is its target's scope, and until the target comes Kim's node doesn't know it. `ids` answers by scope, so such a delete can't be listed, and Kim passes it on only once she can place it.
+- **When the target comes, only its author's early deletes get a scope,** each with a new `seq`, so a peer whose cursor in that scope had already passed the delete's old `seq` still sees it. An early delete by anyone else counts for nothing. It's kept but never served and never hides the target: Mallory can't remove Alice's post by deleting it first.
+- **Only the founder or a member may send a delete whose target hasn't arrived.** Without this, anyone could store any number of them under fresh keys, which cost nothing. Once the target is here, the author check alone applies, so someone who has left can still take back their own post.
+- **Deletes of targets never seen are kept, with no limit in stage 2.** Filling the store this way costs Mallory a member's key. The membership rules of later stages should limit them, for example by dropping a member's deletes along with the member.
+- **Open: records signed before their key is revoked.** Ordinary objects by a revoked key are dropped (`drop_revoked`). For community records this ADR doesn't say. Dropping them trims the store, which under 2.4 means a new epoch. Leaning: drop them and pick a new epoch. Waiting on the maintainer.
+
 ## Consequences
 
 - Every later stage adds its kinds to one enum, with a row in the rights table, and gets checking, waiting, storing and sync for free.

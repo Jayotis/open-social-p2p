@@ -98,6 +98,22 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Its name, as stored and sent.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Scope::Discovery => "discovery",
+            Scope::Content => "content",
+            Scope::Membership => "membership",
+            Scope::Moderation => "moderation",
+            Scope::Administration => "administration",
+        }
+    }
+
+    /// The scope with this name, if there is one.
+    pub fn from_name(name: &str) -> Option<Scope> {
+        Self::SYNC_ORDER.into_iter().find(|s| s.as_str() == name)
+    }
+
     /// The order a node pulls a community in (ADR 0045 §2.4): governance
     /// first, because everything else is checked against it, and moderation
     /// before content, so a removal lands before what it removes is shown.
@@ -373,6 +389,13 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), 5);
+        // Stored by the name serde gives it, and read back.
+        for scope in Scope::SYNC_ORDER {
+            let json = serde_json::to_string(&scope).unwrap();
+            assert_eq!(json, format!("\"{}\"", scope.as_str()));
+            assert_eq!(Scope::from_name(scope.as_str()), Some(scope));
+        }
+        assert_eq!(Scope::from_name("Content"), None);
     }
 
     /// A delete signed with its JSON padded by whitespace to exactly `len`
