@@ -230,6 +230,7 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 | [Doc 35 — Standing and sponsorship](35-p12-technical-standing-and-sponsorship.md) | Decisions 21–30 agreed: scoped vouchers, renewal, historical eligibility, local derived standing, recognition, sponsorship, promotions, restoration, useful work and separate discipline; exact proof contracts and gates open |
 | [Doc 36 — Thread admission and replies](36-p12-technical-thread-admission-and-replies.md) | Decisions 31–40 agreed: deterministic thread identity, historical eligibility, receipt candidate, nested records, subscriber declarations, replication, private reading, deletion, closure and withdrawal; exact proofs and gates open |
 | [Doc 37 — Electoral ledger and governance](37-p12-technical-electoral-ledger-and-governance.md) | Decisions 41–50 agreed: fixed electorate, Semaphore candidate, anonymous ballot IDs and confirmation, certified ledger, reconciliation, conflicts, dynamic validation, disputes and automatic challenges; cryptographic and protocol gates open |
+| [Doc 38 — Moderation, discipline and appeals](38-p12-technical-moderation-discipline-and-appeals.md) | Decisions 51–60 agreed: signed actions, anonymous report proofs, bounded hides, matching approvals, precedence, scoped restrictions, impartial appeals and membership exclusion/reversal; exact protocol and policy gates open |
 
 Continue technical research before local-agent handoff.
 
