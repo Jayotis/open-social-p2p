@@ -1,6 +1,6 @@
 # P12.1 — Community discovery and organic formation
 
-**Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not implemented or an accepted ADR. Parent design: [Doc 20 — P12 organic communities](20-p12-organic-communities-working-design.md). Numerical values below are starting values for simulation, not validated production thresholds. Resolve the protocol and test details in the relevant substep before building it.
+**Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Approved for building 2026-11-29, in the order of [Doc 42](42-p12-build-plan.md); not yet implemented. Parent design: [Doc 20 — P12 organic communities](20-p12-organic-communities-working-design.md). Numerical values below are starting values for simulation, not validated production thresholds. Resolve the protocol and test details in the relevant substep before building it.
 
 **Technical review:** [Doc 31](31-p12-technical-discovery-and-formation.md) records agreed bounded local seed expansion, scheduling, matching and tentative proposal direction. Exact parser and protocol details and measured gates remain open.
 

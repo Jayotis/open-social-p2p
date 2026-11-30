@@ -1,6 +1,6 @@
 # P12 technical review 11 — integrated simulation and real-node testing
 
-**Status:** Decisions 81–90 agreed in maintainer discussion, 2026-11-29. Test architecture and acceptance method, not measured results, final thresholds, accepted ADRs or permission to implement. Product scope [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md); agreed technical directions [Docs 31–40](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development). All earlier scope and privacy requirements remain applicable.
+**Status:** Decisions 81–90 agreed in maintainer discussion, 2026-11-29. Test architecture and acceptance method, not measured results or final thresholds; applied through [Doc 42](42-p12-build-plan.md). Product scope [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md); agreed technical directions [Docs 31–40](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development). All earlier scope and privacy requirements remain applicable.
 
 ## 81 — Reuse simulation infrastructure (agreed)
 
@@ -38,7 +38,7 @@ Extend existing lab: Linux processes, VMs, representative physical ARM64 SBC, ph
 
 Separate exploratory measurements (find limitations and realistic targets), formal acceptance (check agreed predeclared requirements) and regressions (preserve behavior). Numerical examples in discussion were hypothetical, not approved limits. Agree and record each acceptance gate before its run. Investigate failures; any revised gate needs explicit maintainer approval, recorded rationale/version and rerun, never silent threshold relaxation. Record source commit/build, environment/hardware, topology, clock, workload, seed, baseline, expected outcome and acceptance criteria, measured results/failures, corrections and reruns; redact private data. Use repository testing documentation. Compilation/unit tests alone do not establish completion. Missing dependencies and fixture limitations explicit. Establish reproducible reports and preserve negative results.
 
-## 89 — Dependency-aware roadmap (agreed direction; not yet approved execution plan)
+## 89 — Dependency-aware roadmap (agreed direction; the approved order is [Doc 42](42-p12-build-plan.md))
 
 Provisional sequence:
 1. Protocol foundations: canonical records/signatures, identity, historical authority and interface contracts.
@@ -49,7 +49,7 @@ Provisional sequence:
 6. Front Page and lifecycle: incremental UI/device integration, division, dormancy and recovery.
 7. Integrated acceptance: full lifecycle, hostile tests, scale and real devices.
 
-This is dependency structure, not implementation authorization. Independent tasks may overlap and testing accompanies each stage. Resolve bootstrapping cycles (founding electorate before established membership, membership/authority proof dependencies), consensus and credential interfaces before dependent implementation. Verify current ADR 0023/0026 code, merge/test status and suitability; verify actual external dependency versions, licenses, maintenance, Rust/ARM64, security/resource assumptions before adoption. Label fixtures and replace with real mechanisms for integrated tests. Ordinary OSP regression throughout. Consolidate Doc 16, proposed ADR 0041, roadmap and staged ADR 0031 explicitly, preserving current alpha behavior. Resolve remaining material architectural/policy/contract questions with maintainer; do not ask local agent to invent core design. Final roadmap must specify prerequisites, scoped tasks, interfaces, acceptance and privacy/regression obligations; explicit maintainer approval required before production P12 implementation. Independent backlog work can continue. Research prototypes require separately agreed scope.
+This is dependency structure, not implementation authorization. Independent tasks may overlap and testing accompanies each stage. Resolve bootstrapping cycles (founding electorate before established membership, membership/authority proof dependencies), consensus and credential interfaces before dependent implementation. Verify current ADR 0023/0026 code, merge/test status and suitability; verify actual external dependency versions, licenses, maintenance, Rust/ARM64, security/resource assumptions before adoption. Label fixtures and replace with real mechanisms for integrated tests. Ordinary OSP regression throughout. Consolidate Doc 16, proposed ADR 0041, roadmap and staged ADR 0031 explicitly, preserving current alpha behavior. Resolve remaining material architectural/policy/contract questions with maintainer; do not settle core design in code. Final roadmap must specify prerequisites, scoped tasks, interfaces, acceptance and privacy/regression obligations; explicit maintainer approval required before production P12 implementation. Independent backlog work can continue. Research prototypes require separately agreed scope.
 
 ## 90 — Final integrated lifecycle acceptance (agreed)
 

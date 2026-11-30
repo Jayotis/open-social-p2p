@@ -44,7 +44,7 @@ Each record captures one significant decision: the problem, the options consider
 | [0038](0038-likes-and-activity.md) | Likes, and one Activity inbox | Accepted 2026-11-14; P8; a signed `Like` with no part in standing or ranking |
 | [0039](0039-sharing-your-universe.md) | Sharing your Universe | Accepted 2026-11-14; P10; a share card from its own, stricter allowlist |
 | [0040](0040-the-night-sky-look.md) | The night sky look | Accepted 2026-11-16; P9; night first, Inter, icons with counts on posts, pictures of the look in tests |
-| [0041](0041-public-communities-and-stewards.md) | Organic public communities and collective governance | Proposed 2026-11-16; substantially revised 2026-11-29 to agreed P12 product scope; technical review and formal acceptance pending |
+| [0041](0041-public-communities-and-stewards.md) | Organic public communities and collective governance | Accepted 2026-11-29; P12 umbrella, revised from the 2026-11-16 single-owner proposal; built in the order of [doc 42](../42-p12-build-plan.md) |
 | [0042](0042-content-rules-reports-and-the-project-hide-list.md) | Content rules, reports and the project's hide list | Accepted 2026-11-17; P11, before outside testers; answers 0019's open question on the first list |
 | [0043](0043-the-media-plane-before-the-alpha.md) | OSP's own media plane, built before the alpha | Accepted 2026-11-18; P11; amends 0017 (seed carriers, built now) and 0030 §3; amended 2026-11-20 (every node carries from the middle, relay fallback order); [design note](0043-design-note-carrier-circuits.md) accepted |
 | [0044](0044-project-relays-for-the-alpha.md) | Project relays as bootstrap and fallback while carrying is built | Accepted 2026-11-19; P11; amends 0043 without changing its timing |

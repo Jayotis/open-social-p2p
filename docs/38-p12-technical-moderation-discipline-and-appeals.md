@@ -1,6 +1,6 @@
 # P12 technical review 8 — moderation, discipline and appeals
 
-**Status:** Decisions 51–60 agreed in maintainer discussion, 2026-11-29. Working architecture, not accepted ADRs, a finalized wire specification, test results or authorization to implement. Product scope [Doc 27](27-p12-7-moderation-discipline-and-appeals.md). Dependencies [Doc 32](32-p12-technical-identity-and-governance-history.md), [Doc 33](33-p12-technical-consensus-and-recovery.md), [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md), [Doc 35](35-p12-technical-standing-and-sponsorship.md), [Doc 36](36-p12-technical-thread-admission-and-replies.md), [Doc 37](37-p12-technical-electoral-ledger-and-governance.md). Handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Decisions 51–60 agreed in maintainer discussion, 2026-11-29. Working architecture, not a finalized wire specification or test result; built in [Doc 42](42-p12-build-plan.md)'s stage 10. Product scope [Doc 27](27-p12-7-moderation-discipline-and-appeals.md). Dependencies [Doc 32](32-p12-technical-identity-and-governance-history.md), [Doc 33](33-p12-technical-consensus-and-recovery.md), [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md), [Doc 35](35-p12-technical-standing-and-sponsorship.md), [Doc 36](36-p12-technical-thread-admission-and-replies.md), [Doc 37](37-p12-technical-electoral-ledger-and-governance.md). Build plan [Doc 42](42-p12-build-plan.md).
 
 ## 51 — Signed community moderation records (agreed)
 

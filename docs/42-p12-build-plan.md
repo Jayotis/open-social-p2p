@@ -1,0 +1,289 @@
+# P12 build plan: Front Page communities
+
+**Status:** Approved by the maintainer 2026-11-29, with all six proposed changes accepted and the rare paths after the core. It turns the agreed product scope ([Docs 20–30](20-p12-organic-communities-working-design.md)) and technical direction ([Docs 31–41](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development), decisions 1–90) into an order of work. It doesn't reopen those decisions. Where checking the code suggested a change, the change is listed under [Proposed changes](#proposed-changes); the maintainer accepted each. Nothing in P12 is built yet.
+
+## What approving this plan meant
+
+1. [ADR 0041](decisions/0041-public-communities-and-stewards.md), as revised on 2026-11-29, is accepted as the umbrella decision for communities.
+2. Work follows the stages below, and each stage ends at its exit check.
+3. Each proposed change is accepted or refused on its own.
+4. The rare-path features listed under [After the core](#after-the-core) wait until after the public release.
+
+The maintainer's note on liveness (2026-11-29): a node exists to work while its owner is away, at work, asleep or on holiday, so it's always on, working in the background for its standing. Stage 7 still measures how quorum behaves when nodes fail.
+
+## How each stage runs
+
+- **A spec first.** Each stage opens with a short ADR giving the exact records and fields, database tables, node requests, limits and the tests that will show it works. It lists the few choices the stage needs, each with a leaning, and the maintainer accepts it before code starts. Specs are written just before their stage, not all now, because what an earlier stage builds changes what a later one needs.
+- **One piece of work per PR.** Each PR is small enough to review and test on its own, and comes with unit tests and, for anything that crosses the network, a test with real nodes on the simulated network (`simnet.rs`). Ordinary OSP tests keep passing throughout.
+- **One measured run per stage.** Its marks are written in `docs/testing/p12-<stage>.md` before it runs. If a mark is missed, the miss is recorded, and any changed mark is a new version with its reason. The mark is never quietly loosened. An exploratory run to find sensible starting values is allowed first and labeled as such.
+- **App screens with their stage.** The Front Page tab stays behind a switch in Advanced until the core is done, so nothing unfinished looks finished ([ADR 0031](decisions/0031-app-shell-home-universe-you.md)'s 2026-11-29 revision).
+- **Gaps go to the maintainer.** A missing architectural decision found while building is brought to the maintainer, not settled in code.
+
+## What exists to build on
+
+Checked on main at 6428fba and on the open branches, 2026-11-29.
+
+| Mechanism | Where | State |
+| --- | --- | --- |
+| Signed objects: exact bytes signed and stored, ID = BLAKE3 of the payload bytes, certified signing keys | `osp-proto/src/object.rs`, ADRs 0004, 0010 | Built |
+| Payload types (`Person`, `Note`, `Announce`, `Vouch`, `Like`, …), a tagged enum where new record types go | `osp-proto/src/types.rs` | Built; adding types is fine before a public release |
+| Follower sync: per-follow outbox cursors, 10 pages a sync, 500 new objects a day, bounded waiting objects (1,000, 20 min) | `osp-node/src/sync.rs` | Built; one author per cursor, not multi-author |
+| Storage holds (one stored file, several reasons to keep it) | branch `adr-0026-holds` | Written, not yet compiled or tested |
+| Partners per swarm: checked work by direction and day (`partner_days`) | PR #345, ADR 0023 | Third gate run in progress |
+| Private viewing endpoint: fresh relay-only key, never tied to the public ID | `osp-node/src/viewing.rs`, ADR 0024 | Built |
+| Creator-run replies, read privately | `threads.rs`, `replies.rs`, ADR 0028 | Built; community replies stay separate |
+| Graph grouping (Louvain), background regrouping | `cluster.rs`, `world.rs` | Built for the Universe; reusable as a baseline |
+| Simulated network with real QUIC; harness and tools (`osp-world`, `osp-crowd`, `osp-month`) | `simnet.rs`, `osp-sim` | Built |
+| Clock: `db::now_ms()` plus six direct `SystemTime::now` callers | `osp-node` | One small change makes time injectable |
+| App shell Home · Universe · You; node requests (`ClientRequest`, about 170 kinds); Activity and events | `app/lib/shell.dart`, `osp-proto/src/rpc.rs`, `events.rs`, `activity.rs` | Built |
+| Project rules, reports, blocks and hide list | ADR 0042 | Built; community moderation sits beside it, not in place of it |
+| Earned direct links | ADR 0018 | Not built; P12 doesn't assume it |
+| Anonymous proofs, consensus, canonical JSON | none | No dependency in the tree |
+
+## Proposed changes
+
+All six accepted by the maintainer, 2026-11-29.
+
+1. **Drop the canonical JSON library (Doc 32, decision 2).** OSP never serializes an object a second time. Every record is kept and sent as the exact bytes its author signed, and its ID is the hash of those bytes. When Alice proposes a founding agreement, Bob and Kim approve that record's ID, so nobody has to produce the same bytes independently. Nodes do have to compute the same value independently for sets: the electorate, a closed ballot ledger, a roster. For those, hash the sorted 32-byte IDs behind a domain prefix. That gives the same guarantee with no new dependency and no second encoding to get wrong.
+2. **Test-only communities are kept out of release builds by the compiler.** A `community-fixtures` cargo feature lets tests and development nodes start a community without a founding election. Stages 4–6 can then be built before elections exist. Release builds are compiled without the feature, and CI checks that they are. Doc 16 already allows labeled fixtures; this makes "never in production" hold mechanically.
+3. **Test the two big dependencies before building on them.** Semaphore V4 (anonymous proofs) and Malachite (consensus) each get a short trial, with go/no-go marks set below. If either fails, the alternatives come back to the maintainer before any election or certification code is written.
+4. **Use the private viewing endpoint to submit anonymous records.** Ballots, ballot confirmations, disputes, confidence-register entries and member report proofs go out from a fresh relay-only key (ADR 0024). Decision 42 already asks for no identity-bearing envelope, and that endpoint already exists.
+5. **Keep the test matrix bounded.** Doc 41's populations (5 to 10,000), hostile shares (1–50%) and outage levels (10–95%) are a menu for choosing scenarios. Run as a full cross product, they would come to about 150 long runs. Each stage picks the few scenarios that test what it built; the final lifecycle run picks a spread across the menu.
+6. **Build the core before the public release and the rare paths after it.** The rare paths are listed under [After the core](#after-the-core). They matter years into a community's life, and nothing in the core depends on them. Their specs stay as agreed in Docs 27 and 29.
+
+## Order of work
+
+Stages 4–6 run on test-only communities (change 2) until stage 9 founds real ones. After stage 9, integrated tests use real founding only.
+
+```mermaid
+graph TD
+  S0[0 Prerequisites: partners, holds, design record] --> S4
+  S1a[1a Trial: Semaphore] --> S8
+  S1b[1b Trial: consensus] --> S7
+  S2[2 Community records and sync] --> S3
+  S2 --> S4
+  S3[3 Tags and emerging groups] --> S9
+  S4[4 Subscriptions and hosting] --> S5
+  S5[5 Standing and sponsorship] --> S6
+  S5 --> S7
+  S6[6 Threads and nested replies] --> S10
+  S7[7 Governance history and certification] --> S8
+  S8[8 Anonymous elections] --> S9
+  S8 --> S10
+  S9[9 Founding] --> S10
+  S10[10 Moderation and appeals] --> S11
+  S11[11 Confidence, rules, vacancies] --> S12
+  S12[12 Lifecycle, core part] --> S13
+  S13[13 Integrated acceptance]
+```
+
+| Stage | Builds | Spec | PRs (rough) |
+| --- | --- | --- | --- |
+| 0 | ADR 0023 and 0026 step 1 merged; design record merged | none | 3 |
+| 1 | Semaphore and consensus trials, reports | trial marks below | 2–3 |
+| 2 | Community records, IDs, store, sync, test clock, fixtures | ADR 0045 | 5 |
+| 3 | `@-` tags, evidence, emerging groups, Discover list | ADR 0046 | 5 |
+| 4 | Subscriptions, community partners, holds, scarcity, budget | ADR 0047 | 7 |
+| 5 | Community work, membership vouchers, roles, Writer, sponsorship | ADR 0048 | 7 |
+| 6 | Placements, receipts, nested replies, deletion, closure, Front Page views | ADR 0049 | 7 |
+| 7 | Governance revisions, named approvals, consensus, rosters | ADR 0050 | 6 |
+| 8 | Credentials, election definitions, ballots, ledger, validation, results | ADR 0051 | 8–10 |
+| 9 | Descriptors and matching, proposals, founding electorate and election, activation | ADR 0052 | 6 |
+| 10 | Actions, reports and threshold hides, removal, restrictions, appeals | ADR 0053 | 7 |
+| 11 | Confidence registers, rule changes and review, vacancies, annual review | ADR 0054 | 5 |
+| 12 | Lifecycle indicators, history retention, forks and related communities, limited governance | ADR 0055 | 4 |
+| 13 | Behavioral populations, lifecycle run, lab and phones | test plan | 5 |
+
+About 80–90 PRs for the core. The last 30 days merged 72 PRs, so the core is on the order of five to seven weeks at that pace, plus long measured runs and any redesign if a trial fails. It's a rough count, not a date.
+
+ADR numbers are as expected today and shift if other decisions land first.
+
+## Stage 0 — finish what P12 builds on
+
+- **0.1** ADR 0023 gate: judge the running third run, write up all three runs, merge #345, check main's CI.
+- **0.2** ADR 0026 step 1, storage holds: compile, test, PR, merge. P12 needs holds only, not the rest of Help Distribute.
+- **0.3** Merge #337, #338 and this plan once approved. Point the status lines of Docs 20–41 at this plan, and write their wording as plain decisions.
+
+The roadmap's rule stands: P11's backlog comes before P12. This plan doesn't reorder it.
+
+**Exit:** partners and holds on main, CI green, design record merged.
+
+## Stage 1 — trials (Docs 33, 37)
+
+Trial code lives on a branch that is never merged, outside the workspace, so the main build isn't slowed. Only the report is merged: `docs/testing/p12-trial-semaphore.md` and `docs/testing/p12-trial-consensus.md`. Arm64 timings are taken on the Pixel 3 XL through `adb` and labeled as a stand-in until the SBC arrives in December.
+
+**1a Semaphore V4** (`semaphore-rs`, pinned revision). Measure proof time, verify time and peak memory at group depths 10, 16 and 20 on x86_64 and arm64. Record the size of the proving files and how they load with no network. Count dependencies and check their licenses against AGPL-3.0, check RustSec advisories, and check the minimum Rust version (the workspace pins 1.91). Feed it malformed proofs and inputs.
+
+- **Go:** verify ≤ 50 ms on x86_64; prove ≤ 30 s and ≤ 1 GiB peak at depth 16 on arm64; no downloads at run time; licenses compatible; no open advisories; malformed input returns errors, never panics or hangs.
+- **Otherwise:** bring the options to the maintainer. RFC 9474 blind signatures need distributed issuers. Linkable ring signatures over Ristretto build on `curve25519-dalek`, already in the tree, but their proofs grow with group size, so they only suit small communities.
+
+**1b Malachite** (consensus core crates only, pinned). Check that it builds within the toolchain, its dependencies and licenses, and whether it fits OSP: a revision number as the height, a proposal's object ID as the value, a different roster at each height, OSP's signing keys, durable voting state, and timers driven by the test clock. Run 4 and 20 in-process validators through a decision, a crash and restart, and a 60/40 split where neither side should decide.
+
+- **Go:** builds with no networking stack of its own; per-height rosters work; all three runs behave as described.
+- **Otherwise:** the alternative is OSP's own implementation of the published Tendermint algorithm, with tests modeled on its proofs. That's a larger job, so it goes to the maintainer first.
+
+**Exit:** both reports, and the maintainer's decision on each.
+
+## Stage 2 — community records and sync (Docs 32, 34; ADR 0045)
+
+- **2.1 Test clock.** `db::now_ms()` and the six direct callers read one clock that tests and `osp-sim` can drive. Production behavior doesn't change. This comes first because every later stage has expiries and deadlines to test in accelerated time.
+- **2.2 Record types.** A community record family in `osp-proto`. Each record names its community ID and scope (discovery, content, membership, moderation, administration). The community ID is the object ID of its founding record. A thread ID is `BLAKE3("osp-thread-v0" ‖ community ID ‖ post ID)`. There's a helper for set commitments (change 1) and a size limit per kind.
+- **2.3 Community store.** SQLite tables for records by community, scope and kind, and one checking path: signature, then the kind's own rules, then its prerequisites. A record whose prerequisites haven't arrived waits in a bounded pending table and is retried. Derived views are rebuilt from checked records only, and give the same result after a restart.
+- **2.4 Sync, `osp/community/0`.** Cursors per peer, per community and per scope, over the supplier's own record sequence. Pages are bounded. Missing records are found by comparing IDs (have/want). Each scope has a check for who may read, write and relay it: discovery and content are open now, the rest closed until their stages. Signed deletes and moderation records are sent first.
+- **2.5 Test-only communities.** The `community-fixtures` feature and an `osp community fixture` development command, with a CI check on the release build.
+
+**Exit:** a record from Alice reaches Kim through Bob, out of order, duplicated and across a restart, and all three derive the same view. A release build refuses to make a community.
+
+**Decided in the spec:** one payload type with inner kinds, or one per kind (leaning: one, so the community code is the only code that reads them); read, write and relay rights per kind; pending-table limits (leaning: start at sync.rs's 1,000 records and 20 minutes).
+
+## Stage 3 — `@-` tags and emerging groups (Docs 21, 31; ADR 0046)
+
+- **3.1 Tags.** A parser for `@-` tags, with the grammar fixed in the spec, and an index of post IDs kept up to date as posts arrive and are deleted, blocked, hidden or evicted. Posts that were only opened are never indexed.
+- **3.2 Evidence.** Reshare edges per tag, a cap per pair per day, 14-day half-life weights, a count of distinct days, and a 30-day window. Each tag's graph is marked to recompute when its evidence changes.
+- **3.3 Candidate groups.** Bounded seed expansion that lets one person be in several groups, compared against `cluster.rs`'s Louvain as a baseline. Candidates are kept with stable local handles and recomputed in the background the way `world.rs` regroups. A group is suggested only after three days of recurring interaction and three potential founders.
+- **3.4 Measured run.** Real nodes on the simulated network: two groups sharing `@-gold`, one person in both, a burst of spam, one prolific author, strangers listed together in one directory, and churn. Discovery cost is measured at 5,000 people with `osp-crowd`. Report: `docs/testing/p12-discovery.md`.
+- **3.5 App.** A node request for suggestions; Discover lists emerging groups labeled as local observations. Interested, Later and No are saved on the node.
+
+**Exit:** the rows of Doc 21's table that don't need real communities. Matching and proposals come in stage 9.
+
+**Decided in the spec:** the tag grammar. The leaning is NFC normalization and Unicode lowercase (this adds the small `unicode-normalization` crate), letters, digits and marks with single inner hyphens, at most 64 characters and 16 tags a post; Doc 31 left these limits open. Also the seed-expansion parameters, explored first and fixed before the measured run.
+
+## Stage 4 — subscriptions and community hosting (Docs 23, 34; ADR 0047)
+
+- **4.1 Subscriptions.** Explicit and revocable, with pause and unsubscribe; subscribing twice does nothing new. Includes the community's descriptor check (a test-only proof until stage 9) and the signed participation declaration (decision 35).
+- **4.2 Community partners.** First contacts come from the descriptor and known participants. After that, partners come first, per community ID, reusing ADR 0023's tables with the community as the swarm, with places kept for newcomers. Peer tables are bounded.
+- **4.3 Community holds.** A community hold kind on ADR 0026's holds. A file is served only under a hold that allows it, and deleting one hold leaves the others in place.
+- **4.4 Scarcity first.** Local replica estimates from checked sources. Before a node lets a copy go, it waits a random delay and checks again how many copies remain. Real disk pressure, author deletes and unsubscribing override the wait.
+- **4.5 One budget.** One community storage budget, shared out automatically, with optional limits per community. It runs on the node's existing scheduler and limits; no community gets its own workers.
+- **4.6 Measured run.** 20 to 1,000 subscribers, 20 communities on one node, the author and founders offline, many nodes retiring copies at once. Report: `docs/testing/p12-hosting.md`.
+- **4.7 App.** The subscribe sheet says plainly what the node will contribute. The community budget sits under You → Home node.
+
+**Exit:** the rows of Doc 23's table that don't need standing or governance.
+
+**Decided in the spec:** the default budget (leaning: derived from the node profile's storage limit); the starting number of copies to aim for, explored first; partner places (leaning: ADR 0023's tested one in three).
+
+## Stage 5 — standing and sponsorship (Docs 24, 35; ADR 0048)
+
+- **5.1 Community work.** First-hand, checked work recorded per community and by direction: missing records, media, restoring something unavailable. Only work that was requested, needed and verified counts; nothing for volume or uptime.
+- **5.2 Membership vouchers.** The issuer is a recognized member and saw work on at least three days in 30. One counted voucher per issuer, subject and community. Valid 30 days, renewed around day 20, with a reference to proof that the issuer qualified at the time of issuing.
+- **5.3 Derived standing.** Visitor, Subscriber, Reader, Writer, Moderator and Founder, with inherited roles counted once. Lapse, withdrawal and suspension are told apart. The result is the same whatever order the records arrived in, and it's updated incrementally.
+- **5.4 Writer.** Recognized by one moderator, with nominations and suggested candidates. Writer status comes back automatically after a lapse (decision 28).
+- **5.5 Sponsorship.** A record tied to one exact post, author and community.
+- **5.6 Measured run.** New identities vouching for each other in a circle, a quiet text-only community, issuers coming and going, and 120 accelerated days of renewal. Report: `docs/testing/p12-standing.md`.
+- **5.7 App.** Membership status in plain words, with no score or progress bar. Writer nominations appear in Activity.
+
+**Exit:** the rows of Doc 24's table that don't need elections.
+
+**Decided in the spec:** what counts as one qualifying day of work; how a founding participant's evidence becomes ordinary vouchers at activation (leaning: it converts on the day the community activates, with the normal 30-day expiry, so nobody is grandfathered).
+
+## Stage 6 — threads and nested replies (Docs 25, 36; ADR 0049)
+
+- **6.1 Placements.** The author signs the placement. It's eligible through Writer status or a sponsorship, checked against the community's state at publication. Two established members sign receipts automatically (decision 33).
+- **6.2 Replies.** A community reply record names community, thread, parent, author and text, within its limits. Parent and child links are indexed; replies waiting for a missing parent are bounded; cycles and links across threads are refused; deleted parents leave placeholders.
+- **6.3 Deletion and state.** A root delete applies across all placements, and a reply's author can delete their own reply. Authors can withdraw and reinstate a placement. Threads can be closed and reopened, by inherited moderator authority for now; stage 10 adds the full rules.
+- **6.4 Sync and reading.** Discussion priorities, recent threads first when joining, older history on demand. Visitors read through the private viewing endpoint, without showing their identity.
+- **6.5 Measured run.** Thousands of replies, deep and wide hostile trees, the author and all moderators offline, deletes that arrive late. Report: `docs/testing/p12-threads.md`.
+- **6.6 App.** Joined and New views; the community page (Discussions, About, Rules). The composer gains community destinations with an outcome for each. Sponsorship requests and their review. Nested threads that collapse and expand, and links that land on the right reply.
+
+**Exit:** Doc 25's table.
+
+**Decided in the spec:** community replies are text only to start (leaning: 4,000 bytes, as in ADR 0028); oldest-first sibling order by default; the receipt rules.
+
+## Stage 7 — governance history and certification (Docs 32, 33; ADR 0050)
+
+Needs trial 1b's go.
+
+- **7.1 Revisions.** Proposal records and named approvals: each approver signs the proposal's ID. Each revision links back to the previous one, all the way to the founding record. A derived view gives the current rules, rosters and seats. Compatible changes can go into one revision. There's no last-writer-wins.
+- **7.2 Consensus.** One instance per community and revision height, run only when there's a change to make, with a fixed roster at each height. Votes travel over community sync and direct requests. Voting state survives a restart. Timeouts run on the test clock.
+- **7.3 Rosters.** Roster changes are certified ahead of need, from membership evidence, and batched. A member leaves the roster when their membership expires or they withdraw. A node being unreachable doesn't count as leaving.
+- **7.4 First use.** Promoting a moderator: two-thirds of the founders approve, then the change is certified.
+- **7.5 Measured run.** Rosters of 3, 7, 20 and 100; a 60/40 split; crash and restart; churn. Report: `docs/testing/p12-certification.md`.
+
+**Exit:** under the stated fault assumption, no two conflicting revisions are ever certified, and certification resumes after the split heals.
+
+**Decided in the spec:** the library (from trial 1b), the smallest roster, timeouts, and which key signs consensus votes (leaning: the member's certified signing key on their own node).
+
+## Stage 8 — anonymous elections (Docs 26, 37; ADR 0051)
+
+Needs trial 1a's go.
+
+- **8.1 Credentials.** A node-held electoral identity for each community. Its commitment is registered by a record signed with the member's OSP identity. The group root for each snapshot is certified.
+- **8.2 Election definitions.** A certified record fixing the electorate root, choices, deadlines, thresholds and policy. Elections the protocol requires get a deterministic ID, so the same trigger can't start two.
+- **8.3 Ballots.** A proof, a nullifier and a choice, sent through the private viewing endpoint (change 4). Receipts, deduplication, and double votes treated as conflicts.
+- **8.4 Closing.** A reconciliation period, then a ledger commitment over the sorted nullifiers, certified. Confirmations reuse the ballot's nullifier under a different domain. Disputes. The dynamic-validation arithmetic is a pure function with exhaustive boundary tests, including the two-thirds form. Then the result certificate: certified, rejected, inconclusive or invalid.
+- **8.5 Founder election and vacancy replacement,** started by the protocol when needed.
+- **8.6 Measured run.** Electorates of 5, 100 and 1,000, with proof cost measured at each. Fraud: duplicates, forgeries, extra votes. A 60/40 split. Report: `docs/testing/p12-elections.md`.
+- **8.7 App.** The ballot screen; checking your own ballot, with consent to automatic validation; results after closing and never a live tally; the Governance section.
+
+**Exit:** the core rows of Doc 26's table.
+
+**Decided in the spec:** library and tree depth (from trial 1a); default voting and reconciliation periods for each kind of election; turnout and abstention rules for each kind of decision, brought with simulation results rather than invented; how ballots work when there are several candidates.
+
+## Stage 9 — founding (Docs 21 E, 22; ADR 0052)
+
+- **9.1 Descriptors and matching.** Public community descriptors, built from founding records and current rules, replace the test-only ones. Suggestions match against them before suggesting a new community (Doc 21 D).
+- **9.2 Tentative proposals.** Consent first, with outreach only through existing relationships. Proposals are versioned, expire and are deduplicated.
+- **9.3 Founding electorate.** Qualification from evidence that predates the community: OSP vouches, first-hand partner work, and at least three days of tag participation in 30. The electorate snapshot is agreed, and the founding electorate is also the first certification roster.
+- **9.4 Founding election and activation.** Founder candidates, an odd roster, approval of the agreement, then activation as one atomic step. That creates the initial membership, rosters and rules template v1, whose text is kept in the repository and committed by hash.
+- **9.5 Integrated run, no test-only communities.** Discovery → proposal → founding → subscription → standing → thread → election. Report: `docs/testing/p12-founding.md`. From here on, integrated tests use real founding only.
+- **9.6 App.** Emerging group → volunteer → consent → founding ballot → established.
+
+**Exit:** Doc 22's table, and a community founded with real mechanisms on simulated nodes and lab nodes A, B and C.
+
+**Decided in the spec:** the outreach channel for proposals, the exact founding qualification evidence, and the wording of rules template v1 (the maintainer writes it or approves a draft).
+
+## Stage 10 — moderation and appeals (Docs 27, 38; ADR 0053)
+
+- **10.1 Formal actions.** Signed actions that name the rule and its version; collective approvals must match exactly; a derived view applies them in a fixed order of precedence.
+- **10.2 Reports and hides.** Reports are private to moderators. An anonymous threshold proof from members hides a contribution for 24 hours; one moderator can hide for 72 hours; the combined cap counts from the first hide. Dismissal. Hides expire even when every moderator is offline.
+- **10.3 Removal and restrictions.** Two moderators to remove permanently. Two moderators for restrictions up to 7 days; two-thirds of moderators for up to 30 days or to revoke Writer status. All scoped to the community, and all with expiry.
+- **10.4 Appeals.** A deterministic panel; two of three decide. Escalation to impartial founders: two-thirds, at least two. A decision on appeal replaces the original action.
+- **10.5 Moderator accountability.** Administrative removal by two-thirds of founders; the member confidence route comes in stage 11.
+- **10.6 Measured run.** False and coordinated reports, all moderators offline, appeals in small communities where roles overlap. Report: `docs/testing/p12-moderation.md`.
+- **10.7 App.** Reporting; the management queue in Activity; reasons and placeholders; appeal screens.
+
+**Decided in the spec:** the report threshold formula (it should reproduce Doc 27's table); panel response windows.
+
+## Stage 11 — confidence, rules and vacancies (Docs 26 F–H, 37 decisions 49–50; ADR 0054)
+
+- **11.1 Confidence registers.** Anonymous registers for each founder, moderator and rule version, with withdrawal. Reaching the threshold, max(2, ⌈10% of members⌉), starts a retention election.
+- **11.2 Rules.** Two-thirds of founders propose, two-thirds of moderators accept, then the revision is certified. Rule versions are kept, and each rule can be reviewed on its own.
+- **11.3 Annual review and vacancies.** The yearly cycle; a vacancy starts a replacement election; authority is suspended while standing has lapsed.
+- **11.4 Measured run and app.**
+
+**Decided in the spec:** when the annual cycle starts (leaning: the founding anniversary); how register entries are refreshed when the snapshot changes.
+
+## Stage 12 — lifecycle, core part (Docs 29, 40; ADR 0055)
+
+- **12.1 Lifecycle indicators.** Active, quiet, limited governance and possibly dormant, as local observations with honest freshness.
+- **12.2 History retention.** Essential history is kept first, inside the budget. A member who leaves can choose to keep it.
+- **12.3 Forks and specialization.** Both are ordinary founding: tests, plus an optional lineage field. Related communities are found locally.
+- **12.4 Limited governance, judged action by action.**
+
+## Stage 13 — integrated acceptance (Docs 30, 41)
+
+- **13.1 Behavioral populations.** Seeded populations in `osp-sim`, with years of accelerated time on the test clock.
+- **13.2 Lifecycle run (decision 90).** It starts with no communities and uses only real mechanisms. Hostile shares of 5%, 20% and 33%; outages of 25% and 75%; a 60/40 split; real nodes at 20, 100 and 1,000 people, modeled at 10,000.
+- **13.3 Lab and phones.** Nodes A, B and C, relay1, and the SBC once it's here, in endurance runs with the app closed. Journeys and accessibility on the Pixels and the iPhone.
+- **13.4 Wrap-up.** Docs and ADRs match the code. The Front Page tab is turned on.
+
+**Exit:** P12's core is done, and P13 follows.
+
+## After the core
+
+Specified in Docs 27 and 29 and scheduled after the public release (change 6, accepted):
+
+- Changing the number of founder seats, including shrinking through natural vacancies (decision 74).
+- Recovery candidates from Writers, then Readers, when moderators are too few (decision 76).
+- Planned dormancy with custodians and a certified checkpoint (decision 10).
+- Reviving a dormant community from historical membership, and a successor under a new ID (decisions 79–80).
+- Permanent exclusion by membership election, and its appeal (decisions 59–60).
+- Membership as the final appeal when there are too few impartial founders (decision 57). Until it's built, such an appeal waits.
+
+## Risks
+
+- **Governance needs more than two-thirds of members' nodes reachable at the same time.** A member whose node is off counts against the quorum until their roster entry is removed, which can take up to their voucher's 30 days. Always-on home nodes make this workable, but stage 7 measures it. Doc 32's smaller certification committee is the fallback.
+- **Election and certification work grows with the electorate.** Each node handles a few signed messages per member per event: consensus votes, ballots, confirmations. Doc 41 asks for this to be measured separately; stages 7 and 8 do.
+- **A failed trial stops stages 7 and 8** until the maintainer picks an alternative. The stages before them don't depend on the trials.
+- **Build weight and disk.** The cryptography crates are heavy to compile. Trials build outside the workspace, builds go one crate at a time, and disk space is checked first.
+- **Lab size.** Three home nodes plus relay1. Most multi-node runs use simulated nodes. The SBC arrives in December, and arm64 timings until then are stand-ins.

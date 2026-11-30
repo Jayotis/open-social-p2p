@@ -1,6 +1,6 @@
 # P12 technical review 5 — earned standing, membership and sponsorship
 
-**Status:** Decisions 21–30 agreed in maintainer discussion, 2026-11-29. Architectural direction for [Doc 24](24-p12-4-layered-standing-and-sponsorship.md), not a final protocol, accepted ADR, implementation authorization or completed test. Depends on [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) and [Docs 32](32-p12-technical-identity-and-governance-history.md)–[33](33-p12-technical-consensus-and-recovery.md). Handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Decisions 21–30 agreed in maintainer discussion, 2026-11-29. Architectural direction for [Doc 24](24-p12-4-layered-standing-and-sponsorship.md), not a final protocol or completed test; built in [Doc 42](42-p12-build-plan.md)'s stage 5. Depends on [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) and [Docs 32](32-p12-technical-identity-and-governance-history.md)–[33](33-p12-technical-consensus-and-recovery.md). Build plan [Doc 42](42-p12-build-plan.md).
 
 ## Reuse and boundaries
 

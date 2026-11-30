@@ -1,6 +1,6 @@
 # P12.2 — Community identity and founding agreement
 
-**Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not implemented, a final wire specification or an accepted ADR. Parent: [Doc 20 — P12 organic communities](20-p12-organic-communities-working-design.md). Predecessor: [Doc 21 — P12.1 discovery and organic formation](21-p12-1-discovery-and-organic-formation.md). Candidate selection mechanics and numerical starting values below require explicit specification and testing.
+**Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Approved for building 2026-11-29, in the order of [Doc 42](42-p12-build-plan.md); not yet implemented. Exact records come in each stage's spec ADR. Parent: [Doc 20 — P12 organic communities](20-p12-organic-communities-working-design.md). Predecessor: [Doc 21 — P12.1 discovery and organic formation](21-p12-1-discovery-and-organic-formation.md). Candidate selection mechanics and numerical starting values below require explicit specification and testing.
 
 **Technical review:** [Doc 32](32-p12-technical-identity-and-governance-history.md) records the agreed BLAKE3 founding ID, canonical JSON, individual named approvals, certified governance history and member-node certification direction. Exact schema, election binding, consensus and bootstrap remain open.
 

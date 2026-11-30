@@ -1,6 +1,6 @@
 # P12 technical review 7 — anonymous electoral ledger and governance
 
-**Status:** Decisions 41–50 agreed in maintainer discussion, 2026-11-29. Architectural direction and first anonymous-proof library candidate, not a finalized cryptographic protocol, accepted ADR, dependency selection, test result or implementation authorization. Product scope [Doc 26](26-p12-6-electoral-ledger-and-governance.md); dependencies [Docs 32](32-p12-technical-identity-and-governance-history.md)–[33](33-p12-technical-consensus-and-recovery.md), [34](34-p12-technical-subscriptions-sync-and-hosting.md), [35](35-p12-technical-standing-and-sponsorship.md), [36](36-p12-technical-thread-admission-and-replies.md). Handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Decisions 41–50 agreed in maintainer discussion, 2026-11-29. Architectural direction and first anonymous-proof library candidate, not a finalized cryptographic protocol, dependency selection or test result; Semaphore is tested first ([Doc 42](42-p12-build-plan.md), trial 1a). Product scope [Doc 26](26-p12-6-electoral-ledger-and-governance.md); dependencies [Docs 32](32-p12-technical-identity-and-governance-history.md)–[33](33-p12-technical-consensus-and-recovery.md), [34](34-p12-technical-subscriptions-sync-and-hosting.md), [35](35-p12-technical-standing-and-sponsorship.md), [36](36-p12-technical-thread-admission-and-replies.md). Build plan [Doc 42](42-p12-build-plan.md).
 
 ## 41 — Immutable certified election definition (agreed)
 

@@ -1,6 +1,6 @@
 # P12.10 — Integrated simulation and real-node testing
 
-**Status:** A–H product and validation scope agreed, 2026-11-29. Completes the ten P12 product-design scopes, not the technical architecture, implementation or acceptance tests. Parent [Doc 20](20-p12-organic-communities-working-design.md); all scoped specifications [21–29](20-p12-organic-communities-working-design.md#scoped-p12-specifications) apply. No authorization for the local development agent to begin P12 implementation. The maintainer and design/research assistant first complete the technical review below.
+**Status:** A–H product and validation scope agreed, 2026-11-29. Completes the ten P12 product-design scopes, not the technical architecture, implementation or acceptance tests. Parent [Doc 20](20-p12-organic-communities-working-design.md); all scoped specifications [21–29](20-p12-organic-communities-working-design.md#scoped-p12-specifications) apply. The technical review in H is done (Docs 31–41); [Doc 42](42-p12-build-plan.md), approved 2026-11-29, is the build plan.
 
 **Technical dependency:** [Doc 40](40-p12-technical-community-division-dormancy-and-recovery.md) records decisions 71–80. Integrated validation must distinguish ordinary social availability, political leadership recovery and technical certified continuity, including partitions, seat contraction through vacancies and new-ID successors where same-ID revival cannot be authorized.
 
@@ -78,15 +78,13 @@ Each component has isolated tests, cross-component dependencies and final accept
 
 Record commit/build, scenario/seed, hardware, topology, clock, workload, baseline, predefined expected results and measured limits, actual results (including failures), missing dependencies, corrections, reruns and changed gate versions. Preserve logs with private data redacted. No silent threshold tuning or unsupported claims of passing.
 
-## H — Consolidation, technical review and handoff
+## H — Technical review and build plan
 
-The maintainer agreed that the **design/research work is performed before handing P12 to the local development agent**. Product design is complete at the level of Docs 20–30. This is not a final wire protocol or development authorization. Consolidate Doc 16, the proposed ADR 0041 and the P12/P13 navigation revision to ADR 0031 explicitly, preserving the current Product Alpha behavior until implementation. Reconcile the product roadmap and distinguish the later public release gate from P12 communities.
+The technical review this section asked for is recorded in Docs 31–41 (decisions 1–90), against main at 6428fba. [Doc 42](42-p12-build-plan.md), approved by the maintainer on 2026-11-29, is the build plan: stages in dependency order, a spec ADR the maintainer accepts before each stage's code, one measured run per stage against marks written first, and trials of Semaphore and Malachite before anything depends on them. Doc 16, ADR 0041 (accepted 2026-11-29 as the umbrella decision) and ADR 0031's staged navigation are consolidated with it. The current Product Alpha behavior stays until each stage replaces it.
 
-### Mandatory pre-implementation technical design
+Each stage spec settles its area from the table below, records what is built and tested against what is only proposed, and reviews any outside code (licensing, security, maintenance, Rust and ARM64 support, resource cost) before adopting it. Candidate mechanisms such as Semaphore or blind signatures stay candidates until their trial passes. No measurement is invented, and no unmerged or failing code is assumed to work.
 
-The maintainer and design/research assistant audit the actual repository and review one technical area at a time. For each, establish existing code and ADRs at a recorded commit, what is actually built/tested vs proposed/in progress, reuse/extend/build options, external references and constraints, tradeoffs, recommendation, explicit maintainer decision, interfaces and test/dependency implications. Record decisions through the normal ADR process. Review relevant open-source implementations (including Bitsocial/Plebbit where applicable), licensing, security, maintenance, Rust/ARM64 compatibility and resource cost before adopting code. Candidate mechanisms such as Semaphore or blind signatures are research options, not approved dependencies. Do not invent measurements or assume code is merged/passing.
-
-| Review area | Required outcome before handoff |
+| Area | Settled in the stage spec ADRs |
 | --- | --- |
 | Existing OSP infrastructure | Audited signed objects/identity/revocation, transport, local trust/work, swarms, storage holds, discovery, sync, app APIs and simulators; identify dependency status including ADR 0023/0026 |
 | Discovery and formation | Tag parsing, overlapping groups, bounded discovery, opt-in coordination and founding bootstrap |
@@ -99,23 +97,7 @@ The maintainer and design/research assistant audit the actual repository and rev
 | Resource management and UI | Scarcity/retirement, scheduling, budgets, phone-node contracts, offline UX, hardware targets |
 | Test architecture | Existing tool reuse, actual mechanism coverage, reproducible workloads, exploratory values and acceptance-gate method |
 
-Technical review may identify a need for bounded research prototypes; agree their scope before implementation, and do not treat them as production features. Existing independent backlog work may continue. The local agent should receive resolved architecture, protocol contracts and dependency-aware tasks, not be asked to choose core product or architecture on its own. Escalate newly discovered architectural gaps to the maintainer rather than silently changing scope.
-
-### Provisional development phases (not an execution order yet)
-
-1. Complete the technical research and existing infrastructure review **here, before local-agent handoff**.
-2. Community discovery, identity and signed record foundations.
-3. Distributed hosting, synchronization and membership qualification.
-4. Anonymous electoral mechanisms and founding agreement (research/interfaces may need to precede phases 2–3).
-5. Publishing, sponsorship and nested discussions.
-6. Governance, moderation, discipline and appeals.
-7. Division, dormancy and recovery.
-8. Front Page and incremental device integration.
-9. Integrated simulation, hostile testing and real-node validation.
-
-Testing accompanies every implementation phase. Resolve cycles/dependencies, define vertical slices, exact prerequisites, tests, files/interfaces and exit conditions after the technical review. Distinguish agreed requirements, working numerical values to measure, and unresolved decisions. Do not hand the provisional sequence to the agent as a final task list.
-
-**Handoff gate:** all material architectural decisions and dependency status recorded; scoped implementation tasks with explicit inputs/outputs, acceptance requirements, allowed exploratory measurements, privacy and regression obligations; maintainer approves the final roadmap. No production P12 development before that approval.
+Research prototypes need an agreed scope and never become production features by default. Independent backlog work may continue. Architectural gaps found while building go to the maintainer rather than silently changing scope.
 
 ## Definition of done
 

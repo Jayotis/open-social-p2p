@@ -1,6 +1,6 @@
 # P12 technical review 10 — community division, dormancy and recovery
 
-**Status:** Decisions 71–80 agreed in maintainer discussion, 2026-11-29. Working architecture, not accepted ADRs, final protocol, test results or permission to implement. Product scope [Doc 29](29-p12-9-community-division-dormancy-and-recovery.md); technical dependencies [Docs 31–39](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development), especially [Doc 33](33-p12-technical-consensus-and-recovery.md) for certified continuity. Handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Decisions 71–80 agreed in maintainer discussion, 2026-11-29. Working architecture, not a final protocol or test result; built in [Doc 42](42-p12-build-plan.md)'s stage 12 and after the core. Product scope [Doc 29](29-p12-9-community-division-dormancy-and-recovery.md); technical dependencies [Docs 31–39](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development), especially [Doc 33](33-p12-technical-consensus-and-recovery.md) for certified continuity. Build plan [Doc 42](42-p12-build-plan.md).
 
 ## 71 — Organic division through ordinary formation (agreed)
 

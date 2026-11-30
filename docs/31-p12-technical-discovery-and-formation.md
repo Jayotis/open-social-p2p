@@ -1,6 +1,6 @@
 # P12 technical review 1 — discovery and tentative formation
 
-**Status:** Maintainer-approved technical direction, 2026-11-29; parser details and measured acceptance values remain open. No implementation authorization. Product scope [Doc 21](21-p12-1-discovery-and-organic-formation.md); handoff gate [Doc 30](30-p12-10-integrated-simulation-and-real-node-testing.md).
+**Status:** Maintainer-approved technical direction, 2026-11-29; parser details and measured acceptance values remain open. Built in the order of [Doc 42](42-p12-build-plan.md), approved 2026-11-29. Product scope [Doc 21](21-p12-1-discovery-and-organic-formation.md); build plan [Doc 42](42-p12-build-plan.md).
 
 ## Source baseline
 
