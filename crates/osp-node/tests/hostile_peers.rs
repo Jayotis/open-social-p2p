@@ -1054,6 +1054,18 @@ async fn take_every_place(
     (held, peers)
 }
 
+/// Lets go of every place `take_every_place` took, and returns once the
+/// node has heard: the transfers are dropped first, then each connection
+/// is closed and the close seen through. Dropping both at once can tear an
+/// endpoint down before it tells the node anything, and under load the
+/// node then keeps the places until the connection times out.
+async fn release((held, peers): (Vec<get::fsm::ConnectedNext>, Vec<Stranger>)) {
+    drop(held);
+    for peer in peers {
+        peer.endpoint.close().await;
+    }
+}
+
 /// The thumbnail of the post `node` made last.
 async fn last_thumbnail(node: &Node) -> BlobHash {
     let ClientResponse::Feed { items } = call(node, ClientRequest::Feed { limit: 1 }).await else {
@@ -1174,7 +1186,7 @@ async fn a_node_with_every_place_taken_sends_downloads_to_another_host() {
         "{reader_there:?}"
     );
 
-    drop(held);
+    release(held).await;
     reader.shutdown().await.unwrap();
     node.shutdown().await.unwrap();
 }
@@ -1213,7 +1225,7 @@ async fn a_prefetch_refused_as_busy_is_tried_again_later() {
     // hosts it. Once places free up, it is tried again and arrives.
     tokio::time::sleep(BUSY_WAIT * 2 + Duration::from_secs(3)).await;
     assert_eq!(reader.blob_class(&photo).unwrap(), None);
-    drop(held);
+    release(held).await;
     let started = Instant::now();
     while reader.blob_class(&photo).unwrap().is_none() {
         assert!(
@@ -1422,7 +1434,7 @@ async fn a_follower_refused_as_busy_is_sent_to_a_follower_with_a_copy() {
     };
     assert!(nodes.iter().all(|a| a.id != sharing.node_id()), "{nodes:?}");
 
-    drop(held);
+    release(held).await;
     for node in [reader, sharing, node] {
         node.shutdown().await.unwrap();
     }

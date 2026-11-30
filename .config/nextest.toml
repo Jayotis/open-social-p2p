@@ -5,6 +5,39 @@
 # Say which tests are slow; never stop one for it.
 slow-timeout = { period = "60s" }
 
+# The slowest tests start first, so none is left running alone at the end.
+# Times are from CI's 4-core runner (2026-11-30). Every other test keeps
+# priority 0; a test missing here still runs, just in its usual turn.
+
+# Over 100 s.
+[[profile.default.overrides]]
+priority = 100
+filter = """
+test(=vouching::tests::a_small_run_goes_through)
+| test(=a_flood_of_likes_stops_at_the_limits_and_is_told_to_wait)
+| test(=a_small_run_with_tor_like_messages_and_media_on_its_own_endpoints)
+| test(/^a_node_with_no_upload_cap_/)
+"""
+
+# 40 to 100 s.
+[[profile.default.overrides]]
+priority = 50
+filter = """
+test(=a_small_run_over_a_simulated_network)
+| test(=later_posts_come_partly_from_partners)
+| test(=each_event_comes_from_a_real_action)
+| test(=strangers_get_a_reshared_video_from_each_other)
+| test(=a_small_run_with_half_the_followers_behind_a_relay)
+| test(=month::found::tests::with_nobody_sharing_the_creator_sends_every_copy)
+| test(=a_machine_serves_a_few_at_a_time_for_a_short_while)
+| test(=latecomers_fetch_from_several_followers_at_once)
+| test(=a_follower_whose_copy_went_unheard_tells_the_authors_node_again_only_once)
+| test(=a_prefetch_refused_as_busy_is_tried_again_later)
+| test(=a_small_run_with_the_swarm_on)
+| test(/_left_for_the_next_through_the_same_viewing_key$/)
+| test(=followers_that_stop_are_left_out_of_the_times)
+"""
+
 [profile.ci]
 # Every failure, not the first: a flaky test shows with the rest.
 fail-fast = false
