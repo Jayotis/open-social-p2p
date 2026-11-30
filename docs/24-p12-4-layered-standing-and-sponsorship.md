@@ -6,6 +6,8 @@
 
 **Technical dependency:** [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) records the agreed community-scoped first-hand useful-work and synchronization authorization foundations. P12.4 must define independently verifiable standing without exporting detailed work histories.
 
+**Technical review:** [Doc 35](35-p12-technical-standing-and-sponsorship.md) records decisions 21–30, including automatic restoration of Writer recognition after temporary lapse (not voluntary withdrawal), historical issuer proof and separate reputation, authority and discipline. Exact schemas, proof/time semantics and measured gates remain open.
+
 ## P12.4A — Community reputation and evidence
 
 Machine, social and community standing are distinct. Existing OSP relationships can help a participant find opportunities, not automatically confer membership or transport privileges. Community evidence is scoped to the permanent community ID. Recognize both technical and social contributions; no single popularity score.
