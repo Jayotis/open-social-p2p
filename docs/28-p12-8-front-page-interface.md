@@ -2,6 +2,8 @@
 
 **Status:** A–I scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not an accepted ADR, implemented UI or authorization to begin development/testing. Parent [Doc 20](20-p12-organic-communities-working-design.md). Depends on P12.1–P12.7 ([Docs 21–27](20-p12-organic-communities-working-design.md#scoped-p12-specifications)); P12.9 supplies recovery and P12.10 integrated validation. Navigation direction has since been explicitly recorded in the 2026-11-29 staged revision of ADR 0031; implementation remains pending technical review.
 
+**Technical dependency:** [Doc 38](38-p12-technical-moderation-discipline-and-appeals.md) defines the agreed moderation and appeal architecture, including automatic hide expiry, scoped restrictions, enforceable appeal decisions and continued appeal access after exclusion. UI presents verified node state and captures intent, not independent authority.
+
 ## Objective and responsibilities
 
 OSP should feel like a social media application that happens to be decentralized, not a decentralized system that happens to provide social media. People discover and participate in public communities without needing to understand cryptographic proofs, distributed ledgers, replication or reputation algorithms. Preserve [Doc 15](15-feature-responsibility-model.md): Flutter presents state and captures intent; the person's home node owns durable community state, checks authority, signs records, synchronizes and performs background work. The app does not contact community peers/indexes directly or decide protocol validity. Ordinary screens use plain words; Advanced exposes useful independently verifiable details without disclosing private credentials or reading history.
