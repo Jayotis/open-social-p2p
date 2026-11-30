@@ -1,0 +1,558 @@
+//! Community records (ADR 0045 §2.2).
+//!
+//! Every record that belongs to a community travels as one payload type,
+//! [`Payload::Community`](crate::Payload::Community), with an inner `kind`.
+//! The rest of OSP passes these by; only community code reads them.
+//!
+//! Each kind fixes in code, never in the record, its scope, what it depends
+//! on and its size limit, so a record can't claim the wrong scope or leave a
+//! dependency out. A kind this build doesn't know is refused when the record
+//! is parsed: a node can't check what it doesn't understand, so it doesn't
+//! store or pass it on. The `fixture_*` kinds exist only with the
+//! `community-fixtures` feature, so a release build refuses them the same way.
+
+use anyhow::{Result, ensure};
+use iroh_base::PublicKey;
+use serde::{Deserialize, Serialize};
+
+use crate::object::ObjectId;
+
+crate::types::hex_id! {
+    /// A community's ID: the object ID of its founding record.
+    CommunityId
+}
+
+crate::types::hex_id! {
+    /// A thread's ID: `BLAKE3("osp-thread-v0" ‖ community ID ‖ post ID)`.
+    ThreadId
+}
+
+impl CommunityId {
+    /// The community a founding record founds.
+    pub fn of_founding(founding: ObjectId) -> Self {
+        Self(*founding.as_bytes())
+    }
+
+    /// The founding record's object ID.
+    pub fn founding(&self) -> ObjectId {
+        ObjectId::from_bytes(self.0)
+    }
+}
+
+/// The thread a post starts in a community.
+pub fn thread_id(community: &CommunityId, post: &ObjectId) -> ThreadId {
+    let mut h = blake3::Hasher::new();
+    h.update(b"osp-thread-v0");
+    h.update(community.as_bytes());
+    h.update(post.as_bytes());
+    ThreadId(*h.finalize().as_bytes())
+}
+
+/// Most members a set commitment can hold. Keeping the count under 2²⁴
+/// means its first byte is always zero, which no domain name can contain,
+/// so where a domain ends is never in doubt.
+pub const MAX_SET_LEN: usize = (1 << 24) - 1;
+
+/// The commitment to a set of 32-byte IDs (identities or object IDs):
+/// `BLAKE3("osp-set-v0:" ‖ name ‖ count as 4 bytes big-endian ‖ IDs sorted)`.
+///
+/// `name` says what the set is (`electorate`, `roster`), so one set's hash
+/// can never pass for another's. It is lowercase letters and underscores
+/// only. A set with the same ID twice is an error, not quietly deduplicated:
+/// a duplicate means the code building it is wrong.
+pub fn set_commitment(name: &str, ids: impl IntoIterator<Item = [u8; 32]>) -> Result<[u8; 32]> {
+    ensure!(
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+        "a set's name is lowercase letters and underscores, not {name:?}"
+    );
+    let mut ids: Vec<[u8; 32]> = ids.into_iter().collect();
+    ensure!(
+        ids.len() <= MAX_SET_LEN,
+        "a set holds at most {MAX_SET_LEN} IDs"
+    );
+    ids.sort_unstable();
+    ensure!(
+        ids.windows(2).all(|w| w[0] != w[1]),
+        "the {name} set holds the same ID twice"
+    );
+    let mut h = blake3::Hasher::new();
+    h.update(b"osp-set-v0:");
+    h.update(name.as_bytes());
+    h.update(&(ids.len() as u32).to_be_bytes());
+    for id in &ids {
+        h.update(id);
+    }
+    Ok(*h.finalize().as_bytes())
+}
+
+/// Which part of a community a record belongs to. Rights and sync order go
+/// by scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Discovery,
+    Content,
+    Membership,
+    Moderation,
+    Administration,
+}
+
+impl Scope {
+    /// The order a node pulls a community in (ADR 0045 §2.4): governance
+    /// first, because everything else is checked against it, and moderation
+    /// before content, so a removal lands before what it removes is shown.
+    pub const SYNC_ORDER: [Scope; 5] = [
+        Scope::Administration,
+        Scope::Moderation,
+        Scope::Membership,
+        Scope::Content,
+        Scope::Discovery,
+    ];
+}
+
+/// A kind's scope: fixed, or for a delete, its target's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindScope {
+    Is(Scope),
+    /// The scope of the record with this ID.
+    SameAs(ObjectId),
+}
+
+/// Size limit of a community record unless its kind says otherwise.
+pub const MAX_RECORD_BYTES: usize = 16 * 1024;
+/// Size limit of a founding record, which holds the community's rules.
+pub const MAX_FOUNDING_BYTES: usize = 64 * 1024;
+
+/// A record in a community.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommunityRecord {
+    pub actor: PublicKey,
+    pub published: String,
+    /// Absent only on a founding record, which keeps its own ID out of its
+    /// bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub community: Option<CommunityId>,
+    pub body: CommunityBody,
+}
+
+/// What a community record says, tagged by `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CommunityBody {
+    Delete(CommunityDelete),
+    #[cfg(feature = "community-fixtures")]
+    FixtureFounding(FixtureFounding),
+    #[cfg(feature = "community-fixtures")]
+    FixtureNote(FixtureNote),
+}
+
+/// Its author takes back a record of theirs in the community. Only the
+/// target's author may (checked against the target, ADR 0045 §2.3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CommunityDelete {
+    pub object: ObjectId,
+}
+
+/// A test-only community's founding record. Anyone may write one in a build
+/// with `community-fixtures`; no release build can read it.
+#[cfg(feature = "community-fixtures")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureFounding {
+    pub name: String,
+    /// Who may write `fixture_note`s.
+    pub members: Vec<PublicKey>,
+    /// Free text standing in for a real founding record's rules.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rules: String,
+}
+
+/// A post in a test-only community, by one of the members it lists.
+#[cfg(feature = "community-fixtures")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixtureNote {
+    pub content: String,
+}
+
+impl CommunityBody {
+    /// The kind's name, as written in `kind`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            CommunityBody::Delete(_) => "delete",
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureFounding(_) => "fixture_founding",
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureNote(_) => "fixture_note",
+        }
+    }
+
+    /// Whether this kind founds a community, and so has no `community`.
+    pub fn is_founding(&self) -> bool {
+        match self {
+            CommunityBody::Delete(_) => false,
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureFounding(_) => true,
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureNote(_) => false,
+        }
+    }
+
+    pub fn scope(&self) -> KindScope {
+        match self {
+            CommunityBody::Delete(d) => KindScope::SameAs(d.object),
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureFounding(_) => KindScope::Is(Scope::Administration),
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureNote(_) => KindScope::Is(Scope::Content),
+        }
+    }
+
+    /// Largest payload of this kind, in bytes.
+    pub fn max_bytes(&self) -> usize {
+        match self {
+            CommunityBody::Delete(_) => MAX_RECORD_BYTES,
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureFounding(_) => MAX_FOUNDING_BYTES,
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureNote(_) => MAX_RECORD_BYTES,
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        match self {
+            CommunityBody::Delete(_) => {}
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureFounding(f) => {
+                ensure!(!f.name.trim().is_empty(), "a community needs a name");
+                ensure!(
+                    f.name.len() <= crate::types::MAX_NAME_BYTES,
+                    "a community's name is longer than {} bytes",
+                    crate::types::MAX_NAME_BYTES
+                );
+                ensure!(!f.members.is_empty(), "a fixture lists its members");
+                let mut members = f.members.clone();
+                members.sort_unstable();
+                ensure!(
+                    members.windows(2).all(|w| w[0] != w[1]),
+                    "a fixture lists the same member twice"
+                );
+            }
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureNote(n) => {
+                ensure!(!n.content.trim().is_empty(), "the post is empty");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl CommunityRecord {
+    /// The community this record belongs to: its own ID for a founding
+    /// record, which only its signed bytes give.
+    pub fn community_of(&self, own_id: ObjectId) -> CommunityId {
+        self.community
+            .unwrap_or_else(|| CommunityId::of_founding(own_id))
+    }
+
+    /// What must already be stored before this record can be checked: the
+    /// community's founding record, for everything but a founding record.
+    ///
+    /// A delete also depends on its target ([`Self::deletes`]) but doesn't
+    /// wait for it: it may arrive first, and is kept so the target is never
+    /// shown when it comes (ADR 0045 §2.3, deletes win).
+    pub fn dependencies(&self) -> Vec<ObjectId> {
+        self.community.iter().map(CommunityId::founding).collect()
+    }
+
+    /// The record this one deletes, if it's a delete.
+    pub fn deletes(&self) -> Option<ObjectId> {
+        match &self.body {
+            CommunityBody::Delete(d) => Some(d.object),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    pub(crate) fn check_limits(&self) -> Result<()> {
+        if self.body.is_founding() {
+            ensure!(
+                self.community.is_none(),
+                "a founding record can't name a community"
+            );
+        } else {
+            ensure!(
+                self.community.is_some(),
+                "a {} record must name its community",
+                self.body.kind()
+            );
+        }
+        self.body.check()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh_base::SecretKey;
+
+    use super::*;
+    use crate::{Payload, SignedObject, object::MAX_PAYLOAD_BYTES};
+
+    fn key(byte: u8) -> SecretKey {
+        SecretKey::from_bytes(&[byte; 32])
+    }
+
+    const PUBLISHED: &str = "2026-12-01T12:00:00.000Z";
+
+    fn record(by: &SecretKey, community: Option<CommunityId>, body: CommunityBody) -> Payload {
+        Payload::Community(CommunityRecord {
+            actor: by.public(),
+            published: PUBLISHED.into(),
+            community,
+            body,
+        })
+    }
+
+    fn some_community() -> CommunityId {
+        CommunityId::from_bytes([7; 32])
+    }
+
+    fn delete(object: ObjectId) -> CommunityBody {
+        CommunityBody::Delete(CommunityDelete { object })
+    }
+
+    #[test]
+    fn a_delete_round_trips_with_its_scope_and_dependencies() {
+        let alice = key(1);
+        let target = ObjectId::from_bytes([3; 32]);
+        let payload = record(&alice, Some(some_community()), delete(target));
+        let obj = SignedObject::sign(&alice, &payload).unwrap();
+        let back: SignedObject =
+            serde_json::from_str(&serde_json::to_string(&obj).unwrap()).unwrap();
+        assert_eq!(back.verify().unwrap(), payload);
+
+        let json: serde_json::Value = serde_json::from_slice(obj.payload_bytes()).unwrap();
+        assert_eq!(json["type"], "Community");
+        assert_eq!(json["body"]["kind"], "delete");
+        assert_eq!(json["community"], some_community().to_string());
+
+        let Payload::Community(r) = payload else {
+            unreachable!()
+        };
+        assert_eq!(r.body.scope(), KindScope::SameAs(target));
+        assert_eq!(r.dependencies(), vec![some_community().founding()]);
+        assert_eq!(r.deletes(), Some(target));
+        assert_eq!(r.community_of(obj.id()), some_community());
+    }
+
+    #[test]
+    fn a_delete_must_name_its_community() {
+        let alice = key(1);
+        let payload = record(&alice, None, delete(ObjectId::from_bytes([3; 32])));
+        let err = SignedObject::sign(&alice, &payload).unwrap_err();
+        assert!(err.to_string().contains("name its community"), "{err}");
+    }
+
+    #[test]
+    fn an_unknown_kind_is_refused() {
+        let alice = key(1);
+        let raw = serde_json::json!({
+            "type": "Community",
+            "actor": alice.public(),
+            "published": PUBLISHED,
+            "community": some_community(),
+            "body": { "kind": "frobnicate", "object": ObjectId::from_bytes([3; 32]) },
+        });
+        let obj = SignedObject::sign_raw(&alice, serde_json::to_vec(&raw).unwrap());
+        let err = format!("{:#}", obj.verify().unwrap_err());
+        assert!(err.contains("not a valid object"), "{err}");
+    }
+
+    #[test]
+    fn the_sync_order_puts_governance_first_and_names_every_scope() {
+        assert_eq!(Scope::SYNC_ORDER[0], Scope::Administration);
+        let mut all = Scope::SYNC_ORDER.to_vec();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 5);
+    }
+
+    /// A delete signed with its JSON padded by whitespace to exactly `len`
+    /// bytes: still valid JSON, and the only way to make a small kind big.
+    fn padded_delete(len: usize) -> SignedObject {
+        let alice = key(1);
+        let payload = record(
+            &alice,
+            Some(some_community()),
+            delete(ObjectId::from_bytes([3; 32])),
+        );
+        let mut bytes = serde_json::to_vec(&payload).unwrap();
+        bytes.resize(len, b' ');
+        SignedObject::sign_raw(&alice, bytes)
+    }
+
+    #[test]
+    fn a_record_at_its_kinds_limit_passes_and_one_byte_over_doesnt() {
+        assert!(padded_delete(MAX_RECORD_BYTES).verify().is_ok());
+        let err = padded_delete(MAX_RECORD_BYTES + 1).verify().unwrap_err();
+        assert!(err.to_string().contains("larger than"), "{err}");
+        // Both under the limit for objects in general.
+        const { assert!(MAX_FOUNDING_BYTES < MAX_PAYLOAD_BYTES) };
+    }
+
+    #[test]
+    fn thread_ids_match_their_test_vector() {
+        let community = CommunityId::from_bytes([1; 32]);
+        let post = ObjectId::from_bytes([2; 32]);
+        let id = thread_id(&community, &post);
+        let laid_out = [&b"osp-thread-v0"[..], &[1; 32], &[2; 32]].concat();
+        assert_eq!(id.as_bytes(), blake3::hash(&laid_out).as_bytes());
+        assert_eq!(
+            id.to_string(),
+            "b981cd19d439650fe8c90a748e9bcad3e8def1b5f52a42131dfd39d1e43b8841"
+        );
+        // Order matters: a post can't pass for a community.
+        let swapped = thread_id(
+            &CommunityId::from_bytes(*post.as_bytes()),
+            &ObjectId::from_bytes(*community.as_bytes()),
+        );
+        assert_ne!(swapped, thread_id(&community, &post));
+    }
+
+    #[test]
+    fn set_commitments_match_their_test_vectors() {
+        let hex = |h: [u8; 32]| data_encoding::HEXLOWER.encode(&h);
+        let empty = set_commitment("electorate", []).unwrap();
+        let laid_out = [&b"osp-set-v0:electorate"[..], &[0, 0, 0, 0]].concat();
+        assert_eq!(&empty, blake3::hash(&laid_out).as_bytes());
+        assert_eq!(
+            hex(empty),
+            "6bb56859b4498926c0b4d7921f650bcf32c317e5aa9e2680647193bd3e3e0e0f"
+        );
+        // Given out of order, hashed sorted.
+        let two = set_commitment("electorate", [[2; 32], [1; 32]]).unwrap();
+        let laid_out = [
+            &b"osp-set-v0:electorate"[..],
+            &[0, 0, 0, 2],
+            &[1; 32],
+            &[2; 32],
+        ]
+        .concat();
+        assert_eq!(&two, blake3::hash(&laid_out).as_bytes());
+        assert_eq!(
+            hex(two),
+            "4d4cffb1338a030578e4612aae52ce8bd6fd4d24296a27a35759d1f4228e507d"
+        );
+    }
+
+    #[test]
+    fn a_set_is_the_same_in_any_order_and_differs_by_domain() {
+        let a = set_commitment("roster", [[1; 32], [2; 32], [3; 32]]).unwrap();
+        let b = set_commitment("roster", [[3; 32], [1; 32], [2; 32]]).unwrap();
+        assert_eq!(a, b);
+        let c = set_commitment("electorate", [[1; 32], [2; 32], [3; 32]]).unwrap();
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn a_set_with_a_duplicate_or_a_bad_name_is_refused() {
+        let err = set_commitment("roster", [[1; 32], [2; 32], [1; 32]]).unwrap_err();
+        assert!(err.to_string().contains("twice"), "{err}");
+        for bad in ["", "Roster", "roster:x", "roster\0", "rôster"] {
+            assert!(set_commitment(bad, [[1; 32]]).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(feature = "community-fixtures")]
+    mod fixtures {
+        use super::*;
+
+        fn founding(members: Vec<PublicKey>, rules: String) -> CommunityBody {
+            CommunityBody::FixtureFounding(FixtureFounding {
+                name: "Gardeners".into(),
+                members,
+                rules,
+            })
+        }
+
+        fn note(text: &str) -> CommunityBody {
+            CommunityBody::FixtureNote(FixtureNote {
+                content: text.into(),
+            })
+        }
+
+        #[test]
+        fn a_founding_record_has_no_community_and_founds_its_own() {
+            let alice = key(1);
+            let payload = record(&alice, None, founding(vec![alice.public()], String::new()));
+            let obj = SignedObject::sign(&alice, &payload).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(obj.payload_bytes()).unwrap();
+            assert!(json.get("community").is_none(), "{json}");
+            assert_eq!(json["body"]["kind"], "fixture_founding");
+
+            let Payload::Community(r) = obj.verify().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(r.body.scope(), KindScope::Is(Scope::Administration));
+            assert!(r.dependencies().is_empty());
+            assert_eq!(r.community_of(obj.id()).founding(), obj.id());
+            assert_eq!(r.deletes(), None);
+
+            // Naming a community, it isn't a founding record any more.
+            let named = record(
+                &alice,
+                Some(some_community()),
+                founding(vec![alice.public()], String::new()),
+            );
+            assert!(SignedObject::sign(&alice, &named).is_err());
+        }
+
+        #[test]
+        fn a_note_round_trips_and_depends_on_its_founding() {
+            let alice = key(1);
+            let payload = record(&alice, Some(some_community()), note("hello"));
+            let obj = SignedObject::sign(&alice, &payload).unwrap();
+            assert_eq!(obj.verify().unwrap(), payload);
+            let Payload::Community(r) = payload else {
+                unreachable!()
+            };
+            assert_eq!(r.body.kind(), "fixture_note");
+            assert_eq!(r.body.scope(), KindScope::Is(Scope::Content));
+            assert_eq!(r.dependencies(), vec![some_community().founding()]);
+        }
+
+        #[test]
+        fn fixture_fields_are_checked() {
+            let alice = key(1);
+            let sign =
+                |community, body| SignedObject::sign(&alice, &record(&alice, community, body));
+            assert!(sign(None, founding(vec![], String::new())).is_err());
+            assert!(sign(None, founding(vec![alice.public(); 2], String::new())).is_err());
+            assert!(sign(Some(some_community()), note("  ")).is_err());
+            assert!(sign(None, note("hello")).is_err());
+        }
+
+        /// A founding record whose rules pad it to exactly `len` bytes.
+        fn founding_of_len(len: usize) -> Payload {
+            let alice = key(1);
+            let short = record(&alice, None, founding(vec![alice.public()], "r".into()));
+            let base = serde_json::to_vec(&short).unwrap().len();
+            record(
+                &alice,
+                None,
+                founding(vec![alice.public()], "r".repeat(len - base + 1)),
+            )
+        }
+
+        #[test]
+        fn a_founding_record_may_be_four_times_the_size_of_others() {
+            let alice = key(1);
+            let at = founding_of_len(MAX_FOUNDING_BYTES);
+            assert_eq!(serde_json::to_vec(&at).unwrap().len(), MAX_FOUNDING_BYTES);
+            let obj = SignedObject::sign(&alice, &at).unwrap();
+            assert!(obj.verify().is_ok());
+            let over = founding_of_len(MAX_FOUNDING_BYTES + 1);
+            assert!(SignedObject::sign(&alice, &over).is_err());
+            let bytes = serde_json::to_vec(&over).unwrap();
+            assert!(SignedObject::sign_raw(&alice, bytes).verify().is_err());
+        }
+    }
+}

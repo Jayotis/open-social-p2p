@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     binding::{EndpointBinding, EndpointKind},
-    object::ObjectId,
+    community::CommunityRecord,
+    object::{MAX_PAYLOAD_BYTES, ObjectId},
 };
 
 /// Defines a 32-byte identifier that is written as lowercase hex.
@@ -93,6 +94,8 @@ pub enum Payload {
     Vouch(Vouch),
     Like(Like),
     Undo(Undo),
+    /// A record in a community (ADR 0045): read only by community code.
+    Community(CommunityRecord),
 }
 
 impl Payload {
@@ -108,6 +111,7 @@ impl Payload {
             Payload::Vouch(v) => v.actor,
             Payload::Like(l) => l.actor,
             Payload::Undo(u) => u.actor,
+            Payload::Community(c) => c.actor,
         }
     }
 
@@ -123,6 +127,7 @@ impl Payload {
             Payload::Vouch(_) => "Vouch",
             Payload::Like(_) => "Like",
             Payload::Undo(_) => "Undo",
+            Payload::Community(_) => "Community",
         }
     }
 
@@ -137,6 +142,16 @@ impl Payload {
             Payload::Vouch(v) => &v.published,
             Payload::Like(l) => &l.published,
             Payload::Undo(u) => &u.published,
+            Payload::Community(c) => &c.published,
+        }
+    }
+
+    /// Largest this object's payload may be, in bytes: the limit for every
+    /// object, or a community record kind's own, which is lower.
+    pub fn max_bytes(&self) -> usize {
+        match self {
+            Payload::Community(c) => c.body.max_bytes(),
+            _ => MAX_PAYLOAD_BYTES,
         }
     }
 
@@ -196,6 +211,7 @@ impl Payload {
                     a.check_limits()?;
                 }
             }
+            Payload::Community(c) => c.check_limits()?,
             Payload::Announce(_)
             | Payload::Key(_)
             | Payload::Delete(_)

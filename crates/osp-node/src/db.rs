@@ -1247,6 +1247,11 @@ impl Db {
             !matches!(payload, Payload::Like(_) | Payload::Undo(_)),
             "a like isn't kept among objects"
         );
+        // Kept in the community store (ADR 0045), never among objects.
+        ensure!(
+            !matches!(payload, Payload::Community(_)),
+            "a community record isn't kept among objects"
+        );
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let is_new = insert_object(&tx, obj, payload, received, held_until)?;
@@ -5529,6 +5534,35 @@ pub(crate) mod tests {
     use osp_proto::{Attachment, EndpointBinding};
 
     use super::*;
+
+    /// Likes and community records have stores of their own: an outbox or a
+    /// feed, which read objects, never hold one (ADR 0038, ADR 0045).
+    #[test]
+    fn likes_and_community_records_arent_kept_among_objects() {
+        use osp_proto::community::{CommunityDelete, CommunityId};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let alice = SecretKey::from_bytes(&[1; 32]);
+        let target = ObjectId::from_bytes([3; 32]);
+        let published = "2026-12-01T12:00:00.000Z".to_string();
+        let like = Payload::Like(osp_proto::Like {
+            actor: alice.public(),
+            object: target,
+            published: published.clone(),
+        });
+        let record = Payload::Community(osp_proto::CommunityRecord {
+            actor: alice.public(),
+            published,
+            community: Some(CommunityId::from_bytes([7; 32])),
+            body: osp_proto::CommunityBody::Delete(CommunityDelete { object: target }),
+        });
+        for payload in [like, record] {
+            let obj = SignedObject::sign(&alice, &payload).unwrap();
+            assert!(db.insert_object(&obj, &payload).is_err(), "{payload:?}");
+            assert!(db.get_object(&obj.id()).unwrap().is_none());
+        }
+    }
 
     #[test]
     fn blob_class_only_moves_up() {

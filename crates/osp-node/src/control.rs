@@ -1286,6 +1286,7 @@ impl Core {
             }
             Payload::Vouch(_) => bail!("{id} is a vouch, not a post"),
             Payload::Like(_) | Payload::Undo(_) => bail!("{id} is a like, not a post"),
+            Payload::Community(_) => bail!("{id} is a community record, not a post"),
         }
     }
 

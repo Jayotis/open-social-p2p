@@ -83,10 +83,8 @@ impl SignedObject {
     ) -> Result<Self> {
         payload.check_limits()?;
         let bytes = serde_json::to_vec(payload)?;
-        ensure!(
-            bytes.len() <= MAX_PAYLOAD_BYTES,
-            "object is larger than {MAX_PAYLOAD_BYTES} bytes"
-        );
+        let max = payload.max_bytes();
+        ensure!(bytes.len() <= max, "object is larger than {max} bytes");
         let sig = secret.sign(&signing_input(&bytes));
         Ok(Self {
             payload: bytes,
@@ -115,6 +113,18 @@ impl SignedObject {
             key: Some(key.cert.clone()),
             sig: sig.to_bytes().to_vec(),
         })
+    }
+
+    /// Signs `payload` exactly as given, with no checks, as a hostile
+    /// author's software might.
+    #[cfg(test)]
+    pub(crate) fn sign_raw(identity: &SecretKey, payload: Vec<u8>) -> Self {
+        Self {
+            sig: identity.sign(&signing_input(&payload)).to_bytes().to_vec(),
+            payload,
+            signer: identity.public(),
+            key: None,
+        }
     }
 
     /// The object's ID: BLAKE3 of the payload bytes.
@@ -207,6 +217,12 @@ impl SignedObject {
         ensure!(
             !(matches!(payload, Payload::Key(_)) && cert.is_some()),
             "only the identity key itself signs key certificates"
+        );
+        let max = payload.max_bytes();
+        ensure!(
+            self.payload.len() <= max,
+            "{} object is larger than {max} bytes",
+            payload.kind()
         );
         payload.check_limits()?;
         Ok((payload, cert))
@@ -376,13 +392,7 @@ mod tests {
 
     /// Signs without the limit checks, as a hostile author's software might.
     fn sign_unchecked(key: &SecretKey, payload: &Payload) -> SignedObject {
-        let bytes = serde_json::to_vec(payload).unwrap();
-        SignedObject {
-            sig: key.sign(&signing_input(&bytes)).to_bytes().to_vec(),
-            payload: bytes,
-            signer: key.public(),
-            key: None,
-        }
+        SignedObject::sign_raw(key, serde_json::to_vec(payload).unwrap())
     }
 
     fn attachment(media_type: &str, size: u64, alt: Option<String>) -> Attachment {
