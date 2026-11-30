@@ -1359,6 +1359,12 @@ impl Node {
         self.core.store.reserve_upload(bytes).await
     }
 
+    /// Disk space promised to uploads and downloads in progress. For tests:
+    /// whether a transfer gave its room back.
+    pub fn disk_promised(&self) -> u64 {
+        self.core.store.promised()
+    }
+
     /// Drops unfinished uploads from devices that nobody has touched for
     /// `keep`, as the node does after a day. For tests.
     pub fn expire_uploads(&self, keep: Duration) -> Result<()> {

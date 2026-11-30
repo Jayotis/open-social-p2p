@@ -1,0 +1,15 @@
+# cargo-nextest runs each test in its own process, many at once: the same
+# tests `cargo test` runs, which ran one test program after another.
+
+[profile.default]
+# Say which tests are slow; never stop one for it.
+slow-timeout = { period = "60s" }
+
+[profile.ci]
+# Every failure, not the first: a flaky test shows with the rest.
+fail-fast = false
+# No retries: a test that fails once fails the run, so a flake is seen and
+# fixed at its cause.
+retries = 0
+slow-timeout = { period = "60s" }
+failure-output = "immediate-final"

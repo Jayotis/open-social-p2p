@@ -10,11 +10,12 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use osp_node::{Config, Node};
 use osp_proto::{
-    ObjectId,
+    FollowTicket, ObjectId,
     rpc::{ClientRequest, ClientResponse, StatusInfo},
     universe::{ALLOWLIST, Layer, Level, LineKind, MAX_SNAPSHOT_BYTES, Snapshot, field_paths},
 };
@@ -94,11 +95,30 @@ async fn post_media(node: &Node, text: &str, file: PathBuf) -> ObjectId {
     }
 }
 
+/// Follows, then waits for the sync the follow wakes in the background to
+/// pass. Otherwise it can run after the test's own `Sync`, and its requests
+/// land in the middle of a check that the Universe sends none. Only that
+/// pass can sync them before the test does: the test nodes' loop otherwise
+/// sleeps an hour.
 async fn follow(follower: &Node, followed: &Node) {
     let ClientResponse::Ticket { ticket } = call(followed, ClientRequest::Invite).await else {
         panic!("no ticket")
     };
+    let actor = ticket.parse::<FollowTicket>().unwrap().actor;
     call(follower, ClientRequest::Follow { ticket }).await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let ClientResponse::Following { follows } = call(follower, ClientRequest::Following).await
+        else {
+            panic!("no follows")
+        };
+        let f = follows.iter().find(|f| f.actor == actor).expect("followed");
+        if f.last_sync.is_some() || f.last_error.is_some() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the follow's sync never ran");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn status(node: &Node) -> StatusInfo {

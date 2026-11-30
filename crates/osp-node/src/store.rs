@@ -592,6 +592,11 @@ impl ContentStore {
         self.reserve(BlobClass::Own, bytes).await
     }
 
+    /// Disk space promised to transfers in progress, in bytes.
+    pub fn promised(&self) -> u64 {
+        self.lock_reserved().values().sum()
+    }
+
     /// Fails if hosting `bytes` more for others would go over the replica
     /// quota. Downloads check this themselves; this is for checking a
     /// whole post before fetching any of it.
@@ -4044,7 +4049,9 @@ mod tests {
         let f = Fixture::new().await;
         let store = f.open().await;
         let free = health::disk_free(&store.dir).expect("free space is known");
-        let margin = 64 << 20;
+        // Wide, as other tests may write or delete files on the same disk
+        // meanwhile. A promise writes nothing, so it costs nothing.
+        let margin = 1 << 30;
         let Some(spare) = free.checked_sub(MIN_FREE_DISK + margin) else {
             eprintln!("skipped: less than {} free", mb(MIN_FREE_DISK + margin));
             return;

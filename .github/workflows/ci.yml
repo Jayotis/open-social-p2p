@@ -101,9 +101,16 @@ jobs:
           sudo apt-get autoclean $opts
           sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
           sudo chown -R "$USER" ~/apt-archives
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      # Every test, as `cargo test` runs them, but many at once instead of
+      # one test program after another (.config/nextest.toml).
+      - run: cargo nextest run --workspace --profile ci
+      # nextest doesn't run doc tests.
+      - run: cargo test --workspace --doc
 
   flutter:
     # The Android app's Dart code. The Rust it calls is built and tested by
