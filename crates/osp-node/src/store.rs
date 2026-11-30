@@ -62,7 +62,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     config::{ServingConfig, StorageConfig, SwarmConfig},
-    db::{BlobClass, Db, day_of, now_ms, partners::Way},
+    db::{BlobClass, BlobHold, Db, ServingList, day_of, now_ms, partners::Way},
     health,
     network::round_trip,
     peers::{self, Event},
@@ -301,8 +301,12 @@ impl ContentStore {
         // With a cap, nothing is measured.
         let measure =
             (pacer.is_none()).then(|| measure_sent(connections.clone(), places.large.clone()));
-        let rules =
-            enforce_serving_rules(rx, self.db.clone(), pacer, places, swarm.share_prefetched);
+        // Every endpoint so far serves the public list (ADR 0026).
+        let rules = Rules {
+            list: ServingList::Public,
+            share_prefetched: swarm.share_prefetched,
+        };
+        let rules = enforce_serving_rules(rx, self.db.clone(), pacer, places, rules);
         let task = tokio::spawn(async move {
             match measure {
                 Some(measure) => {
@@ -325,8 +329,9 @@ impl ContentStore {
         self.large_places.get().map_or((0, None), LargePlaces::now)
     }
 
-    /// Copies a local file into the store and records it under `class`.
-    pub async fn import(&self, path: &Path, class: BlobClass) -> Result<(BlobHash, u64)> {
+    /// Copies a local file into the store and records it under `hold`.
+    pub async fn import(&self, path: &Path, hold: impl Into<BlobHold>) -> Result<(BlobHash, u64)> {
+        let hold = hold.into();
         let path = path
             .canonicalize()
             .with_context(|| format!("reading {}", path.display()))?;
@@ -348,7 +353,7 @@ impl ContentStore {
             .with_context(|| format!("importing {}", path.display()))?;
         let hash = temp.hash();
         let size = self.size(hash).await?.context("imported blob is missing")?;
-        self.keep(hash, class, size).await?;
+        self.keep(hash, hold, size).await?;
         Ok((to_blob_hash(hash), size))
     }
 
@@ -361,7 +366,7 @@ impl ContentStore {
         self.size(to_hash(hash)).await
     }
 
-    /// Downloads a blob from `sources`, and records it under `class`.
+    /// Downloads a blob from `sources`, and records it under `hold`.
     /// Every chunk is verified against the hash before it is stored.
     /// `declared` is the size the blob's post gives: room is made for that
     /// much, and the download stops if more arrives.
@@ -369,10 +374,10 @@ impl ContentStore {
         &self,
         hash: &BlobHash,
         sources: Sources,
-        class: BlobClass,
+        hold: impl Into<BlobHold>,
         declared: u64,
     ) -> Result<u64> {
-        self.download_with(hash, sources, class, declared, None)
+        self.download_with(hash, sources, hold, declared, None)
             .await
     }
 
@@ -382,11 +387,11 @@ impl ContentStore {
         &self,
         hash: &BlobHash,
         sources: Sources,
-        class: BlobClass,
+        hold: impl Into<BlobHold>,
         declared: u64,
         pool: &ConnectionPool,
     ) -> Result<u64> {
-        self.download_with(hash, sources, class, declared, Some(pool))
+        self.download_with(hash, sources, hold, declared, Some(pool))
             .await
     }
 
@@ -394,10 +399,12 @@ impl ContentStore {
         &self,
         hash: &BlobHash,
         sources: Sources,
-        class: BlobClass,
+        hold: impl Into<BlobHold>,
         declared: u64,
         via: Option<&ConnectionPool>,
     ) -> Result<u64> {
+        let hold = hold.into();
+        let class = hold.class;
         // The owner blocked it (ADR 0042 §5): never fetched again.
         ensure!(
             !self.db.is_blocked(&BlockTarget::File { hash: *hash })?,
@@ -419,7 +426,7 @@ impl ContentStore {
             } else {
                 None
             };
-            self.keep(h, class, size).await?;
+            self.keep(h, hold, size).await?;
             return Ok(size);
         }
         ensure!(!sources.is_empty(), "no known providers for {hash}");
@@ -441,7 +448,7 @@ impl ContentStore {
             .size(h)
             .await?
             .context("downloaded blob is incomplete")?;
-        self.keep(h, class, size).await?;
+        self.keep(h, hold, size).await?;
         // Only what the node fetched by itself: what its owner opened, or
         // watched through a viewing identity, is no event (ADR 0033 §4).
         if via.is_none()
@@ -1076,6 +1083,8 @@ impl ContentStore {
                     Vec::new()
                 }
                 BlobClass::Own => Vec::new(),
+                // Its own quota comes with Help Distribute (ADR 0026 step 2).
+                BlobClass::Distribute => bail!("helping distribute isn't built yet"),
             };
             *reserved.entry(class).or_default() += bytes;
             evicted
@@ -1140,10 +1149,10 @@ impl ContentStore {
     }
 
     /// Protects the blob with a named tag, so the collector keeps it, and
-    /// records its class.
-    async fn keep(&self, hash: Hash, class: BlobClass, size: u64) -> Result<()> {
+    /// records why it's kept.
+    async fn keep(&self, hash: Hash, hold: BlobHold, size: u64) -> Result<()> {
         self.tag(hash).await?;
-        self.db.put_blob(&to_blob_hash(hash), class, size)
+        self.db.put_blob(&to_blob_hash(hash), hold, size)
     }
 
     async fn tag(&self, hash: Hash) -> Result<()> {
@@ -1829,6 +1838,9 @@ fn to_blob_hash(hash: Hash) -> BlobHash {
 /// - `prefetch` blobs: anyone if `share_prefetched`, otherwise only my
 ///   paired devices.
 /// - `cache` blobs: only my paired devices.
+/// - `distribute` blobs: only on the hosting key's list (ADR 0026), and my
+///   paired devices.
+/// - a blob held for several reasons: if any of them allows it.
 /// - anything else, and any request that would walk a blob as a list of
 ///   child hashes: refused. (Without that last rule, a crafted request could
 ///   use a public blob whose bytes happen to be hashes to reach cached blobs,
@@ -1928,7 +1940,7 @@ async fn enforce_serving_rules(
     db: Arc<Db>,
     mut pacer: Option<Pacer>,
     mut places: Places,
-    share_prefetched: bool,
+    rules: Rules,
 ) {
     let mut peers: HashMap<u64, Option<EndpointId>> = HashMap::new();
     while let Some(msg) = rx.recv().await {
@@ -1944,7 +1956,7 @@ async fn enforce_serving_rules(
                 let size = request
                     .ranges
                     .is_blob()
-                    .then(|| may_serve(&db, request.hash, peer, share_prefetched))
+                    .then(|| rules.may_serve(&db, request.hash, peer))
                     .flatten();
                 let whole = matches!(request.ranges.as_single(), Some((0, r)) if r.is_all());
                 let ranges = request
@@ -1966,7 +1978,7 @@ async fn enforce_serving_rules(
                     .request
                     .hashes
                     .iter()
-                    .all(|h| may_serve(&db, *h, peer, share_prefetched).is_some());
+                    .all(|h| rules.may_serve(&db, *h, peer).is_some());
                 (peer, ok, false, None, false, msg.tx, msg.rx, None)
             }
             ProviderMessage::ClientConnected(msg) => {
@@ -1980,7 +1992,7 @@ async fn enforce_serving_rules(
             }
             ProviderMessage::ObserveRequestReceived(msg) => {
                 let peer = peers.get(&msg.inner.connection_id).copied().flatten();
-                let ok = may_serve(&db, msg.inner.request.hash, peer, share_prefetched).is_some();
+                let ok = rules.may_serve(&db, msg.inner.request.hash, peer).is_some();
                 msg.tx.send(verdict(ok)).await.ok();
                 continue;
             }
@@ -2361,10 +2373,13 @@ fn note_served_partner(db: &Db, blob: &BlobHash, peer: EndpointId, bytes: u64) -
     if bytes == 0 || db.is_device(&peer)? {
         return Ok(());
     }
-    let swarm_media = matches!(
-        db.blob_class(blob)?,
-        Some(BlobClass::Prefetch | BlobClass::Replica)
-    );
+    // Any hold counts, not only the strongest: a prefetched copy is swarm
+    // media even while it's held for distributing too (ADR 0026).
+    let held = db.holds(blob)?.map(|(held, _)| held).unwrap_or_default();
+    let swarm_media = !held.contains(&BlobClass::Own)
+        && held
+            .iter()
+            .any(|c| matches!(c, BlobClass::Prefetch | BlobClass::Replica));
     let Some(author) = db.blob_author(blob)? else {
         return Ok(());
     };
@@ -2429,40 +2444,61 @@ fn note_served(db: &Db, blob: &BlobHash, bytes: u64) -> Result<()> {
     })
 }
 
+/// The public list's answer, for tests.
+#[cfg(test)]
 fn may_serve(db: &Db, hash: Hash, peer: Option<EndpointId>, share_prefetched: bool) -> Option<u64> {
-    // A blocked file is let go, but one still in the store isn't served.
-    let blob = to_blob_hash(hash);
-    if db
-        .is_blocked(&BlockTarget::File { hash: blob })
-        .unwrap_or(true)
-    {
-        debug!(hash = %hash.fmt_short(), ?peer, "refused a blocked blob");
-        return None;
-    }
-    // Nor one the project's hide list holds, the owner's own included.
-    if db.hides_file(&blob).unwrap_or(true) {
-        debug!(hash = %hash.fmt_short(), ?peer, "refused a blob the hide list holds");
-        return None;
-    }
-    let (class, size) = match db.blob(&blob) {
-        Ok(Some((class, size))) => (Some(class), size),
-        Ok(None) => (None, 0),
-        Err(e) => {
-            warn!("serving check failed: {e:#}");
+    let rules = Rules {
+        list: ServingList::Public,
+        share_prefetched,
+    };
+    rules.may_serve(db, hash, peer)
+}
+
+/// What an endpoint's blobs protocol serves: its list (ADR 0026), and
+/// whether prefetched copies are shared.
+#[derive(Debug, Clone, Copy)]
+struct Rules {
+    list: ServingList,
+    share_prefetched: bool,
+}
+
+impl Rules {
+    /// The blob's size, if `peer` may download it. A refusal is the same
+    /// whether the blob is held or not.
+    fn may_serve(&self, db: &Db, hash: Hash, peer: Option<EndpointId>) -> Option<u64> {
+        // A blocked file is let go, but one still in the store isn't served.
+        let blob = to_blob_hash(hash);
+        if db
+            .is_blocked(&BlockTarget::File { hash: blob })
+            .unwrap_or(true)
+        {
+            debug!(hash = %hash.fmt_short(), ?peer, "refused a blocked blob");
             return None;
         }
-    };
-    let allowed = match class {
-        Some(class) if class.served_to_anyone(share_prefetched) => true,
-        Some(BlobClass::Cache | BlobClass::Prefetch) => {
-            peer.is_some_and(|p| db.is_device(&p).unwrap_or(false))
+        // Nor one the project's hide list holds, the owner's own included.
+        if db.hides_file(&blob).unwrap_or(true) {
+            debug!(hash = %hash.fmt_short(), ?peer, "refused a blob the hide list holds");
+            return None;
         }
-        _ => false,
-    };
-    if !allowed {
-        debug!(hash = %hash.fmt_short(), ?peer, ?class, "refused blob request");
+        let (held, size) = match db.holds(&blob) {
+            Ok(Some(found)) => found,
+            Ok(None) => (Vec::new(), 0),
+            Err(e) => {
+                warn!("serving check failed: {e:#}");
+                return None;
+            }
+        };
+        // My own devices get anything held, through the public list's
+        // endpoints; the hosting key serves its list and nothing else.
+        let allowed = self.list.serves(&held, self.share_prefetched)
+            || (self.list == ServingList::Public
+                && !held.is_empty()
+                && peer.is_some_and(|p| db.is_device(&p).unwrap_or(false)));
+        if !allowed {
+            debug!(hash = %hash.fmt_short(), ?peer, ?held, list = ?self.list, "refused blob request");
+        }
+        allowed.then_some(size)
     }
-    allowed.then_some(size)
 }
 
 #[cfg(test)]
@@ -2493,6 +2529,107 @@ mod tests {
         // Recorded again, say by an upload under way: still refused.
         db.put_blob(&blob, BlobClass::Own, 10).unwrap();
         assert_eq!(may_serve(&db, hash, None, false), None);
+    }
+
+    const PUBLIC: Rules = Rules {
+        list: ServingList::Public,
+        share_prefetched: true,
+    };
+    const HOSTING: Rules = Rules {
+        list: ServingList::Hosting,
+        share_prefetched: true,
+    };
+
+    /// Each endpoint serves from its own list (ADR 0026): the media
+    /// endpoint never a file held only for distribution, which would tie it
+    /// to the public ID; the hosting key never one held only in the cache,
+    /// nor any of the node's own or hosted media.
+    #[test]
+    fn each_list_serves_only_its_own_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("node.db")).unwrap();
+        let stranger = Some(SecretKey::generate().public());
+        let post = osp_proto::ObjectId::from_bytes([9; 32]);
+        let [distributed, cached, own, hosted, both] =
+            [1u8, 2, 3, 4, 5].map(|b| BlobHash::from_bytes([b; 32]));
+        db.put_blob(&distributed, BlobHold::distribute(post), 10)
+            .unwrap();
+        db.put_blob(&cached, BlobClass::Cache, 10).unwrap();
+        db.put_blob(&own, BlobClass::Own, 10).unwrap();
+        db.put_blob(&hosted, BlobHold::replica(post), 10).unwrap();
+        db.put_blob(&both, BlobHold::replica(post), 10).unwrap();
+        db.put_blob(&both, BlobHold::distribute(post), 10).unwrap();
+        let serves =
+            |rules: Rules, blob: &BlobHash| rules.may_serve(&db, to_hash(blob), stranger).is_some();
+
+        assert!(!serves(PUBLIC, &distributed));
+        assert!(serves(HOSTING, &distributed));
+        assert!(!serves(HOSTING, &cached));
+        assert!(!serves(HOSTING, &own));
+        assert!(!serves(HOSTING, &hosted));
+        // Held for both, each serves it for its own reason.
+        assert!(serves(PUBLIC, &both));
+        assert!(serves(HOSTING, &both));
+        // Withdrawing from distributing leaves the reshare's serving as it was.
+        assert!(!db.drop_hold(&both, BlobHold::distribute(post)).unwrap());
+        assert!(serves(PUBLIC, &both));
+        assert!(!serves(HOSTING, &both));
+    }
+
+    /// Serving a followed author's media makes a partner by any of its
+    /// holds, not only the strongest: a prefetched copy also held for
+    /// distributing still counts. One that's also the node's own never does.
+    #[test]
+    fn a_partner_is_credited_by_any_swarm_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("node.db")).unwrap();
+        let author = SecretKey::generate();
+        db.upsert_follow(&author.public(), &author.public().into())
+            .unwrap();
+        let post = osp_proto::ObjectId::from_bytes([9; 32]);
+        let [both, own] = [1u8, 2].map(|b| BlobHash::from_bytes([b; 32]));
+        let (obj, payload) = crate::db::tests::note_with_media(&author, &[(both, 10), (own, 10)]);
+        db.insert_object(&obj, &payload).unwrap();
+        db.put_blob(&both, BlobClass::Prefetch, 10).unwrap();
+        db.put_blob(&both, BlobHold::distribute(post), 10).unwrap();
+        db.put_blob(&own, BlobClass::Own, 10).unwrap();
+        db.put_blob(&own, BlobClass::Prefetch, 10).unwrap();
+        let peer = SecretKey::generate().public();
+
+        note_served_partner(&db, &own, peer, 10).unwrap();
+        assert!(db.partners(&author.public(), now_ms()).unwrap().is_empty());
+        note_served_partner(&db, &both, peer, 10).unwrap();
+        assert_eq!(
+            db.partners(&author.public(), now_ms()).unwrap(),
+            vec![(peer, peer)]
+        );
+    }
+
+    /// Asked for a file not on its list, an endpoint answers as for one it
+    /// doesn't have, so it can't be used to learn what the node holds.
+    #[test]
+    fn a_refused_file_looks_like_a_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("node.db")).unwrap();
+        let stranger = Some(SecretKey::generate().public());
+        let post = osp_proto::ObjectId::from_bytes([9; 32]);
+        let [cached, distributed, missing] = [1u8, 2, 3].map(|b| BlobHash::from_bytes([b; 32]));
+        db.put_blob(&cached, BlobClass::Cache, 10).unwrap();
+        db.put_blob(&distributed, BlobHold::distribute(post), 10)
+            .unwrap();
+        let answer = |rules: Rules, blob: &BlobHash| rules.may_serve(&db, to_hash(blob), stranger);
+
+        let none = answer(PUBLIC, &missing);
+        assert_eq!(none, None);
+        assert_eq!(answer(HOSTING, &missing), none);
+        assert_eq!(answer(PUBLIC, &cached), none);
+        assert_eq!(answer(HOSTING, &cached), none);
+        assert_eq!(answer(PUBLIC, &distributed), none);
+        // And on the wire, every refusal is the same `Permission`.
+        assert_eq!(
+            format!("{:?}", verdict(answer(PUBLIC, &cached).is_some())),
+            format!("{:?}", verdict(answer(PUBLIC, &missing).is_some()))
+        );
     }
 
     const KB: u64 = 1 << 10;

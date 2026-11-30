@@ -37,7 +37,7 @@ use tracing::{debug, info};
 
 use crate::{
     carrier::{relay_mode, relayed_endpoint},
-    db::BlobClass,
+    db::BlobHold,
     machine::{carrier_of, descriptor_from_text, descriptor_text},
     node::Core,
     picks::{Known, Middle},
@@ -551,7 +551,7 @@ impl Core {
         blob: &BlobHash,
         host: EndpointId,
         offer: &CircuitOffer,
-        class: BlobClass,
+        class: BlobHold,
         declared: u64,
     ) -> Result<u64> {
         let built = self.circuit_to(blob, offer).await?;
@@ -613,7 +613,7 @@ impl Core {
         blob: &BlobHash,
         host: EndpointId,
         offer: &CircuitOffer,
-        job: (BlobClass, u64),
+        job: (BlobHold, u64),
     ) -> Result<u64> {
         let Built {
             circuit,
@@ -677,7 +677,7 @@ impl Core {
         offer: &CircuitOffer,
         hops: &[Descriptor],
         my_hop: &EndpointId,
-        job: (BlobClass, u64),
+        job: (BlobHold, u64),
     ) -> Result<u64> {
         let circuit = self
             .open(blob, offer, hops)
@@ -988,7 +988,7 @@ impl Core {
         blob: &BlobHash,
         host: EndpointId,
         offer: &CircuitOffer,
-        (class, declared): (BlobClass, u64),
+        (class, declared): (BlobHold, u64),
     ) -> Result<u64> {
         let (pool, held) = match connected {
             Some(c) => (c.pool, Some(c._held)),
@@ -1022,7 +1022,7 @@ impl Core {
         blob: &BlobHash,
         host: EndpointId,
         offer: Option<&CircuitOffer>,
-        class: BlobClass,
+        class: BlobHold,
         declared: u64,
     ) -> Option<u64> {
         let offer = offer?;
@@ -1084,7 +1084,7 @@ impl Core {
         blob: &BlobHash,
         host: EndpointId,
         offer: &CircuitOffer,
-        job: (BlobClass, u64),
+        job: (BlobHold, u64),
     ) -> Option<u64> {
         self.fetch_over_built(built, blob, host, offer, job)
             .await
@@ -1111,7 +1111,7 @@ impl Core {
         blob: &BlobHash,
         sources: Sources,
         offers: Offers,
-        (class, declared): (BlobClass, u64),
+        (class, declared): (BlobHold, u64),
         via: Option<&ConnectionPool>,
     ) -> Result<u64> {
         if offers.is_empty() || !self.fetches_through_carriers() {
