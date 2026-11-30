@@ -228,6 +228,7 @@ The baseline is detailed enough to plan scoped technical work, not to claim secu
 | [Doc 33 — Consensus and recovery](33-p12-technical-consensus-and-recovery.md) | Agreed direction: on-demand Tendermint-style BFT, Malachite candidate, certified roster changes, quorum-loss safeguards, planned dormancy and successor fallback; exact protocol and dependency verification open |
 | [Doc 34 — Subscriptions, sync and hosting](34-p12-technical-subscriptions-sync-and-hosting.md) | Decisions 11–20 agreed: multi-author sync, per-peer cursors/reconciliation, priorities, partners, scarcity/retirement, storage pool, scheduling, authorization and useful work; detailed protocols and measured gates open |
 | [Doc 35 — Standing and sponsorship](35-p12-technical-standing-and-sponsorship.md) | Decisions 21–30 agreed: scoped vouchers, renewal, historical eligibility, local derived standing, recognition, sponsorship, promotions, restoration, useful work and separate discipline; exact proof contracts and gates open |
+| [Doc 36 — Thread admission and replies](36-p12-technical-thread-admission-and-replies.md) | Decisions 31–40 agreed: deterministic thread identity, historical eligibility, receipt candidate, nested records, subscriber declarations, replication, private reading, deletion, closure and withdrawal; exact proofs and gates open |
 
 Continue technical research before local-agent handoff.
 
