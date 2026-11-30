@@ -122,6 +122,7 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 - **Go:** builds with no networking stack of its own; per-height rosters work; all three runs behave as described.
 - **Otherwise:** the alternative is OSP's own implementation of the published Tendermint algorithm, with tests modeled on its proofs. That's a larger job, so it goes to the maintainer first.
+- **Result, 2026-11-30** ([report](testing/p12-trial-consensus.md)): all three Go conditions met in 30 runs. **Go**, given by the maintainer the same day. Stage 7's spec takes the report's five items: `ProposalAndParts` mode, catch-up of decided revisions through community sync, a durable write-ahead log, no target time, and certificate checks.
 
 **Exit:** both reports, and the maintainer's decision on each.
 

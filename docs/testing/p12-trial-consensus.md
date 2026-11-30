@@ -9,7 +9,7 @@ Two things the core leaves to OSP surfaced during the trial:
 - **Catching up on revisions decided while a node was down.** Without it, a crash at the wrong moment stalled one run for good.
 - **Checking each proposal.** One payload mode skips the check entirely.
 
-Both are listed below, with how the trial handled them. The maintainer decides go or no-go.
+Both are listed below, with how the trial handled them. **The maintainer gave the go the same day** ([below](#decision-2026-11-30)).
 
 ## What was tested
 
@@ -79,4 +79,6 @@ Both are listed below, with how the trial handled them. The maintainer decides g
 1. **Go (leaning).** Use the Malachite core in stage 7, with the five items above as part of that stage's spec. The core is about 120 crates of permissive code with no network or runtime of its own. OSP keeps its own transport, keys, clock and storage.
 2. **No-go: OSP's own implementation of the published Tendermint algorithm,** with tests modeled on its proofs. Doc 42 already notes this is a larger job, and the trial found no reason for it.
 
-**Question for the maintainer:** go or no-go?
+## Decision, 2026-11-30
+
+**Go.** Stage 7 uses the Malachite core crates, pinned to 0.8.2, and its spec takes the five items under [What OSP must supply](#what-osp-must-supply).
