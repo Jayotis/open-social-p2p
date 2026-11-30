@@ -4,6 +4,8 @@
 
 **Technical review clarification:** [Doc 33](33-p12-technical-consensus-and-recovery.md) requires certified continuity for same-ID recovery. Historical membership and resumed work alone cannot replace a lost consensus quorum. Restore the quorum or follow previously certified recovery terms; otherwise preserve surviving history and form an independent successor with a new ID. Planned dormancy uses certified roster transition. Exact eligibility and recovery protocol remain open.
 
+**Interface dependency:** [Doc 39](39-p12-technical-front-page-interface.md) records the agreed node-owned Front Page architecture. Lifecycle, recovery and related-community views should present verified local node state, with incomplete evidence and freshness made explicit; the app does not determine authority or initiate a takeover.
+
 ## Objective
 
 Communities grow, specialize, divide, decline, become quiet or dormant and potentially revive without a permanent owner, central community registry or mandatory project-operated infrastructure. Preserve author ownership, voluntary relationships and independent community identity. Separate social operation from governing authority. Preserve legitimate historical continuity where surviving evidence permits it; no automatic takeover of an inactive identity or guarantee of indefinite availability.
