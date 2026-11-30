@@ -2,6 +2,8 @@
 
 **Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Documentation only; not implemented or an accepted ADR. Parent: [Doc 20 — P12 organic communities](20-p12-organic-communities-working-design.md). Predecessors: [P12.1](21-p12-1-discovery-and-organic-formation.md) and [P12.2](22-p12-2-community-identity-and-founding-agreement.md). Exact algorithms, wire records and measured gates remain to be specified.
 
+**Technical review:** [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) records agreed decisions 11–20. Extend existing OSP infrastructure; exact sync/authorization contracts, resource policies and measured gates remain open.
+
 ## Objective and dependencies
 
 A voluntary community subscription authorizes a home node to synchronize and contribute within the owner's resource limits, independently of phone activity. Participants collectively retain and serve community content without a required community server or permanent dependence on the author, founders or moderators. Reuse the existing OSP network, signed objects, verified media transfers and privacy boundaries. Membership, authority, hosting commitments and actual availability are distinct.
