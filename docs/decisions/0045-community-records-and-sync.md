@@ -1,0 +1,141 @@
+# ADR 0045: Community records, store and sync
+
+**Status:** Proposed (2026-11-30). The spec for stage 2 of the [P12 build plan](../42-p12-build-plan.md#stage-2--community-records-and-sync-docs-32-34-adr-0045). It builds on [ADR 0041](0041-public-communities-and-stewards.md) and carries out decisions 1–3 of [Doc 32](../32-p12-technical-identity-and-governance-history.md) and 11–13 and 19 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), as changed by Doc 42's change 1 (no canonical JSON) and change 2 (test-only communities behind a cargo feature). No code until it's accepted.
+
+## Context
+
+Every later P12 stage adds records to a community: subscriptions, membership vouchers, placements, replies, governance revisions, ballots, reports. They all need the same four things first: a way to say which community a record belongs to, a place to keep records that have been checked, a way for a record to wait when something it depends on hasn't arrived yet, and a way for records to travel between the nodes carrying a community. Stage 2 builds those four, and a clock that tests can move forward, and nothing else. No real community can be founded until stage 9, so stage 2 also adds test-only communities that exist only in test and development builds.
+
+What the code has today, checked on main at 35dcf57:
+
+- **Signed objects** (`osp-proto/src/object.rs`): the payload's exact bytes are signed and stored, the ID is BLAKE3 of those bytes, at most 128 KiB. `Payload` (`types.rs`) is a tagged enum of nine types. Adding a type is fine before a public release.
+- **Wire framing** (`framing.rs`): length-prefixed JSON frames. Request protocols each have their own ALPN, the name a connection gives for what it wants to speak, such as `osp/replies/0`.
+- **Follower sync** (`sync.rs`): one cursor per followed author over that author's outbox. Its 1,000 / 20-minute limits are for media prefetches and for holding a post out of the feed until its video arrives. **Nothing in the code holds a record until its prerequisites arrive.** That table is new.
+- **The clock:** `db::now_ms()` has 174 callers in 29 files of `osp-node`. Another eight production callers read `SystemTime::now` directly: `node.rs` (profile date), `keys.rs` (certificate date), `hops.rs` (`unix_now`), three in `machine.rs`, and `osp_proto::now_rfc3339` (the `published` date). Timers run on tokio, which can already be paused and moved forward in single-threaded tests (`hops.rs` does this).
+
+## Decision
+
+### 2.1 A clock tests can move
+
+- A new module `osp_proto::clock` with `now_ms()`, `now()` and `now_rfc3339()`. `db::now_ms()`, `osp_proto::now_rfc3339()` and the eight direct callers go through it. In a release build it reads the system clock and nothing else, so production behavior doesn't change.
+- With the `test-clock` feature, which `osp-node`'s `sim` feature and its tests turn on, the clock has an offset: `clock::advance(d)` moves it forward and `clock::reset()` puts it back. Moving it forward is the only change allowed, because nothing in OSP expects time to go back.
+- **One clock per process** (choice 4). All the nodes in one test or one `osp-sim` run see the same time, which is what an accelerated run needs: when 30 days pass, they pass for everyone. A test that moves the clock goes in its own test file (its own process), so it doesn't move time under other tests running at the same time.
+- Community code never sleeps until a deadline. It compares deadlines to `clock::now_ms()` on each pass of a periodic check, and tests can call that check directly after moving the clock. That's how expiries in later stages (vouchers after 30 days, pending records after 20 minutes) are tested in seconds.
+- `osp-carrier`'s clock (circuit expiry) stays as it is. It doesn't depend on `osp-proto`, and communities don't use it.
+
+### 2.2 Record types
+
+**One new payload type, `Community`, with inner kinds** (choice 1):
+
+```text
+Payload::Community(CommunityRecord {
+    actor,        // the author's identity, as on every payload
+    published,    // RFC 3339, as on every payload
+    community,    // the community ID; absent only on a founding record
+    body,         // tagged by "kind"
+})
+```
+
+- **The community ID** is the object ID of its founding record. A founding record has no `community` field, which is what keeps its own ID out of its bytes.
+- **Each kind has exactly one scope,** fixed in code, not written in the record: discovery, content, membership, moderation or administration. A record can't claim the wrong scope, because it doesn't claim one. (Doc 42 says each record "names" its scope; this is the same thing with nothing to mislabel.)
+- **Each kind says what it depends on,** from its own fields: a reply depends on its parent, a delete on what it deletes, everything except a founding record on its community's founding record. There's no separate list a record could leave things out of.
+- **Each kind has its own size limit,** under the 128 KiB object limit: 16 KiB unless the kind says otherwise. A founding record gets 64 KiB, for its rules.
+- **A thread ID** is `BLAKE3("osp-thread-v0" ‖ community ID ‖ post ID)`, as Doc 42 sets out.
+- **A set commitment** is `BLAKE3(domain ‖ count as 4 bytes big-endian ‖ the 32-byte IDs sorted)`. A domain names what the set is (`osp-set-v0:electorate`, `osp-set-v0:roster`) so a roster's hash can never pass for an electorate's. A set with the same ID twice is an error, not quietly deduplicated, because a duplicate means the code building it is wrong.
+- **An unknown kind is refused,** not stored or passed on. A node can't check what it doesn't understand, and passing on unchecked records is how a node ends up serving something it shouldn't. This is fine before a public release. Afterwards, a new kind comes with a protocol version.
+
+Stage 2 defines only the kinds the plumbing needs. Each later stage adds its own:
+
+| Kind | Scope | Depends on | Who may write | Who may read from a node | Relayed by |
+| --- | --- | --- | --- | --- | --- |
+| `delete` | the target's | the target | the target's author | as the target | as the target |
+| `fixture_founding` | administration | nothing | anyone, in a build with `community-fixtures` | anyone | anyone carrying the community |
+| `fixture_note` | content | the founding record | the members the fixture lists | anyone | anyone carrying the community |
+
+"Who may read from a node" is who a node hands the record to when asked. "Relayed by" is which nodes may hand over a record written by someone else. The rights for later kinds follow this pattern (choice 2):
+
+- **Discovery and content:** anyone may read. Public reading stays possible without showing who you are, through the private viewing endpoint (stage 6). Any node carrying the community relays.
+- **Founding records and certified governance revisions** (administration): anyone may read. Anyone checking a community has to be able to follow its history back to its founding without being a member (Doc 34, decision 19).
+- **Membership, moderation, and the rest of administration:** closed, refused on intake and served to nobody, until the stage that specifies each kind and who may see it.
+
+The `fixture_*` kinds exist only when the code is compiled with `community-fixtures`. A release node can't parse them, so it can't accept, store or pass on a test community.
+
+### 2.3 The community store
+
+New SQLite tables in the node's database, added by the usual migration:
+
+- **`community_records`**: every checked record: ID, community, kind, scope, author, `published`, when it arrived, the exact signed bytes, and `seq`, this node's own order of arrival. `seq` is what peers' cursors count along.
+- **`community_pending`**: records that passed their own checks but are missing something they depend on. Each row keeps the bytes, what's missing, when it arrived and the peer it came from. A second table maps each missing ID to the records waiting for it, so a record's arrival wakes exactly those.
+- **`community_cursors`**: per peer, community and scope, the last `seq` read from that peer and that peer's epoch (see 2.4).
+- **`community_carried`**: which communities this node carries. In stage 2 only the fixture command and tests write it. Stage 4's subscriptions replace it.
+- **Derived views** (in stage 2, a community's founding fields and its live, undeleted records), kept in their own tables and rebuilt from `community_records` alone.
+
+**One checking path,** the same whether a record came from a peer, from the node's own owner or out of the pending table:
+
+1. **Signature:** `SignedObject::verify_with_key`, with the certified key and its revocation checked, as for any object.
+2. **The kind's own rules:** fields, size limit, and that the kind is known and open in this build.
+3. **What it depends on:** each must already be in `community_records`. If one isn't, the record goes to `community_pending` and the node asks the peer that sent it for the missing IDs first.
+4. **Eligibility against the community's state,** such as whether the author is one of the fixture's members. A delete is checked against its target's author.
+
+**Pending limits** (choice 3): at most 1,000 records waiting on the node and 200 per community, each for at most 20 minutes. When the table is full, a new record that would wait is dropped, not an old one, so a burst of records with missing parents can't push out records that have been waiting. A dropped or expired record isn't lost. It's offered again on the next sync with that peer or another.
+
+**Deletes win.** A delete that arrives before its target is kept as a checked record (its target is the one thing it may lack). When the target arrives later, it's stored but never shown or served as live. That's how Kim never shows Alice's post even when Alice's delete reached her first.
+
+**Views come from checked records only, and come out the same after a restart.** The view tables are rebuilt from `community_records` on a migration that changes them, and a test rebuilds them from scratch and compares the result with the incrementally kept version.
+
+### 2.4 Sync: `osp/community/0`
+
+A new request protocol, served on the node's **media endpoint** (choice 5). That endpoint is relay-only, so it never shows the node's home address. It already serves media files to followers (the follower swarm), "who hosts this" and replies. A node carrying a community isn't hidden: the participation declaration in stage 4 is signed by its owner. What stays hidden is the address.
+
+Requests, each in its own frame:
+
+- **`ids { community, scope, after, epoch }`**: the IDs of the records this node holds in that community and scope, in `seq` order after `after`. At most 1,000 a page. The answer gives `(seq, id, kind)` for each and the node's `epoch`.
+- **`get { community, ids }`**: up to 100 records by ID, as their exact signed bytes, at most 256 KiB a page, the same bound as a thread page. A record this node holds but may not serve is left out, not refused with a reason.
+
+How Kim pulls from Bob:
+
+1. For each community Kim carries, scopes in this order: administration, moderation, membership, content, discovery. Governance comes first because it's needed to check everything else, and moderation before content because a removal should land before the thing it removes is shown (Doc 34, decision 13). In stage 2 only administration and content have kinds.
+2. Kim asks Bob for `ids` after her cursor. She compares them with what she has (the have/want comparison) and asks `get` only for the ones she lacks: deletes first, then the rest oldest first. A duplicate costs 32 bytes, not a record.
+3. Each record goes through the checking path. Kim's cursor for Bob moves past a `seq` only once every record up to it is stored or pending. It's written in the same database transaction as the records.
+4. At most 10 pages a sync per community and peer, then the next community gets its turn, so a busy community can't take all of the node's sync time.
+
+**The epoch** is a random value Bob's node picks when its community tables are first made and picks again if they are ever rebuilt or trimmed. If Kim sees a new epoch, she starts from `after = 0`. The have/want comparison means she downloads only what she lacks.
+
+**Who Kim pulls from** in stage 2: the nodes listed for the community in `community_carried`, which tests and the fixture command fill in. Stage 4's community partners replace that.
+
+**Only pulls, no pushes.** Bob never sends Kim a record she didn't ask for. If Alice writes a record, it reaches Kim when Bob, or Alice's own node, is next asked. A pull every few minutes is enough for stage 2. Stage 4 measures the cadence.
+
+### 2.5 Test-only communities
+
+- **A cargo feature, `community-fixtures`,** in `osp-proto`, `osp-node` and `osp-cli`. It adds the `fixture_*` kinds and a development command: `osp community fixture --name <name> --member <identity>…` makes and stores a `fixture_founding` record signed by the node's identity and prints the community ID.
+- **Release builds are compiled without it, and CI checks that:**
+  - `ci.yml`: `cargo tree -p osp-cli -e features` with release settings must not mention `community-fixtures`. It builds nothing, so it adds seconds, not minutes.
+  - `release.yml`: after the existing release build, `osp community fixture` must fail as an unknown command.
+- A node built with the feature says so in `osp status`, so a development node is never mistaken for a real one.
+
+## Tests
+
+- **2.1:** `now_ms`, `now` and `now_rfc3339` agree. `advance` moves all three and nothing goes back. A release build has no `advance` (a compile check). Every former direct caller reads through the clock (a grep in CI for `SystemTime::now` outside `clock.rs` and tests).
+- **2.2:** round trip of each kind. The founding record has no `community`. Each kind's scope and dependencies. Every size limit, one byte over and at the limit. Thread ID and set commitment against fixed test vectors. A set with a duplicate is refused, and two domains give different hashes. Unknown kinds are refused.
+- **2.3:** every step of the checking path refuses what it should. A record waits for its dependency and is checked when it arrives. Limits: the 1,001st and the 201st in one community are dropped, and one waits no longer than 20 minutes of test clock. A delete arriving before its target. Views rebuilt from scratch equal views kept incrementally, and survive a restart.
+- **2.4 on the simulated network, with real nodes:** a record from Alice reaches Kim through Bob, delivered out of order, duplicated, and across Bob's and Kim's restarts, and all three derive the same view. A new epoch on Bob. A 1,000-record community crossing page bounds. Bob doesn't serve a closed kind. Kim's cursor doesn't move past a record that's still pending.
+- **2.5:** a release-profile `osp` refuses `community fixture`. A fixture community syncs between nodes built with the feature.
+
+**Exit (from Doc 42):** a record from Alice reaches Kim through Bob, out of order, duplicated and across a restart, and all three derive the same view. A release build refuses to make a community.
+
+Stage 2 has no measured run. Its sync is a mechanism, and stage 4 measures it with subscriptions and real hosting.
+
+## Choices for the maintainer
+
+1. **One payload type with inner kinds, or one per kind.** Leaning: **one**, `Community`, so the community code is the only code that reads community records and the rest of OSP passes them by. One per kind would put dozens of community variants in the enum every other part of the node matches on.
+2. **Read, write and relay rights per kind.** Leaning: **as in the table above**. Discovery, content and certified governance are open to read. Every other kind is closed until its stage says otherwise.
+3. **Pending limits.** Leaning: **1,000 on the node, 200 per community, 20 minutes.** The numbers are borrowed from sync.rs's prefetch limits, because there's no existing pending table. Stage 4's measured run checks them.
+4. **The test clock: one per process, or one per node.** Leaning: **one per process**. It covers all 174 `now_ms()` callers with a change inside one function. One per node would carry a clock through every node and database call: a much larger change, needed only if a test wants two nodes with different times. Tests that move time get a file of their own.
+5. **Where `osp/community/0` is served.** Leaning: **the media endpoint**, which is relay-only and already serves the follower swarm's files and replies. The other choice is the machine endpoint (ADR 0015), which would put community work under the machine name. But carrying a community is the person's declared choice (stage 4), not something the machine does on its own.
+
+## Consequences
+
+- Every later stage adds its kinds to one enum, with a row in the rights table, and gets checking, waiting, storing and sync for free.
+- Nothing in ordinary OSP changes: follower sync, posts, replies and their IDs are untouched. The clock change is invisible outside tests.
+- A release build can't make, accept or pass on a test community.
+- The pending table is a new place an attacker could try to fill. The limits are per node and per community, and new records are the ones dropped, so filling it costs Mallory a steady stream of fresh signed records and keeps out only other records with missing dependencies, for at most 20 minutes.
