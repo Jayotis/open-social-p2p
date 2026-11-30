@@ -182,31 +182,40 @@ async fn an_upload_needs_room_on_the_disk_before_it_is_sent() {
     let node = start_node(dir.path(), &Config::local_test("Alice")).await;
     let phone = paired_phone(&node, dir.path()).await;
 
+    // Other tests may write or delete files on the same disk meanwhile, so
+    // what's left is a gigabyte, and the file four: refused whatever they do.
     let ClientResponse::Status(status) = node.handle(ClientRequest::Status).await else {
         panic!("status failed")
     };
     let free = status.disk_free_bytes.expect("free space is known");
-    let size: u64 = 64 << 20;
-    let Some(spare) = free.checked_sub(DISK_FLOOR + size) else {
+    let Some(spare) = free.checked_sub(DISK_FLOOR + (1 << 30)) else {
         eprintln!("skipped: not enough free disk space to run this test");
         return;
     };
-    // Sparse, so it takes no space here, but 64 MB are sent.
-    let file = dir.path().join("big.mp4");
-    std::fs::File::create(&file).unwrap().set_len(size).unwrap();
+    // Sparse, so it takes no space here. Refused before a byte is sent.
+    let big = dir.path().join("big.mp4");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(4 << 30)
+        .unwrap();
 
-    // Another upload has been promised nearly all the space above the
-    // floor: half this file would fit, the whole file doesn't.
-    let held = node.reserve_disk_space(spare + size / 2).await.unwrap();
+    // Another upload has been promised nearly all the space above the floor.
+    let held = node.reserve_disk_space(spare).await.unwrap();
     let err = phone
-        .post("too big".into(), std::slice::from_ref(&file), |_, _| {})
+        .post("too big".into(), std::slice::from_ref(&big), |_, _| {})
         .await
         .unwrap_err();
     assert!(err.to_string().contains("free disk space"), "{err:#}");
     drop(held);
+    assert_eq!(node.disk_promised(), 0);
 
-    // With room, the file arrives (and fails as media). Its room was given
-    // back, so the same promise fits again.
+    // With room, a file arrives (and fails as media), and its room is
+    // given back.
+    let file = dir.path().join("small.mp4");
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len(64 << 20)
+        .unwrap();
     let err = phone
         .post("not media".into(), std::slice::from_ref(&file), |_, _| {})
         .await
@@ -215,8 +224,7 @@ async fn an_upload_needs_room_on_the_disk_before_it_is_sent() {
         err.to_string().contains("not a readable media file"),
         "{err:#}"
     );
-    let held = node.reserve_disk_space(spare + size / 2).await.unwrap();
-    drop(held);
+    assert_eq!(node.disk_promised(), 0, "the upload kept its room");
 
     phone.shutdown().await;
     node.shutdown().await.unwrap();
