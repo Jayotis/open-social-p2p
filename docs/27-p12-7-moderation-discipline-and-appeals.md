@@ -4,7 +4,7 @@
 
 **Technical dependency:** [Doc 37](37-p12-technical-electoral-ledger-and-governance.md) records the anonymous electoral ledger, target-specific confidence-register and mandatory election initiation direction. Reuse these for membership accountability and exceptional electoral pathways; exact exclusion/appeal policy and report-threshold privacy remain open.
 
-**Technical follow-up:** [Doc 38](38-p12-technical-moderation-discipline-and-appeals.md) records agreed decisions 51–60, including the combined 72-hour maximum hide from initial incident, two-thirds moderator approval to propose exclusion and certified two-thirds membership decision to exclude, and membership-only reversal of exclusion after impartial review. Anonymous reporting proofs reuse the Semaphore candidate in Doc 37. Exact thresholds, denominators, proof contracts and remaining policy gates are identified there.
+**Technical follow-up:** [Doc 38](38-p12-technical-moderation-discipline-and-appeals.md) records agreed decisions 51–60, including the combined 72-hour maximum hide from initial incident, two-thirds moderator approval to propose exclusion and certified two-thirds membership decision to exclude, and membership-only reversal of exclusion after impartial review. Anonymous reporting proofs use Semaphore V4 through OSP's own wrapper (trial 1a passed that way, 2026-11-30; Doc 42 stage 10.0). Exact thresholds, denominators, proof contracts and remaining policy gates are identified there.
 
 ## Objective
 
