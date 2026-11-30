@@ -325,7 +325,7 @@ impl MachineSide {
         let mut id = [0; 16];
         getrandom::fill(&mut id).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
         let expires = humantime::format_rfc3339_seconds(
-            std::time::SystemTime::now() + Duration::from_secs(MAX_INTRODUCE_LIFETIME_SECS),
+            osp_proto::clock::now() + Duration::from_secs(MAX_INTRODUCE_LIFETIME_SECS),
         )
         .to_string();
         let request =
@@ -500,7 +500,7 @@ fn started_at(home: &Home) -> Result<u64> {
     }
     let made = std::fs::metadata(home.machine_key())
         .and_then(|m| m.modified())
-        .unwrap_or_else(|_| std::time::SystemTime::now());
+        .unwrap_or_else(|_| osp_proto::clock::now());
     let secs = made
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

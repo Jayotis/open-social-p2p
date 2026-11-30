@@ -7,7 +7,7 @@ use std::{
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -146,7 +146,7 @@ pub(crate) fn read_certificate(home: &Home) -> Result<Key> {
 /// newest certificate known for the identity, if this computer's clock is
 /// behind it. Followers take the newer certificate (ADR 0010).
 pub(crate) fn certificate_date(after: Option<i64>) -> String {
-    let mut at = SystemTime::now();
+    let mut at = osp_proto::clock::now();
     if let Some(ms) = after {
         at = at.max(UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64 + 1));
     }

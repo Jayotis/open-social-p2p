@@ -10,7 +10,7 @@ repository.workspace = true
 [features]
 # `Node::spawn_sim` and the simulated network, for the harness (`osp-sim`)
 # and tests only. Nothing in `config.toml` or the CLI reaches it.
-sim = ["iroh/unstable-custom-transports", "dep:iroh-base", "dep:n0-watcher", "dep:noq-udp"]
+sim = ["osp-proto/test-clock", "iroh/unstable-custom-transports", "dep:iroh-base", "dep:n0-watcher", "dep:noq-udp"]
 
 [dependencies]
 osp-proto.workspace = true
@@ -38,6 +38,8 @@ toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Tests move the clock forward (ADR 0045).
+osp-proto = { workspace = true, features = ["test-clock"] }
 # The tests use `Node::spawn_sim` to shorten waits.
 osp-node = { path = ".", features = ["sim"] }
 iroh-relay = { workspace = true, features = ["server"] }

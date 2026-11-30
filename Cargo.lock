@@ -3111,6 +3111,7 @@ dependencies = [
  "data-encoding",
  "humantime",
  "iroh-base",
+ "osp-proto",
  "postcard",
  "serde",
  "serde_json",

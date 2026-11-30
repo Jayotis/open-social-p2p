@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use crate::store::ServedBlobs;
@@ -1799,7 +1799,7 @@ pub(crate) fn own_profile(
     }
     // Followers take the newer profile, so make it later than the one it
     // replaces even if this computer's clock is behind.
-    let mut at = SystemTime::now();
+    let mut at = osp_proto::clock::now();
     if let Some(ms) = previous
         .as_ref()
         .and_then(|(p, _)| osp_proto::parse_rfc3339_ms(&p.published))
