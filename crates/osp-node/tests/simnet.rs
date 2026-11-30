@@ -207,6 +207,7 @@ async fn a_relayed_endpoint_goes_through_the_relay() {
         delay: Duration::from_millis(50),
         bps: 8 * MBPS,
         burst_bytes: 100_000,
+        queue: simnet::QUEUE,
     };
     let net = SimNet::with_relay(1, relay);
     let server = serve(endpoint_on(&net.link(delay(5)), true).await);
@@ -418,16 +419,16 @@ async fn post_noise_photo(node: &Node, dir: &std::path::Path) -> Hash {
     Hash::from_bytes(*items[0].attachments[0].attachment.blob.as_bytes())
 }
 
-/// Posts a 40 s clip of noise, which the node's video settings (1.5 Mbit/s
-/// at most) make about 7 MB, and returns its blob and size: well over the
-/// first [`osp_carrier::STREAM_WINDOW`] of a transfer, which isn't measured.
-/// A photo is at most about 3 MB, so it is never measured.
-async fn post_noise_clip(node: &Node, dir: &std::path::Path) -> (Hash, u64) {
+/// Posts a clip of noise `secs` long, which the node's video settings (1.5
+/// Mbit/s at most) make about 175 kB a second, and returns its blob and size.
+async fn post_noise_clip(node: &Node, dir: &std::path::Path, secs: u32) -> (Hash, u64) {
     let clip = dir.join("noise.mp4");
     let status = tokio::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(["-f", "lavfi", "-i"])
-        .arg("testsrc=duration=40:size=1280x720:rate=30,noise=alls=100:allf=t")
+        .arg(format!(
+            "testsrc=duration={secs}:size=1280x720:rate=30,noise=alls=100:allf=t"
+        ))
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "10"])
         .arg(&clip)
         .status()
@@ -445,9 +446,7 @@ async fn post_noise_clip(node: &Node, dir: &std::path::Path) -> (Hash, u64) {
         panic!("no feed");
     };
     let clip = &items[0].attachments[0].attachment;
-    let size = clip.size;
-    assert!(size > 6_000_000, "the clip came out at {size} bytes");
-    (Hash::from_bytes(*clip.blob.as_bytes()), size)
+    (Hash::from_bytes(*clip.blob.as_bytes()), clip.size)
 }
 
 async fn status(node: &Node) -> StatusInfo {
@@ -457,20 +456,24 @@ async fn status(node: &Node) -> StatusInfo {
     status
 }
 
-/// A node with no upload cap that uploads at `mbps`, with a clip posted,
-/// and another node on the network to fetch it, with OSP's receive windows:
-/// the most a fetcher lets the node send before anything arrives.
+/// A node with no upload cap that uploads at `mbps`, with a clip `secs`
+/// long posted, and another node on the network to fetch it, with OSP's
+/// receive windows: the most a fetcher lets the node send before anything
+/// arrives. A `relayed` fetcher reaches the node only through the
+/// network's relay.
 async fn serving_clip(
     dir: &std::path::Path,
     net: &SimNet,
     mbps: u64,
+    secs: u32,
+    relayed: bool,
 ) -> (Node, Hash, u64, Connection, Endpoint) {
     let link = Link {
         up_bps: mbps * MBPS,
         ..delay(10)
     };
     let node = start(dir, "a", net, link).await;
-    let (clip, size) = post_noise_clip(&node, dir).await;
+    let (clip, size) = post_noise_clip(&node, dir, secs).await;
     // The fewest places until it has measured anything.
     let before = status(&node).await;
     assert_eq!(
@@ -478,10 +481,16 @@ async fn serving_clip(
         (2, None)
     );
     let key = SecretKey::generate();
+    let link = net.link(delay(10));
+    let transport = if relayed {
+        link.relayed_transport(key.public())
+    } else {
+        link.transport(key.public())
+    };
     let other = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .clear_ip_transports()
-        .add_custom_transport(net.link(delay(10)).transport(key.public()))
+        .add_custom_transport(transport)
         .secret_key(key)
         .transport_config(osp_carrier::media_windows(QuicTransportConfig::builder()).build())
         .bind()
@@ -498,7 +507,8 @@ async fn serving_clip(
 async fn a_node_with_no_upload_cap_measures_a_slow_upload() {
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(1);
-    let (node, clip, _, conn, _other) = serving_clip(dir.path(), &net, 2).await;
+    let (node, clip, size, conn, _other) = serving_clip(dir.path(), &net, 2, 40, false).await;
+    assert!(size > 6_000_000, "the clip came out at {size} bytes");
     // 30 s or so at 2 Mbit/s.
     MemStore::new().remote().fetch(conn, clip).await.unwrap();
 
@@ -515,11 +525,9 @@ async fn a_node_with_no_upload_cap_measures_a_slow_upload() {
 async fn a_node_with_no_upload_cap_measures_ranges_with_gaps_by_what_it_sends() {
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(1);
-    let (node, clip, size, conn, _other) = serving_clip(dir.path(), &net, 1).await;
+    let (node, clip, size, conn, _other) = serving_clip(dir.path(), &net, 1, 40, false).await;
     // The start and end of the clip, with the bytes between as a gap, as a
-    // node asks for what is left of a blob: 45 s or so at 1 Mbit/s. The
-    // start is long enough that 2 MB of it are sent past the part that
-    // isn't measured.
+    // node asks for what is left of a blob: 45 s or so at 1 Mbit/s.
     let start = osp_carrier::STREAM_WINDOW as u64 + 2_000_000;
     assert!(start + 500_000 < size - 500_000, "no gap in {size} bytes");
     let ranges = ChunkRanges::bytes(0..start) | ChunkRanges::bytes(size - 500_000..size);
@@ -534,10 +542,31 @@ async fn a_node_with_no_upload_cap_measures_ranges_with_gaps_by_what_it_sends() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_no_upload_cap_measures_a_photo_sized_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(1);
+    // About as large as a photo at the 2048-pixel cap: all of it fits in
+    // what a fetcher lets the node send ahead, so QUIC takes it at once.
+    let (node, clip, size, conn, _other) = serving_clip(dir.path(), &net, 2, 14, false).await;
+    let window = osp_carrier::STREAM_WINDOW as u64;
+    assert!(
+        (1_500_000..window).contains(&size),
+        "the clip came out at {size} bytes"
+    );
+    // 10 s or so at 2 Mbit/s.
+    MemStore::new().remote().fetch(conn, clip).await.unwrap();
+
+    // Measured from what left, not what QUIC took.
+    let mbps = status(&node).await.upload_measured_mbps.expect("measured");
+    assert!((1.4..=2.1).contains(&mbps), "{mbps} Mbit/s");
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_node_with_no_upload_cap_takes_on_more_once_it_measures_a_fast_upload() {
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(1);
-    let (node, clip, _, conn, _other) = serving_clip(dir.path(), &net, 30).await;
+    let (node, clip, _, conn, _other) = serving_clip(dir.path(), &net, 30, 40, false).await;
     // Each copy takes two seconds or so at 30 Mbit/s: one after another
     // until a measurement ends.
     let start = Instant::now();
@@ -552,9 +581,48 @@ async fn a_node_with_no_upload_cap_takes_on_more_once_it_measures_a_fast_upload(
             break mbps;
         }
     };
-    // Below the line's speed, since a copy's start isn't measured.
+    // Below the line's speed when a measurement spans the gap between two
+    // copies.
     assert!((12.0..=31.0).contains(&measured), "{measured} Mbit/s");
     assert_eq!(status(&node).await.transfer_places, 8);
+    node.shutdown().await.unwrap();
+}
+
+/// 2026-11-29: A, behind a VPN, served a fetcher that reached it only
+/// through n0's relay, and measured 4.9 Mbit/s where 3.6 at most arrived.
+/// What left A in a transfer's first seconds waited in the VPN's and the
+/// relay's buffers (round trips of 10 to 23 s), not reaching the fetcher
+/// any sooner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_no_upload_cap_measures_a_relay_holding_seconds_of_packets() {
+    let dir = tempfile::tempdir().unwrap();
+    // 4 Mbit/s through the relay, which holds up to 3 s of packets; the
+    // node's own line is far faster.
+    let relay = Relay {
+        delay: Duration::from_millis(20),
+        bps: 4 * MBPS,
+        burst_bytes: 100_000,
+        queue: Duration::from_secs(3),
+    };
+    let net = SimNet::with_relay(1, relay);
+    let (node, clip, _, conn, _other) = serving_clip(dir.path(), &net, 30, 40, true).await;
+    // Copies one after another until a measurement ends: each takes 15 s
+    // or so.
+    let start = Instant::now();
+    let measured = loop {
+        assert!(start.elapsed() < Duration::from_secs(180), "never measured");
+        MemStore::new()
+            .remote()
+            .fetch(conn.clone(), clip)
+            .await
+            .unwrap();
+        if let Some(mbps) = status(&node).await.upload_measured_mbps {
+            break mbps;
+        }
+    };
+    // About the relay's speed, so the places it allows: two.
+    assert!((2.5..4.5).contains(&measured), "{measured} Mbit/s");
+    assert_eq!(status(&node).await.transfer_places, 2);
     node.shutdown().await.unwrap();
 }
 

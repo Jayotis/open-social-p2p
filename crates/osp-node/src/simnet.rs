@@ -43,7 +43,7 @@ use tokio::{
 pub const TRANSPORT_ID: u64 = 0x6f73_7073_696d; // "ospsim"
 /// Longest a packet waits in a router queue. A packet that would wait
 /// longer is dropped, as a home router's full queue drops it.
-const QUEUE: Duration = Duration::from_millis(100);
+pub const QUEUE: Duration = Duration::from_millis(100);
 /// Packets delivered to a node but not read yet. More are dropped, as a
 /// full socket buffer drops them.
 const RECEIVE_BUFFER: usize = 4096;
@@ -76,6 +76,10 @@ pub struct Relay {
     /// it has sent `burst_bytes` at its own speed. 0 is no limit.
     pub bps: u64,
     pub burst_bytes: u64,
+    /// Longest a packet waits at the limit before it's dropped: `QUEUE`, as
+    /// a router's, or seconds, as a VPN's and relay's buffers held on
+    /// 2026-11-29 (round trips of 10 to 23 s through n0's relay).
+    pub queue: Duration,
 }
 
 /// One network that nodes join. Cloning it gives another handle to the
@@ -236,7 +240,7 @@ impl Queue {
 
 /// What one endpoint may send through the relay. A packet waits until the
 /// bytes it needs have built up again, after those ahead of it; one that
-/// would wait longer than `QUEUE` is dropped.
+/// would wait longer than the relay's `queue` is dropped.
 #[derive(Debug, Default)]
 struct Bucket {
     /// Bytes it may send without waiting; below 0 while packets wait.
@@ -264,7 +268,7 @@ impl Bucket {
         self.at = Some(now);
         let left = had - bytes as f64;
         let wait = Duration::from_secs_f64(left.min(0.0).abs() / per_sec);
-        if wait > QUEUE {
+        if wait > relay.queue {
             self.bytes = had;
             return None;
         }
@@ -854,6 +858,7 @@ mod tests {
             delay: Duration::ZERO,
             bps: 10 * MBPS,
             burst_bytes: 12_500,
+            queue: QUEUE,
         };
         let ms = Duration::from_millis(1);
         let mut b = Bucket::default();
@@ -877,6 +882,17 @@ mod tests {
         let free = Relay { bps: 0, ..relay };
         let mut b = Bucket::default();
         assert!((0..1_000).all(|_| b.admit(now, 1_250, &free) == Some(now)));
+        // A longer queue, as a VPN's and relay's: a second's wait still
+        // goes, a little more doesn't.
+        let deep = Relay {
+            queue: Duration::from_secs(1),
+            ..relay
+        };
+        let mut b = Bucket::default();
+        for _ in 0..1_010 {
+            assert!(b.admit(now, 1_250, &deep).is_some());
+        }
+        assert_eq!(b.admit(now, 1_250, &deep), None);
     }
 
     #[test]

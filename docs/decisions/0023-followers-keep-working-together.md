@@ -1,6 +1,14 @@
 # ADR 0023: Followers keep working together
 
-**Status:** Proposed (2026-11-08). Planning [ADR 0017](0017-one-hop-forwarding.md)'s stage A showed that, under the accepted rules, two followers of one creator almost never deal with each other on 3 different days. So they never earn a direct link, and hops can't start. This record adds a use to [ADR 0018](0018-earned-direct-connections.md)'s layer 1, and says how ADR 0017 picks a machine for the middle. Each change says what it replaces. Not built. It's measured first in ADR 0017's stage A model, beside the rules as accepted.
+**Status:** Proposed (2026-11-08), revised 2026-11-29 for P12 (below). Planning [ADR 0017](0017-one-hop-forwarding.md)'s stage A showed that, under the accepted rules, two followers of one creator almost never deal with each other on 3 different days. So they never earn a direct link, and hops can't start. The [hops model](../testing/hops-model.md) (2026-11-09) then missed this record's marks 4 and 6, and it wasn't accepted as it stood. Not built.
+
+Revised 2026-11-29, the maintainer's decision: **partners first, and nothing else**, kept for each swarm so that P12's communities can use them.
+
+- **Partners are kept for each swarm,** the followers of one node: a creator, or a resharer that hosts (doc 13). A P12 community can be a swarm of its own. Partners for one swarm are never asked about another's posts.
+- **Each direction is recorded on its own,** with the days it happened on. P12's community standing counts checked work done for the member who vouches ([below](#what-p12-uses)), and the model found partners mostly work one way.
+- **Dropped: the creator's node naming first the followers whose checks passed on the most days.** It depended on ADR 0018's spot checks, which aren't built, and in the model it made newcomers serve their first copy after a median 15.3 days, against 3.2 (mark 6). Kim's node names followers as it does now.
+- **Dropped: middle turns going back to machines that did one.** [ADR 0043](0043-the-media-plane-before-the-alpha.md)'s probation places took its place (`picks.rs`): each viewer keeps 2 machines that finished a middle job for it, and gives each a middle turn once a day until it earns standing or 30 days pass.
+- **Mark 4** (follower pairs earning direct links) waits for [ADR 0018](0018-earned-direct-connections.md), which isn't built. Partners don't earn anything by themselves: they make the repeated work that ADR 0018 and P12 count.
 
 ## Context
 
@@ -8,16 +16,16 @@ Kim posts a video, and her 300 followers fetch it ([doc 13](../13-hosting-roles-
 
 1. Each follower's node waits a random moment in the next 10 minutes, then asks Kim's node who holds a copy (`WhoHosts`).
 2. Kim's node names up to 6 followers that told it they hold one (`Hosting`) and sent it a piece it checked. It picks them at random, putting those it heard from in the last 5 minutes first. The first followers to ask find no copies and fetch from Kim.
-3. Jimmy fetches from up to 3 of those named at once, and from Kim last. Then he tells Kim's node he holds a copy, and is named to others.
+3. Jimmy fetches from up to 3 of those named at once (`MAX_SOURCES` in `store.rs`), and from Kim last. Then he tells Kim's node he holds a copy, and is named to others.
 4. Jimmy uses the names for that download only. For Kim's next post he asks again, and gets 6 others at random.
 
-Kim sends 20 to 25 copies, and her followers send the other 275 or so to one another ([B8](../testing/b8-creator-upload.md#results)). They work for each other all the time, but seldom for the same follower twice. Jimmy and Alice deal with each other on about 1 post in 100. With a post every 2 days, the chance that they do so on 3 different days in a month is about 1 in 2,400, and almost no pair does it both ways. Under ADR 0018:
+Kim sends 20 to 25 copies, and her followers send the other 275 or so to one another ([B8](../testing/b8-creator-upload.md#results)). They work for each other all the time, but seldom for the same follower twice. Jimmy and Alice deal with each other on about 1 post in 100. With a post every 2 days, the chance that they do so on 3 different days in a month is about 1 in 2,400.
 
-- **Followers don't earn direct links with each other.** Kim can, through her spot checks, but only from day 30 and only 2 new a week.
-- **A follower that hosts has no hop of its own,** as a host's hop must be one of its direct peers (ADR 0017). Its leg of every transfer goes through a relay.
-- **A viewer's hop must have carried for it on 3 different days.** Its only way in is a middle turn, on 1 in 10 of the viewer's transfers through hops. Only Kim's transfers use hops, and the middle machine is drawn from the viewer's whole table of machines. So no machine reaches 3 days with one viewer.
-- **Relay bytes fall only when both legs of a transfer have a hop,** which almost never happens. Stage A's gate can't be met, from zero standing or from the 10 nodes approved by hand.
-- **[ADR 0022](0022-lists-and-introductions-are-earned.md)'s newcomer stalls for the same reason.** It earns a list and introductions by middle turns, and it seldom gets them from the same node on 3 days.
+Every rule that counts repeated, checked work stalls on that:
+
+- **ADR 0018's layers** need work on 3 different days in the last 30.
+- **ADR 0022's lists and introductions** need the same, from one machine.
+- **P12's community standing** (in draft): a subscriber becomes a Reader with useful, checked community work for two established members, on at least 3 separate days in a rolling 30-day window, which they vouch for. Community content is fetched by its subscribers much as Kim's followers fetch her posts, so the same random naming would stall it the same way.
 
 Doc 13 left this open: "The downloading node then picks sources using its peer assessment ([doc 12](../12-peer-reciprocity-and-recognition.md)); for now, in the order given." [ADR 0011](0011-measuring-peers.md)'s record counts each peer's work, but nothing uses it to choose.
 
@@ -25,56 +33,54 @@ Doc 13 left this open: "The downloading node then picks sources using its peer a
 
 - **Kim's node naming the same followers to Jimmy each time.** It gets pairs to meet again, but makes the creator's node the matchmaker for every pair of her followers, and Jimmy's own record plays no part. Rejected.
 - **Jimmy telling Kim's node whom he'd like named.** Kim's node would learn which of her followers work with which: a map of who fetches from whom, kept by one node, which is what [the review](../reviews/2026-10-21-review-of-docs-12-and-13.md)'s A1 found receipts gave away. Rejected.
-- **Asking every peer Jimmy has worked with, whatever creator they share.** A peer that doesn't follow Kim would learn that Jimmy wants her post. Rejected: partners are kept for each creator.
+- **Asking every peer Jimmy has worked with, whatever swarm they share.** A peer that doesn't follow Kim would learn that Jimmy wants her post. Rejected: partners are kept for each swarm.
+- **Kim's node naming first the followers that passed her checks on the most days.** In the first draft. Dropped 2026-11-29, as above.
 - **Jimmy trying first the followers he has worked with, and keeping a place for others.** First-hand, as every rule of ADRs 0016 to 0018 is. Chosen.
 
 ## Decision
 
-### Followers fetch first from those they worked with
+### A swarm
 
-Once Jimmy's node has swapped a creator's media with one of her followers, in either direction, it keeps that follower as a partner for her posts, and tries it first next time.
+A **swarm** is the set of nodes that may be named to one another for one node's posts: the followers of a creator, or of a resharer that hosts (doc 13: "a node is named only to nodes that follow the same node it does"). A P12 community's subscribers are a swarm too, once that design says who's in it and who names them. Partners are kept for each swarm, and a node in several swarms has partners in each.
+
+### Partners
+
+- **A partner** is a node of the same swarm with a completed download, every chunk checked, from it or to it, of that swarm's media. When Jimmy serves Alice, Alice checks every chunk and credits Jimmy in her own record; when Alice serves Jimmy, Jimmy credits Alice in his. Neither tells the other: no receipt leaves a node.
+- **At most 4 partners for each swarm** (a starting value), keeping those with the most work done, both directions together. One that sends bad data stops being a partner, and isn't one again for 30 days.
+- **Partners fade** with ADR 0011's record (half every 14 days), so one that stops serving drops out.
+- **Each direction is kept apart:** for each partner, the faded bytes it served Jimmy and Jimmy served it, and the days in the last 30 on which each happened, as ADR 0018 counts its layers. Days, not times: the record still holds no blobs and no times of day.
+
+### Fetching
 
 1. Kim posts again. Jimmy's node waits its random moment, as now: that spreads the first fetches, so Kim sends 25 copies, not 300.
-2. It asks its partners for Kim's posts whether they hold this one, and Kim's node who holds a copy, all at once and with a short timeout, so asking doesn't hold the download up.
-3. It fetches from partners that hold it, in 2 of its 3 places at once. The third goes to a follower Kim's node named that Jimmy hasn't worked with, if there is one, so the swarm keeps mixing and new followers get picked.
-4. If a partner is busy or doesn't hold the post yet, the followers Kim named take its place. If nobody holds it yet, Jimmy fetches from Kim within her upload limits, or tries again as copies spread, as now.
+2. It asks its partners for Kim's swarm whether they hold this file (a new, small request), and Kim's node `WhoHosts`, all at once, and waits at most 2 seconds (a starting value) for partners, so asking doesn't hold the download up.
+3. It fetches from partners that hold it in 2 of its 3 places. The third goes to a node Kim's node named that Jimmy hasn't worked with, if there is one, so the swarm keeps mixing and newcomers get picked.
+4. If a partner is busy or doesn't hold the file yet, the nodes Kim named take its place. If nobody holds it yet, Jimmy fetches from Kim within her upload limits, or tries again as copies spread, as now.
 
-- **A partner** is a follower with a completed download, every chunk checked, from it or to it. When Jimmy serves Alice, Alice checks every chunk and credits Jimmy in her own record; when Alice serves Jimmy, Jimmy credits Alice in his. Neither tells the other, as no receipt leaves a node, and a direct link opens only when both records allow it (ADR 0018). Either direction makes a partner, so whoever has the post first serves the other. The order changes with each post, so the work goes both ways.
-- **At most 4 partners for each creator** (a starting value), keeping those with the most work done. One that sends bad data stops being a partner, as in ADR 0018.
-- **Partners fade** with ADR 0011's record, so one that stops serving drops out.
-- **Kim's node recommends sources as it does now:** it names only followers whose copy it checked. Once it spot-checks followers' copies (ADR 0018), it names first those that passed on the most days, in half of the 6 places, and the rest at random, so new followers are still named. A recommendation gets Jimmy a follower to try, and changes no layer.
-- **A recommendation isn't [ADR 0022](0022-lists-and-introductions-are-earned.md)'s introduction.** An introduction counts only from a machine that did work for the one receiving it on 3 different days. Alice gets most of Kim's videos from other followers, so she may never have checked 3 days of work from Kim, and wouldn't count Kim's introductions. Whether a creator's word should count for more is a decision of its own, not made here.
+- **Answering a partner.** A node answers a partner's question only for a file it holds and would serve to that swarm, and only to nodes it holds as partners for that swarm. Anyone else gets the same answer as for a file it doesn't have.
+- **Kim's node names followers as it does now.** It isn't told who Jimmy's partners are, and nothing about partners changes what it names.
+- **Who has the file first changes with each post,** as each follower's wait is drawn afresh. So work goes both ways when speeds allow. A fast follower serving a slow one more often is how the swarm should work, so how evenly it goes is measured, not required.
 
-**What it gets Jimmy and Alice:** they swap Kim's posts again, on about 2 posts in 5 in each direction (an estimate, which the model tests). So each can reach ADR 0018's layer 2 and layer 3 with the other, on 3 actual days of work in the last 30 ([reaching a layer and keeping it](0018-earned-direct-connections.md#reaching-a-layer-and-keeping-it)), within about two weeks, and layer 4 once 30 days have passed, within its caps. It earns nothing on its own: layers still come only from checked work.
+### What P12 uses
 
-**What this replaces:**
+P12's communities (in draft) can read, from Jimmy's own record:
 
-- In ADR 0018's layers, layer 1 gave "On record, nothing more". It now also gives a place among those tried first for the same creator's posts. Layer 2's "Tried sooner when fetching" stands.
-- In doc 13, "for now, in the order given".
-- A node used the followers a creator's node named "for this download only, not remembered". Jimmy now keeps those he worked with, for his own use. He still never passes them on, as doc 13 requires.
-- ADR 0011's record gains, for each peer, the followed node whose posts it was a partner for. It still holds no blobs and no times.
+- **which subscribers of a community did checked work for him, on which of the last 30 days,** toward the vouchers he may issue as an established member. Only the direction "served Jimmy" counts there; work Jimmy did for them is theirs to count.
+- **his partners for the community's swarm,** to fetch its threads' media first from those he worked with.
 
-### Middle turns go back to machines that did one
-
-ADR 0017 has a viewer put a machine with no standing in the middle of 1 in 10 of its transfers through hops, "one from its own table of machines". It doesn't say which.
-
-- **Half of a node's middle turns go to machines that finished one for it before** and have no standing with it yet, those with the most finished jobs first. **The rest go to machines that haven't** (starting values).
-- So a newcomer that finished one job for Alice gets more of her turns, and reaches 3 days with her, which ADR 0022's list and introduction need.
-
-**What this adds:** the rule ADR 0017 left out. No rule is reversed.
+How a vouch is built from that record, and who may issue one, is P12's to decide. This record gives only the counting, and keeps it on the node: the record never leaves it, as ADR 0011 requires.
 
 ### Why
 
-A node should prefer machines that worked for it over strangers (the maintainer, 2026-11-08). The preference is first-hand: Jimmy tries Alice first because of downloads he checked, not because anyone said so. It turns the work followers already do for one another into the repeated work that ADR 0018's layers count.
+A node should prefer machines that worked for it over strangers (the maintainer, 2026-11-08). The preference is first-hand: Jimmy tries Alice first because of downloads he checked, not because anyone said so. It turns the work followers already do for one another into the repeated work that ADR 0018's layers and P12's community standing count.
 
 ## Consequences
 
-- **More pairs earn direct links,** among the followers of one creator, which is where the swarm's bytes go. A follower with earned links has hops of its own as a host and as a viewer, so ADR 0017's hops can start.
-- **A fast host is picked once and kept,** which is what it's for: a fast server that keeps serving well is a benefit to Kim's followers, not a threat in itself, and nothing here holds it back. What it can gain is measured. Named at random as anyone is, it becomes a partner of each follower it served, or that served it, and after a month of serving each of them well it can earn their direct links, and with them their addresses if they said yes ([ADR 0018](0018-earned-direct-connections.md#consequences)). An operator would pay for that with real upload to Kim's whole audience for a month, and get addresses that may be a VPN's, good mostly for a flood, which a new address from the ISP ends. Each follower's caps (4 partners for a creator, 2 new earned peers a week, 32 at once) bound how many places one operator gets. The model reports what it got for its upload, as ADR 0018's price check asks.
-- **Load.** Partners share the work they'd share anyway. A busy one refuses as now, and Kim's names fill in. The third place, for a follower not yet worked with, keeps newcomers getting picked, and keeps the swarm from splitting into groups. The model measures both.
-- **Privacy.** Jimmy asking a partner whether it holds a post tells it he wants that post now, which it could guess, as a follower of the same creator. As partners are kept for each creator, he never asks a node that doesn't follow her. Jimmy's node holds which of Kim's followers he worked with, as faded totals, and, as ADR 0018 counts its layers, the days in the last 30 on which each did. Someone who copies its disk learns that, and the list of whom he follows is there already.
-- **A newcomer needs no directory for its media.** Following Kim gets it her posts, the followers her node recommends, partners and, in time, earned links. A directory only starts its machine, which ADR 0015 keeps apart from whom it follows.
-- **Changes to accepted records:** ADR 0018's layer 1, ADR 0011's record and doc 13, as above. ADR 0017 gains the middle rule. ADR 0022 doesn't change: its newcomer reaches 3 days of work sooner, and a creator's recommendation isn't one of its introductions.
+- **Pairs work together again,** among the nodes of one swarm, which is where the swarm's bytes go. The model expected about 2 posts in 5 in each direction, but found most pairs work one way: whoever is faster, or wakes earlier, keeps serving. The gate measures it.
+- **A fast host is picked once and kept,** which is what it's for: a fast server that keeps serving well is a benefit to Kim's followers, not a threat in itself. An operator would pay for its partner places with real upload to Kim's swarm, served and checked. Each follower's cap (4 partners for a swarm) bounds how many places one operator gets. What it can earn through them is ADR 0018's and P12's to bound.
+- **Load.** Partners share the work they'd share anyway. A busy one refuses as now, and Kim's names fill in. The model found busy refusals at most 1.18 times those under the old rules (mark 5, met). The third place keeps newcomers getting picked, and keeps the swarm from splitting: in the model, one group of partners held all 430 followers (mark 6's first half, met).
+- **Privacy.** Jimmy asking a partner whether it holds a file tells it he wants that post now, which it could guess, as a node of the same swarm. As partners are kept for each swarm, he never asks a node outside it. Jimmy's node holds which nodes of each swarm he worked with, as faded totals and days. Someone who copies its disk learns that, and the list of whom he follows is there already.
+- **Changes to accepted records:** ADR 0011's record gains, for each peer, the swarms it was a partner in, with each direction's faded bytes and days. Doc 13's "for now, in the order given" becomes partners first. A node used the nodes a creator's node named "for this download only, not remembered": Jimmy now keeps those he worked with, for his own use, and still never passes them on. ADR 0018's layer 1 ("On record, nothing more") also gives a place among those tried first for the same swarm's posts. ADR 0017 and ADR 0022 don't change.
 
 **Licensing.** No new dependency.
 
@@ -82,12 +88,12 @@ A node should prefer machines that worked for it over strangers (the maintainer,
 
 | Step | Work | Gate |
 | --- | --- | --- |
-| 1 | In ADR 0017's stage A model, beside the rules as accepted | [The plan](../testing/hops-model.md)'s marks 4 to 6, set before it runs: follower pairs earning links, the load on partners, and whether the swarm splits into groups; and its marks for ADR 0017, under both sets of rules |
-| 2 | Partners first, in the node: the record, asking partners, the places | B8's swarm run with several posts on the simulated network: its marks, and pairs swapping again about as often as the model said |
-| 3 | Middle turns, with ADR 0017's stage B | ADR 0017's |
+| 1 | Done 2026-11-09: in ADR 0017's stage A model ([hops model](../testing/hops-model.md)) | Marks 4 and 6 missed, mark 5 met. Revised as above |
+| 2 | Partners first, in the node: the record by swarm and direction, the partner question and its answer, the places | Tests: a partner is made only by a completed, checked download, either way; at most 4 per swarm, the most work kept; bad data drops one; a partner's question about another swarm's file, or a stranger's, is answered as for a missing file; a partner that doesn't answer in 2 s doesn't hold the download up; the third place goes to a node not worked with. B8's swarm on the simulated network (`--swarm --net`) with several posts: its marks held; pairs working together again, each direction counted; and newcomers serving their first copy no later than before |
+| 3 | P12's communities as swarms | P12's |
 
 ## Validation
 
-The gates above, and ADR 0018's price check with an operator's fast hosts among Kim's followers.
+The gates above, and ADR 0018's price check with an operator's fast hosts among Kim's followers, once ADR 0018 is built.
 
 **Revisit** if the swarm splits into groups that don't reach one another, if partners are overloaded, if newcomers are picked less than before, or if an operator holds more partner places than its share of the hosting suggests.

@@ -7341,6 +7341,89 @@ mod tests {
         assert_eq!(found_posts(&db, "once"), ["once"]);
     }
 
+    /// How long searches take at the largest local index intended: 100,000
+    /// posts (ADR 0014's measure) and 10,000 profiles, made up from the
+    /// docs' sentences. Run it optimised, as SQLite is most of the time:
+    /// `cargo test --release -p osp-node --lib search_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check: about a minute optimised"]
+    fn search_timing_at_the_largest_index() {
+        use std::time::Instant;
+        const POSTS: usize = 100_000;
+        const PROFILES: usize = 10_000;
+        let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs");
+        let mut text = String::new();
+        for entry in std::fs::read_dir(docs).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "md") {
+                text += &std::fs::read_to_string(path).unwrap();
+            }
+        }
+        let words: Vec<&str> = text
+            .split_whitespace()
+            .filter(|w| w.chars().any(char::is_alphabetic))
+            .collect();
+        // A fixed sequence, so every run measures the same index.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let mut window = |from: usize, to: usize| {
+            let len = from + next(to - from);
+            let start = next(words.len() - len);
+            words[start..start + len].join(" ")
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let authors: Vec<SecretKey> = (0..200).map(|_| SecretKey::generate()).collect();
+        let started = Instant::now();
+        for i in 0..POSTS {
+            let published = format_ms(1_700_000_000_000 + i as i64 * 60_000);
+            store_note(&db, &authors[i % authors.len()], &window(8, 40), &published);
+        }
+        for _ in 0..PROFILES {
+            let name = window(2, 3);
+            let (person, obj) = signed_person(&SecretKey::generate(), &name, Some(&window(5, 15)));
+            db.upsert_profile(&person, &obj).unwrap();
+        }
+        println!(
+            "stored {POSTS} posts and {PROFILES} profiles in {:?}",
+            started.elapsed()
+        );
+
+        println!(
+            "{:>12} {:>8} {:>10} {:>10} {:>10}",
+            "words", "indexed", "posts ms", "people ms", "found"
+        );
+        for words in [
+            "a", "t", "s", "th", "the", "node", "the node", "post", "wood", "zzz",
+        ] {
+            let time = |search: &dyn Fn() -> usize| {
+                let mut runs: Vec<f64> = (0..5)
+                    .map(|_| {
+                        let t = Instant::now();
+                        search();
+                        t.elapsed().as_secs_f64() * 1000.0
+                    })
+                    .collect();
+                runs.sort_by(f64::total_cmp);
+                runs[runs.len() / 2]
+            };
+            let posts = time(&|| db.search_posts(words, 20).unwrap().len());
+            let people = time(&|| db.search_profiles(words, 20).unwrap().len());
+            let found = db.search_profiles(words, 20).unwrap().len();
+            let query = search_query(words).unwrap();
+            println!(
+                "{words:>12} {:>8} {posts:>10.1} {people:>10.1} {found:>10}",
+                indexed(&db, &query)
+            );
+        }
+    }
+
     #[test]
     fn a_newer_profile_takes_the_old_ones_place_in_a_search() {
         let dir = tempfile::tempdir().unwrap();

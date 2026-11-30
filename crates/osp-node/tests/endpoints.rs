@@ -872,18 +872,26 @@ async fn on_public_relays() {
 /// Whether a connection was closed as busy within `wait`, rather than kept.
 async fn refused_as_busy(conn: &Connection, wait: Duration) -> bool {
     match tokio::time::timeout(wait, conn.closed()).await {
-        Ok(ConnectionError::ApplicationClosed(close)) => close.error_code == BUSY,
-        Ok(other) => panic!("closed otherwise: {other:?}"),
+        Ok(reason) => is_busy(reason),
         Err(_) => false,
     }
 }
 
 /// Whether a connection has been closed as busy by now.
 fn closed_as_busy(conn: &Connection) -> bool {
-    match conn.close_reason() {
-        Some(ConnectionError::ApplicationClosed(close)) => close.error_code == BUSY,
-        Some(other) => panic!("closed otherwise: {other:?}"),
-        None => false,
+    conn.close_reason().is_some_and(is_busy)
+}
+
+/// Whether `reason` is the node turning a stranger away. A reset counts:
+/// when the busy close is lost (200 connections through one relay on a
+/// loaded machine), the stranger's next packet reaches a node that has
+/// already forgotten the connection it closed, and it answers with a
+/// reset. The node forgets only connections it closed, so it was no keep.
+fn is_busy(reason: ConnectionError) -> bool {
+    match reason {
+        ConnectionError::ApplicationClosed(close) => close.error_code == BUSY,
+        ConnectionError::Reset => true,
+        other => panic!("closed otherwise: {other:?}"),
     }
 }
 

@@ -6,7 +6,7 @@
 
 Your identity, posts and media live on a node you control, while your phone is the everyday interface. OSP is designed so no single company has to hold every account, own the entire distribution network or control one global engagement feed.
 
-**Status: Product Alpha in development.** The P2P engineering foundation already publishes, discovers, follows, reshares, hosts and serves media, deletes, replies across Tor, and admits some cross-community replies through signed social evidence. The next release turns that machinery into the first OSP product someone who did not build it would want to install and keep running: **Home · Universe · You**, profiles, exploration, visible network activity, likes/activity, sharing and a polished first-run experience.
+**Status: Product Alpha in development.** The P2P engineering foundation already publishes, discovers, follows, reshares, hosts and serves media, deletes, replies across Tor, and admits some cross-community replies through signed social evidence. The next release turns that machinery into the first OSP product someone who did not build it would want to install and keep running: **Home · Universe · You**, profiles, exploration, visible network activity, likes/activity, sharing and a polished first-run experience. The revised roadmap adds Front Page (public communities), Media (continuous video), cross-platform distribution and integrated testing before the public Product Alpha release at P16.
 
 Per [ADR 0030](docs/decisions/0030-product-alpha-before-testers.md), the draft mechanism alpha stays unpublished and there is no tester release before the Product Alpha hardening gate.
 
