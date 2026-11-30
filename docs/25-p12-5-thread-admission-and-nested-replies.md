@@ -4,6 +4,8 @@
 
 **Technical dependencies:** [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) records community-scoped multi-author synchronization and authorization; [Doc 35](35-p12-technical-standing-and-sponsorship.md) records earned standing and exact-post sponsorship. Historical publication eligibility remains a protocol gate.
 
+**Technical review:** [Doc 36](36-p12-technical-thread-admission-and-replies.md) records decisions 31–40, including deterministic one-thread-per-post/community identity, publication receipt candidate, signed subscriber declarations and reversible placement withdrawal preserving independent replies. Exact proof and moderation rules remain open.
+
 ## Objective and boundaries
 
 Allow communities to operate independent, distributed discussions around author-owned posts. No per-thread collective moderator preapproval, mandatory moderator mirroring before publication, designated thread server or dependency on the root author's ongoing availability. Eligible threads and replies propagate through participating nodes. Moderation is reactive, scoped to the community and separate from authorship and earned reputation.
