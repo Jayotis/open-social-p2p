@@ -305,6 +305,70 @@ impl CommunityRecord {
     }
 }
 
+/// ALPN on which a node's media endpoint serves the community records it
+/// holds (ADR 0045 §2.4). Kim's node asks from a viewing endpoint, so Bob's
+/// node never sees her address, and Bob's media endpoint is relay-only, so
+/// she never sees his.
+pub const COMMUNITY_ALPN: &[u8] = b"osp/community/0";
+
+/// Most records listed in one `ids` page.
+pub const MAX_IDS_PAGE: usize = 1_000;
+/// Most records asked for in one `get`.
+pub const MAX_GET_IDS: usize = 100;
+/// Most bytes of records in one `get` page, once encoded: a thread page's
+/// bound. A page holds at least one record, even one past it.
+pub const MAX_GET_PAGE_BYTES: usize = 256 * 1024;
+
+/// One request on [`COMMUNITY_ALPN`], in its own stream.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum CommunityRequest {
+    /// The records held in `community` and `scope` after `seq` `after`. If
+    /// `epoch` isn't the answering node's, it lists from the start.
+    Ids {
+        community: CommunityId,
+        scope: Scope,
+        after: u64,
+        epoch: String,
+    },
+    /// These records, as signed, at most [`MAX_GET_IDS`].
+    Get {
+        community: CommunityId,
+        ids: Vec<ObjectId>,
+    },
+}
+
+/// A record listed in an `ids` page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldRecord {
+    pub seq: u64,
+    pub id: ObjectId,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum CommunityResponse {
+    /// At most [`MAX_IDS_PAGE`] records by `seq`, and the answering node's
+    /// epoch: if it isn't the one asked with, the list is from the start.
+    /// `more` if the scope goes on past them.
+    Ids {
+        epoch: String,
+        records: Vec<HeldRecord>,
+        more: bool,
+    },
+    /// Those asked for that this node holds and may serve, in the order
+    /// asked, up to [`MAX_GET_PAGE_BYTES`]. Any left out past the bound can
+    /// be asked for again; any it may not serve are left out without a
+    /// reason.
+    Records {
+        records: Vec<crate::SignedObject>,
+    },
+    Error {
+        message: String,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use iroh_base::SecretKey;

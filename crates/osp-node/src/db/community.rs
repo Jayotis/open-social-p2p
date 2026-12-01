@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use iroh::EndpointId;
 use osp_proto::{
     ObjectId, Payload, SignedObject,
-    community::{CommunityBody, CommunityId, CommunityRecord, KindScope},
+    community::{CommunityBody, CommunityId, CommunityRecord, HeldRecord, KindScope, Scope},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tracing::debug;
@@ -319,7 +319,199 @@ impl Db {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         ids.into_iter().map(|id| id.parse()).collect()
     }
+
+    /// What this node may serve in `community` and `scope` after `after`, by
+    /// `seq`, at most `limit` (ADR 0045 §2.4).
+    pub(crate) fn community_ids(
+        &self,
+        community: &CommunityId,
+        scope: Scope,
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<HeldRecord>> {
+        let conn = self.conn();
+        let sql = format!(
+            "SELECT r.seq, r.id, r.kind FROM community_records r
+             WHERE r.community = ?1 AND r.scope = ?2 AND r.seq > ?3 AND {SERVABLE}
+             ORDER BY r.seq LIMIT ?4"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(
+                params![
+                    community.to_string(),
+                    scope.as_str(),
+                    i64::try_from(after).unwrap_or(i64::MAX),
+                    limit as i64
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(seq, id, kind)| {
+                Ok(HeldRecord {
+                    seq: seq.max(0) as u64,
+                    id: id.parse()?,
+                    kind,
+                })
+            })
+            .collect()
+    }
+
+    /// `id` as signed, if it's in `community` and this node may serve it.
+    pub(crate) fn community_servable(
+        &self,
+        community: &CommunityId,
+        id: &ObjectId,
+    ) -> Result<Option<SignedObject>> {
+        let sql = format!(
+            "SELECT r.signed FROM community_records r
+             WHERE r.id = ?1 AND r.community = ?2 AND {SERVABLE}"
+        );
+        let json: Option<String> = self
+            .conn()
+            .query_row(&sql, params![id.to_string(), community.to_string()], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        json.map(|j| serde_json::from_str(&j).context("corrupt community record"))
+            .transpose()
+    }
+
+    /// Whether `id` is stored or waits in the pending table: either way,
+    /// sync needn't fetch it again.
+    pub(crate) fn community_has(&self, id: &ObjectId) -> Result<bool> {
+        Ok(self.community_stored(id)? || is_pending(&self.conn(), id)?)
+    }
+
+    /// Whether `id` waits in the pending table.
+    pub(crate) fn community_pending(&self, id: &ObjectId) -> Result<bool> {
+        is_pending(&self.conn(), id)
+    }
+
+    /// This node's community epoch (§2.4).
+    pub(crate) fn community_epoch(&self) -> Result<String> {
+        Ok(self
+            .conn()
+            .query_row("SELECT epoch FROM community_state", [], |r| r.get(0))?)
+    }
+
+    /// Picks a new epoch, as a rebuild or trim of the records would, so
+    /// peers list from the start (§2.4). For tests until something trims.
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn new_community_epoch(&self) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_state SET epoch = lower(hex(randomblob(16)))",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `id` is stored.
+    pub(crate) fn community_stored(&self, id: &ObjectId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM community_records WHERE id = ?1",
+                params![id.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Where this node's pull from `peer` in `community` and `scope` got to,
+    /// and in which of the peer's epochs.
+    pub(crate) fn community_cursor(
+        &self,
+        peer: &EndpointId,
+        community: &CommunityId,
+        scope: Scope,
+    ) -> Result<Option<(u64, String)>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT after_seq, epoch FROM community_cursors
+                 WHERE peer = ?1 AND community = ?2 AND scope = ?3",
+                params![peer.to_string(), community.to_string(), scope.as_str()],
+                |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn set_community_cursor(
+        &self,
+        peer: &EndpointId,
+        community: &CommunityId,
+        scope: Scope,
+        after: u64,
+        epoch: &str,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO community_cursors (peer, community, scope, after_seq, epoch)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (peer, community, scope)
+             DO UPDATE SET after_seq = excluded.after_seq, epoch = excluded.epoch",
+            params![
+                peer.to_string(),
+                community.to_string(),
+                scope.as_str(),
+                i64::try_from(after).unwrap_or(i64::MAX),
+                epoch
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Carries `community`, pulling it from `peer`, or from no one yet.
+    /// Stage 4's subscriptions replace this (ADR 0045 §2.3).
+    pub(crate) fn carry_community(
+        &self,
+        community: &CommunityId,
+        peer: Option<&EndpointId>,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO community_carried (community, peer) VALUES (?1, ?2)",
+            params![
+                community.to_string(),
+                peer.map(|p| p.to_string()).unwrap_or_default()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Each carried community with a peer it's pulled from.
+    pub(crate) fn community_pulls(&self) -> Result<Vec<(CommunityId, EndpointId)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT community, peer FROM community_carried WHERE peer != ''
+             ORDER BY community, peer",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(community, peer)| Ok((community.parse()?, peer.parse()?)))
+            .collect()
+    }
 }
+
+/// Which of `community_records r` a node may serve: an open kind (ADR 0045
+/// §2.2, "who may read from a node"), and either live or one of its author's deletes, which have a scope only
+/// once their target is here (§2.3). A deleted record, an early delete and
+/// another's delete are kept but never served. Membership, moderation and
+/// the rest of administration stay closed until their stages; a delete is
+/// read as its target is, which is never a closed kind, as those are
+/// refused on intake.
+const SERVABLE: &str = "r.kind IN ('delete', 'fixture_founding', 'fixture_note')
+    AND (r.id IN (SELECT id FROM community_live)
+         OR (r.kind = 'delete' AND r.scope IS NOT NULL))";
 
 /// A record let through from the pending table.
 struct Ready {
@@ -627,18 +819,6 @@ impl Db {
         Ok(rows)
     }
 
-    /// Whether `id` waits in the pending table.
-    pub(crate) fn community_pending(&self, id: &ObjectId) -> Result<bool> {
-        is_pending(&self.conn(), id)
-    }
-
-    /// This node's community epoch (§2.4).
-    pub(crate) fn community_epoch(&self) -> Result<String> {
-        Ok(self
-            .conn()
-            .query_row("SELECT epoch FROM community_state", [], |r| r.get(0))?)
-    }
-
     /// A stored record's `seq` and scope.
     pub(crate) fn community_seq_scope(&self, id: &ObjectId) -> Result<(i64, Option<String>)> {
         Ok(self.conn().query_row(
@@ -942,6 +1122,82 @@ mod tests {
         assert_eq!(db.community_live(&gardeners).unwrap(), vec![founded.id()]);
         let (_, scope) = db.community_seq_scope(&later.id()).unwrap();
         assert_eq!(scope.as_deref(), Some("content"));
+    }
+
+    /// Bob lists and serves what anyone may read (ADR 0045 §2.4), and none
+    /// of what he keeps but may not hand over: a deleted record, a delete
+    /// whose target hasn't come, another's delete, or a closed kind.
+    #[test]
+    fn only_what_may_be_read_is_listed_and_served() {
+        let (_dir, db) = open();
+        let (alice, mallory) = (key(1), key(3));
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice, &mallory]);
+        receive(&db, &founded, T0).unwrap();
+        let kept = note(&alice, gardeners, "Tomatoes are in");
+        let gone = note(&alice, gardeners, "Oops");
+        let unseen = note(&alice, gardeners, "Not here yet");
+        let taken_back = delete(&alice, gardeners, &gone);
+        let early = delete(&alice, gardeners, &unseen);
+        let not_hers = delete(&mallory, gardeners, &kept);
+        for obj in [&kept, &gone, &taken_back, &early] {
+            receive(&db, obj, T0).unwrap();
+        }
+        // Mallory's is refused once the target is here; one sent before it
+        // is kept but counts for nothing.
+        assert!(receive(&db, &not_hers, T0).is_err());
+        let not_hers = delete(&mallory, gardeners, &unseen);
+        receive(&db, &not_hers, T0).unwrap();
+        // A closed kind, as a later stage might keep one.
+        let closed = ObjectId::from_bytes([0xee; 32]).to_string();
+        let signed = serde_json::to_string(&kept).unwrap();
+        db.conn()
+            .execute_batch(&format!(
+                "INSERT INTO community_records
+                     (id, seq, community, kind, scope, actor, published_ms, received_ms, signed)
+                 VALUES ('{closed}', 999, '{gardeners}', 'ballot', 'membership', '', 0, 0, '{signed}');
+                 INSERT INTO community_live
+                     (id, community, kind, scope, actor, published_ms, seq)
+                 VALUES ('{closed}', '{gardeners}', 'ballot', 'membership', '', 0, 999);"
+            ))
+            .unwrap();
+
+        let listed = |scope, after| -> Vec<ObjectId> {
+            let rows = db.community_ids(&gardeners, scope, after, 100).unwrap();
+            assert!(rows.windows(2).all(|w| w[0].seq < w[1].seq));
+            rows.into_iter().map(|r| r.id).collect()
+        };
+        assert_eq!(listed(Scope::Administration, 0), [founded.id()]);
+        assert_eq!(listed(Scope::Content, 0), [kept.id(), taken_back.id()]);
+        assert!(listed(Scope::Membership, 0).is_empty());
+        let (kept_seq, _) = db.community_seq_scope(&kept.id()).unwrap();
+        assert_eq!(listed(Scope::Content, kept_seq as u64), [taken_back.id()]);
+        assert_eq!(
+            db.community_ids(&gardeners, Scope::Content, 0, 1)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let served = |obj: &SignedObject| {
+            db.community_servable(&gardeners, &obj.id())
+                .unwrap()
+                .is_some()
+        };
+        for obj in [&founded, &kept, &taken_back] {
+            assert!(served(obj));
+        }
+        for obj in [&gone, &early, &not_hers, &unseen] {
+            assert!(!served(obj));
+        }
+        let closed: ObjectId = closed.parse().unwrap();
+        assert!(
+            db.community_servable(&gardeners, &closed)
+                .unwrap()
+                .is_none()
+        );
+        // Nor from another community.
+        let (_, birds) = founding(&mallory, "Birders", &[&mallory]);
+        assert!(db.community_servable(&birds, &kept.id()).unwrap().is_none());
     }
 
     #[test]
