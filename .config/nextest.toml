@@ -38,6 +38,14 @@ test(=a_small_run_over_a_simulated_network)
 | test(=followers_that_stop_are_left_out_of_the_times)
 """
 
+# Timing tests that read their pace off the clock: each runs with the
+# runner to itself, or the slow tests above squeeze it and its pace drifts
+# (on main after #357, a hop over its share dropped 302 packets and held
+# 534; it allows half as many drops as holds).
+[[profile.default.overrides]]
+filter = "test(=a_hop_over_its_share_slows_the_video_rather_than_losing_it)"
+threads-required = "num-test-threads"
+
 [profile.ci]
 # Every failure, not the first: a flaky test shows with the rest.
 fail-fast = false
