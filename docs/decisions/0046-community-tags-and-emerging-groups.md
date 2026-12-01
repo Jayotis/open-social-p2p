@@ -1,6 +1,6 @@
 # ADR 0046: `@-` tags and emerging groups
 
-**Status:** Accepted (2026-12-01), the maintainer took every leaning in [Choices](#choices-for-the-maintainer). Revised the same day after an outside review ([Revision](#revision-2026-12-01)). The spec for stage 3 of the [P12 build plan](../42-p12-build-plan.md#stage-3---tags-and-emerging-groups-docs-21-31-adr-0046). It carries out parts A–C and the stage 3 rows of F in [Doc 21](../21-p12-1-discovery-and-organic-formation.md), with the technical direction in [Doc 31](../31-p12-technical-discovery-and-formation.md). Matching established communities (Doc 21 D) and proposals (E) are stage 9's. Code follows in parts 3.1–3.5, one PR each.
+**Status:** Accepted (2026-12-01), the maintainer took every leaning in [Choices](#choices-for-the-maintainer). Revised the same day after an outside review ([Revision](#revision-2026-12-01)), and amended with [§3.2a Kept evidence](#32a-kept-evidence) when 3.4's planning found that strangers' evidence didn't last. The spec for stage 3 of the [P12 build plan](../42-p12-build-plan.md#stage-3---tags-and-emerging-groups-docs-21-31-adr-0046). It carries out parts A–C and the stage 3 rows of F in [Doc 21](../21-p12-1-discovery-and-organic-formation.md), with the technical direction in [Doc 31](../31-p12-technical-discovery-and-formation.md). Matching established communities (Doc 21 D) and proposals (E) are stage 9's. Code follows in parts 3.1–3.5, one PR each, in the order 3.1, 3.2, 3.3, 3.5a (node requests), 3.2b (kept evidence), 3.4, 3.5b (the app).
 
 ## Context
 
@@ -68,6 +68,44 @@ A deleted, blocked, hidden, evicted or opened-only post or reshare isn't in thos
 
 **Changes mark tags to evaluate again.** A table `tags_due(tag PRIMARY KEY, since_ms)`. When a tagged post is indexed or removed, its tags are marked. When a reshare is stored or removed and its original is tagged, the original's tags are marked. Once a day every tag with a candidate is marked too, because weights fade and acts leave the window as days pass even when nothing arrives.
 
+### 3.2a Kept evidence
+
+*Added 2026-12-01, before the measured run.* Planning 3.4 found that §3.2's evidence barely exists for strangers. Kim's node keeps what a directory lists of Jimmy, at most his 5 newest posts and 5 newest reshares, and drops the rest each time his listing changes (`keep_found_with`, ADR 0015, ADR 0025). If Jimmy reshares a few `@-gold` posts a day, Kim's node holds about one day of his acts at any time, so a link with him never reaches the 3 days a seed needs. Groups among people Kim follows work, because their reshares come by sync and stay. But Doc 21's Kim mostly notices groups of people she doesn't follow yet.
+
+So a node keeps the **evidence** of strangers' acts, not their reshares: enough to show that an act happened, in a store of its own with its own bound.
+
+**What's kept: one record per counted act.** §3.2 counts at most one act per pair per tag per day. A kept act is one per resharer, author, tag and UTC day. It's directed, because a potential founder is someone whose post was reshared. If Jimmy reshares ten of Alice's `@-gold` posts on Monday and she reshares one of his, two acts are kept, not eleven. Each act keeps the signed reshare that backs it and the signed original it points at, so it can be checked again and removed. Duplicates are dropped before any limit is applied. One reshare of a post tagged `@-gold @-tin` backs two acts and is stored once, and an original backing many acts is stored once. If the kept reshare is deleted, its day's act goes, even if another reshare that day could have backed it: spares aren't kept.
+
+**Where it comes from:** a reshare that arrives in a directory listing (`keep_found_with`), of an original whose tags are read as §3.1 reads them, by someone other than its author, within §3.2's 30-day window. It's kept as it arrives, before the listing moves on. People the node follows need none of this: their reshares are held anyway. An act already backed by objects the node holds isn't kept twice. `tag_links` reads acts from both places and counts each act once, so for the evidence it makes no difference which place an act is in.
+
+**A store of its own.** The ordinary rules for found content don't change: a found person's 5 posts and 5 reshares, and what is shown of them, stay as ADR 0015 and ADR 0025 have them. Kept evidence:
+
+- isn't in `objects`, so it never reaches the feed, search, the Universe, profiles or replies, and it's never served or passed on;
+- keeps no media: neither attachments nor a hold on any file;
+- is only read when a tag is evaluated.
+
+**It goes when its acts stop being acceptable:**
+
+- **Deleted:** a `Delete` of the reshare or of the original, however the node learns of it (from a follow or from a listing, as ADR 0025 reads them).
+- **Blocked:** either person, the reshare or the original.
+- **Hidden:** by the hide list, as anything it names is.
+- **Revoked:** signed by a key revoked from before it was signed.
+- **Withdrawn:** either person's own profile says they may not be listed (`withdrawn_people`). Evidence outliving a listing is the point. Outliving someone's choice not to be listed isn't.
+- **Old:** acts older than the 30-day window, whatever the store holds.
+
+A directory merely no longer listing someone removes nothing.
+
+**Fair limits.** Keys cost nothing, so neither first-come nor strongest-first decides what's kept:
+
+- **Per identity:** each resharer has a cap on their kept acts, across tags. A cap per tag isn't enough, because one person could then fill every tag.
+- **Overall:** the store has a budget. When it's full, the act to drop is chosen by tag first, then by identity: from the tag with the most kept acts, the resharer with the most kept acts under that tag gives up their oldest act. Ties go to the older act, then to the lower identity.
+
+That gives the store out evenly. A burst under `@-gold` can't touch `@-prospecting`'s share. Within a tag, 30 new keys get the same share each as Jimmy, and a person resharing hundreds of posts a day can't crowd out three prospectors. Directories' limit on new listings an hour slows how fast new keys arrive at all.
+
+**The numbers** (choice 6): the per-identity cap and the overall budget, in acts, with the bytes they come to. They're found by exploring on representative home-node hardware before the measured run (the Pixel 3 XL until the SBC arrives) and written here with §3.3's. The starting points to explore from: **1,000 acts per identity** and **100,000 acts in all**. An act's two signed objects are bounded by the protocol's sizes, and originals are shared. Exploring measures the real bytes, a tag evaluation's time with a full store, and the time to evict.
+
+**What it can't do:** if Kim's node finds Jimmy today, it can't recover his last 30 days, because no directory lists them. It collects his acts from that day on, so a group that's been active for weeks shows up some days after her node finds it, not at once.
+
 ### 3.3 Candidate groups
 
 **Seed expansion,** pure code over one tag's links like `cluster.rs` (a new module `groups.rs`; numbers are starting values, choice 3):
@@ -131,6 +169,16 @@ Real nodes on the simulated network, with the test clock moving through 30 days.
 | Strangers listed together in one directory, all using `@-gold`, never resharing | No suggestion |
 | Churn: a quarter of the nodes restart and a tenth stop for good | Handles and answers survive. No group is suggested again after a No |
 | Deletes, blocks and the hide list | Removed posts and reshares stop counting at the next pass |
+| *Added with §3.2a:* three strangers, found through a directory, resharing each other daily | Group discovered |
+| Strangers whose listings move on several times a day | Their earlier days' acts are still counted |
+| Kim's node finds a group already active for weeks | Discovered from the acts kept from then on |
+| Prolific resharers, hundreds of reshares a day | Hold no more than their share of kept evidence |
+| A small group alongside a large one under the same tag, the store full | Both still discovered |
+| A burst of new keys under one tag, the store full | Other tags' kept evidence is untouched |
+| An original or reshare deleted, a person blocked or withdrawn | Its kept acts are gone once the node knows |
+| Node restart | Kept evidence survives |
+| Budget exhausted | Eviction follows the fair order, and the store stays within its budget |
+| Kept evidence | Never in the feed, search, the Universe or a profile, and never served |
 
 **Cost at 5,000 people** with `osp-crowd`'s world given tags: CPU time of a pass with every tag due, peak memory, and the tables' disk size, on x86_64 and on the Pixel 3 XL as the SBC's stand-in. It also reports how long the passes take to clear every due tag, the largest backlog of due tags, and the longest a tag waited. Limits for the report: a pass with every tag due within 2 s of CPU on the Pixel, with no growth in the Universe's or the feed's response times. The run also checks that no network traffic comes from discovery: a pass reads the database and nothing else.
 
@@ -152,13 +200,14 @@ Real nodes on the simulated network, with the test clock moving through 30 days.
 
 ## Choices for the maintainer
 
-All five accepted as leaned, 2026-12-01.
+Choices 1–5 accepted as leaned, 2026-12-01. Choice 6 came with §3.2a.
 
 1. **The grammar.** Leaning: **as above**: NFC and lowercase (uppercase first since the [revision](#revision-2026-12-01)), letters, marks and digits with single inner hyphens, 64 characters, 16 tags a post, starting only after whitespace or an opening bracket or quote. Doc 42 leaned towards the `unicode-normalization` crate; **`icu_normalizer`**, already built into every node, does the same and adds nothing. The other choice for the key is NFKC, which also makes full-width `ｇｏｌｄ` and `gold` one tag. It folds more than Doc 21's "don't assume lookalikes are identical" wants, so the leaning is NFC.
 2. **Which day an act is on.** Leaning: **the reshare's signed date**, clamped to its arrival as every post's is. The other choice is the day it reached this node. That would stop backdating, but a node that comes across a group late would get all of its acts on one day and wait days before seeing a group that's been running for weeks. The harm from backdating: Mallory makes a dozen keys, signs reshares between them dated over three days, and gets them listed in a directory Kim reads. Kim then sees an emerging group around Mallory's tag on Discover. That costs Mallory an evening, and gets a suggestion on the nodes that hold the posts. It doesn't get members, authority or messages. Founding (stage 9) uses witnessed evidence (Doc 36), not these dates.
 3. **The seed-expansion numbers.** Leaning: **start with** 3 days for a seed, 2 members and a third of the weight to join, 200 people at most, two-thirds overlap to merge, half to keep a handle, 3 people, 3 days and 3 founders to suggest. 3.3 explores them on the test graphs first, and they're fixed and written here before the measured run. They aren't tuned afterwards to pass. **Fixed in 3.3 as started** (see [Numbers](#numbers-fixed-in-33)).
 4. **Later and No.** Leaning: **Later hides for 7 days; No hides until taken back.** Doc 21 says future interest can reopen coordination, so a No isn't permanent, but nothing reopens it except the owner.
 5. **The pass.** Leaning: **every 10 minutes, at most 2 seconds of CPU**, with the daily marking for fading. A group then shows up within about 10 minutes of the act that completes it, which is plenty for something that takes three days to form.
+6. **The kept evidence's limits** (§3.2a, added before the run). Leaning: **explore from** 1,000 acts per identity and 100,000 in all on the Pixel 3 XL, then fix them here before the measured run. The other choice is fixing them now. The store's cost on an SBC isn't known yet, and the run shouldn't measure numbers picked blind.
 
 ## Revision (2026-12-01)
 
@@ -198,9 +247,14 @@ Three points the text above left open, settled in 3.3:
 - **Whether a cut-off tag's evidence changed** is checked by reading its links again and comparing them with the ones the cut-off expansion used. No change counter is kept. A new day changes every weight, so a tag cut off before midnight starts over after it.
 - **The daily marking** runs in the first pass of each UTC day, the node's first pass after it starts included.
 
+## Amendment (2026-12-01): kept evidence
+
+Planning 3.4 found that a node holds only the latest 5 reshares of each person found through a directory, so stranger groups rarely seed. The maintainer set the direction: keep evidence, not volume; keep it apart from ordinary found content; share the store fairly, with per-identity and overall limits explored on home-node hardware; and test the directory path in 3.4. §3.2a has the rules, the 3.4 table the added cases, and choice 6 the limits. It's built as part 3.2b, before the run.
+
 ## Consequences
 
 - One new table follows posts the way search does, three keep candidates and answers, and one marks tags due. Nothing is sent over the network, and no protocol changes.
 - The Universe, search, feeds and reply distribution don't change. The Universe's tree still puts each person in one group; emerging groups are a separate structure.
+- Kept evidence (§3.2a) adds a store bounded by its own budget, which no feed or list reads. A node finds strangers' groups from the day it finds them, not before.
 - A suggestion is only ever as good as what this node holds. Two nodes can disagree, and neither is wrong. The app says so.
 - Fabricated groups are possible with backdated keys, at low cost and low harm (choice 2). Stage 9's founding is where evidence has to hold up.
