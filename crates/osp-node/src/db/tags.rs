@@ -8,13 +8,123 @@
 //! opened-only rules take tags out with the words. An opened-only post is
 //! never in it. Like the search index it's derived, so it isn't in
 //! `MIGRATIONS`: `Db::open` builds it from `objects` when it's missing.
+//!
+//! The evidence for emerging groups (ADR 0046 §3.2) is read from it, not
+//! kept: Jimmy resharing Alice's `@-gold` post is one act between them
+//! under `@-gold`. [`Db::tag_links`] turns a tag's acts into weighted links.
+//! `tags_due` marks the tags whose evidence changed, to look at again.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
 use osp_proto::{Note, Payload, SignedObject, tags::tags};
 use rusqlite::{Connection, params};
 use tracing::info;
 
-use super::NOT_OPENED;
+use super::{Db, NOT_OPENED, day_of, now_ms};
+
+/// How many days of reshares count, today included.
+#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
+pub const TAG_WINDOW_DAYS: i64 = 30;
+
+/// An act's weight halves every this many days.
+#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
+pub const TAG_HALF_LIFE_DAYS: f64 = 14.0;
+
+/// Two people linked under one tag by reshares of each other's tagged posts.
+#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TagLink {
+    /// The pair, `a < b`.
+    pub a: String,
+    pub b: String,
+    /// The sum over the pair's days of `0.5^(age in days / 14)`.
+    pub weight: f64,
+    /// How many different days the pair has an act on.
+    pub days: u32,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
+impl Db {
+    /// The links under `tag` (its key) from the last
+    /// [`TAG_WINDOW_DAYS`] of reshares, sorted by pair.
+    pub fn tag_links(&self, tag: &str) -> Result<Vec<TagLink>> {
+        tag_links(&self.conn(), tag, now_ms())
+    }
+
+    /// The tags marked to look at again, oldest mark first, with when each
+    /// was marked.
+    pub fn tags_due(&self) -> Result<Vec<(String, i64)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT tag, since_ms FROM tags_due ORDER BY since_ms, tag")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// The links under `tag` as of `now`: each reshare of a post tagged `tag`
+/// by someone other than its author is an act between the two, on the
+/// reshare's day. A deleted, blocked, hidden or evicted post or reshare
+/// isn't in these tables, so it isn't evidence.
+#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
+pub(super) fn tag_links(conn: &Connection, tag: &str, now: i64) -> Result<Vec<TagLink>> {
+    let today = day_of(now);
+    let from = (today - TAG_WINDOW_DAYS + 1) * 86_400_000;
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.actor, t.actor, a.published_ms
+         FROM post_tags t JOIN refs r ON r.ref = t.post JOIN objects a ON a.id = r.id
+         WHERE t.tag = ?1 AND a.kind = 'Announce' AND a.published_ms >= ?2
+           AND a.actor <> t.actor",
+    )?;
+    let rows = stmt.query_map(params![tag, from], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    let acts = rows.collect::<rusqlite::Result<Vec<(String, String, i64)>>>()?;
+    Ok(links_from_acts(acts, today))
+}
+
+/// Weighs acts `(resharer, author, published_ms)` into links as of the day
+/// `today`. At most one act counts per pair per day, whichever direction,
+/// so one busy afternoon can't build a link. Acts outside the window, and
+/// anyone's reshare of their own post, don't count.
+#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
+pub(super) fn links_from_acts(
+    acts: impl IntoIterator<Item = (String, String, i64)>,
+    today: i64,
+) -> Vec<TagLink> {
+    let mut pairs: BTreeMap<(String, String), BTreeSet<i64>> = BTreeMap::new();
+    for (x, y, ms) in acts {
+        let day = day_of(ms);
+        if x == y || day > today || today - day >= TAG_WINDOW_DAYS {
+            continue;
+        }
+        let pair = if x < y { (x, y) } else { (y, x) };
+        pairs.entry(pair).or_default().insert(day);
+    }
+    pairs
+        .into_iter()
+        .map(|((a, b), days)| TagLink {
+            a,
+            b,
+            weight: days
+                .iter()
+                .map(|day| 0.5f64.powf((today - day) as f64 / TAG_HALF_LIFE_DAYS))
+                .sum(),
+            days: days.len() as u32,
+        })
+        .collect()
+}
+
+/// Dates the marks a trigger left undated (a reshare stored or removed), and
+/// those of [`index_tags`] and [`remove_tags`]: a trigger can't read the
+/// node's clock.
+pub(super) fn stamp_due(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE tags_due SET since_ms = ?1 WHERE since_ms IS NULL",
+        params![now_ms()],
+    )?;
+    Ok(())
+}
 
 const TAG_SCHEMA: &str = "
 CREATE TABLE post_tags (
@@ -28,7 +138,8 @@ CREATE TABLE post_tags (
 CREATE INDEX post_tags_by_post ON post_tags(post);
 ";
 
-/// Puts a post's tags in the index, if it has any.
+/// Puts a post's tags in the index, if it has any, and marks them to look at
+/// again: reshares stored before the post can count now.
 pub(super) fn index_tags(
     conn: &Connection,
     id: &str,
@@ -42,12 +153,21 @@ pub(super) fn index_tags(
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![tag.key, id, actor, published_ms, tag.shown],
         )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO tags_due (tag) VALUES (?1)",
+            params![tag.key],
+        )?;
     }
     Ok(())
 }
 
-/// Takes a post's tags out of the index.
+/// Takes a post's tags out of the index, marking them to look at again: its
+/// reshares stop counting.
 pub(super) fn remove_tags(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO tags_due (tag) SELECT tag FROM post_tags WHERE post = ?1",
+        params![id],
+    )?;
     conn.execute("DELETE FROM post_tags WHERE post = ?1", params![id])?;
     Ok(())
 }
@@ -90,6 +210,8 @@ pub(super) fn build_tag_index(conn: &Connection) -> Result<()> {
             }
         }
     }
+    // Every tag built was marked: a rebuilt index is looked at again whole.
+    stamp_due(&tx)?;
     tx.commit()?;
     if tagged > 0 {
         info!(posts = tagged, "built the tag index");
