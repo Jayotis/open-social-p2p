@@ -82,7 +82,7 @@ So a node keeps the **evidence** of strangers' acts, not their reshares: enough 
 
 **Nothing comes back that was taken away.** A record or a copy is admitted through the protections that already guard `objects`, not new ones:
 
-- A reshare or original with a tombstone, which the node keeps once it knows of a `Delete`, is never recorded again. That holds even when a directory still lists an outdated copy.
+- A reshare or original with a tombstone, which the node keeps once it knows of a `Delete`, is never recorded again. A `Delete` of an object the node keeps only as a copy leaves a tombstone, as one of a held object does. That holds even when a directory still lists an outdated copy.
 - One signed by a key revoked from before its signing is refused, as `objects` refuses it.
 - A person whose withdrawal from listings the node knows, by date (`withdrawn_people`, `taken_back`), isn't recorded from an older listing.
 - The block list and the hide list are checked on the way in, as for any object.
@@ -108,7 +108,7 @@ A directory merely no longer listing someone removes nothing.
 
 - **Per identity:** each resharer has a cap on their kept acts, across tags. A cap per tag isn't enough, because one person could then fill every tag.
 - **Overall:** the store has two budgets, a number of acts, which bounds a pass's work, and a hard limit in bytes, which bounds the disk. Signed posts vary in size, so a count alone doesn't bound bytes. The bytes counted are the records' and copies' own sizes, times an overhead for SQLite's pages and indexes that the exploration measures.
-- **Dropping:** when either budget is full, the act to drop is chosen by tag first, then by identity: from the tag with the most kept acts, the resharer with the most kept acts under that tag gives up their oldest act. Ties go to the older act, then to the lower identity. A copy goes when no kept act needs it.
+- **Dropping:** when either budget is full, the act to drop is chosen by tag first, then by identity: from the tag with the most kept acts, the resharer with the most kept acts under that tag gives up their oldest act. Ties between tags or resharers go to the lower name. A copy goes when no kept act needs it, or when its object is held again. The pass trims the store before it evaluates tags: acts past the window first, then acts past a resharer's cap, oldest first, then the drops for the budgets.
 
 That gives the store out evenly. A burst under `@-gold` can't touch `@-prospecting`'s share. Within a tag, 30 new keys get the same share each as Jimmy, and a person resharing hundreds of posts a day can't crowd out three prospectors. Directories' limit on new listings an hour slows how fast new keys arrive at all.
 

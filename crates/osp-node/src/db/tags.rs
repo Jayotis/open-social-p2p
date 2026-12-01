@@ -73,18 +73,15 @@ impl Db {
     }
 }
 
-/// The links under `tag` as of `now`: each reshare of a post tagged `tag`
-/// by someone other than its author is an act between the two, on the
-/// reshare's day. A deleted, blocked, hidden or evicted post or reshare
-/// isn't in these tables, so it isn't evidence.
+/// The links under `tag` as of `now`, from the kept acts (ADR 0046 §3.2a):
+/// each reshare of a post tagged `tag` by someone other than its author is
+/// an act between the two, on the reshare's day. An act outlives its
+/// objects' eviction, not their delete, block or hiding.
 pub(crate) fn tag_links(conn: &Connection, tag: &str, now: i64) -> Result<Vec<TagLink>> {
     let today = day_of(now);
-    let from = (today - TAG_WINDOW_DAYS + 1) * 86_400_000;
+    let from = today - TAG_WINDOW_DAYS + 1;
     let mut stmt = conn.prepare_cached(
-        "SELECT a.actor, t.actor, a.published_ms
-         FROM post_tags t JOIN refs r ON r.ref = t.post JOIN objects a ON a.id = r.id
-         WHERE t.tag = ?1 AND a.kind = 'Announce' AND a.published_ms >= ?2
-           AND a.actor <> t.actor",
+        "SELECT resharer, author, day * 86400000 FROM tag_acts WHERE tag = ?1 AND day >= ?2",
     )?;
     let rows = stmt.query_map(params![tag, from], |row| {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -182,6 +179,8 @@ pub(super) fn index_tags(
             params![tag.key],
         )?;
     }
+    // Reshares held before the post now make acts (ADR 0046 §3.2a).
+    super::evidence::record_post(conn, id)?;
     Ok(())
 }
 
