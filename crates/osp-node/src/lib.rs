@@ -11,6 +11,7 @@ pub mod backup;
 mod carrier;
 mod client;
 mod cluster;
+pub mod community;
 pub mod config;
 mod connected;
 mod control;
