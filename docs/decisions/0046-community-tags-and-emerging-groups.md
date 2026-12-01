@@ -75,7 +75,7 @@ A deleted, blocked, hidden, evicted or opened-only post or reshare isn't in thos
 1. **Seeds** are links with acts on at least 3 different days, strongest first. A short burst never seeds.
 2. **Growing** a seed: someone joins the group when they have links to **at least two** of its members, and at least a third of their weight under this tag goes to the group. The strongest such person joins first, and it repeats until nobody qualifies or the group has 200 people. Needing two members means one prolific author can't pull in everyone who reshared them: each of those has a link to the author only. Needing a third rather than a half lets a bridge, Dana active in two groups, join both.
 3. **The next seed** is skipped if both its people are already in one group. Two groups sharing two-thirds of their people (Jaccard) are one: the larger is kept.
-4. **A group is suggested** when it has at least 3 people, acts inside it on at least 3 different days in the window, coming from at least 2 different pairs, and at least 3 **potential founders**: members with a tagged post of their own that another member reshared, links to at least two other members, and acts on at least 2 different days. A group that doesn't qualify yet is kept and looked at again. It's never shown.
+4. **A group is suggested** when it has at least 3 people, acts inside it on at least 3 different days in the window, coming from at least 2 different pairs (with any one pair's acts left out, at least 2 of those days remain), and at least 3 **potential founders**: members with a tagged post of their own that another member reshared, links to at least two other members, and acts inside the group on at least 2 different days. A group that doesn't qualify yet is kept and looked at again. It's never shown. A group of 2, a seed pair nobody joined, is never kept: it could never be suggested.
 
 The same tag can give several groups (prospectors and investors both using `@-gold`), and one person can be in several, under one tag or many. Nothing here names a member, a founder or a community: a candidate is a suggestion to the owner only.
 
@@ -93,7 +93,8 @@ CREATE TABLE tag_groups (
     days        INTEGER NOT NULL,
     suggested   INTEGER NOT NULL,     -- 0 or 1
     first_ms    INTEGER NOT NULL,
-    updated_ms  INTEGER NOT NULL
+    updated_ms  INTEGER NOT NULL,     -- the pass that last saved it
+    last_act_ms INTEGER NOT NULL      -- the day of its last act, for the limits
 );
 CREATE TABLE tag_group_answers (
     handle   INTEGER PRIMARY KEY,
@@ -155,7 +156,7 @@ All five accepted as leaned, 2026-12-01.
 
 1. **The grammar.** Leaning: **as above**: NFC and lowercase (uppercase first since the [revision](#revision-2026-12-01)), letters, marks and digits with single inner hyphens, 64 characters, 16 tags a post, starting only after whitespace or an opening bracket or quote. Doc 42 leaned towards the `unicode-normalization` crate; **`icu_normalizer`**, already built into every node, does the same and adds nothing. The other choice for the key is NFKC, which also makes full-width `ｇｏｌｄ` and `gold` one tag. It folds more than Doc 21's "don't assume lookalikes are identical" wants, so the leaning is NFC.
 2. **Which day an act is on.** Leaning: **the reshare's signed date**, clamped to its arrival as every post's is. The other choice is the day it reached this node. That would stop backdating, but a node that comes across a group late would get all of its acts on one day and wait days before seeing a group that's been running for weeks. The harm from backdating: Mallory makes a dozen keys, signs reshares between them dated over three days, and gets them listed in a directory Kim reads. Kim then sees an emerging group around Mallory's tag on Discover. That costs Mallory an evening, and gets a suggestion on the nodes that hold the posts. It doesn't get members, authority or messages. Founding (stage 9) uses witnessed evidence (Doc 36), not these dates.
-3. **The seed-expansion numbers.** Leaning: **start with** 3 days for a seed, 2 members and a third of the weight to join, 200 people at most, two-thirds overlap to merge, half to keep a handle, 3 people, 3 days and 3 founders to suggest. 3.3 explores them on the test graphs first, and they're fixed and written here before the measured run. They aren't tuned afterwards to pass.
+3. **The seed-expansion numbers.** Leaning: **start with** 3 days for a seed, 2 members and a third of the weight to join, 200 people at most, two-thirds overlap to merge, half to keep a handle, 3 people, 3 days and 3 founders to suggest. 3.3 explores them on the test graphs first, and they're fixed and written here before the measured run. They aren't tuned afterwards to pass. **Fixed in 3.3 as started** (see [Numbers](#numbers-fixed-in-33)).
 4. **Later and No.** Leaning: **Later hides for 7 days; No hides until taken back.** Doc 21 says future interest can reopen coordination, so a No isn't permanent, but nothing reopens it except the owner.
 5. **The pass.** Leaning: **every 10 minutes, at most 2 seconds of CPU**, with the daily marking for fading. A group then shows up within about 10 minutes of the act that completes it, which is plenty for something that takes three days to form.
 
@@ -171,6 +172,31 @@ An outside review of the accepted ADR raised eight points; all were judged valid
 6. **The time limit inside a tag** (§3.3 When it runs): checked between seeds, and a cut-off tag resumes in the next pass.
 7. **The run reports the queue** (§3.4): time to clear every due tag, the largest backlog, and the longest wait.
 8. **Requests read the current tables** (§3.5): removed posts and blocked people vanish from the groups request at once, not at the next pass.
+
+## Numbers fixed in 3.3
+
+3.3 tried the starting values on the test graphs of the 3.3 tests and the 3.4 cases (two groups sharing `@-gold` with a bridge, a star of 50 resharers, two-day and one-pair groups, founders active on one day, one person with 300 links). Every case came out as the measured run expects with the starting values, so they stay as they are, for 3.4 to measure:
+
+| Number | Value | In the code |
+| --- | --- | --- |
+| Links kept per person, per tag | 50 strongest, kept by both | `groups::KEEP_LINKS_EACH` |
+| Links per tag | 20,000, oldest last act dropped | `groups::MAX_LINKS` |
+| Days on a seed link | 3 | `groups::SEED_DAYS` |
+| To join: links to members, share of weight | 2, a third | `JOIN_LINKS`, `JOIN_SHARE` |
+| Most people in a group | 200 | `MAX_PEOPLE` |
+| Overlap to merge | two-thirds | `MERGE_OVERLAP` |
+| Smallest group kept | 3 | `KEEP_PEOPLE` |
+| To suggest: people, days, days with any one pair left out, founders | 3, 3, 2, 3 | `SUGGEST_*` |
+| A founder: links to members, days | 2, 2 | `FOUNDER_LINKS`, `FOUNDER_DAYS` |
+| Overlap to keep a handle, or to be hidden by a No | half | `db::groups::SAME_GROUP` |
+| Tags and suggested groups kept | 1,000 and 200 | `MAX_GROUP_TAGS`, `MAX_SUGGESTED` |
+| Pass | every 10 minutes, 2 s | `PASS_EVERY`, `PASS_BUDGET` |
+
+Three points the text above left open, settled in 3.3:
+
+- **"From at least 2 pairs"** means the days don't all hang on one pair: with any one pair's acts left out, at least 2 of the group's days remain. Alice and Bob resharing each other on three days, with Carol and Dan joining on one of them, isn't suggested.
+- **Whether a cut-off tag's evidence changed** is checked by reading its links again and comparing them with the ones the cut-off expansion used. No change counter is kept. A new day changes every weight, so a tag cut off before midnight starts over after it.
+- **The daily marking** runs in the first pass of each UTC day, the node's first pass after it starts included.
 
 ## Consequences
 

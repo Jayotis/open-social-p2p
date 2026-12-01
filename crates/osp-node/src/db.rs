@@ -25,6 +25,7 @@ mod activity;
 mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
+pub(crate) mod groups;
 mod hide;
 mod likes;
 mod opened;
@@ -886,6 +887,34 @@ const MIGRATIONS: &[&str] = &[
         INSERT OR IGNORE INTO tags_due (tag)
             SELECT tag FROM post_tags WHERE post = old.ref;
     END;",
+    // Emerging groups under `@-` tags kept between passes, the owner's
+    // answers by handle, and the records of groups answered No, which
+    // outlive their groups (ADR 0046 §3.3, `db::groups`).
+    "CREATE TABLE tag_groups (
+        handle      INTEGER PRIMARY KEY,
+        tag         TEXT NOT NULL,
+        shown       TEXT NOT NULL,
+        members     TEXT NOT NULL,
+        founders    TEXT NOT NULL,
+        days        INTEGER NOT NULL,
+        suggested   INTEGER NOT NULL,
+        first_ms    INTEGER NOT NULL,
+        updated_ms  INTEGER NOT NULL,
+        last_act_ms INTEGER NOT NULL
+    );
+    CREATE INDEX tag_groups_by_tag ON tag_groups(tag);
+    CREATE TABLE tag_group_answers (
+        handle   INTEGER PRIMARY KEY,
+        answer   TEXT NOT NULL,
+        until_ms INTEGER
+    );
+    CREATE TABLE tag_group_dismissed (
+        id      INTEGER PRIMARY KEY,
+        tag     TEXT NOT NULL,
+        shown   TEXT NOT NULL,
+        members TEXT NOT NULL,
+        at_ms   INTEGER NOT NULL
+    );",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8283,6 +8312,8 @@ pub(crate) mod tests {
                      DROP TABLE community_live;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
+                     DROP TABLE tag_groups; DROP TABLE tag_group_answers;
+                     DROP TABLE tag_group_dismissed;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
@@ -8645,7 +8676,7 @@ pub(crate) mod tests {
             if x < y { (x, y) } else { (y, x) }
         };
         assert_eq!((links[0].a.clone(), links[0].b.clone()), (a, b));
-        assert_eq!(links[0].days, 1);
+        assert_eq!(links[0].days.len(), 1);
         assert!((links[0].weight - 1.0).abs() < 1e-9);
         assert!(db.tag_links("silver").unwrap().is_empty());
     }
@@ -8659,7 +8690,7 @@ pub(crate) mod tests {
         let act = |day| ("a".to_string(), "b".to_string(), at(day));
         let weight = |days: &[i64]| {
             let links = tags::links_from_acts(days.iter().map(|&d| act(d)), today);
-            links.first().map(|l| (l.weight, l.days))
+            links.first().map(|l| (l.weight, l.days.len()))
         };
         assert_eq!(weight(&[today]), Some((1.0, 1)));
         let (w, _) = weight(&[today - 14]).unwrap();
@@ -8683,10 +8714,10 @@ pub(crate) mod tests {
             reshare_on(&db, &jimmy, post, alice.public(), now - back * DAY_MS);
         }
         let links = tags::tag_links(&db.conn(), "gold", now).unwrap();
-        assert_eq!(links[0].days, 2);
+        assert_eq!(links[0].days.len(), 2);
         assert!((links[0].weight - 1.5).abs() < 1e-9);
         let links = tags::tag_links(&db.conn(), "gold", now + 14 * DAY_MS).unwrap();
-        assert_eq!(links[0].days, 2);
+        assert_eq!(links[0].days.len(), 2);
         assert!((links[0].weight - 0.75).abs() < 1e-9);
         assert!(
             tags::tag_links(&db.conn(), "gold", now + 30 * DAY_MS)
@@ -8790,5 +8821,82 @@ pub(crate) mod tests {
         drop(db);
         let db = Db::open(&path).unwrap();
         assert_eq!(due(&db), ["copper", "gold", "tin"]);
+    }
+
+    /// ADR 0046 §3.3: a pass finds groups from real reshares and names them
+    /// by their posts' spelling. A tag cut off after every seed, with its
+    /// evidence changing in between, ends with the groups of an uncut run,
+    /// and the daily marking looks at it again with its handles kept.
+    #[test]
+    fn a_pass_finds_groups_and_resumes_a_cut_off_tag() {
+        use crate::groups::{Runner, find};
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let now = now_ms();
+        let keys: Vec<SecretKey> = (0..8).map(|_| SecretKey::generate()).collect();
+        let posts: Vec<ObjectId> = keys
+            .iter()
+            .map(|k| store_note(&db, k, "Panning @-Gold today", EARLIER))
+            .collect();
+        // Two groups of four, each resharing the others' posts on 3 days.
+        for side in [0..4, 4..8] {
+            for x in side.clone() {
+                for y in side.clone().filter(|&y| y != x) {
+                    for back in [1, 3, 6] {
+                        reshare_on(
+                            &db,
+                            &keys[x],
+                            posts[y],
+                            keys[y].public(),
+                            now - back * DAY_MS,
+                        );
+                    }
+                }
+            }
+        }
+        let mut runner = Runner::default();
+        let mut cuts = 0;
+        loop {
+            let report = runner.pass(&db, &mut || true).unwrap();
+            if !report.cut_off {
+                assert_eq!(report.tags, 1);
+                break;
+            }
+            cuts += 1;
+            if cuts == 1 {
+                reshare_on(&db, &keys[0], posts[4], keys[4].public(), now);
+            }
+        }
+        assert!(cuts >= 2);
+        let kept = db.tag_groups().unwrap();
+        let uncut = find(tags::tag_links(&db.conn(), "gold", now_ms()).unwrap());
+        assert_eq!(
+            kept.iter().map(|g| &g.members).collect::<Vec<_>>(),
+            uncut.iter().map(|c| &c.members).collect::<Vec<_>>()
+        );
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept.iter()
+                .all(|g| g.suggested && g.shown == "Gold" && g.days == 3 && g.founders.len() == 4)
+        );
+        assert!(db.tags_due().unwrap().is_empty());
+
+        let report = Runner::default().pass(&db, &mut || false).unwrap();
+        assert_eq!(report.tags, 1);
+        let again = db.tag_groups().unwrap();
+        assert_eq!(
+            again.iter().map(|g| g.handle).collect::<Vec<_>>(),
+            kept.iter().map(|g| g.handle).collect::<Vec<_>>()
+        );
+    }
+
+    /// Each side of a link knows whether their post was reshared.
+    #[test]
+    fn a_link_says_whose_posts_were_reshared() {
+        let act = |x: &str, y: &str| (x.to_string(), y.to_string(), 20_000 * DAY_MS);
+        let links = tags::links_from_acts([act("b", "a")], 20_000);
+        assert!(links[0].a_reshared && !links[0].b_reshared);
+        let links = tags::links_from_acts([act("a", "b"), act("b", "a")], 20_000);
+        assert!(links[0].a_reshared && links[0].b_reshared);
     }
 }

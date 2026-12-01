@@ -21,18 +21,17 @@ use osp_proto::{Note, Payload, SignedObject, tags::tags};
 use rusqlite::{Connection, params};
 use tracing::info;
 
-use super::{Db, NOT_OPENED, day_of, now_ms};
+#[cfg(test)]
+use super::Db;
+use super::{NOT_OPENED, day_of, now_ms};
 
 /// How many days of reshares count, today included.
-#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
 pub const TAG_WINDOW_DAYS: i64 = 30;
 
 /// An act's weight halves every this many days.
-#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
 pub const TAG_HALF_LIFE_DAYS: f64 = 14.0;
 
 /// Two people linked under one tag by reshares of each other's tagged posts.
-#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TagLink {
     /// The pair, `a < b`.
@@ -40,11 +39,23 @@ pub struct TagLink {
     pub b: String,
     /// The sum over the pair's days of `0.5^(age in days / 14)`.
     pub weight: f64,
-    /// How many different days the pair has an act on.
-    pub days: u32,
+    /// The different days (since the epoch, UTC) the pair has an act on,
+    /// oldest first.
+    pub days: Vec<i64>,
+    /// Whether `b` reshared a post of `a`'s, and whether `a` reshared one
+    /// of `b`'s: a potential founder is someone whose post was reshared.
+    pub a_reshared: bool,
+    pub b_reshared: bool,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
+impl TagLink {
+    /// The day of the pair's last act.
+    pub fn last_day(&self) -> i64 {
+        self.days.last().copied().unwrap_or(i64::MIN)
+    }
+}
+
+#[cfg(test)]
 impl Db {
     /// The links under `tag` (its key) from the last
     /// [`TAG_WINDOW_DAYS`] of reshares, sorted by pair.
@@ -66,8 +77,7 @@ impl Db {
 /// by someone other than its author is an act between the two, on the
 /// reshare's day. A deleted, blocked, hidden or evicted post or reshare
 /// isn't in these tables, so it isn't evidence.
-#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
-pub(super) fn tag_links(conn: &Connection, tag: &str, now: i64) -> Result<Vec<TagLink>> {
+pub(crate) fn tag_links(conn: &Connection, tag: &str, now: i64) -> Result<Vec<TagLink>> {
     let today = day_of(now);
     let from = (today - TAG_WINDOW_DAYS + 1) * 86_400_000;
     let mut stmt = conn.prepare_cached(
@@ -87,30 +97,44 @@ pub(super) fn tag_links(conn: &Connection, tag: &str, now: i64) -> Result<Vec<Ta
 /// `today`. At most one act counts per pair per day, whichever direction,
 /// so one busy afternoon can't build a link. Acts outside the window, and
 /// anyone's reshare of their own post, don't count.
-#[cfg_attr(not(test), allow(dead_code))] // Read by 3.3's groups.rs.
-pub(super) fn links_from_acts(
+pub(crate) fn links_from_acts(
     acts: impl IntoIterator<Item = (String, String, i64)>,
     today: i64,
 ) -> Vec<TagLink> {
-    let mut pairs: BTreeMap<(String, String), BTreeSet<i64>> = BTreeMap::new();
-    for (x, y, ms) in acts {
+    // Per pair: its days, and which of the two had a post reshared.
+    type Pair = (BTreeSet<i64>, bool, bool);
+    let mut pairs: BTreeMap<(String, String), Pair> = BTreeMap::new();
+    for (resharer, author, ms) in acts {
         let day = day_of(ms);
-        if x == y || day > today || today - day >= TAG_WINDOW_DAYS {
+        if resharer == author || day > today || today - day >= TAG_WINDOW_DAYS {
             continue;
         }
-        let pair = if x < y { (x, y) } else { (y, x) };
-        pairs.entry(pair).or_default().insert(day);
+        let a_is_author = author < resharer;
+        let key = if a_is_author {
+            (author, resharer)
+        } else {
+            (resharer, author)
+        };
+        let pair = pairs.entry(key).or_default();
+        pair.0.insert(day);
+        if a_is_author {
+            pair.1 = true;
+        } else {
+            pair.2 = true;
+        }
     }
     pairs
         .into_iter()
-        .map(|((a, b), days)| TagLink {
+        .map(|((a, b), (days, a_reshared, b_reshared))| TagLink {
             a,
             b,
             weight: days
                 .iter()
                 .map(|day| 0.5f64.powf((today - day) as f64 / TAG_HALF_LIFE_DAYS))
                 .sum(),
-            days: days.len() as u32,
+            days: days.into_iter().collect(),
+            a_reshared,
+            b_reshared,
         })
         .collect()
 }
