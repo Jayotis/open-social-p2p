@@ -49,7 +49,7 @@ Each record captures one significant decision: the problem, the options consider
 | [0043](0043-the-media-plane-before-the-alpha.md) | OSP's own media plane, built before the alpha | Accepted 2026-11-18; P11; amends 0017 (seed carriers, built now) and 0030 §3; amended 2026-11-20 (every node carries from the middle, relay fallback order); [design note](0043-design-note-carrier-circuits.md) accepted |
 | [0044](0044-project-relays-for-the-alpha.md) | Project relays as bootstrap and fallback while carrying is built | Accepted 2026-11-19; P11; amends 0043 without changing its timing |
 | [0045](0045-community-records-and-sync.md) | Community records, store and sync | Accepted 2026-11-30; P12 stage 2 spec ([doc 42](../42-p12-build-plan.md)); one `Community` payload, pending table, `osp/community/0`, test clock, test-only communities |
-| [0046](0046-community-tags-and-emerging-groups.md) | `@-` tags and emerging groups | Proposed 2026-12-01; P12 stage 3 spec ([doc 42](../42-p12-build-plan.md)); tag grammar and index, reshare evidence, seed expansion, Discover list |
+| [0046](0046-community-tags-and-emerging-groups.md) | `@-` tags and emerging groups | Accepted 2026-12-01; P12 stage 3 spec ([doc 42](../42-p12-build-plan.md)); tag grammar and index, reshare evidence, seed expansion, Discover list |
 
 Proposals under review that may become ADRs: [peer reciprocity and recognition](../12-peer-reciprocity-and-recognition.md) (its first phase, measuring, is ADR 0011) and [hosting roles and the follower swarm](../13-hosting-roles-and-follower-swarm.md) (its first phase is accepted, and whether to share copies is asked at setup, ADR 0012). See the [critical review](../reviews/2026-10-21-review-of-docs-12-and-13.md) for what blocks them.
 

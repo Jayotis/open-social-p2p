@@ -1,6 +1,6 @@
 # ADR 0046: `@-` tags and emerging groups
 
-**Status:** Proposed (2026-12-01). The spec for stage 3 of the [P12 build plan](../42-p12-build-plan.md#stage-3---tags-and-emerging-groups-docs-21-31-adr-0046). It carries out parts A–C and the stage 3 rows of F in [Doc 21](../21-p12-1-discovery-and-organic-formation.md), with the technical direction in [Doc 31](../31-p12-technical-discovery-and-formation.md). Matching established communities (Doc 21 D) and proposals (E) are stage 9's. Code follows in parts 3.1–3.5, one PR each.
+**Status:** Accepted (2026-12-01), the maintainer took every leaning in [Choices](#choices-for-the-maintainer). The spec for stage 3 of the [P12 build plan](../42-p12-build-plan.md#stage-3---tags-and-emerging-groups-docs-21-31-adr-0046). It carries out parts A–C and the stage 3 rows of F in [Doc 21](../21-p12-1-discovery-and-organic-formation.md), with the technical direction in [Doc 31](../31-p12-technical-discovery-and-formation.md). Matching established communities (Doc 21 D) and proposals (E) are stage 9's. Code follows in parts 3.1–3.5, one PR each.
 
 ## Context
 
@@ -141,6 +141,8 @@ Real nodes on the simulated network, with the test clock moving through 30 days.
 - **No regressions:** the existing search, feed, Universe and reply tests stay as they are.
 
 ## Choices for the maintainer
+
+All five accepted as leaned, 2026-12-01.
 
 1. **The grammar.** Leaning: **as above**: NFC and lowercase, letters, marks and digits with single inner hyphens, 64 characters, 16 tags a post, starting only after whitespace or an opening bracket or quote. Doc 42 leaned towards the `unicode-normalization` crate; **`icu_normalizer`**, already built into every node, does the same and adds nothing. The other choice for the key is NFKC, which also makes full-width `ｇｏｌｄ` and `gold` one tag. It folds more than Doc 21's "don't assume lookalikes are identical" wants, so the leaning is NFC.
 2. **Which day an act is on.** Leaning: **the reshare's signed date**, clamped to its arrival as every post's is. The other choice is the day it reached this node. That would stop backdating, but a node that comes across a group late would get all of its acts on one day and wait days before seeing a group that's been running for weeks. The harm from backdating: Mallory makes a dozen keys, signs reshares between them dated over three days, and gets them listed in a directory Kim reads. Kim then sees an emerging group around Mallory's tag on Discover. That costs Mallory an evening, and gets a suggestion on the nodes that hold the posts. It doesn't get members, authority or messages. Founding (stage 9) uses witnessed evidence (Doc 36), not these dates.

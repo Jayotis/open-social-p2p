@@ -152,6 +152,8 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 **Decided in the spec:** the tag grammar. The leaning is NFC normalization and Unicode lowercase (this adds the small `unicode-normalization` crate), letters, digits and marks with single inner hyphens, at most 64 characters and 16 tags a post; Doc 31 left these limits open. Also the seed-expansion parameters, explored first and fixed before the measured run.
 
+**Spec, 2026-12-01:** [ADR 0046](decisions/0046-community-tags-and-emerging-groups.md), accepted with every leaning: NFC and lowercase keys with `icu_normalizer` and `icu_properties`, already in the tree, so no new crate; acts dated by the reshare's signed date; the starting seed-expansion numbers, fixed before the measured run; Later for 7 days and No until taken back; a pass every 10 minutes of at most 2 seconds.
+
 ## Stage 4 — subscriptions and community hosting (Docs 23, 34; ADR 0047)
 
 - **4.1 Subscriptions.** Explicit and revocable, with pause and unsubscribe; subscribing twice does nothing new. Includes the community's descriptor check (a test-only proof until stage 9) and the signed participation declaration (decision 35).
