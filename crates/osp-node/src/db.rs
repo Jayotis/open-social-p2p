@@ -33,6 +33,7 @@ mod profiles;
 mod replies;
 mod reply_backup;
 mod sent_replies;
+pub(crate) mod tags;
 mod universe;
 mod vouches;
 pub(crate) use carriers::{DAY_MS, Probationer, SUGGESTION_DAYS};
@@ -1283,6 +1284,8 @@ impl Db {
         migrate(&conn).with_context(|| format!("updating {}", path.display()))?;
         build_search_index(&conn)
             .with_context(|| format!("building the search index of {}", path.display()))?;
+        tags::build_tag_index(&conn)
+            .with_context(|| format!("building the tag index of {}", path.display()))?;
         community::build_views(&conn)
             .with_context(|| format!("building the community views of {}", path.display()))?;
         Ok(Self {
@@ -4983,7 +4986,7 @@ fn insert_object(
     if n > 0 {
         add_refs(conn, &id, payload)?;
         if let Payload::Note(note) = payload {
-            index_for_search(conn, &id, &note.content, Some(published))?;
+            index_post(conn, &id, note, published)?;
         }
     }
     Ok(n > 0)
@@ -5537,7 +5540,17 @@ fn index_for_search(
     Ok(())
 }
 
+/// Puts a post in the search index and its tags in the tag index (ADR
+/// 0046 §3.1), so the two always hold the same posts.
+fn index_post(conn: &Connection, id: &str, note: &Note, published_ms: i64) -> Result<()> {
+    index_for_search(conn, id, &note.content, Some(published_ms))?;
+    tags::index_tags(conn, id, note, published_ms)
+}
+
+/// Takes a post or profile out of the search index, and a post's tags out
+/// of the tag index with it.
 fn remove_from_search(conn: &Connection, key: &str) -> Result<()> {
+    tags::remove_tags(conn, key)?;
     let id: Option<i64> = conn
         .query_row(
             "DELETE FROM search_items WHERE key = ?1 RETURNING id",
@@ -8384,5 +8397,161 @@ pub(crate) mod tests {
         db.drop_opened(&hers).unwrap();
         assert!(db.profile(&alice.public()).unwrap().is_none());
         assert!(db.get_object(&hers).unwrap().is_none());
+    }
+
+    /// The tag index's rows, as (tag, post, shown), sorted.
+    fn tag_rows(db: &Db) -> Vec<(String, String, String)> {
+        let conn = db.conn();
+        let mut stmt = conn
+            .prepare("SELECT tag, post, shown FROM post_tags ORDER BY tag, post")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// The posts tagged `key`, sorted.
+    fn tagged(db: &Db, key: &str) -> Vec<ObjectId> {
+        let mut posts: Vec<ObjectId> = tag_rows(db)
+            .into_iter()
+            .filter(|(tag, ..)| tag == key)
+            .map(|(_, post, _)| post.parse().unwrap())
+            .collect();
+        posts.sort();
+        posts
+    }
+
+    /// ADR 0046 §3.1: a post's tags are indexed once, with the author's
+    /// spelling, and a post with none adds nothing.
+    #[test]
+    fn a_posts_tags_are_indexed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let alice = SecretKey::generate();
+        let (obj, payload) = signed_note(&alice, "Panning @-Gold and @-gold-prospecting", EARLIER);
+        assert!(db.insert_object(&obj, &payload).unwrap());
+        assert!(!db.insert_object(&obj, &payload).unwrap());
+        store_note(&db, &alice, "No tags, #gold and @gold", EARLIER);
+        let id = obj.id().to_string();
+        assert_eq!(
+            tag_rows(&db),
+            [
+                ("gold".into(), id.clone(), "Gold".into()),
+                ("gold-prospecting".into(), id, "gold-prospecting".into()),
+            ]
+        );
+    }
+
+    /// A delete and a block take tags out with the post's words: the tag
+    /// index follows the search index.
+    #[test]
+    fn a_deleted_or_blocked_post_leaves_the_tag_index() {
+        use osp_proto::rpc::BlockTarget;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let me = SecretKey::generate().public();
+        let (alice, jimmy) = (SecretKey::generate(), SecretKey::generate());
+        let deleted = store_note(&db, &alice, "@-gold one", EARLIER);
+        let blocked_post = store_note(&db, &alice, "@-gold two", EARLIER);
+        let kept = store_note(&db, &alice, "@-gold three", EARLIER);
+        let blocked_person = store_note(&db, &jimmy, "@-gold four", EARLIER);
+        let mut all = vec![deleted, blocked_post, kept, blocked_person];
+        all.sort();
+        assert_eq!(tagged(&db, "gold"), all);
+
+        let (delete, d) = signed_delete(&alice, deleted);
+        assert!(db.apply_delete(&delete, &d, false, &me).unwrap().is_some());
+        db.block(&BlockTarget::Post { id: blocked_post }, &me)
+            .unwrap();
+        db.block(
+            &BlockTarget::Account {
+                actor: jimmy.public(),
+            },
+            &me,
+        )
+        .unwrap();
+        assert_eq!(tagged(&db, "gold"), [kept]);
+    }
+
+    /// What a revoked key signed leaves the tag index with the post.
+    #[test]
+    fn a_post_by_a_revoked_key_leaves_the_tag_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let alice = SecretKey::generate();
+        let certify = |published: &str, earlier| {
+            osp_proto::CertifiedKey::certify(
+                &alice,
+                SecretKey::generate(),
+                published.into(),
+                earlier,
+            )
+            .unwrap()
+        };
+        let old = certify(EARLIER, EarlierKeys::Retired);
+        let new = certify(LATER, EarlierKeys::Revoked);
+        let mut ids = Vec::new();
+        for (key, text) in [(&old, "@-gold early"), (&new, "@-gold later")] {
+            let payload = signed_note(&alice, text, EARLIER).1;
+            let obj = SignedObject::sign_certified(key, &payload).unwrap();
+            assert!(db.insert_object(&obj, &payload).unwrap());
+            ids.push(obj.id());
+        }
+        let before = osp_proto::parse_rfc3339_ms(LATER).unwrap();
+        assert_eq!(db.drop_revoked(&alice.public(), before, false).unwrap(), 1);
+        assert_eq!(tagged(&db, "gold"), [ids[1]]);
+    }
+
+    /// An opened-only post is never indexed, not even when the index is
+    /// built again; once it's kept for another reason, it is.
+    #[test]
+    fn an_opened_post_is_tagged_only_once_its_kept_for_another_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let db = Db::open(&path).unwrap();
+        let alice = SecretKey::generate();
+        let id = keep_opened_note(&db, &alice, "@-gold hazelnut", now_ms());
+        assert!(tag_rows(&db).is_empty());
+        db.conn().execute_batch("DROP TABLE post_tags").unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert!(tag_rows(&db).is_empty());
+
+        let (obj, payload) = signed_note(&alice, "@-gold hazelnut", EARLIER);
+        assert!(!db.insert_object(&obj, &payload).unwrap());
+        assert_eq!(tagged(&db, "gold"), [id]);
+
+        // And it goes when it's dropped.
+        let (delete, d) = signed_delete(&alice, id);
+        db.apply_delete(&delete, &d, false, &SecretKey::generate().public())
+            .unwrap();
+        assert!(tag_rows(&db).is_empty());
+    }
+
+    /// Built from scratch, the index holds what was kept as posts came and
+    /// went, and a restart doesn't build it twice.
+    #[test]
+    fn the_tag_index_built_again_equals_the_one_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let db = Db::open(&path).unwrap();
+        let (alice, jimmy) = (SecretKey::generate(), SecretKey::generate());
+        for i in 0..10 {
+            store_note(&db, &alice, &format!("@-gold @-t{i} note {i}"), EARLIER);
+        }
+        let gone = store_note(&db, &jimmy, "@-gold @-tin gone", EARLIER);
+        let (delete, d) = signed_delete(&jimmy, gone);
+        db.apply_delete(&delete, &d, false, &alice.public())
+            .unwrap();
+        let kept = tag_rows(&db);
+        assert_eq!(kept.len(), 20);
+        db.conn().execute_batch("DROP TABLE post_tags").unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(tag_rows(&db), kept);
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(tag_rows(&db), kept);
     }
 }

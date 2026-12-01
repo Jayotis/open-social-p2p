@@ -16,8 +16,8 @@ use osp_proto::{BlobHash, Note, ObjectId, Payload, Person, SignedObject};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    Db, declare_sizes, index_for_search, insert_object, profile_is_newer, profile_text, profiles,
-    remove_from_search, upsert_profile,
+    Db, declare_sizes, index_for_search, index_post, insert_object, profile_is_newer, profile_text,
+    profiles, remove_from_search, upsert_profile,
 };
 
 /// Longest an opened post is kept. The app drops it when Kim leaves it;
@@ -315,7 +315,7 @@ pub(super) fn opened_post_is_kept(conn: &Connection, id: &str) -> Result<()> {
         let obj: SignedObject = serde_json::from_str(&json).context("corrupt stored object")?;
         if let Payload::Note(note) = obj.verify()? {
             declare_sizes(conn, &note, Some(&obj.id()))?;
-            index_for_search(conn, id, &note.content, Some(published))?;
+            index_post(conn, id, &note, published)?;
         }
     }
     opened_person_is_kept(conn, &actor)
