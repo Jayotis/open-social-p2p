@@ -3110,6 +3110,8 @@ dependencies = [
  "blake3",
  "data-encoding",
  "humantime",
+ "icu_normalizer",
+ "icu_properties",
  "iroh-base",
  "osp-proto",
  "postcard",
