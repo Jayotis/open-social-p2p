@@ -907,6 +907,7 @@ impl Node {
         let side = tokio::spawn(vouches::gather_loop(core.clone()));
         let opened = tokio::spawn(crate::opened::sweep_loop(core.clone()));
         let hide_list = tokio::spawn(crate::hide_list::fetch_loop(core.clone()));
+        let tag_groups = tokio::spawn(crate::groups::pass_loop(core.clone()));
         let mut tasks = vec![
             serving_rules,
             sync_loop,
@@ -922,6 +923,7 @@ impl Node {
             opened,
             hide_list,
             communities,
+            tag_groups,
         ];
         tasks.extend(directory_tasks);
         if core.machine.is_some() {
