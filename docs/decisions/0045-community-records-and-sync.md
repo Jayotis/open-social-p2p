@@ -143,7 +143,24 @@ Code is built from this ADR, so details settled while writing 2.3 are recorded h
 - **When the target comes, only its author's early deletes get a scope,** each with a new `seq`, so a peer whose cursor in that scope had already passed the delete's old `seq` still sees it. An early delete by anyone else counts for nothing. It's kept but never served and never hides the target: Mallory can't remove Alice's post by deleting it first.
 - **Only the founder or a member may send a delete whose target hasn't arrived.** Without this, anyone could store any number of them under fresh keys, which cost nothing. Once the target is here, the author check alone applies, so someone who has left can still take back their own post.
 - **Deletes of targets never seen are kept, with no limit in stage 2.** Filling the store this way costs Mallory a member's key. The membership rules of later stages should limit them, for example by dropping a member's deletes along with the member.
-- **Open: records signed before their key is revoked.** Ordinary objects by a revoked key are dropped (`drop_revoked`). For community records this ADR doesn't say. Dropping them trims the store, which under 2.4 means a new epoch. Leaning: drop them and pick a new epoch. Waiting on the maintainer.
+- **A delete travels the way its target did.** Bob serves a delete only once he can place it, which takes the target. A deleted record isn't served, so if Alice's delete reaches Bob before her post does, he never gets the post and never passes the delete on. That's enough: anyone holding the post got it from a node that holds it too, and that node serves the delete. It relies on nodes going on pulling from where they got a record, which stage 4's subscriptions should keep true.
+- **Kim's cursor stops before a record still waiting, not just one dropped.** Otherwise one that waits out its 20 minutes would never be offered again by the same peer (2.3). In stage 2 a pulled record can't wait anyway: its only dependency, the founding record, is in administration, which comes first. So a unit test covers the rule, not the sim network.
+- **The cursor is written right after its page's records, not in the same transaction.** Each record has its own transaction in the checking path. A crash between the two costs listing the page again, and the have/want comparison fetches nothing twice.
+- **Pulls run every 3 minutes,** the first 3 minutes after the node starts. `osp/community/0` is also served where the media endpoint is reached through a carrier circuit (ADR 0043), like the rest of what it answers.
+- **Revoking a key stops its further use. It doesn't remove community history** (maintainer, 2026-11-30). Community records can carry the authority behind later collective decisions. If Jimmy was one of three founders who approved a moderator, and two years later revokes his key because it was stolen, dropping his approval would undo the appointment and everything that rested on it. Ordinary posts keep `drop_revoked`, where the owner's node signs them again with the new key. That doesn't fit community records: Jimmy may be gone, and signing again is his word today, not evidence from the time. Whether a record stays goes by its validity:
+
+  | Record or circumstance | What the node does |
+  | --- | --- |
+  | Ordinary posts | `drop_revoked`, as now |
+  | Community records whose validity before the revocation is independently established | Keep |
+  | Certified governance decisions | Keep the certified history |
+  | New records signed with a revoked key | Refuse |
+  | Older records whose validity can't be established | Quarantine until verified |
+  | Records shown to be fraudulent | Invalidate |
+
+  A signed date alone establishes nothing, since whoever stole a key can backdate (Doc 36, decision 32). Evidence comes from Doc 36's witness receipts (decision 33) and Doc 32's certified governance history (§3). A moderator appointment also needs the other founders' approvals, so one stolen key can't appoint anyone alone. Quarantine is its own table, kept until evidence settles it, not the 20-minute pending table. If records really are removed, the store is trimmed and the node picks a new epoch (2.4).
+
+  **Stage 2 keeps what 2.3 built** and is short of the table in one way. Records a node stored before it learned of the revocation stay. Records by the revoked key that arrive afterwards are refused, legitimate history included, so a node that joins later can disagree with older ones about that history. Stage 2 communities are test-only, and there's no evidence to release a record from quarantine yet. Quarantine, invalidation and the evidence are built with the receipts.
 
 ## Consequences
 

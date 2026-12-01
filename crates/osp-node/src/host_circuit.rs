@@ -26,12 +26,16 @@ use crate::store::ServedBlobs;
 use anyhow::{Context, Result, anyhow};
 use iroh::{Endpoint, EndpointId, SecretKey, TransportAddr, protocol::Router};
 use osp_carrier::{HostLink, HostSender, SETUP_TIMEOUT};
-use osp_proto::social::{CircuitOffer, MEDIA_HOSTS_ALPN, REPLIES_ALPN};
+use osp_proto::{
+    community::COMMUNITY_ALPN,
+    social::{CircuitOffer, MEDIA_HOSTS_ALPN, REPLIES_ALPN},
+};
 use tokio::time::Instant;
 use tracing::{debug, info};
 
 use crate::{
     carrier::{kept_key, relay_mode, relayed_endpoint},
+    community::CommunityProtocol,
     home::Home,
     hops::unix_now,
     hosting::MediaHostsProtocol,
@@ -187,6 +191,7 @@ impl Core {
                     iroh_blobs::ALPN.to_vec(),
                     MEDIA_HOSTS_ALPN.to_vec(),
                     REPLIES_ALPN.to_vec(),
+                    COMMUNITY_ALPN.to_vec(),
                 ],
             )
             .await?;
@@ -195,6 +200,7 @@ impl Core {
                 .accept(iroh_blobs::ALPN, SharedBlobs(blobs.clone()))
                 .accept(MEDIA_HOSTS_ALPN, MediaHostsProtocol::new(self.clone()))
                 .accept(REPLIES_ALPN, RepliesProtocol::new(self.clone()))
+                .accept(COMMUNITY_ALPN, CommunityProtocol::new(self.clone()))
                 .spawn();
             anyhow::Ok((sender, router))
         }

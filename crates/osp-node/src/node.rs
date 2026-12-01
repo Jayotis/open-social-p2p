@@ -370,6 +370,9 @@ pub(crate) struct Core {
     pub viewing: Viewing,
     /// Held while the owner's side is gathered (ADR 0029), one at a time.
     pub gathering: tokio::sync::Mutex<()>,
+    /// Held while carried communities are pulled, so two rounds never move
+    /// the same cursor (ADR 0045 §2.4).
+    pub pulling_communities: tokio::sync::Mutex<()>,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
     pub sim: SimSettings,
@@ -782,6 +785,7 @@ impl Node {
             hops: tokio::sync::watch::Sender::new(hops),
             viewing: Viewing::new(sim.viewing_reuse, sim.viewing_life),
             gathering: tokio::sync::Mutex::new(()),
+            pulling_communities: tokio::sync::Mutex::new(()),
             trying_replies: Default::default(),
             sim,
             #[cfg(feature = "sim")]
@@ -823,6 +827,13 @@ impl Node {
                         .accept(
                             osp_proto::social::REPLIES_ALPN,
                             Limited::new(core.clone(), threads::RepliesProtocol::new(core.clone())),
+                        )
+                        .accept(
+                            osp_proto::community::COMMUNITY_ALPN,
+                            Limited::new(
+                                core.clone(),
+                                crate::community::CommunityProtocol::new(core.clone()),
+                            ),
                         )
                         .spawn(),
                 );
@@ -889,6 +900,7 @@ impl Node {
         };
         let sweep_uploads = tokio::spawn(core.clone().sweep_uploads_loop());
         let reshares = tokio::spawn(sync::reshares_loop(core.clone()));
+        let communities = tokio::spawn(crate::community::pull_loop(core.clone()));
         let resharers = tokio::spawn(hosting::resharers_loop(core.clone()));
         let replies = tokio::spawn(replying::send_loop(core.clone()));
         let vouches = tokio::spawn(vouches::vouches_loop(core.clone()));
@@ -909,6 +921,7 @@ impl Node {
             side,
             opened,
             hide_list,
+            communities,
         ];
         tasks.extend(directory_tasks);
         if core.machine.is_some() {
