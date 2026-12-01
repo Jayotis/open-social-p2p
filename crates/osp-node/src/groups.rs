@@ -25,7 +25,7 @@ use anyhow::Result;
 use tracing::{debug, warn};
 
 use crate::{
-    db::{Db, day_of, now_ms, tags::TagLink},
+    db::{Db, day_of, evidence::EvidenceLimits, now_ms, tags::TagLink},
     node::Core,
 };
 
@@ -430,12 +430,13 @@ struct Resume {
     expansion: Expansion,
 }
 
-/// The pass's state between runs: a cut-off tag, and the day due tags were
-/// last marked for fading.
+/// The pass's state between runs: a cut-off tag, the day due tags were
+/// last marked for fading, and the kept evidence's limits.
 #[derive(Default)]
 pub struct Runner {
     resume: Option<Resume>,
     marked_day: Option<i64>,
+    pub limits: EvidenceLimits,
 }
 
 /// What a pass did.
@@ -448,10 +449,12 @@ pub struct PassReport {
 }
 
 impl Runner {
-    /// One pass: once a day every tag with a group is marked (weights fade
-    /// as days pass even when nothing arrives), then due tags are evaluated,
-    /// oldest mark first, until `out_of_time`.
+    /// One pass: the kept evidence is trimmed to its limits, once a day
+    /// every tag with a group is marked (weights fade as days pass even when
+    /// nothing arrives), then due tags are evaluated, oldest mark first,
+    /// until `out_of_time`.
     pub fn pass(&mut self, db: &Db, out_of_time: &mut dyn FnMut() -> bool) -> Result<PassReport> {
+        db.trim_evidence(&self.limits)?;
         let today = day_of(now_ms());
         if self.marked_day != Some(today) {
             db.mark_tag_groups_due()?;

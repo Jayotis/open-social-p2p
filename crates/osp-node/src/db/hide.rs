@@ -476,6 +476,18 @@ fn hide_held(tx: &Connection, me: &str, applied: &mut Applied) -> Result<()> {
     applied.hidden = gone.len();
     drop_objects(tx, &gone, blobs, &mut applied.files)?;
 
+    // Kept evidence whose objects were only copies (ADR 0046 §3.2a): what
+    // the list holds goes, as held objects' acts went with them.
+    let mut copied = Vec::new();
+    for copy in super::evidence::copies(tx, None)? {
+        if let Ok(payload) = copy.verify()
+            && hides_object(tx, &copy.id(), &payload)?
+        {
+            copied.push(copy.id().to_string());
+        }
+    }
+    super::evidence::remove_objects(tx, &copied)?;
+
     // Listed files still here, named by nothing hidden: someone's post the
     // owner keeps, or none. The owner's own posts keep theirs, and so do
     // those of people the owner excepted.

@@ -25,6 +25,7 @@ mod activity;
 mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
+pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;
 mod likes;
@@ -915,6 +916,64 @@ const MIGRATIONS: &[&str] = &[
         members TEXT NOT NULL,
         at_ms   INTEGER NOT NULL
     );",
+    // Kept evidence (ADR 0046 §3.2a, `db::evidence`): one record per counted
+    // act, and copies of the reshares and originals behind them once their
+    // ordinary copies leave `objects`. The triggers copy an object an act
+    // needs as it leaves, and remove acts when their objects are deleted,
+    // blocked or hidden, marking the acts' tags.
+    "CREATE TABLE tag_acts (
+        tag      TEXT NOT NULL,
+        resharer TEXT NOT NULL,
+        author   TEXT NOT NULL,
+        day      INTEGER NOT NULL,
+        reshare  TEXT NOT NULL,
+        post     TEXT NOT NULL,
+        PRIMARY KEY (tag, resharer, author, day)
+    );
+    CREATE INDEX tag_acts_by_reshare ON tag_acts(reshare);
+    CREATE INDEX tag_acts_by_post ON tag_acts(post);
+    CREATE INDEX tag_acts_by_resharer ON tag_acts(resharer);
+    CREATE INDEX tag_acts_by_author ON tag_acts(author);
+    CREATE TABLE tag_act_copies (
+        id     TEXT PRIMARY KEY,
+        actor  TEXT NOT NULL,
+        signed TEXT NOT NULL
+    );
+    CREATE INDEX tag_act_copies_by_actor ON tag_act_copies(actor);
+    CREATE TRIGGER tag_acts_keep_copy BEFORE DELETE ON objects
+    WHEN EXISTS (SELECT 1 FROM tag_acts WHERE reshare = old.id)
+      OR EXISTS (SELECT 1 FROM tag_acts WHERE post = old.id)
+    BEGIN
+        INSERT OR IGNORE INTO tag_act_copies (id, actor, signed)
+            VALUES (old.id, old.actor, old.signed);
+    END;
+    CREATE TRIGGER tag_acts_on_delete AFTER INSERT ON tombstones
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM tag_acts WHERE reshare = new.id OR post = new.id;
+        DELETE FROM tag_acts WHERE reshare = new.id OR post = new.id;
+        DELETE FROM tag_act_copies WHERE id = new.id;
+    END;
+    CREATE TRIGGER tag_acts_on_hide AFTER INSERT ON hidden_objects
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM tag_acts WHERE reshare = new.id OR post = new.id;
+        DELETE FROM tag_acts WHERE reshare = new.id OR post = new.id;
+        DELETE FROM tag_act_copies WHERE id = new.id;
+    END;
+    CREATE TRIGGER tag_acts_on_block AFTER INSERT ON blocks
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM tag_acts
+            WHERE (new.kind = 'account' AND (resharer = new.target OR author = new.target))
+               OR (new.kind = 'post' AND (reshare = new.target OR post = new.target));
+        DELETE FROM tag_acts
+            WHERE (new.kind = 'account' AND (resharer = new.target OR author = new.target))
+               OR (new.kind = 'post' AND (reshare = new.target OR post = new.target));
+        DELETE FROM tag_act_copies
+            WHERE (new.kind = 'account' AND actor = new.target)
+               OR (new.kind = 'post' AND id = new.target);
+    END;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -1334,6 +1393,8 @@ impl Db {
             .with_context(|| format!("building the search index of {}", path.display()))?;
         tags::build_tag_index(&conn)
             .with_context(|| format!("building the tag index of {}", path.display()))?;
+        evidence::backfill(&conn)
+            .with_context(|| format!("recording the tag evidence of {}", path.display()))?;
         community::build_views(&conn)
             .with_context(|| format!("building the community views of {}", path.display()))?;
         Ok(Self {
@@ -1535,7 +1596,16 @@ impl Db {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if let Some((actor, _)) = &held {
+        // Kept evidence's copy of it (ADR 0046 §3.2a) counts as held for
+        // the tombstone, so the evidence goes and an old copy stays out.
+        let copied: Option<String> = tx
+            .query_row(
+                "SELECT actor FROM tag_act_copies WHERE id = ?1",
+                params![target],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(actor) = held.as_ref().map(|(actor, _)| actor).or(copied.as_ref()) {
             ensure!(
                 *actor == d.actor.to_string(),
                 "a delete of a post by someone else, refused"
@@ -2241,6 +2311,14 @@ impl Db {
                 }
             }
         }
+        // Their kept evidence goes too (ADR 0046 §3.2a): what they signed
+        // with the revoked keys, held or only kept as a copy.
+        let mut gone: Vec<String> = dropped.iter().map(|(id, _)| id.clone()).collect();
+        for copy in evidence::copies(&tx, Some(&actor.to_string()))? {
+            if signed_before(&copy, before_ms) {
+                gone.push(copy.id().to_string());
+            }
+        }
         for (id, received) in &dropped {
             tx.execute("DELETE FROM objects WHERE id = ?1", params![id])?;
             tx.execute("DELETE FROM found_posts WHERE id = ?1", params![id])?;
@@ -2254,6 +2332,7 @@ impl Db {
                 )?;
             }
         }
+        evidence::remove_objects(&tx, &gone)?;
         // A thief's deletes go too (ADR 0019): the post they named is asked
         // for again, and comes back if the owner's node still has it.
         let mut undone = Vec::new();
@@ -2974,6 +3053,8 @@ impl Db {
         if found {
             drop_found_person(&tx, actor)?;
         }
+        // Kept evidence outlives a listing, not a withdrawal (ADR 0046 §3.2a).
+        evidence::remove_person(&tx, &actor_text)?;
         tx.commit()?;
         Ok(())
     }
@@ -5033,8 +5114,10 @@ fn insert_object(
     )?;
     if n > 0 {
         add_refs(conn, &id, payload)?;
-        if let Payload::Note(note) = payload {
-            index_post(conn, &id, note, published)?;
+        match payload {
+            Payload::Note(note) => index_post(conn, &id, note, published)?,
+            Payload::Announce(_) => evidence::record_reshare(conn, &id)?,
+            _ => {}
         }
         // A reshare's refs marked its original's tags (ADR 0046 §3.2).
         tags::stamp_due(conn)?;
@@ -8314,6 +8397,8 @@ pub(crate) mod tests {
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;
                      DROP TABLE tag_group_dismissed;
+                     DROP TABLE tag_acts; DROP TABLE tag_act_copies;
+                     DROP TRIGGER tag_acts_keep_copy; DROP TRIGGER tag_acts_on_delete;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
@@ -8898,5 +8983,260 @@ pub(crate) mod tests {
         assert!(links[0].a_reshared && !links[0].b_reshared);
         let links = tags::links_from_acts([act("a", "b"), act("b", "a")], 20_000);
         assert!(links[0].a_reshared && links[0].b_reshared);
+    }
+
+    /// Jimmy, found through a directory, reshares `post` on the day of
+    /// `ms`: his whole listing, as `keep_found_with` takes it, signed by
+    /// `signer` (his identity, or a key it certified).
+    fn listed_reshare(
+        db: &Db,
+        jimmy: &SecretKey,
+        signer: Option<&osp_proto::CertifiedKey>,
+        post: &(SignedObject, Payload),
+        ms: i64,
+    ) -> ObjectId {
+        let author = post.1.actor();
+        let payload = Payload::Announce(osp_proto::Announce {
+            actor: jimmy.public(),
+            object: post.0.id(),
+            object_actor: author,
+            published: osp_proto::rfc3339_from_ms(ms as u64),
+            hosting: false,
+        });
+        let announce = match signer {
+            Some(key) => SignedObject::sign_certified(key, &payload).unwrap(),
+            None => SignedObject::sign(jimmy, &payload).unwrap(),
+        };
+        let id = announce.id();
+        let (person, profile) = signed_person(jimmy, "Jimmy", None);
+        let reshare = FoundReshare {
+            announce,
+            announce_payload: payload,
+            post: post.0.clone(),
+            post_payload: post.1.clone(),
+            hosting: false,
+        };
+        let directory = SecretKey::from_bytes(&[9; 32]).public();
+        db.keep_found_with(&directory, &person, &profile, &[], &[reshare], now_ms())
+            .unwrap();
+        id
+    }
+
+    fn gold_days(db: &Db) -> usize {
+        db.tag_links("gold")
+            .unwrap()
+            .first()
+            .map_or(0, |l| l.days.len())
+    }
+
+    /// ADR 0046 §3.2a: Jimmy's listing moves on each day, holding only his
+    /// newest reshare, and his earlier days still count, after a restart
+    /// too. A delete removes its day, and a directory listing the deleted
+    /// reshare again doesn't bring it back. His withdrawal from listings
+    /// removes the rest.
+    #[test]
+    fn found_evidence_outlives_its_listing_but_not_a_delete_or_withdrawal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let db = Db::open(&path).unwrap();
+        let me = SecretKey::generate().public();
+        let (alice, jimmy) = (SecretKey::generate(), SecretKey::generate());
+        let post = signed_note(&alice, "A nugget @-gold", EARLIER);
+        let now = now_ms();
+        let shared: Vec<ObjectId> = [2, 1, 0]
+            .iter()
+            .map(|back| listed_reshare(&db, &jimmy, None, &post, now - back * DAY_MS))
+            .collect();
+        assert!(db.get_object(&shared[0]).unwrap().is_none());
+        assert!(db.get_object(&shared[2]).unwrap().is_some());
+        assert_eq!(gold_days(&db), 3);
+        let copies = db.evidence_copies().unwrap();
+        assert!(copies.contains(&shared[0].to_string()) && copies.contains(&shared[1].to_string()));
+        assert!(!copies.contains(&shared[2].to_string()));
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(gold_days(&db), 3);
+
+        let (delete, d) = signed_delete(&jimmy, shared[0]);
+        assert!(db.apply_delete(&delete, &d, false, &me).unwrap().is_some());
+        assert_eq!(gold_days(&db), 2);
+        assert!(
+            !db.evidence_copies()
+                .unwrap()
+                .contains(&shared[0].to_string())
+        );
+        // An outdated copy listed again: the tombstone keeps it out.
+        let again = Payload::Announce(osp_proto::Announce {
+            actor: jimmy.public(),
+            object: post.0.id(),
+            object_actor: alice.public(),
+            published: osp_proto::rfc3339_from_ms((now - 2 * DAY_MS) as u64),
+            hosting: false,
+        });
+        let old = SignedObject::sign(&jimmy, &again).unwrap();
+        assert_eq!(old.id(), shared[0]);
+        let (person, profile) = signed_person(&jimmy, "Jimmy", None);
+        let reshare = FoundReshare {
+            announce: old,
+            announce_payload: again,
+            post: post.0.clone(),
+            post_payload: post.1.clone(),
+            hosting: false,
+        };
+        let directory = SecretKey::from_bytes(&[9; 32]).public();
+        db.keep_found_with(&directory, &person, &profile, &[], &[reshare], now_ms())
+            .unwrap();
+        assert_eq!(gold_days(&db), 2);
+
+        db.found_person_withdrew(&jimmy.public(), now).unwrap();
+        assert_eq!(gold_days(&db), 0);
+        db.trim_evidence(&Default::default()).unwrap();
+        assert!(db.evidence_copies().unwrap().is_empty());
+    }
+
+    /// Blocking someone, or a key of theirs being revoked, takes their kept
+    /// evidence too, even where it's only a copy.
+    #[test]
+    fn kept_copies_go_with_a_block_or_a_revoked_key() {
+        use osp_proto::rpc::BlockTarget;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let me = SecretKey::generate().public();
+        let (alice, jimmy, sam) = (
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+        );
+        let stolen = osp_proto::CertifiedKey::certify(
+            &jimmy,
+            SecretKey::generate(),
+            EARLIER.into(),
+            EarlierKeys::Retired,
+        )
+        .unwrap();
+        let post = signed_note(&alice, "@-gold", EARLIER);
+        let now = now_ms();
+        for back in [2, 1, 0] {
+            listed_reshare(&db, &jimmy, Some(&stolen), &post, now - back * DAY_MS);
+            listed_reshare(&db, &sam, None, &post, now - back * DAY_MS);
+        }
+        assert_eq!(db.tag_links("gold").unwrap().len(), 2);
+        let before = osp_proto::parse_rfc3339_ms(LATER).unwrap();
+        db.drop_revoked(&jimmy.public(), before, false).unwrap();
+        let links = db.tag_links("gold").unwrap();
+        assert_eq!(links.len(), 1);
+        assert!(links[0].a == sam.public().to_string() || links[0].b == sam.public().to_string());
+
+        db.block(
+            &BlockTarget::Account {
+                actor: alice.public(),
+            },
+            &me,
+        )
+        .unwrap();
+        assert!(db.tag_links("gold").unwrap().is_empty());
+        db.trim_evidence(&Default::default()).unwrap();
+        assert!(db.evidence_copies().unwrap().is_empty());
+    }
+
+    /// Puts acts straight in the store: `n` by `resharer` under `tag`, one a
+    /// day back from today, of made-up objects.
+    fn acts(db: &Db, tag: &str, resharer: &str, n: i64) {
+        let today = day_of(now_ms());
+        for i in 0..n {
+            db.conn()
+                .execute(
+                    "INSERT INTO tag_acts (tag, resharer, author, day, reshare, post)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        tag,
+                        resharer,
+                        format!("author{}", i / 29),
+                        today - i % 29,
+                        format!("{tag}{resharer}{i}r"),
+                        format!("{tag}{resharer}{i}p")
+                    ],
+                )
+                .unwrap();
+        }
+    }
+
+    fn kept(db: &Db, tag: &str, resharer: &str) -> i64 {
+        db.conn()
+            .query_row(
+                "SELECT COUNT(*) FROM tag_acts WHERE tag = ?1 AND resharer = ?2",
+                params![tag, resharer],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A full store is shared out by tag, then by resharer: a prolific
+    /// resharer under `@-gold` gives up acts first, three prospectors keep
+    /// theirs, and `@-tin` keeps its share. Past a resharer's cap their
+    /// oldest go, and acts outside the window go whatever the budget.
+    #[test]
+    fn a_full_store_is_shared_out_fairly() {
+        use evidence::EvidenceLimits;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        acts(&db, "gold", "mallory", 500);
+        for p in ["pat", "pia", "pim"] {
+            acts(&db, "gold", p, 10);
+        }
+        acts(&db, "tin", "tom", 50);
+        let limits = EvidenceLimits {
+            per_identity: 1_000,
+            acts: 100,
+            bytes: u64::MAX,
+        };
+        let trimmed = db.trim_evidence(&limits).unwrap();
+        assert_eq!(trimmed.for_budget, 480);
+        assert_eq!(kept(&db, "tin", "tom"), 50);
+        for p in ["pat", "pia", "pim"] {
+            assert_eq!(kept(&db, "gold", p), 10);
+        }
+        assert_eq!(kept(&db, "gold", "mallory"), 20);
+        // Mallory's newest are the ones kept.
+        let oldest: i64 = db
+            .conn()
+            .query_row(
+                "SELECT MIN(day) FROM tag_acts WHERE resharer = 'mallory'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(day_of(now_ms()) - oldest < 29);
+        assert!(db.tags_due().unwrap().iter().any(|(t, _)| t == "gold"));
+
+        // A resharer's cap, across tags.
+        acts(&db, "silver", "tom", 30);
+        let capped = EvidenceLimits {
+            per_identity: 60,
+            ..limits
+        };
+        assert_eq!(db.trim_evidence(&capped).unwrap().over_cap, 20);
+        assert_eq!(kept(&db, "tin", "tom") + kept(&db, "silver", "tom"), 60);
+
+        // The bytes too: a budget of 40 acts' records.
+        let bytes = EvidenceLimits {
+            per_identity: 1_000,
+            acts: 1_000,
+            bytes: 40 * evidence::ACT_BYTES,
+        };
+        db.trim_evidence(&bytes).unwrap();
+        let (acts_left, _, used) = db.evidence_size().unwrap();
+        assert!(used <= 40 * evidence::ACT_BYTES);
+        assert_eq!(acts_left, 40);
+
+        // An act from before the window goes.
+        let today = day_of(now_ms());
+        db.conn()
+            .execute(
+                "INSERT INTO tag_acts VALUES ('gold', 'old', 'a', ?1, 'r', 'p')",
+                params![today - tags::TAG_WINDOW_DAYS],
+            )
+            .unwrap();
+        assert_eq!(db.trim_evidence(&bytes).unwrap().old, 1);
     }
 }
