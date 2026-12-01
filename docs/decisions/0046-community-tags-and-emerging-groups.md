@@ -1,0 +1,156 @@
+# ADR 0046: `@-` tags and emerging groups
+
+**Status:** Proposed (2026-12-01). The spec for stage 3 of the [P12 build plan](../42-p12-build-plan.md#stage-3---tags-and-emerging-groups-docs-21-31-adr-0046). It carries out parts A–C and the stage 3 rows of F in [Doc 21](../21-p12-1-discovery-and-organic-formation.md), with the technical direction in [Doc 31](../31-p12-technical-discovery-and-formation.md). Matching established communities (Doc 21 D) and proposals (E) are stage 9's. Code follows in parts 3.1–3.5, one PR each.
+
+## Context
+
+Alice, Jimmy and Kim post about prospecting and reshare each other's posts. Some of their posts carry `@-gold`, which says the post belongs to a community about gold before any such community exists. After a few days of this, Kim's node should notice that these people keep sharing each other's `@-gold` posts and show her an emerging group on Discover: "people around `@-gold` your node has seen, and three who could found it". It's a local observation. It makes nobody a member, sends nothing, and needs nobody online.
+
+What the code has today, checked on main at cec3529:
+
+- **Posts** are `Note`s in `objects`. Replies are kept apart (ADR 0028) and are never posts. A post's `published_ms` is its signed date, clamped to when it arrived, so a post can't date itself in the future.
+- **Reshares** are `Announce`s in `objects`. `refs` maps each one to the post it reshares. A reshare carries no text: its tags are its original's, if this node holds the original.
+- **The search index** (ADR 0014) is kept in step with posts by `index_for_search` and `remove_from_search`, called on every way a post comes and goes: stored (`insert_object`), deleted or blocked (`drop_objects`), hidden by the hide list (through `drop_objects`), evicted, signed by a revoked key (`drop_revoked`), and opened-only or no longer opened-only (`db/opened.rs`). An opened-only post is never indexed. It's derived, so `Db::open` builds it when it's missing.
+- **The Universe** (ADR 0034) groups people from their public acts with Louvain (`cluster.rs`) into one tree where everyone is in exactly one group. `world.rs` keeps the result and regroups a large world on a background thread. Neither fits overlapping groups, and Doc 31 says to leave both as they are.
+- **Unicode:** `icu_normalizer` and `icu_properties` 2.3 are already built into every node, through iroh → url → idna. Using them directly adds no new crate to the tree.
+- **The app** has Home, Universe and You. There's no Front Page tab yet; Doc 42 puts it behind a switch in Advanced until P12's core is done.
+
+## Decision
+
+### 3.1 Tags
+
+**The grammar** (choice 1). A tag is `@-` followed by a name:
+
+- **Where one starts:** at the start of the text, or after whitespace or one of `( [ { " ' “ ‘ «`. So `alice@-gold` is not a tag, and neither is anything inside a link such as `https://x.org/@-gold`, because a URL never has whitespace before its `@`.
+- **The name:** letters, marks and digits (Unicode general categories L, M and N), with single hyphens between them. It ends at the first other character. A trailing hyphen isn't part of it, so `@-gold-.` is `gold`. Two hyphens in a row end it, so `@-gold--x` is `gold`. Underscores and dots end it too.
+- **Its key,** what matching uses: the name in NFC, then lowercased (Rust's `to_lowercase`, Unicode's full lowercase mapping). `@-Gold` and `@-gold` are one tag, and so are a precomposed `é` and `e` with a combining accent. Lookalikes from different scripts (Latin `a` and Cyrillic `а`) stay different tags, as Doc 21 asks. The text shown is the author's own spelling.
+- **Bounds:** a key of at most 64 characters, and at most 16 different keys in a post. A longer name isn't a tag at all; it's not cut short to fit. After the 16th, further tags in the post are ignored.
+- **Nothing else changes:** `#gold` stays plain text, and so does `@alice`. The signed text isn't touched, and older apps show the tag as the text it is.
+
+The parser goes in `osp-proto` (`osp_proto::tags`), so the node, `osp-sim` and later the app's renderer all read tags the same way. Posts are plain text with no code blocks or markup, so there are no code rules.
+
+**The index** is a new derived table:
+
+```sql
+CREATE TABLE post_tags (
+    tag          TEXT NOT NULL,     -- the key
+    post         TEXT NOT NULL,     -- object ID
+    actor        TEXT NOT NULL,
+    published_ms INTEGER NOT NULL,
+    shown        TEXT NOT NULL,     -- the author's spelling
+    PRIMARY KEY (tag, post)
+);
+CREATE INDEX post_tags_by_post ON post_tags(post);
+```
+
+It changes everywhere the search index changes for a post: one helper `index_post(conn, id, note, published)` calls both, and `remove_from_search` for a post removes its tags. So it follows stores, deletes, blocks, the hide list, eviction, revocation and the opened-only rules with no new call sites to forget. Like the search index it isn't in `MIGRATIONS`: `Db::open` builds it from `objects` when it's missing, skipping opened-only posts. Its size is bounded by the posts this node keeps, at most 16 rows each.
+
+### 3.2 Evidence
+
+**Only reshares make links** (Doc 21's table). Jimmy resharing Alice's `@-gold` post is one act between Alice and Jimmy under `@-gold`, dated by the reshare's day (UTC). Alice's own tagged posts show interest, not a link to anyone. Likes, views, follows, directory listings, replies and work never make a link. A reshare of your own post doesn't count.
+
+The evidence isn't a second table to keep in step. It's read when a tag is evaluated:
+
+```sql
+SELECT a.actor, t.actor, a.published_ms
+FROM objects a JOIN refs r ON r.id = a.id JOIN post_tags t ON t.post = r.ref
+WHERE a.kind = 'Announce' AND t.tag = ?1 AND a.published_ms >= ?2 AND a.actor <> t.actor
+```
+
+A deleted, blocked, hidden, evicted or opened-only post or reshare isn't in those tables, so it isn't evidence either.
+
+**From acts to a link's weight** (starting values from Doc 21, explored in 3.3 before the measured run):
+
+- **A 30-day window** of reshare dates.
+- **At most one act per pair per day per tag,** whichever direction. Jimmy resharing ten of Alice's posts on Monday is one day of contact. That's the cap Doc 31 asks for, and it means one busy afternoon can't build a link.
+- **The weight** is the sum over the pair's days of `0.5^(age in days / 14)`: a 14-day half-life.
+- **A link's days:** how many different days it has an act on.
+
+**Changes mark tags to evaluate again.** A table `tags_due(tag PRIMARY KEY, since_ms)`. When a tagged post is indexed or removed, its tags are marked. When a reshare is stored or removed and its original is tagged, the original's tags are marked. Once a day every tag with a candidate is marked too, because weights fade and acts leave the window as days pass even when nothing arrives.
+
+### 3.3 Candidate groups
+
+**Seed expansion,** pure code over one tag's links like `cluster.rs` (a new module `groups.rs`; numbers are starting values, choice 3):
+
+1. **Seeds** are links with acts on at least 3 different days, strongest first. A short burst never seeds.
+2. **Growing** a seed: someone joins the group when they have links to **at least two** of its members, and at least a third of their weight under this tag goes to the group. The strongest such person joins first, and it repeats until nobody qualifies or the group has 200 people. Needing two members means one prolific author can't pull in everyone who reshared them: each of those has a link to the author only. Needing a third rather than a half lets a bridge, Dana active in two groups, join both.
+3. **The next seed** is skipped if both its people are already in one group. Two groups sharing two-thirds of their people (Jaccard) are one: the larger is kept.
+4. **A group is suggested** when it has at least 3 people, acts inside it on at least 3 different days in the window, and at least 3 **potential founders**: members with a tagged post of their own that another member reshared, and links to at least two other members. A group that doesn't qualify yet is kept and looked at again. It's never shown.
+
+The same tag can give several groups (prospectors and investors both using `@-gold`), and one person can be in several, under one tag or many. Nothing here names a member, a founder or a community: a candidate is a suggestion to the owner only.
+
+**For comparison** (3.4 only, not in the node), the same tag graph goes through `cluster.rs`'s Louvain, which can't put anyone in two groups. The report shows where the two differ.
+
+**Kept between passes:**
+
+```sql
+CREATE TABLE tag_groups (
+    handle      INTEGER PRIMARY KEY,  -- random, local only
+    tag         TEXT NOT NULL,
+    shown       TEXT NOT NULL,        -- the spelling most used in its posts
+    members     TEXT NOT NULL,        -- JSON identities, sorted
+    founders    TEXT NOT NULL,        -- JSON identities, sorted
+    days        INTEGER NOT NULL,
+    suggested   INTEGER NOT NULL,     -- 0 or 1
+    first_ms    INTEGER NOT NULL,
+    updated_ms  INTEGER NOT NULL
+);
+CREATE TABLE tag_group_answers (
+    handle   INTEGER PRIMARY KEY,
+    answer   TEXT NOT NULL,           -- interested, later, no
+    until_ms INTEGER                  -- for later
+);
+```
+
+**A handle stays with its group** as the group changes. When a tag is evaluated again, each new group takes the handle of the old group of that tag it shares the most people with, if it shares at least half (Jaccard), so a group that gains or loses a few people keeps its handle and the owner's answer. An old group nothing matches is removed, with its answer. A handle is never sent anywhere and isn't a community ID.
+
+**When it runs:** a pass every 10 minutes, the first 10 minutes after the node starts, on a blocking thread as the Universe's background grouping is. A pass evaluates due tags, oldest mark first, until it has used 2 seconds. What's left waits for the next pass. A tag's graph is cut to its 2,000 people with the most weight and 20,000 links, so no one tag can take the pass. At most 1,000 tags and 200 suggested groups are kept, the weakest dropped first. A restart keeps everything: no pass rebuilds what hasn't changed.
+
+**Interested, Later, No** (choice 4): saved by handle. Later hides the group for 7 days. No hides it until the owner takes it back. Interested only marks it in stage 3. Stage 9 is where interest starts coordination; until then it sends nothing.
+
+### 3.4 Measured run
+
+Real nodes on the simulated network, with the test clock moving through 30 days. `docs/testing/p12-discovery.md` sets out the dataset, seed, expected groups and limits **before** the run, as Doc 21 F asks, then reports it once.
+
+| Case | Passes when |
+| --- | --- |
+| Prospectors and investors, 8 people each, share `@-gold`, with Dana in both | Two groups, Dana in both, on every observing node that holds most of either's acts |
+| A group resharing on only 2 days | No suggestion |
+| One prolific author with 50 resharers who don't reshare each other | No group containing more than the author and one resharer |
+| A burst: 30 new identities resharing each other's `@-gold` posts within one day | No suggestion |
+| Strangers listed together in one directory, all using `@-gold`, never resharing | No suggestion |
+| Churn: a quarter of the nodes restart and a tenth stop for good | Handles and answers survive. No group is suggested again after a No |
+| Deletes, blocks and the hide list | Removed posts and reshares stop counting at the next pass |
+
+**Cost at 5,000 people** with `osp-crowd`'s world given tags: CPU time of a pass with every tag due, peak memory, and the tables' disk size, on x86_64 and on the Pixel 3 XL as the SBC's stand-in. Limits for the report: a pass with every tag due within 2 s of CPU on the Pixel, with no growth in the Universe's or the feed's response times. The run also checks that no network traffic comes from discovery: a pass reads the database and nothing else.
+
+### 3.5 App and node requests
+
+- `ClientRequest::EmergingGroups` → one entry per suggested group not hidden by an answer: handle, the tag as shown, how many people, the potential founders and a few members as profiles this node holds (named people the owner follows first), a few of its posts, its days, and the answer if any. Bounded to 50 groups, 20 people and 10 posts each.
+- `ClientRequest::AnswerGroup { handle, answer }`, with `answer` one of interested, later, no, or none to take an answer back.
+- The CLI gets `osp groups` and `osp groups answer`.
+- **The app:** the Front Page tab arrives behind a switch in Advanced (Doc 42), holding only Discover, which holds only the emerging groups. Each says "Seen from your node", with no count presented as global. Activity says nothing about emerging groups in stage 3.
+
+## Tests
+
+- **3.1:** parser vectors: case, NFC against decomposed text, Japanese and Arabic names, lookalikes kept apart, starts after whitespace and brackets, not after a letter or inside a URL, hyphen rules, 64 and 65 characters, the 17th tag, `#gold` and `@alice` unchanged. The index: the same post twice, a delete, a block, a hide, eviction, an opened-only post (never indexed) and its promotion (indexed), a restart, and a rebuild from scratch equal to the index kept incrementally.
+- **3.2:** ten reshares by one pair in one day weigh as one; a self-reshare and a like don't count; the 14-day half-life and the 30-day window under the test clock; a deleted reshare leaves the evidence; each change marks the right tags.
+- **3.3:** on fixed graphs, two groups sharing a tag and a bridge in both; a star (one author) gives no group; a two-day group isn't suggested; handles survive a member joining and leaving, and a restart; the same evidence gives the same groups.
+- **3.4:** the measured run above.
+- **3.5:** the requests' bounds and answers, and an app test for the Discover list's labels.
+- **No regressions:** the existing search, feed, Universe and reply tests stay as they are.
+
+## Choices for the maintainer
+
+1. **The grammar.** Leaning: **as above**: NFC and lowercase, letters, marks and digits with single inner hyphens, 64 characters, 16 tags a post, starting only after whitespace or an opening bracket or quote. Doc 42 leaned towards the `unicode-normalization` crate; **`icu_normalizer`**, already built into every node, does the same and adds nothing. The other choice for the key is NFKC, which also makes full-width `ｇｏｌｄ` and `gold` one tag. It folds more than Doc 21's "don't assume lookalikes are identical" wants, so the leaning is NFC.
+2. **Which day an act is on.** Leaning: **the reshare's signed date**, clamped to its arrival as every post's is. The other choice is the day it reached this node. That would stop backdating, but a node that comes across a group late would get all of its acts on one day and wait days before seeing a group that's been running for weeks. The harm from backdating: Mallory makes a dozen keys, signs reshares between them dated over three days, and gets them listed in a directory Kim reads. Kim then sees an emerging group around Mallory's tag on Discover. That costs Mallory an evening, and gets a suggestion on the nodes that hold the posts. It doesn't get members, authority or messages. Founding (stage 9) uses witnessed evidence (Doc 36), not these dates.
+3. **The seed-expansion numbers.** Leaning: **start with** 3 days for a seed, 2 members and a third of the weight to join, 200 people at most, two-thirds overlap to merge, half to keep a handle, 3 people, 3 days and 3 founders to suggest. 3.3 explores them on the test graphs first, and they're fixed and written here before the measured run. They aren't tuned afterwards to pass.
+4. **Later and No.** Leaning: **Later hides for 7 days; No hides until taken back.** Doc 21 says future interest can reopen coordination, so a No isn't permanent, but nothing reopens it except the owner.
+5. **The pass.** Leaning: **every 10 minutes, at most 2 seconds of CPU**, with the daily marking for fading. A group then shows up within about 10 minutes of the act that completes it, which is plenty for something that takes three days to form.
+
+## Consequences
+
+- One new table follows posts the way search does, two keep candidates, and one marks tags due. Nothing is sent over the network, and no protocol changes.
+- The Universe, search, feeds and reply distribution don't change. The Universe's tree still puts each person in one group; emerging groups are a separate structure.
+- A suggestion is only ever as good as what this node holds. Two nodes can disagree, and neither is wrong. The app says so.
+- Fabricated groups are possible with backdated keys, at low cost and low harm (choice 2). Stage 9's founding is where evidence has to hold up.
