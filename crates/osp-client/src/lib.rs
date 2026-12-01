@@ -34,8 +34,8 @@ use osp_proto::{
     PairingTicket, connected,
     framing::{read_frame, write_frame},
     rpc::{
-        ClientRequest, ClientResponse, FeedItem, IconChange, PersonInfo, ProfileInfo,
-        ProfileItemKind, Upload, UploadId, UploadStatus,
+        ClientRequest, ClientResponse, DismissedGroup, EmergingGroup, FeedItem, GroupAnswer,
+        IconChange, PersonInfo, ProfileInfo, ProfileItemKind, Upload, UploadId, UploadStatus,
     },
     types::ProfileLink,
     universe::{Event, Layer, Level, Snapshot},
@@ -652,6 +652,37 @@ impl Client {
             bail!("unexpected reply to RegionItems");
         };
         Ok((people, posts))
+    }
+
+    /// Discover's emerging groups (ADR 0046 §3.5), or with `dismissed` the
+    /// groups answered No.
+    pub async fn emerging_groups(
+        &self,
+        dismissed: bool,
+    ) -> Result<(Vec<EmergingGroup>, Vec<DismissedGroup>)> {
+        let req = ClientRequest::EmergingGroups { dismissed };
+        let ClientResponse::EmergingGroups { groups, dismissed } = self.request(&req).await? else {
+            bail!("unexpected reply to EmergingGroups");
+        };
+        Ok((groups, dismissed))
+    }
+
+    /// Answers the emerging group `handle`, or takes the answer back.
+    pub async fn answer_group(&self, handle: u64, answer: Option<GroupAnswer>) -> Result<()> {
+        let req = ClientRequest::AnswerGroup { handle, answer };
+        let ClientResponse::Ok = self.request(&req).await? else {
+            bail!("unexpected reply to AnswerGroup");
+        };
+        Ok(())
+    }
+
+    /// Takes back a No by its record.
+    pub async fn take_back_group(&self, record: u64) -> Result<()> {
+        let req = ClientRequest::TakeBackGroup { record };
+        let ClientResponse::Ok = self.request(&req).await? else {
+            bail!("unexpected reply to TakeBackGroup");
+        };
+        Ok(())
     }
 
     pub async fn people(&self, limit: u32) -> Result<Vec<PersonInfo>> {

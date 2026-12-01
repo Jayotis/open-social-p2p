@@ -515,6 +515,84 @@ pub enum ClientRequest {
         #[serde(default)]
         named: Vec<PublicKey>,
     },
+    /// Discover's emerging groups (ADR 0046 §3.5): the groups under `@-`
+    /// tags this node suggests, not hidden by an answer, at most
+    /// [`MAX_EMERGING_GROUPS`]. With `dismissed`, the groups answered No
+    /// instead, so a No can be found and taken back. Built from what the node
+    /// holds when asked: a post deleted or hidden and a person blocked since
+    /// the last pass are already gone. It sends nothing to any other node.
+    EmergingGroups {
+        #[serde(default)]
+        dismissed: bool,
+    },
+    /// The owner's answer to the emerging group `handle`, or none to take
+    /// an answer back. Kept on the node only, and it sends nothing.
+    AnswerGroup {
+        handle: u64,
+        #[serde(default)]
+        answer: Option<GroupAnswer>,
+    },
+    /// Takes back a No by its record, from `EmergingGroups` with
+    /// `dismissed`, for a group that may be gone.
+    TakeBackGroup {
+        record: u64,
+    },
+}
+
+/// Most groups in `EmergingGroups`.
+pub const MAX_EMERGING_GROUPS: usize = 50;
+
+/// Most people shown for one emerging group, its potential founders and
+/// members together.
+pub const MAX_GROUP_PEOPLE: usize = 20;
+
+/// Most posts shown for one emerging group.
+pub const MAX_GROUP_POSTS: usize = 10;
+
+/// The owner's answer to an emerging group (ADR 0046 §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupAnswer {
+    /// Marked only, until stage 9 starts coordination from it.
+    Interested,
+    /// Hidden for 7 days.
+    Later,
+    /// Hidden until taken back.
+    No,
+}
+
+/// One emerging group, as this node sees it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmergingGroup {
+    /// Local to this node: it's never sent anywhere and names no community.
+    pub handle: u64,
+    /// The tag as most of its posts spell it, without `@-`.
+    pub tag: String,
+    /// How many people this node sees in it.
+    pub people: u32,
+    /// Its potential founders this node holds a profile of, people the
+    /// owner follows first.
+    pub founders: Vec<PersonInfo>,
+    /// A few of its other members, the same way.
+    pub members: Vec<PersonInfo>,
+    /// Its newest posts under the tag.
+    pub posts: Vec<FeedItem>,
+    /// Different days with an act inside it, in the last 30.
+    pub days: u32,
+    pub answer: Option<GroupAnswer>,
+}
+
+/// A group answered No, as its record keeps it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DismissedGroup {
+    /// For `TakeBackGroup`.
+    pub record: u64,
+    pub tag: String,
+    pub people: u32,
+    /// A few of its people this node holds a profile of.
+    pub members: Vec<PersonInfo>,
+    /// When it was answered No (RFC 3339).
+    pub at: String,
 }
 
 /// Most items in one page of `ProfileItems`.
@@ -817,6 +895,14 @@ pub enum ClientResponse {
     /// The answer to `ShareCard`.
     ShareCard {
         card: crate::share::ShareCard,
+    },
+    /// The answer to `EmergingGroups`: `groups`, or with `dismissed`,
+    /// `dismissed`.
+    EmergingGroups {
+        #[serde(default)]
+        groups: Vec<EmergingGroup>,
+        #[serde(default)]
+        dismissed: Vec<DismissedGroup>,
     },
     Error {
         message: String,

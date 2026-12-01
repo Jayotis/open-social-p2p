@@ -17,9 +17,10 @@ use osp_proto::{
     SignedObject,
     framing::{UPDATE_YOUR_NODE, is_unknown_message, read_frame, write_frame},
     rpc::{
-        AttachmentInfo, BlockTarget, ClientRequest, ClientResponse, DirectoryStatus, FeedItem,
-        FetchedFile, FollowerInfo, IconChange, PeerRecord, PersonInfo, ReplierChoice, ResharedBy,
-        SharedStatus, SideInfo, StatusInfo, VoucherInfo,
+        AttachmentInfo, BlockTarget, ClientRequest, ClientResponse, DirectoryStatus,
+        DismissedGroup, EmergingGroup, FeedItem, FetchedFile, FollowerInfo, IconChange,
+        MAX_EMERGING_GROUPS, MAX_GROUP_PEOPLE, MAX_GROUP_POSTS, PeerRecord, PersonInfo,
+        ReplierChoice, ResharedBy, SharedStatus, SideInfo, StatusInfo, VoucherInfo,
     },
     social::SocialRequest,
     types::{BlobHash, MAX_ATTACHMENTS, MAX_CONTENT_BYTES},
@@ -177,6 +178,20 @@ impl Core {
             }
             ClientRequest::RegionItems { region, limit } => {
                 self.region_items(&region, limit.min(200)).await?
+            }
+            ClientRequest::EmergingGroups { dismissed } => self.emerging_groups(dismissed).await?,
+            ClientRequest::AnswerGroup { handle, answer } => {
+                let handle = i64::try_from(handle).context("no such group")?;
+                ensure!(
+                    self.db.answer_tag_group(handle, answer)?,
+                    "no such group: it may have faded since the list was shown"
+                );
+                ClientResponse::Ok
+            }
+            ClientRequest::TakeBackGroup { record } => {
+                let record = i64::try_from(record).context("no such record")?;
+                ensure!(self.db.take_back_dismissed(record)?, "no such record");
+                ClientResponse::Ok
             }
             ClientRequest::Reshare { id, host } => ClientResponse::Posted {
                 id: self.reshare(&id, host).await?,
@@ -1148,6 +1163,115 @@ impl Core {
             }
         }
         Ok(ClientResponse::Found { people, posts })
+    }
+
+    /// Discover's emerging groups, or with `dismissed` those answered No
+    /// (ADR 0046 §3.5), from what the node holds now: anyone blocked since
+    /// the last pass is left out, and only posts still held are shown.
+    async fn emerging_groups(&self, dismissed: bool) -> Result<ClientResponse> {
+        let followed: HashSet<_> = self.db.follows()?.iter().map(|f| f.actor).collect();
+        if dismissed {
+            let mut out = Vec::new();
+            for d in self
+                .db
+                .dismissed_tag_groups()?
+                .into_iter()
+                .take(MAX_EMERGING_GROUPS)
+            {
+                let people = self.unblocked(&d.members)?;
+                out.push(DismissedGroup {
+                    record: d.id as u64,
+                    tag: d.shown,
+                    people: people.len() as u32,
+                    members: self
+                        .profiles_of(&people, &followed, MAX_GROUP_PEOPLE)
+                        .await?,
+                    at: osp_proto::rfc3339_from_ms(d.at_ms.max(0) as u64),
+                });
+            }
+            return Ok(ClientResponse::EmergingGroups {
+                groups: Vec::new(),
+                dismissed: out,
+            });
+        }
+        let mut shown = self.db.shown_tag_groups()?;
+        shown.sort_by(|x, y| {
+            y.last_act_ms
+                .cmp(&x.last_act_ms)
+                .then(y.first_ms.cmp(&x.first_ms))
+                .then(x.handle.cmp(&y.handle))
+        });
+        let mut groups = Vec::new();
+        for g in shown.into_iter().take(MAX_EMERGING_GROUPS) {
+            let people = self.unblocked(&g.members)?;
+            let (founders, others): (Vec<_>, Vec<_>) = people
+                .iter()
+                .partition(|p| g.founders.contains(&p.to_string()));
+            let founders = self
+                .profiles_of(&founders, &followed, MAX_GROUP_PEOPLE)
+                .await?;
+            let members = self
+                .profiles_of(&others, &followed, MAX_GROUP_PEOPLE - founders.len())
+                .await?;
+            let held: Vec<String> = people.iter().map(|p| p.to_string()).collect();
+            let mut posts = Vec::new();
+            for obj in self.db.tag_group_posts(&g.tag, &held, MAX_GROUP_POSTS)? {
+                if let Some(item) = self.feed_item(&obj).await? {
+                    posts.push(self.with_found(item)?);
+                }
+            }
+            groups.push(EmergingGroup {
+                handle: g.handle as u64,
+                tag: g.shown,
+                people: people.len() as u32,
+                founders,
+                members,
+                posts,
+                days: g.days,
+                answer: g.answer,
+            });
+        }
+        Ok(ClientResponse::EmergingGroups {
+            groups,
+            dismissed: Vec::new(),
+        })
+    }
+
+    /// The identities in `members` that the owner hasn't blocked.
+    fn unblocked(&self, members: &[String]) -> Result<Vec<PublicKey>> {
+        let mut out = Vec::new();
+        for m in members {
+            let Ok(actor) = m.parse::<PublicKey>() else {
+                continue;
+            };
+            if !self.db.is_blocked(&BlockTarget::Account { actor })? {
+                out.push(actor);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The profiles this node holds of `actors`, people the owner follows
+    /// first, then by name, at most `limit`.
+    async fn profiles_of(
+        &self,
+        actors: &[PublicKey],
+        followed: &HashSet<PublicKey>,
+        limit: usize,
+    ) -> Result<Vec<PersonInfo>> {
+        let mut people = Vec::new();
+        for actor in actors {
+            let Some(obj) = self.db.profile(actor)? else {
+                continue;
+            };
+            if let Ok(Payload::Person(person)) = obj.verify() {
+                let newest = self.db.newest_ms(actor)?;
+                people.push(self.person_info(person, followed, newest).await?);
+            }
+        }
+        people.sort_by(|a, b| b.followed.cmp(&a.followed).then(a.name.cmp(&b.name)));
+        people.truncate(limit);
+        Ok(people)
     }
 
     /// Everyone this node holds a profile of but its owner (`People`).

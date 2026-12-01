@@ -11,10 +11,8 @@
 //! the group: a group that fades and comes back under the same tag with half
 //! the same people stays hidden.
 
-// The answers and shown groups are read by 3.5's requests.
-#![cfg_attr(not(test), allow(dead_code))]
-
-use anyhow::Result;
+use anyhow::{Context, Result};
+use osp_proto::{SignedObject, rpc::GroupAnswer};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{DAY_MS, Db, now_ms, tags};
@@ -37,33 +35,21 @@ pub const LATER_FOR_MS: i64 = 7 * DAY_MS;
 /// Most people a No record keeps.
 pub const DISMISSED_PEOPLE: usize = 500;
 
-/// The owner's answer to a suggested group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GroupAnswer {
-    /// Marked only, in stage 3; stage 9 starts coordination from it.
-    Interested,
-    /// Hidden for [`LATER_FOR_MS`].
-    Later,
-    /// Hidden until taken back.
-    No,
+/// An answer as the database keeps it.
+fn answer_str(answer: GroupAnswer) -> &'static str {
+    match answer {
+        GroupAnswer::Interested => "interested",
+        GroupAnswer::Later => "later",
+        GroupAnswer::No => "no",
+    }
 }
 
-impl GroupAnswer {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Interested => "interested",
-            Self::Later => "later",
-            Self::No => "no",
-        }
-    }
-
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "interested" => Some(Self::Interested),
-            "later" => Some(Self::Later),
-            "no" => Some(Self::No),
-            _ => None,
-        }
+fn parse_answer(s: &str) -> Option<GroupAnswer> {
+    match s {
+        "interested" => Some(GroupAnswer::Interested),
+        "later" => Some(GroupAnswer::Later),
+        "no" => Some(GroupAnswer::No),
+        _ => None,
     }
 }
 
@@ -158,6 +144,7 @@ impl Db {
     }
 
     /// Every group kept, by tag and then members, with its answer.
+    #[cfg(test)]
     pub fn tag_groups(&self) -> Result<Vec<TagGroup>> {
         tag_groups(&self.conn(), None)
     }
@@ -202,7 +189,7 @@ impl Db {
                 tx.execute(
                     "INSERT OR REPLACE INTO tag_group_answers (handle, answer, until_ms)
                      VALUES (?1, ?2, ?3)",
-                    params![handle, answer.as_str(), until],
+                    params![handle, answer_str(answer), until],
                 )?;
             }
             None => {
@@ -238,6 +225,31 @@ impl Db {
         }
         tx.commit()?;
         Ok(true)
+    }
+
+    /// The newest posts by `members` under `tag` that this node holds now,
+    /// at most `limit`.
+    pub fn tag_group_posts(
+        &self,
+        tag: &str,
+        members: &[String],
+        limit: usize,
+    ) -> Result<Vec<SignedObject>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT o.signed FROM post_tags t JOIN objects o ON o.id = t.post
+             WHERE t.tag = ?1 AND t.actor IN (SELECT value FROM json_each(?2))
+             ORDER BY t.published_ms DESC, t.post LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![tag, serde_json::to_string(members)?, limit as i64],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut posts = Vec::new();
+        for json in rows {
+            posts.push(serde_json::from_str(&json?).context("corrupt stored object")?);
+        }
+        Ok(posts)
     }
 
     /// The No records, newest first, so a No can be found and taken back.
@@ -316,7 +328,7 @@ fn tag_groups(conn: &Connection, handle: Option<i64>) -> Result<Vec<TagGroup>> {
             first_ms: first,
             updated_ms: updated,
             last_act_ms: last,
-            answer: answer.as_deref().and_then(GroupAnswer::parse),
+            answer: answer.as_deref().and_then(parse_answer),
         });
     }
     Ok(groups)
