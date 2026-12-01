@@ -486,12 +486,13 @@ impl Runner {
     }
 }
 
-/// Runs a pass every [`PASS_EVERY`] on a blocking thread, each for at most
+/// Runs a pass every [`PASS_EVERY`] (`SimSettings::groups_every`) on a
+/// blocking thread, each for at most
 /// [`PASS_BUDGET`]. A pass only reads and writes the database.
 pub(crate) async fn pass_loop(core: Arc<Core>) {
     let mut runner = Some(Runner::default());
     loop {
-        tokio::time::sleep(PASS_EVERY).await;
+        tokio::time::sleep(core.sim.groups_every).await;
         let Some(mut r) = runner.take() else { return };
         let db = core.db.clone();
         let done = tokio::task::spawn_blocking(move || {

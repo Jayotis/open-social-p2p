@@ -148,6 +148,9 @@ pub struct SimSettings {
     /// The least time between two questions from one stranger's key about
     /// one file at the media endpoint (ADR 0024). Tests that poll set none.
     pub stranger_question_every: Duration,
+    /// How often the emerging groups pass runs (ADR 0046 §3.3), and how
+    /// long after the node starts the first does. Tests shorten it.
+    pub groups_every: Duration,
     /// The node sends and receives through this simulated network instead
     /// of IP sockets (`simnet`). Its config should have relays disabled.
     #[cfg(feature = "sim")]
@@ -192,6 +195,7 @@ impl Default for SimSettings {
             max_new_name_hosts: directory::MAX_NEW_NAME_HOSTS,
             hosting_after_listed: directory::HOSTING_AFTER_LISTED,
             new_name_for: directory::NEW_NAME_FOR,
+            groups_every: crate::groups::PASS_EVERY,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
             #[cfg(feature = "sim")]
             network: None,

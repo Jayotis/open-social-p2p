@@ -136,8 +136,10 @@ Real nodes on the simulated network, with the test clock moving through 30 days.
 
 ### 3.5 App and node requests
 
+**Split around the run** (maintainer, 2026-12-01): the node requests and the CLI are built before 3.4, so the measured run answers groups through them and the churn case tests the real requests. The app's Front Page tab follows the run. `SimSettings::groups_every` lets tests and the harness run the pass more often than every 10 minutes.
+
 - `ClientRequest::EmergingGroups` → one entry per suggested group not hidden by an answer: handle, the tag as shown, how many people, the potential founders and a few members as profiles this node holds (named people the owner follows first), a few of its posts, its days, and the answer if any. Bounded to 50 groups, 20 people and 10 posts each. The entry is built from the current tables when it's asked for, not from the last pass, so a deleted or hidden post and a blocked person are gone from it at once. A switch in the request lists the dismissed groups instead, from `tag_group_dismissed`, so a No can be found and taken back.
-- `ClientRequest::AnswerGroup { handle, answer }`, with `answer` one of interested, later, no, or none to take an answer back. A dismissed group whose own group is gone is taken back by its record's ID.
+- `ClientRequest::AnswerGroup { handle, answer }`, with `answer` one of interested, later, no, or none to take an answer back. A dismissed group whose own group is gone is taken back by its record's ID, with `ClientRequest::TakeBackGroup { record }`.
 - The CLI gets `osp groups` and `osp groups answer`.
 - **The app:** the Front Page tab arrives behind a switch in Advanced (Doc 42), holding only Discover, which holds only the emerging groups. Each says "Seen from your node", with no count presented as global. Activity says nothing about emerging groups in stage 3.
 

@@ -42,8 +42,8 @@ use osp_proto::{
     machine::MAX_LISTED_POSTS,
     rpc::{
         ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest, ClientResponse,
-        DeviceInfo, Direction, FeedItem, FollowerInfo, IconChange, PeerRecord, ProfileInfo,
-        ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus,
+        DeviceInfo, Direction, FeedItem, FollowerInfo, GroupAnswer, IconChange, PeerRecord,
+        ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus,
         SentReplyInfo, SentStatus, StatusInfo, TrustInfo,
     },
     social::ReplyPolicy,
@@ -186,6 +186,16 @@ enum Command {
     Unblock(BlockCommand),
     /// List what you blocked
     Blocks,
+    /// Emerging groups under `@-` tags (ADR 0046): people your node sees
+    /// resharing each other's tagged posts. Seen from your node only; it
+    /// sends nothing. With no change given, the groups it suggests
+    Groups {
+        /// List the groups you answered No instead
+        #[arg(long)]
+        dismissed: bool,
+        #[command(subcommand)]
+        change: Option<GroupsCommand>,
+    },
     /// The project's hide list (ADR 0042): what it holds isn't fetched,
     /// served or shown. With no change given, how it stands
     HideList {
@@ -515,6 +525,24 @@ enum CommunityCommand {
         #[arg(long)]
         from: Option<EndpointId>,
     },
+}
+
+#[derive(Subcommand)]
+enum GroupsCommand {
+    /// Answer a group by the handle `osp groups` shows. Interested only
+    /// marks it for now; later hides it for a week; no hides it until you
+    /// take it back; none takes your answer back
+    Answer { handle: u64, answer: GroupAnswerArg },
+    /// Take back a No by the record `osp groups --dismissed` shows
+    TakeBack { record: u64 },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum GroupAnswerArg {
+    Interested,
+    Later,
+    No,
+    None,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -870,6 +898,19 @@ async fn main() -> Result<()> {
             target: block_target(&home, what).await?,
         },
         Command::Blocks => ClientRequest::Blocks,
+        Command::Groups { dismissed, change } => match change {
+            None => ClientRequest::EmergingGroups { dismissed },
+            Some(GroupsCommand::Answer { handle, answer }) => ClientRequest::AnswerGroup {
+                handle,
+                answer: match answer {
+                    GroupAnswerArg::Interested => Some(GroupAnswer::Interested),
+                    GroupAnswerArg::Later => Some(GroupAnswer::Later),
+                    GroupAnswerArg::No => Some(GroupAnswer::No),
+                    GroupAnswerArg::None => None,
+                },
+            },
+            Some(GroupsCommand::TakeBack { record }) => ClientRequest::TakeBackGroup { record },
+        },
         Command::HideList { change } => match change {
             None => ClientRequest::HideList,
             Some(HideListCommand::On) => ClientRequest::SetHideList { on: true },
@@ -2450,6 +2491,55 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             println!(
                 "Blocked. Your node dropped {posts} post(s) and {files} file(s) it held, and told nobody."
             );
+        }
+        ClientResponse::EmergingGroups { groups, dismissed } => {
+            let names = |people: &[osp_proto::rpc::PersonInfo]| {
+                people
+                    .iter()
+                    .map(|p| plain(&p.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if groups.is_empty() && dismissed.is_empty() {
+                println!("No groups here. These are seen from your node alone.");
+            }
+            for g in groups {
+                let answer = match g.answer {
+                    Some(GroupAnswer::Interested) => "  (interested)",
+                    Some(GroupAnswer::Later) => "  (later)",
+                    Some(GroupAnswer::No) => "  (no)",
+                    None => "",
+                };
+                println!(
+                    "@-{}  {} people, active on {} days{answer}\n    handle {}",
+                    plain(&g.tag),
+                    g.people,
+                    g.days,
+                    g.handle
+                );
+                if !g.founders.is_empty() {
+                    println!("    could found it: {}", names(&g.founders));
+                }
+                if !g.members.is_empty() {
+                    println!("    also: {}", names(&g.members));
+                }
+                for p in g.posts.iter().take(3) {
+                    let name = p.actor_name.as_deref().map_or("?".into(), plain);
+                    println!("    {name}: {}", plain(&p.content));
+                }
+            }
+            for d in dismissed {
+                println!(
+                    "@-{}  {} people, answered No {}\n    record {}",
+                    plain(&d.tag),
+                    d.people,
+                    d.at,
+                    d.record
+                );
+                if !d.members.is_empty() {
+                    println!("    {}", names(&d.members));
+                }
+            }
         }
         ClientResponse::Blocks { blocks } => {
             if blocks.is_empty() {
