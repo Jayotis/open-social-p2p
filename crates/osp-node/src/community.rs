@@ -149,6 +149,38 @@ impl ProtocolHandler for CommunityProtocol {
 }
 
 impl Core {
+    /// `osp community fixture` (ADR 0045 §2.5): signs a test community's
+    /// founding record with the node's identity, stores it through the
+    /// checking path and carries the community.
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn found_fixture(
+        &self,
+        name: String,
+        members: Vec<iroh::PublicKey>,
+    ) -> Result<CommunityId> {
+        use osp_proto::{
+            CommunityBody, CommunityRecord, Payload, community::FixtureFounding, rfc3339_from_ms,
+        };
+        let founding = self.signer.sign(&Payload::Community(CommunityRecord {
+            actor: self.signer.identity(),
+            published: rfc3339_from_ms(now_ms() as u64),
+            community: None,
+            body: CommunityBody::FixtureFounding(FixtureFounding {
+                name,
+                members,
+                rules: String::new(),
+            }),
+        }))?;
+        match self.receive_community(&founding, None)? {
+            Received::Stored { .. } | Received::Had => {}
+            other => bail!("the founding record wasn't stored: {other:?}"),
+        }
+        let id = CommunityId::of_founding(founding.id());
+        self.db.carry_community(&id, None)?;
+        info!(%id, "made a test community");
+        Ok(id)
+    }
+
     /// Runs a community record through the checking path (ADR 0045 §2.3),
     /// as from `from`, or from the owner if none. Its signature is checked
     /// as any received object's, with the key's revocation.

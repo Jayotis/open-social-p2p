@@ -105,6 +105,14 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo fmt --all --check
+      - name: The release build has no test-only communities
+        # ADR 0045 §2.5. Reads the dependency tree only; builds nothing. Each
+        # package is printed with its features: `-e features` folds repeated
+        # packages away, and with them the feature.
+        run: |
+          if cargo tree --locked -p osp-cli -e normal,build -f '{p} {f}' | grep -F community-fixtures; then
+            echo "the release osp would have community-fixtures"; exit 1
+          fi
       - run: cargo clippy --all-targets -- -D warnings
       # Every test, as `cargo test` runs them, but many at once instead of
       # one test program after another (.config/nextest.toml).

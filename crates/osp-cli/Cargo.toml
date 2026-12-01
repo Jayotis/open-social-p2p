@@ -16,6 +16,11 @@ path = "src/main.rs"
 name = "osp-list"
 path = "src/list.rs"
 
+[features]
+# Test-only communities and `osp community fixture` (ADR 0045 §2.5). Never in
+# a release build; CI checks that.
+community-fixtures = ["osp-node/community-fixtures", "osp-proto/community-fixtures"]
+
 [dependencies]
 osp-proto.workspace = true
 osp-node.workspace = true

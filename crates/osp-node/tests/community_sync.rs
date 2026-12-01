@@ -17,6 +17,7 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
     community::{CommunityDelete, FixtureFounding, FixtureNote},
+    rpc::{ClientRequest, ClientResponse},
 };
 
 fn home(root: &Path, name: &str) -> PathBuf {
@@ -191,6 +192,55 @@ async fn a_record_from_alice_reaches_kim_through_bob() {
     // And then carries on from where that left it.
     let pulled = pull(&kim).await;
     assert_eq!((pulled.new_epochs, pulled.listed), (0, 0), "{pulled:?}");
+}
+
+/// ADR 0045 §2.5, as `osp community fixture` and `osp community carry` do
+/// it: Alice's node makes a test community signed by her identity, Kim's
+/// carries it from Alice's, and Jimmy's note in it comes through with the
+/// founding record. Both nodes say in their status that they're built for
+/// testing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fixture_community_syncs_between_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(52);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let jimmy = SecretKey::generate();
+
+    let ClientResponse::Community { id: gardeners } = alices_node
+        .handle(ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![alices_node.identity(), jimmy.public()],
+        })
+        .await
+    else {
+        panic!("no community made");
+    };
+    let founded = alices_node
+        .community_record(&gardeners.founding())
+        .unwrap()
+        .expect("the founding record is stored");
+    assert_eq!(founded.signer(), alices_node.identity());
+    let beans = note(&jimmy, gardeners, "Beans are in");
+    write(&alices_node, &beans);
+
+    let carried = kim
+        .handle(ClientRequest::CarryCommunity {
+            community: gardeners,
+            peer: Some(media(&alices_node).await),
+        })
+        .await;
+    assert!(matches!(carried, ClientResponse::Ok), "{carried:?}");
+    let pulled = pull(&kim).await;
+    assert_eq!(pulled.stored, 2, "{pulled:?}");
+    assert_eq!(live(&kim, &gardeners), live(&alices_node, &gardeners));
+
+    for node in [&alices_node, &kim] {
+        let ClientResponse::Status(status) = node.handle(ClientRequest::Status).await else {
+            panic!("no status");
+        };
+        assert!(status.community_fixtures);
+    }
 }
 
 /// A community of 1,050 notes crosses the `ids` page of 1,000 and many

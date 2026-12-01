@@ -44,6 +44,13 @@ jobs:
           [ "$(printf '%s\n' "$need" 2.35 | sort -V | tail -1)" = 2.35 ]
       - name: Check it says the tag
         run: target/release/osp --version | grep -qF "${{ github.ref_name }}"
+      - name: Check it can't make a test community
+        # ADR 0045 §2.5: `community` must be an unknown command.
+        run: |
+          if target/release/osp community fixture --name x --member x 2> err.txt; then
+            echo "the release osp made a test community"; exit 1
+          fi
+          grep -F "unrecognized subcommand 'community'" err.txt
       - run: tar -czf osp-linux-${{ matrix.arch }}.tar.gz -C target/release osp
       - uses: actions/upload-artifact@v4
         with:
