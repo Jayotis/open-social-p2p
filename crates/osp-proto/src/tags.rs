@@ -7,10 +7,10 @@
 //! bracket or quote, so `alice@-gold` and a link's `/@-gold` aren't tags. Its
 //! name is letters, marks and digits, with single hyphens between them; it
 //! ends at the first other character, and a trailing hyphen isn't part of
-//! it. The key, what matching uses, is the name lowercased and in NFC:
-//! `@-Gold` and `@-gold` are one tag, a precomposed `é` and `e` with a
-//! combining accent are one, and lookalikes from different scripts stay
-//! apart. A key longer than [`MAX_TAG_CHARS`] isn't a tag at all.
+//! it. The key, what matching uses, is the name uppercased, then lowercased,
+//! then in NFC: `@-Gold` and `@-gold` are one tag, so are `Straße` and
+//! `STRASSE`, a precomposed `é` and `e` with a combining accent are one,
+//! and lookalikes from different scripts stay apart. A key longer than [`MAX_TAG_CHARS`] isn't a tag at all.
 
 use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_properties::{
@@ -33,7 +33,7 @@ const OPENERS: &[char] = &['(', '[', '{', '"', '\'', '“', '‘', '«'];
 /// One tag of a post.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {
-    /// What matching uses: the name lowercased, in NFC.
+    /// What matching uses: the name uppercased, lowercased, then in NFC.
     pub key: String,
     /// The name as the author wrote it, the first time in the post, without
     /// `@-`.
@@ -84,8 +84,10 @@ pub fn key_of(name: &str) -> Option<String> {
     if name.is_empty() || name_at(name).len() != name.len() {
         return None;
     }
+    // Upper then lower, so letters with one capital and two small forms
+    // meet: σοφοσ and ΣΟΦΟΣ are both σοφος, Straße and STRASSE both strasse.
     let key = ComposingNormalizerBorrowed::new_nfc()
-        .normalize(&name.to_lowercase())
+        .normalize(&name.to_uppercase().to_lowercase())
         .into_owned();
     (key.chars().count() <= MAX_TAG_CHARS).then_some(key)
 }
@@ -138,6 +140,21 @@ mod tests {
             }]
         );
         assert_eq!(keys("@-GOLD-Prospecting"), ["gold-prospecting"]);
+    }
+
+    #[test]
+    fn letters_with_two_small_forms_meet() {
+        // Greek sigma: a final ς, or a plain σ typed at the end.
+        assert_eq!(keys("@-ΣΟΦΟΣ"), ["σοφος"]);
+        assert_eq!(keys("@-σοφοσ"), ["σοφος"]);
+        assert_eq!(keys("@-σοφος"), ["σοφος"]);
+        // German sharp s.
+        assert_eq!(keys("@-Straße"), ["strasse"]);
+        assert_eq!(keys("@-STRASSE"), ["strasse"]);
+        // Turkish dotless ı folds into i.
+        assert_eq!(keys("@-ılık"), keys("@-ilik"));
+        // The bound is on the key: ß becomes two characters.
+        assert!(keys(&format!("@-{}", "ß".repeat(33))).is_empty());
     }
 
     #[test]
@@ -202,7 +219,7 @@ mod tests {
     fn the_length_bound() {
         let at = "a".repeat(MAX_TAG_CHARS);
         let over = "a".repeat(MAX_TAG_CHARS + 1);
-        assert_eq!(keys(&format!("@-{at}")), [at.clone()]);
+        assert_eq!(keys(&format!("@-{at}")), std::slice::from_ref(&at));
         // Not cut short: no tag at all, and what follows still counts.
         assert_eq!(keys(&format!("@-{over} @-gold")), ["gold"]);
         // Characters, not bytes.
