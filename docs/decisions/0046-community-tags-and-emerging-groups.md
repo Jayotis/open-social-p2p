@@ -49,7 +49,7 @@ It changes everywhere the search index changes for a post: one helper `index_pos
 
 **Only reshares make links** (Doc 21's table). Jimmy resharing Alice's `@-gold` post is one act between Alice and Jimmy under `@-gold`, dated by the reshare's day (UTC). Alice's own tagged posts show interest, not a link to anyone. Likes, views, follows, directory listings, replies and work never make a link. A reshare of your own post doesn't count.
 
-The evidence isn't a second table to keep in step. It's read when a tag is evaluated:
+The evidence isn't a second table to keep in step. It's read when a tag is evaluated (*superseded by [§3.2a](#32a-kept-evidence): evidence is read from the kept store, which outlives ordinary copies*):
 
 ```sql
 SELECT a.actor, t.actor, a.published_ms
@@ -76,7 +76,16 @@ So a node keeps the **evidence** of strangers' acts, not their reshares: enough 
 
 **What's kept: one record per counted act.** §3.2 counts at most one act per pair per tag per day. A kept act is one per resharer, author, tag and UTC day. It's directed, because a potential founder is someone whose post was reshared. If Jimmy reshares ten of Alice's `@-gold` posts on Monday and she reshares one of his, two acts are kept, not eleven. Each act keeps the signed reshare that backs it and the signed original it points at, so it can be checked again and removed. Duplicates are dropped before any limit is applied. One reshare of a post tagged `@-gold @-tin` backs two acts and is stored once, and an original backing many acts is stored once. If the kept reshare is deleted, its day's act goes, even if another reshare that day could have backed it: spares aren't kept.
 
-**Where it comes from:** a reshare that arrives in a directory listing (`keep_found_with`), of an original whose tags are read as §3.1 reads them, by someone other than its author, within §3.2's 30-day window. It's kept as it arrives, before the listing moves on. People the node follows need none of this: their reshares are held anyway. An act already backed by objects the node holds isn't kept twice. `tag_links` reads acts from both places and counts each act once, so for the evidence it makes no difference which place an act is in.
+**One store for all evidence.** Every counted act has a record in the store, whatever brought its reshare: a follow, a directory listing, or a post opened and then reshared. An act is recorded when the node holds both the reshare and its tagged original, so a reshare that arrives before its original counts once the original does. §3.2's evidence is then read from the store alone, not from `objects`. That way the limits below govern all evidence alike, and nothing depends on whether an ordinary copy is still around.
+
+**Copies move in when ordinary copies leave.** While the node holds the reshare and the original as ordinary objects, the record points at them and nothing is stored twice. When either leaves `objects` for a reason other than being removed, its signed copy moves into the store, in the same transaction. That covers an eviction, a found person's listing moving on, and an unfollow followed by the posts' eviction. So Kim unfollowing Jimmy, or her node evicting his posts for space, doesn't take away the days he's already shown.
+
+**Nothing comes back that was taken away.** A record or a copy is admitted through the protections that already guard `objects`, not new ones:
+
+- A reshare or original with a tombstone, which the node keeps once it knows of a `Delete`, is never recorded again. That holds even when a directory still lists an outdated copy.
+- One signed by a key revoked from before its signing is refused, as `objects` refuses it.
+- A person whose withdrawal from listings the node knows, by date (`withdrawn_people`, `taken_back`), isn't recorded from an older listing.
+- The block list and the hide list are checked on the way in, as for any object.
 
 **A store of its own.** The ordinary rules for found content don't change: a found person's 5 posts and 5 reshares, and what is shown of them, stay as ADR 0015 and ADR 0025 have them. Kept evidence:
 
@@ -84,7 +93,7 @@ So a node keeps the **evidence** of strangers' acts, not their reshares: enough 
 - keeps no media: neither attachments nor a hold on any file;
 - is only read when a tag is evaluated.
 
-**It goes when its acts stop being acceptable:**
+**It goes when its acts stop being acceptable,** through the same paths that remove ordinary objects, so each removal reaches both:
 
 - **Deleted:** a `Delete` of the reshare or of the original, however the node learns of it (from a follow or from a listing, as ADR 0025 reads them).
 - **Blocked:** either person, the reshare or the original.
@@ -95,14 +104,17 @@ So a node keeps the **evidence** of strangers' acts, not their reshares: enough 
 
 A directory merely no longer listing someone removes nothing.
 
-**Fair limits.** Keys cost nothing, so neither first-come nor strongest-first decides what's kept:
+**Fair limits, in acts and in bytes.** Keys cost nothing, so neither first-come nor strongest-first decides what's kept:
 
 - **Per identity:** each resharer has a cap on their kept acts, across tags. A cap per tag isn't enough, because one person could then fill every tag.
-- **Overall:** the store has a budget. When it's full, the act to drop is chosen by tag first, then by identity: from the tag with the most kept acts, the resharer with the most kept acts under that tag gives up their oldest act. Ties go to the older act, then to the lower identity.
+- **Overall:** the store has two budgets, a number of acts, which bounds a pass's work, and a hard limit in bytes, which bounds the disk. Signed posts vary in size, so a count alone doesn't bound bytes. The bytes counted are the records' and copies' own sizes, times an overhead for SQLite's pages and indexes that the exploration measures.
+- **Dropping:** when either budget is full, the act to drop is chosen by tag first, then by identity: from the tag with the most kept acts, the resharer with the most kept acts under that tag gives up their oldest act. Ties go to the older act, then to the lower identity. A copy goes when no kept act needs it.
 
 That gives the store out evenly. A burst under `@-gold` can't touch `@-prospecting`'s share. Within a tag, 30 new keys get the same share each as Jimmy, and a person resharing hundreds of posts a day can't crowd out three prospectors. Directories' limit on new listings an hour slows how fast new keys arrive at all.
 
-**The numbers** (choice 6): the per-identity cap and the overall budget, in acts, with the bytes they come to. They're found by exploring on representative home-node hardware before the measured run (the Pixel 3 XL until the SBC arrives) and written here with §3.3's. The starting points to explore from: **1,000 acts per identity** and **100,000 acts in all**. An act's two signed objects are bounded by the protocol's sizes, and originals are shared. Exploring measures the real bytes, a tag evaluation's time with a full store, and the time to evict.
+**What fairness doesn't do.** It shares the store evenly. It isn't a defence against coordinated abuse. Thousands of new identities under one tag thin out every resharer's share in it, and thousands of new tags thin out every tag's share, until real groups lose days they needed. Nothing extra is built against that in stage 3. The measured run sends these floods at a full store, reports how discovery behaves, and writes the limits it finds here. Stage 9's founding relies on witnessed evidence (Doc 36), not on this store.
+
+**The numbers** (choice 6): the per-identity cap and the overall budget, in acts, with the bytes they come to. They're found by exploring on representative home-node hardware before the measured run (the Pixel 3 XL until the SBC arrives) and written here with §3.3's. The starting points to explore from: **1,000 acts per identity**, **100,000 acts in all**, and a byte limit set from what those acts measure. Exploring measures the SQLite storage the store really takes: its tables and indexes (`dbstat`), the database file's growth, and the WAL's and temporary growth while it fills, evicts and is evaluated. It also measures a tag evaluation's time with a full store and the time to evict.
 
 **What it can't do:** if Kim's node finds Jimmy today, it can't recover his last 30 days, because no directory lists them. It collects his acts from that day on, so a group that's been active for weeks shows up some days after her node finds it, not at once.
 
@@ -179,6 +191,9 @@ Real nodes on the simulated network, with the test clock moving through 30 days.
 | Node restart | Kept evidence survives |
 | Budget exhausted | Eviction follows the fair order, and the store stays within its budget |
 | Kept evidence | Never in the feed, search, the Universe or a profile, and never served |
+| Kim unfollows Jimmy, and her node then evicts his posts | His acts' days still count |
+| Jimmy deleted a reshare, and a directory lists an outdated copy of it | The act isn't recorded again |
+| Thousands of new identities under one tag, and thousands of new tags, at a full store | Reported, not passed or failed: how discovery degrades, written into §3.2a's limits |
 
 **Cost at 5,000 people** with `osp-crowd`'s world given tags: CPU time of a pass with every tag due, peak memory, and the tables' disk size, on x86_64 and on the Pixel 3 XL as the SBC's stand-in. It also reports how long the passes take to clear every due tag, the largest backlog of due tags, and the longest a tag waited. Limits for the report: a pass with every tag due within 2 s of CPU on the Pixel, with no growth in the Universe's or the feed's response times. The run also checks that no network traffic comes from discovery: a pass reads the database and nothing else.
 
@@ -207,7 +222,7 @@ Choices 1–5 accepted as leaned, 2026-12-01. Choice 6 came with §3.2a.
 3. **The seed-expansion numbers.** Leaning: **start with** 3 days for a seed, 2 members and a third of the weight to join, 200 people at most, two-thirds overlap to merge, half to keep a handle, 3 people, 3 days and 3 founders to suggest. 3.3 explores them on the test graphs first, and they're fixed and written here before the measured run. They aren't tuned afterwards to pass. **Fixed in 3.3 as started** (see [Numbers](#numbers-fixed-in-33)).
 4. **Later and No.** Leaning: **Later hides for 7 days; No hides until taken back.** Doc 21 says future interest can reopen coordination, so a No isn't permanent, but nothing reopens it except the owner.
 5. **The pass.** Leaning: **every 10 minutes, at most 2 seconds of CPU**, with the daily marking for fading. A group then shows up within about 10 minutes of the act that completes it, which is plenty for something that takes three days to form.
-6. **The kept evidence's limits** (§3.2a, added before the run). Leaning: **explore from** 1,000 acts per identity and 100,000 in all on the Pixel 3 XL, then fix them here before the measured run. The other choice is fixing them now. The store's cost on an SBC isn't known yet, and the run shouldn't measure numbers picked blind.
+6. **The kept evidence's limits** (§3.2a, added before the run). Leaning: **explore from** 1,000 acts per identity and 100,000 in all on the Pixel 3 XL, with a hard byte limit set from what those measure in SQLite, then fix all three here before the measured run. The other choice is fixing them now. The store's cost on an SBC isn't known yet, and the run shouldn't measure numbers picked blind.
 
 ## Revision (2026-12-01)
 
@@ -249,12 +264,12 @@ Three points the text above left open, settled in 3.3:
 
 ## Amendment (2026-12-01): kept evidence
 
-Planning 3.4 found that a node holds only the latest 5 reshares of each person found through a directory, so stranger groups rarely seed. The maintainer set the direction: keep evidence, not volume; keep it apart from ordinary found content; share the store fairly, with per-identity and overall limits explored on home-node hardware; and test the directory path in 3.4. §3.2a has the rules, the 3.4 table the added cases, and choice 6 the limits. It's built as part 3.2b, before the run.
+Planning 3.4 found that a node holds only the latest 5 reshares of each person found through a directory, so stranger groups rarely seed. The maintainer set the direction: keep evidence, not volume; keep it apart from ordinary found content; share the store fairly, with per-identity and overall limits explored on home-node hardware; and test the directory path in 3.4. A second pass the same day added: a hard byte limit next to the act limit, measured in SQLite; evidence that survives its ordinary copies' eviction and an unfollow (so one store holds all evidence); no replay of what was deleted, revoked or withdrawn, through the existing protections; and floods of identities or tags measured and written down, not defended against. §3.2a has the rules, the 3.4 table the added cases, and choice 6 the limits. It's built as part 3.2b, before the run.
 
 ## Consequences
 
 - One new table follows posts the way search does, three keep candidates and answers, and one marks tags due. Nothing is sent over the network, and no protocol changes.
 - The Universe, search, feeds and reply distribution don't change. The Universe's tree still puts each person in one group; emerging groups are a separate structure.
-- Kept evidence (§3.2a) adds a store bounded by its own budget, which no feed or list reads. A node finds strangers' groups from the day it finds them, not before.
+- Kept evidence (§3.2a) adds a store bounded by its own budgets, in acts and bytes, which no feed or list reads. §3.2's evidence is read from it alone. Fair sharing isn't a defence against coordinated floods of keys or tags; the run measures how discovery degrades under them. A node finds strangers' groups from the day it finds them, not before.
 - A suggestion is only ever as good as what this node holds. Two nodes can disagree, and neither is wrong. The app says so.
 - Fabricated groups are possible with backdated keys, at low cost and low harm (choice 2). Stage 9's founding is where evidence has to hold up.
