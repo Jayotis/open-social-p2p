@@ -38,6 +38,23 @@ pub enum ClientRequest {
     /// would (ADR 0044), so a phone paired before they changed takes them.
     /// Answered with `PhoneRelays`.
     PhoneRelays,
+    /// Makes a test-only community (ADR 0045 §2.5): a `fixture_founding`
+    /// record signed by the node's identity, stored and carried. Only in a
+    /// build with `community-fixtures`. Answered with `Community`.
+    #[cfg(feature = "community-fixtures")]
+    CommunityFixture {
+        name: String,
+        members: Vec<PublicKey>,
+    },
+    /// Carries a community, pulling it from the media endpoint `peer` if
+    /// one is given. Stage 4's subscriptions replace this; until then it's
+    /// only in a build with `community-fixtures`.
+    #[cfg(feature = "community-fixtures")]
+    CarryCommunity {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        peer: Option<EndpointId>,
+    },
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -585,6 +602,12 @@ pub enum ClientResponse {
     Ticket {
         ticket: String,
     },
+    /// The community `CommunityFixture` made. Not behind the feature, so
+    /// `osp` reads it whichever way its own crates were built; only a node
+    /// built with the feature ever sends it.
+    Community {
+        id: crate::community::CommunityId,
+    },
     Ok,
     Posted {
         id: ObjectId,
@@ -905,6 +928,10 @@ pub struct StatusInfo {
     /// one. None from a node before 2026-11-28.
     #[serde(default)]
     pub max_video_secs: Option<u64>,
+    /// Built with `community-fixtures`, test-only communities (ADR 0045
+    /// §2.5), so a development node is never mistaken for a real one.
+    #[serde(default)]
+    pub community_fixtures: bool,
 }
 
 /// Carrying other nodes' encrypted video (ADR 0043 §8), as the owner set it

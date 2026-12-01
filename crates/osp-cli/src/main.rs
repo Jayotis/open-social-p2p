@@ -198,6 +198,10 @@ enum Command {
         #[command(subcommand)]
         change: Option<CarrierCommand>,
     },
+    /// Test-only communities, in a development build (ADR 0045 §2.5)
+    #[cfg(feature = "community-fixtures")]
+    #[command(subcommand)]
+    Community(CommunityCommand),
     /// Whether the nodes yours picks to carry its video may see its internet
     /// address (ADR 0043 §8): yes, its video goes through them; no, through
     /// the public fallback relays
@@ -490,6 +494,27 @@ enum CarrierCommand {
     /// What carrying may use in a month, in GB, both ways counted, in place
     /// of half your plan's cap. 0 for no limit
     Monthly { gb: u64 },
+}
+
+#[cfg(feature = "community-fixtures")]
+#[derive(Subcommand)]
+enum CommunityCommand {
+    /// Make a test community, signed by your identity and carried by your
+    /// node, and print its ID
+    Fixture {
+        #[arg(long)]
+        name: String,
+        /// Identities that may post in it, one per `--member`
+        #[arg(long = "member", required = true)]
+        members: Vec<PublicKey>,
+    },
+    /// Carry a community, pulling it from another node's media endpoint
+    Carry {
+        community: osp_proto::CommunityId,
+        /// The media endpoint to pull from
+        #[arg(long)]
+        from: Option<EndpointId>,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -863,6 +888,17 @@ async fn main() -> Result<()> {
             },
         },
         Command::Carrier { change } => return carrier(&home, change, cli.json).await,
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Fixture { name, members }) => {
+            ClientRequest::CommunityFixture { name, members }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Carry { community, from }) => {
+            ClientRequest::CarryCommunity {
+                community,
+                peer: from,
+            }
+        }
         Command::Hops { answer } => {
             let yes = matches!(answer, YesNo::Yes);
             done(send(&home, ClientRequest::SetHops { yes }).await?)?;
@@ -2409,6 +2445,7 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             ),
         },
         ClientResponse::Ticket { ticket } => println!("{ticket}"),
+        ClientResponse::Community { id } => println!("{id}"),
         ClientResponse::Blocked { posts, files } => {
             println!(
                 "Blocked. Your node dropped {posts} post(s) and {files} file(s) it held, and told nobody."
@@ -2799,6 +2836,9 @@ fn print_status(s: &StatusInfo) {
     println!("Identity:  {}", s.identity);
     println!("Node:      {}", s.node);
     println!("Version:   {}, up {}", s.version, uptime(s.uptime_secs));
+    if s.community_fixtures {
+        println!("Build:     development, with test-only communities (not a release node)");
+    }
     println!("Relay:     {}", s.relay.as_deref().unwrap_or("none"));
     println!("Bound:     {}", s.local_addrs.join(", "));
     if let Some(nat) = s.nat {
@@ -3517,6 +3557,32 @@ mod tests {
         // Half a pair, or one with Tor off, isn't taken.
         assert!(Cli::try_parse_from(["osp", "init", "--directory", &m1]).is_err());
         assert!(Cli::try_parse_from(["osp", "init", "--no-tor", "--directory", &m1, &n1]).is_err());
+    }
+
+    /// ADR 0045 §2.5: only a build with `community-fixtures` makes a test
+    /// community; any other `osp` doesn't know the command.
+    #[test]
+    fn community_fixture_only_with_the_feature() {
+        let member = osp_proto::SecretKey::generate().public().to_string();
+        let parsed = Cli::try_parse_from([
+            "osp",
+            "community",
+            "fixture",
+            "--name",
+            "Gardeners",
+            "--member",
+            &member,
+        ]);
+        #[cfg(feature = "community-fixtures")]
+        assert!(matches!(
+            parsed.unwrap().command,
+            Command::Community(CommunityCommand::Fixture { .. })
+        ));
+        #[cfg(not(feature = "community-fixtures"))]
+        assert_eq!(
+            parsed.err().unwrap().kind(),
+            clap::error::ErrorKind::InvalidSubcommand
+        );
     }
 
     #[test]

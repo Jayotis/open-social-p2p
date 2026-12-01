@@ -109,7 +109,7 @@ How Kim pulls from Bob:
 
 - **A cargo feature, `community-fixtures`,** in `osp-proto`, `osp-node` and `osp-cli`. It adds the `fixture_*` kinds and a development command: `osp community fixture --name <name> --member <identity>…` makes and stores a `fixture_founding` record signed by the node's identity and prints the community ID.
 - **Release builds are compiled without it, and CI checks that:**
-  - `ci.yml`: `cargo tree -p osp-cli -e features` with release settings must not mention `community-fixtures`. It builds nothing, so it adds seconds, not minutes.
+  - `ci.yml`: `cargo tree -p osp-cli -e normal,build -f '{p} {f}'`, the release build's dependencies with each package's features, must not mention `community-fixtures`. It builds nothing, so it adds seconds, not minutes.
   - `release.yml`: after the existing release build, `osp community fixture` must fail as an unknown command.
 - A node built with the feature says so in `osp status`, so a development node is never mistaken for a real one.
 
@@ -137,7 +137,7 @@ All five accepted as leaned, 2026-11-30.
 
 ## Decided while building
 
-Code is built from this ADR, so details settled while writing 2.3 are recorded here.
+Code is built from this ADR, so details settled while writing 2.3–2.5 are recorded here.
 
 - **A delete whose target hasn't arrived has no scope yet, and isn't served.** A delete's scope is its target's scope, and until the target comes Kim's node doesn't know it. `ids` answers by scope, so such a delete can't be listed, and Kim passes it on only once she can place it.
 - **When the target comes, only its author's early deletes get a scope,** each with a new `seq`, so a peer whose cursor in that scope had already passed the delete's old `seq` still sees it. An early delete by anyone else counts for nothing. It's kept but never served and never hides the target: Mallory can't remove Alice's post by deleting it first.
@@ -161,6 +161,10 @@ Code is built from this ADR, so details settled while writing 2.3 are recorded h
   A signed date alone establishes nothing, since whoever stole a key can backdate (Doc 36, decision 32). Evidence comes from Doc 36's witness receipts (decision 33) and Doc 32's certified governance history (§3). A moderator appointment also needs the other founders' approvals, so one stolen key can't appoint anyone alone. Quarantine is its own table, kept until evidence settles it, not the 20-minute pending table. If records really are removed, the store is trimmed and the node picks a new epoch (2.4).
 
   **Stage 2 keeps what 2.3 built** and is short of the table in one way. Records a node stored before it learned of the revocation stay. Records by the revoked key that arrive afterwards are refused, legitimate history included, so a node that joins later can disagree with older ones about that history. Stage 2 communities are test-only, and there's no evidence to release a record from quarantine yet. Quarantine, invalidation and the evidence are built with the receipts.
+
+- **The tree check prints each package with its features** (2.5). `cargo tree -e features` folds a package it has already shown into `(*)`, and its features with it, so it didn't show `community-fixtures` even when it was on.
+- **`osp community carry <community> --from <media endpoint>` comes with the fixture command,** behind the same feature, so a second node can carry a test community and pull it. It fills `community_carried` as tests do, until stage 4's subscriptions. Both commands come only from the node's own `osp`, not a paired phone.
+- **The `community` reply isn't behind the feature.** In a test build of the whole workspace, Cargo turns the feature on in `osp-proto` and `osp-node` but not in `osp-cli`, and `osp` must still read every reply. Only a node built with the feature sends it.
 
 ## Consequences
 

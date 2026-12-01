@@ -86,6 +86,19 @@ impl Core {
         let local = matches!(origin, Origin::Local);
         Ok(match req {
             ClientRequest::Status => ClientResponse::Status(self.status().await?),
+            #[cfg(feature = "community-fixtures")]
+            ClientRequest::CommunityFixture { name, members } => {
+                ensure!(local, "only the node's own `osp` makes a test community");
+                ClientResponse::Community {
+                    id: self.found_fixture(name, members)?,
+                }
+            }
+            #[cfg(feature = "community-fixtures")]
+            ClientRequest::CarryCommunity { community, peer } => {
+                ensure!(local, "only the node's own `osp` sets what it carries");
+                self.db.carry_community(&community, peer.as_ref())?;
+                ClientResponse::Ok
+            }
             ClientRequest::PhoneRelays => ClientResponse::PhoneRelays {
                 relays: self.phone_relays(),
             },
@@ -616,6 +629,7 @@ impl Core {
             space_bytes,
             carrier: Some(Box::new(self.carrier_status().await?)),
             max_video_secs: Some(self.config.media.max_video_secs),
+            community_fixtures: cfg!(feature = "community-fixtures"),
         })
     }
 
