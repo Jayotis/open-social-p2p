@@ -867,6 +867,25 @@ const MIGRATIONS: &[&str] = &[
         peer      TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (community, peer)
     );",
+    // The `@-` tags whose evidence changed, to look at again for emerging groups (ADR 0046 §3.2), oldest mark first. A
+    // reshare coming or going marks its original's tags, by these triggers
+    // on `refs`, so no way a reshare is stored or removed is missed. A
+    // trigger can't read the node's clock, so it leaves `since_ms` empty and
+    // `tags::stamp_due` fills it in, in the same transaction.
+    "CREATE TABLE tags_due (
+        tag      TEXT PRIMARY KEY,
+        since_ms INTEGER
+    );
+    CREATE TRIGGER tags_due_on_reshare AFTER INSERT ON refs
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM post_tags WHERE post = new.ref;
+    END;
+    CREATE TRIGGER tags_due_on_unshare AFTER DELETE ON refs
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM post_tags WHERE post = old.ref;
+    END;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -4988,6 +5007,8 @@ fn insert_object(
         if let Payload::Note(note) = payload {
             index_post(conn, &id, note, published)?;
         }
+        // A reshare's refs marked its original's tags (ADR 0046 §3.2).
+        tags::stamp_due(conn)?;
     }
     Ok(n > 0)
 }
@@ -5544,13 +5565,16 @@ fn index_for_search(
 /// 0046 §3.1), so the two always hold the same posts.
 fn index_post(conn: &Connection, id: &str, note: &Note, published_ms: i64) -> Result<()> {
     index_for_search(conn, id, &note.content, Some(published_ms))?;
-    tags::index_tags(conn, id, note, published_ms)
+    tags::index_tags(conn, id, note, published_ms)?;
+    tags::stamp_due(conn)
 }
 
 /// Takes a post or profile out of the search index, and a post's tags out
-/// of the tag index with it.
+/// of the tag index with it. Every way a post or reshare goes ends here, so
+/// it also dates the tags their going marked (ADR 0046 §3.2).
 fn remove_from_search(conn: &Connection, key: &str) -> Result<()> {
     tags::remove_tags(conn, key)?;
+    tags::stamp_due(conn)?;
     let id: Option<i64> = conn
         .query_row(
             "DELETE FROM search_items WHERE key = ?1 RETURNING id",
@@ -5767,12 +5791,17 @@ pub(crate) mod tests {
                 .iter()
                 .position(|m| m.contains("CREATE TABLE holds"))
                 .unwrap();
-            let later: String = MIGRATIONS[holds..]
-                .iter()
-                .flat_map(|m| m.split("CREATE TABLE ").skip(1))
-                .map(|rest| rest.split_whitespace().next().unwrap())
-                .map(|table| format!("DROP TABLE {table}; "))
-                .collect();
+            let mut later = String::new();
+            for what in ["TABLE", "TRIGGER"] {
+                let create = format!("CREATE {what} ");
+                for rest in MIGRATIONS[holds..]
+                    .iter()
+                    .flat_map(|m| m.split(create.as_str()).skip(1))
+                {
+                    let name = rest.split_whitespace().next().unwrap();
+                    later.push_str(&format!("DROP {what} {name}; "));
+                }
+            }
             db.conn()
                 .execute_batch(&format!(
                     "DROP TABLE community_founding; DROP TABLE community_members;
@@ -8252,6 +8281,8 @@ pub(crate) mod tests {
                      DROP TABLE community_cursors; DROP TABLE community_carried;
                      DROP TABLE community_founding; DROP TABLE community_members;
                      DROP TABLE community_live;
+                     DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
+                     DROP TRIGGER tags_due_on_unshare;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
@@ -8553,5 +8584,211 @@ pub(crate) mod tests {
         drop(db);
         let db = Db::open(&path).unwrap();
         assert_eq!(tag_rows(&db), kept);
+    }
+
+    /// `key` reshares `post` (by `author`), signed `ms`.
+    fn reshare_on(
+        db: &Db,
+        key: &SecretKey,
+        post: ObjectId,
+        author: PublicKey,
+        ms: i64,
+    ) -> ObjectId {
+        let payload = Payload::Announce(osp_proto::Announce {
+            actor: key.public(),
+            object: post,
+            object_actor: author,
+            published: osp_proto::rfc3339_from_ms(ms as u64),
+            hosting: false,
+        });
+        let obj = SignedObject::sign(key, &payload).unwrap();
+        assert!(db.insert_object(&obj, &payload).unwrap());
+        obj.id()
+    }
+
+    /// The due tags, without their marks' times.
+    fn due(db: &Db) -> Vec<String> {
+        let mut tags: Vec<String> = db.tags_due().unwrap().into_iter().map(|(t, _)| t).collect();
+        tags.sort();
+        tags
+    }
+
+    fn clear_due(db: &Db) {
+        db.conn().execute_batch("DELETE FROM tags_due").unwrap();
+    }
+
+    /// ADR 0046 §3.2: one pair resharing each other ten times in a day, both
+    /// ways, is one day of contact; a reshare of your own post isn't an act;
+    /// and only posts with the tag count.
+    #[test]
+    fn a_pairs_reshares_in_one_day_weigh_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let (alice, jimmy) = (SecretKey::generate(), SecretKey::generate());
+        let now = now_ms();
+        let hers: Vec<ObjectId> = (0..10)
+            .map(|i| store_note(&db, &alice, &format!("@-gold nugget {i}"), EARLIER))
+            .collect();
+        let his = store_note(&db, &jimmy, "@-gold pan", EARLIER);
+        let plain = store_note(&db, &alice, "no tag", EARLIER);
+        for post in &hers {
+            reshare_on(&db, &jimmy, *post, alice.public(), now - 1000);
+        }
+        reshare_on(&db, &alice, his, jimmy.public(), now - 2000);
+        reshare_on(&db, &alice, hers[0], alice.public(), now - 3000);
+        reshare_on(&db, &jimmy, plain, alice.public(), now - 4000);
+
+        let links = db.tag_links("gold").unwrap();
+        assert_eq!(links.len(), 1);
+        let (a, b) = {
+            let (x, y) = (alice.public().to_string(), jimmy.public().to_string());
+            if x < y { (x, y) } else { (y, x) }
+        };
+        assert_eq!((links[0].a.clone(), links[0].b.clone()), (a, b));
+        assert_eq!(links[0].days, 1);
+        assert!((links[0].weight - 1.0).abs() < 1e-9);
+        assert!(db.tag_links("silver").unwrap().is_empty());
+    }
+
+    /// An act's weight halves in 14 days, and only the last 30 days count,
+    /// today included.
+    #[test]
+    fn acts_fade_with_a_14_day_half_life_inside_30_days() {
+        let today = 20_000;
+        let at = |day: i64| day * DAY_MS + 3_600_000;
+        let act = |day| ("a".to_string(), "b".to_string(), at(day));
+        let weight = |days: &[i64]| {
+            let links = tags::links_from_acts(days.iter().map(|&d| act(d)), today);
+            links.first().map(|l| (l.weight, l.days))
+        };
+        assert_eq!(weight(&[today]), Some((1.0, 1)));
+        let (w, _) = weight(&[today - 14]).unwrap();
+        assert!((w - 0.5).abs() < 1e-9);
+        let (w, _) = weight(&[today - 28]).unwrap();
+        assert!((w - 0.25).abs() < 1e-9);
+        assert!(weight(&[today - 29]).is_some());
+        assert_eq!(weight(&[today - 30]), None);
+        assert_eq!(weight(&[today + 1]), None);
+        let (w, days) = weight(&[today, today, today - 14, today - 30]).unwrap();
+        assert_eq!(days, 2);
+        assert!((w - 1.5).abs() < 1e-9);
+
+        // The same through the database, with backdated reshares.
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let (alice, jimmy) = (SecretKey::generate(), SecretKey::generate());
+        let post = store_note(&db, &alice, "@-gold", EARLIER);
+        let now = now_ms();
+        for back in [0, 14, 31] {
+            reshare_on(&db, &jimmy, post, alice.public(), now - back * DAY_MS);
+        }
+        let links = tags::tag_links(&db.conn(), "gold", now).unwrap();
+        assert_eq!(links[0].days, 2);
+        assert!((links[0].weight - 1.5).abs() < 1e-9);
+        let links = tags::tag_links(&db.conn(), "gold", now + 14 * DAY_MS).unwrap();
+        assert_eq!(links[0].days, 2);
+        assert!((links[0].weight - 0.75).abs() < 1e-9);
+        assert!(
+            tags::tag_links(&db.conn(), "gold", now + 30 * DAY_MS)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// A deleted reshare and a deleted or blocked post stop counting.
+    #[test]
+    fn removed_reshares_and_posts_leave_the_evidence() {
+        use osp_proto::rpc::BlockTarget;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let me = SecretKey::generate().public();
+        let (alice, jimmy, kim) = (
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+        );
+        let now = now_ms();
+        let hers = store_note(&db, &alice, "@-gold", EARLIER);
+        let his = store_note(&db, &jimmy, "@-gold", EARLIER);
+        let shared = reshare_on(&db, &jimmy, hers, alice.public(), now);
+        reshare_on(&db, &kim, his, jimmy.public(), now);
+        reshare_on(&db, &kim, hers, alice.public(), now);
+        assert_eq!(db.tag_links("gold").unwrap().len(), 3);
+
+        let (delete, d) = signed_delete(&jimmy, shared);
+        assert!(db.apply_delete(&delete, &d, false, &me).unwrap().is_some());
+        assert_eq!(db.tag_links("gold").unwrap().len(), 2);
+        db.block(&BlockTarget::Post { id: his }, &me).unwrap();
+        assert_eq!(db.tag_links("gold").unwrap().len(), 1);
+        db.block(
+            &BlockTarget::Account {
+                actor: kim.public(),
+            },
+            &me,
+        )
+        .unwrap();
+        assert!(db.tag_links("gold").unwrap().is_empty());
+    }
+
+    /// Each change to a tag's evidence marks the tag, dated, and nothing else
+    /// marks it: a tagged post stored or removed, a reshare of one stored or
+    /// removed, and the original arriving after its reshare.
+    #[test]
+    fn changes_to_the_evidence_mark_their_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let db = Db::open(&path).unwrap();
+        let me = SecretKey::generate().public();
+        let (alice, jimmy) = (SecretKey::generate(), SecretKey::generate());
+        let now = now_ms();
+
+        let (gold, gold_payload) = signed_note(&alice, "@-gold @-tin", EARLIER);
+        assert!(db.insert_object(&gold, &gold_payload).unwrap());
+        assert_eq!(due(&db), ["gold", "tin"]);
+        assert!(
+            db.tags_due()
+                .unwrap()
+                .iter()
+                .all(|(_, since)| *since >= now)
+        );
+
+        clear_due(&db);
+        store_note(&db, &alice, "no tag", EARLIER);
+        let silver = store_note(&db, &alice, "@-silver", EARLIER);
+        clear_due(&db);
+        let shared = reshare_on(&db, &jimmy, gold.id(), alice.public(), now);
+        assert_eq!(due(&db), ["gold", "tin"]);
+
+        clear_due(&db);
+        let (delete, d) = signed_delete(&jimmy, shared);
+        assert!(db.apply_delete(&delete, &d, false, &me).unwrap().is_some());
+        assert_eq!(due(&db), ["gold", "tin"]);
+
+        clear_due(&db);
+        let (delete, d) = signed_delete(&alice, silver);
+        assert!(db.apply_delete(&delete, &d, false, &me).unwrap().is_some());
+        assert_eq!(due(&db), ["silver"]);
+        assert!(
+            db.tags_due()
+                .unwrap()
+                .iter()
+                .all(|(_, since)| *since >= now)
+        );
+
+        // A reshare before its original marks nothing; the original does.
+        clear_due(&db);
+        let (early, early_payload) = signed_note(&jimmy, "@-copper", EARLIER);
+        reshare_on(&db, &alice, early.id(), jimmy.public(), now);
+        assert!(due(&db).is_empty());
+        assert!(db.insert_object(&early, &early_payload).unwrap());
+        assert_eq!(due(&db), ["copper"]);
+        assert_eq!(db.tag_links("copper").unwrap().len(), 1);
+
+        // An index built again marks every tag in it.
+        clear_due(&db);
+        db.conn().execute_batch("DROP TABLE post_tags").unwrap();
+        drop(db);
+        let db = Db::open(&path).unwrap();
+        assert_eq!(due(&db), ["copper", "gold", "tin"]);
     }
 }
