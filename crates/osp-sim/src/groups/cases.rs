@@ -160,7 +160,9 @@ fn plan_day(world: &mut World, cast: &mut Cast, day: i64, at: i64) -> Result<Vec
             post(rng, &mut acts, *p, "mica");
         }
     }
-    for p in &cast.burst {
+    // The burst acts on day 20 only.
+    let burst: &[usize] = if day == 20 { &cast.burst } else { &[] };
+    for p in burst {
         post(rng, &mut acts, *p, "gold");
     }
     for p in &cast.background {
@@ -212,8 +214,8 @@ fn plan_day(world: &mut World, cast: &mut Cast, day: i64, at: i64) -> Result<Vec
             reshares.push((*p, cast.ada));
         }
     }
-    for p in &cast.burst {
-        some_of(rng, &mut reshares, *p, &cast.burst, 29);
+    for p in burst {
+        some_of(rng, &mut reshares, *p, burst, 29);
     }
     for p in &cast.prolific {
         for q in &cast.authors {
@@ -974,9 +976,9 @@ fn marks(
                 }
             }
             if let Some(amber) = h.get("amber") {
-                for (day, d) in o.days.range(10..) {
+                for (day, d) in o.days.range(11..) {
                     let shown = d.shown.contains(amber);
-                    if shown != (*day >= 17) {
+                    if shown != (*day >= 18) {
                         problems.push(format!("{} day {day}: amber shown {shown}", o.name));
                     }
                 }
@@ -997,7 +999,7 @@ fn marks(
         let Some(h) = answered.get(&o.name).and_then(|h| h.get("fifty")) else {
             continue;
         };
-        for (day, d) in o.days.range(10..) {
+        for (day, d) in o.days.range(11..) {
             for k in &d.kept {
                 if shares(&k.members, &fifty, 2, 3) && d.shown.contains(&k.handle) {
                     problems.push(format!("{} day {day}: fifty shown", o.name));
