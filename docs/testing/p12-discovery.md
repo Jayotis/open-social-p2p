@@ -1,6 +1,6 @@
 # P12 3.4: emerging groups, measured
 
-**Status:** plan, marks set before the run (2026-12-02). Nothing below has been run. The run happens once, after the maintainer accepts the marks. Its results are added under [Results](#results), and the marks aren't changed after it.
+**Status:** run on 2026-12-02 (harness `osp-groups`, commits 74a69cf and 0eb4d86). The marks were accepted before the run and aren't changed. **Part 3 found that the kept evidence's drop order within a tag throws away the recurring relationships discovery needs** ([Results](#results)). The maintainer had the drop order redesigned around relationships, explored, written into ADR 0046, and this run repeated ([Decision](#decision-2026-12-02)).
 
 This is the measured run of [ADR 0046](../decisions/0046-community-tags-and-emerging-groups.md) §3.4, stage 3 of the [P12 build plan](../42-p12-build-plan.md). It asks what [Doc 21](../21-p12-1-discovery-and-organic-formation.md) F asks before a measured gate: the dataset, seed, time model, expected groups, normal and hostile cases, and numeric limits. The approach and its numbers were frozen in 3.3 and its amendment, and they aren't tuned here. If a case misses its mark, the miss is reported as it is, and any change to the approach comes with a new gate.
 
@@ -144,7 +144,7 @@ That's about 450,000 acts in 30 days, more than the store's 100,000. So the stor
 
 For each, the report gives which real groups stop being suggested and when, how many kept acts each real tag loses, and the pass's CPU. Those findings are written into §3.2a's limits.
 
-**On the Pixel.** Like `db::evidence::explore`, the pass-cost measure is an ignored test, `groups::cost`. It opens the database it's given (`OSP_GROUPS_DB`), marks every tag due, runs one pass with no time limit, and prints its CPU time and `VmHWM`. It's cross-built as the runbook's phone probe describes and run with `adb`. The Pixel 3 XL stands in for the SBC until the ODROID M1S arrives, and is labelled that way in the results.
+**On the Pixel.** Like `db::evidence::explore`, the pass-cost measure is an ignored test, `groups::cost`. It opens the database it's given (`OSP_GROUPS_DB`), marks every tag due, runs one pass with no time limit, and prints its CPU time and `VmHWM`. It's cross-built as the runbook's phone probe describes and run with `adb`. (Built as `groups::probe::tests::every_tag_due`.) The Pixel 3 XL stands in for the SBC until the ODROID M1S arrives, and is labelled that way in the results.
 
 ## What's reported
 
@@ -156,4 +156,74 @@ For each, the report gives which real groups stop being suggested and when, how 
 
 ## Results
 
-Not run yet.
+The harness is `osp-groups` in `osp-sim` (`osp-groups follow|cases|cost --dir <empty directory>`, seed 46). It ran on 74a69cf. Part 1 ran again on 0eb4d86 after two harness bugs (below).
+
+### Part 2: Kim, her friends and kept evidence
+
+Every mark met. 13 days in 17 s.
+
+| Day | Result |
+| --- | --- |
+| 4 | The group of seven suggested exactly. The four on their own and Fay, Gus and Hal on their own were suggested as well, beside it |
+| 5 | Jimmy's deleted reshare: no act left, and none on any later day, though the outdated page listed it to the end |
+| 6 | No act left on Alice's deleted post |
+| 7 | No act left on Eve's hidden reshare |
+| 8 | Kept acts per tag the same after Kim's restart, the handle kept |
+| 9–12 | All 38 of Jimmy's acts up to day 8 still kept on day 12, leaving out those with Dan or Fay, whom days 10 and 11 remove. Jimmy stayed in the group |
+| 10 | None of Dan's acts left, and he's out of the group |
+| 11 | None of Fay's acts left, and she's out of the group, through day 12 |
+| 12 | 40 IDs held only as kept copies: none in the feed, search, the Universe or a profile, and none given to a stranger's `GetObjects` |
+
+**The plan's day 9 was wrong in one part.** A node never evicts the posts it holds; only media is evicted. Posts leave `objects` through a delete, a block, a revoked key or a found listing moving on. So after the unfollow, Jimmy's posts stay ordinary objects, and no copy moves in. Copies moving in is exercised by strangers whose listings move on: 40 in part 2, and 126,000 in part 3.
+
+### Part 3: cost, a full store, and floods
+
+30 days and 3 of floods, 25,300 people made, 58 minutes. The store reached 100,000 acts on day 5 and stayed there, at 158–241 MiB counted.
+
+| Mark | Result |
+| --- | --- |
+| A pass with every tag due | **Met.** 277 tags: 0.13 s of CPU on the Pixel 3 XL (the SBC's stand-in), three times over; 0.145 s on x86_64 |
+| The queue | **Met.** One pass took every due tag |
+| Response times | **Met.** 95th percentile with passes off, then busy: Universe 571 ms, then 628 ms; feed 0.1 ms, then 0.8 ms. With every tag due at each start, passes were busy for 6.5–6.8 s |
+| No network from discovery | **Missed as written.** 18,956 bytes in 60 s with passes off, 18,925 with them on. Both windows carry the same 19 KB, so passes add nothing measurable, but the counting began as the node started, so the windows include its startup. To be measured again once startup has settled |
+| Memory | **Met.** The Pixel's peak rose from 7 to 8 MiB |
+| Disk | **Met.** 212 MiB counted on day 29. `tag_act_copies` 103 MiB, `tag_acts` 71 MiB, `post_tags` 10 MiB, `tag_act_counts` 5.5 MiB |
+| Small beside large, store full | **Missed.** The 4 were suggested, the 50 weren't |
+| A burst of new keys, store full | **Met.** Every other tag kept exactly the same acts. The burst's tag held 361 with the burst and 361 without |
+| Budget exhausted | **Met.** Never over 100,000 acts or 256 MiB, and every drop was from the largest tag's largest resharer |
+
+**What the full store did to discovery.** On day 30 the only suggested group in the 5,000-person world was `@-opal`'s 4. None of the 250 friend groups was suggested, nor `@-opal`'s 50. The 277 tags shared the store evenly, about 360 acts each. Within a tag, the drop order took from the resharer with the most acts, and those are the group's own members, who reshare each other far more than outsiders do. So `band10`, a friend group of 20, kept 358 acts from 259 resharers, about one each, and no pair had acts on 3 days. `@-opal` kept only its last 3 days. The store was fair to identities and useless to discovery: it penalised recurring relationships and kept isolated acts.
+
+**Floods (reported).** 5,000 new identities under one region's tag: that tag stayed at its share of about 360 acts, no suggested group was lost, and 131 other tags lost at most 10 acts each. 5,000 new tags of 3 identities each: about 50,000 flood acts after 3 days, every real tag lost about half its acts (184 of ~360), and `@-opal`'s 4 stopped being suggested on the first day.
+
+### Part 1: the case world
+
+The first run, on 74a69cf, missed four marks through two harness bugs, not the node. Its report is kept with the run.
+
+- The 30 burst keys went on acting every day after day 20, which made them a group active for weeks. The plan has them on day 20 only. That gave the false `@-gold` group of 30, the "No suggestion" miss, and precision falling to 84% from day 30.
+- The answers are given after day 10's record, so the checks should start at day 11, and Later's 7 days end in day 18's record, not day 17's.
+
+The rerun on 0eb4d86 follows below.
+
+## Decision (2026-12-02)
+
+The maintainer read part 3 as fair storage allocation mistaken for fair discovery. The aim isn't an equal number of records per identity, but for every legitimate emerging community to have a chance to be discovered. Direction:
+
+- **Keep the limits** (100,000 acts, 256 MiB), the fair split between tags, and the per-identity cap. Don't raise the budget: this is an allocation problem, not a capacity problem. 360 acts could hold 120 relationships of 3 days each.
+- **Within a tag, drop by relationship, not by resharer.** The unit is a pair under a tag, at a stage: one day (possible), two (developing), three (an established link), more (maintenance). Under pressure, don't break a three-day relationship to keep isolated acts, and don't keep 30 days of one pair at the cost of the first three days of several others.
+- **Reserve room for new relationships** within each tag, so established groups can't take the whole store and new ones can still reach three days. Neither share is only for groups already found.
+- **Explore the policy before fixing its numbers** in ADR 0046, then repeat the measured run. These results stay in the report as the reason for the amendment.
+
+Acceptance for the revised policy, set before it's run:
+
+| Case | Expected |
+| --- | --- |
+| 250 friend groups in a full store | Recall against the known groups, measured |
+| A small group beside a large one | Both discovered |
+| Established groups holding the store | New groups can still emerge |
+| Many isolated acts | Can't displace all recurring evidence |
+| One prolific pair | Can't take the tag |
+| Floods of identities and tags | Degradation measured |
+| Inactive relationships | Expire |
+| Churn at a full store | No unacceptable lock delays |
+| Network | Measured again after startup has settled |
