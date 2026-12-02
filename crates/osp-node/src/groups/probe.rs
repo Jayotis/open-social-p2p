@@ -100,6 +100,23 @@ pub fn queue(db_path: &Path) -> Result<Queue> {
     })
 }
 
+/// Every group the finder suggests from what the database keeps, under
+/// every tag, as (tag, sorted identities): what's detected before the
+/// limits on groups kept ([`crate::db::groups::MAX_SUGGESTED`]) and shown
+/// ([`osp_proto::rpc::MAX_EMERGING_GROUPS`]) apply.
+pub fn detected(db_path: &Path) -> Result<Vec<(String, Vec<String>)>> {
+    let db = Db::open(db_path)?;
+    let mut out = Vec::new();
+    for tag in db.tags_with_acts()? {
+        for c in super::find(db.tag_links(&tag)?) {
+            if c.suggested {
+                out.push((tag.clone(), c.members));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The Universe's Louvain (`cluster.rs`) over one tag's links, at
 /// resolution 1 with no tree: its groups as sorted identities, largest
 /// first.

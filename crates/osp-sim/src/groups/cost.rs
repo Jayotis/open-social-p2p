@@ -229,8 +229,9 @@ async fn settle(readers: &[Reader], dirs: &[Served]) -> Result<()> {
 }
 
 /// The store's size as §3.2a counts it.
-fn counted(acts: u64, copies: u64, copy_bytes: u64) -> u64 {
-    acts * 1_000 + copies * 450 + copy_bytes
+/// The store's size as counted against its byte budget (ADR 0046 §3.2a).
+fn counted(acts: u64, copies: u64, copy_bytes: u64, marks: u64) -> u64 {
+    acts * 1_000 + marks * 250 + copies * 450 + copy_bytes
 }
 
 fn copy_db(from: &Path, to: &Path) -> Result<()> {
@@ -244,24 +245,51 @@ fn copy_db(from: &Path, to: &Path) -> Result<()> {
 
 type Acts = Vec<(String, String, String, i64)>;
 
-/// Acts dropped between two snapshots for the budgets: not past the window,
-/// and not by a resharer over their cap. Checked against the fair order's
-/// end state: a tag that lost acts is, after, within one act of the
-/// largest tag, and a resharer who lost acts in it is within one of its
-/// largest resharer.
-fn fair_order(before: &Acts, after: &Acts, today: i64) -> Vec<String> {
+/// Checks the drops between two snapshots against the order (ADR 0046
+/// §3.2a, amended 2026-12-02), from what can be seen of its end state. The
+/// database's trim is checked against the order itself, act for act, by
+/// `db::evidence::parity`; here, at scale:
+///
+/// - a tag that lost acts for the budgets (not past the window, not by a
+///   resharer over their cap) is, after, within one act of the largest;
+/// - in such a tag, if a pair that had acts on 3 days or more is held
+///   below 3, no pair keeps a fourth day: days past a pair's third go
+///   before any pair loses one of its first three.
+fn relationship_order(before: &Acts, after: &Acts, today: i64) -> Vec<String> {
+    type Days = BTreeMap<(String, String), std::collections::BTreeSet<i64>>;
+    let pair = |r: &str, a: &str| {
+        if r < a {
+            (r.to_string(), a.to_string())
+        } else {
+            (a.to_string(), r.to_string())
+        }
+    };
     let after_set: HashSet<&(String, String, String, i64)> = after.iter().collect();
     let mut by_tag: BTreeMap<&str, u64> = BTreeMap::new();
-    let mut by_tag_resharer: HashMap<(&str, &str), u64> = HashMap::new();
     let mut by_resharer: HashMap<&str, u64> = HashMap::new();
-    for (tag, resharer, _, _) in after {
+    let mut kept: HashMap<&str, Days> = HashMap::new();
+    for (tag, resharer, author, day) in after {
         *by_tag.entry(tag).or_default() += 1;
-        *by_tag_resharer.entry((tag, resharer)).or_default() += 1;
         *by_resharer.entry(resharer).or_default() += 1;
+        kept.entry(tag)
+            .or_default()
+            .entry(pair(resharer, author))
+            .or_default()
+            .insert(*day);
+    }
+    let mut known: HashMap<&str, Days> = HashMap::new();
+    for (tag, resharer, author, day) in before.iter().chain(after) {
+        if *day > today - WINDOW_DAYS {
+            known
+                .entry(tag)
+                .or_default()
+                .entry(pair(resharer, author))
+                .or_default()
+                .insert(*day);
+        }
     }
     let largest = by_tag.values().copied().max().unwrap_or(0);
-    let mut problems = Vec::new();
-    let mut seen = HashSet::new();
+    let mut cut: std::collections::BTreeSet<&str> = Default::default();
     for act in before {
         let (tag, resharer, _, day) = act;
         if after_set.contains(act) || *day <= today - WINDOW_DAYS {
@@ -270,26 +298,23 @@ fn fair_order(before: &Acts, after: &Acts, today: i64) -> Vec<String> {
         if by_resharer.get(resharer.as_str()).copied().unwrap_or(0) >= PER_IDENTITY {
             continue;
         }
-        if !seen.insert((tag.clone(), resharer.clone())) {
-            continue;
-        }
-        let t = by_tag.get(tag.as_str()).copied().unwrap_or(0);
+        cut.insert(tag);
+    }
+    let mut problems = Vec::new();
+    let empty = Days::new();
+    for tag in cut {
+        let t = by_tag.get(tag).copied().unwrap_or(0);
         if t + 1 < largest {
             problems.push(format!("{tag} lost acts at {t}, the largest has {largest}"));
         }
-        let most = by_tag_resharer
+        let kept = kept.get(tag).unwrap_or(&empty);
+        let held_below = known[tag]
             .iter()
-            .filter(|((t, _), _)| *t == tag)
-            .map(|(_, n)| *n)
-            .max()
-            .unwrap_or(0);
-        let mine = by_tag_resharer
-            .get(&(tag.as_str(), resharer.as_str()))
-            .copied()
-            .unwrap_or(0);
-        if mine + 1 < most {
+            .any(|(p, days)| days.len() >= 3 && kept.get(p).map_or(0, |d| d.len()) < 3);
+        let fourth = kept.values().filter(|d| d.len() > 3).count();
+        if held_below && fourth > 0 {
             problems.push(format!(
-                "a resharer in {tag} lost acts at {mine}, its largest has {most}"
+                "{tag}: a pair held below 3 days while {fourth} keep a fourth"
             ));
         }
     }
@@ -411,6 +436,11 @@ pub async fn run(settings: &Settings) -> Result<String> {
     let mut flood: Vec<(usize, Vec<usize>, String)> = Vec::new();
     let mut flood_record: Vec<String> = Vec::new();
     let mut day30_suggested: Vec<(String, Vec<String>)> = Vec::new();
+    // Day 30's groups shown by the request, and the groups the world was
+    // made with: the friend groups, then `@-opal`'s 4 and 50.
+    let mut day30_shown: Vec<(String, Vec<String>)> = Vec::new();
+    let mut day30_want: Vec<(String, Vec<String>)> = Vec::new();
+    let mut discovery: Vec<String> = Vec::new();
     let total_days = settings.days + settings.flood_days;
 
     for day in 0..total_days {
@@ -493,8 +523,8 @@ pub async fn run(settings: &Settings) -> Result<String> {
         // The day's checks, on Kim's store.
         let today = (day_start + DAY_MS - 1) / DAY_MS;
         let kim = &readers[0];
-        let (acts_n, copies, copy_bytes) = kim.observed().totals()?;
-        let size = counted(acts_n, copies, copy_bytes);
+        let (acts_n, copies, copy_bytes, pair_marks) = kim.observed().totals()?;
+        let size = counted(acts_n, copies, copy_bytes, pair_marks);
         largest_store = (largest_store.0.max(acts_n), largest_store.1.max(size));
         if acts_n > MAX_ACTS || size > MAX_BYTES {
             budget_problems.push(format!(
@@ -504,13 +534,13 @@ pub async fn run(settings: &Settings) -> Result<String> {
         }
         let now_acts = kim.observed().acts()?;
         if let Some(b) = &before {
-            for p in fair_order(b, &now_acts, today) {
+            for p in relationship_order(b, &now_acts, today) {
                 fair_problems.push(format!("day {day}: {p}"));
             }
         }
         before = Some(now_acts);
         let line = format!(
-            "day {day}: Kim keeps {acts_n} acts, {copies} copies, {} MiB counted; {:.0} s",
+            "day {day}: Kim keeps {acts_n} acts, {pair_marks} marks, {copies} copies, {} MiB counted; {:.0} s",
             size >> 20,
             started.elapsed().as_secs_f64()
         );
@@ -565,6 +595,28 @@ pub async fn run(settings: &Settings) -> Result<String> {
                 .filter(|k| k.suggested)
                 .map(|k| (k.tag.clone(), k.members.clone()))
                 .collect();
+            // What the owner is shown: the request's groups, by handle.
+            let ClientResponse::EmergingGroups { groups, .. } = readers[0]
+                .node()
+                .handle(ClientRequest::EmergingGroups { dismissed: false })
+                .await
+            else {
+                bail!("EmergingGroups failed");
+            };
+            day30_shown = groups
+                .iter()
+                .filter_map(|g| kept.iter().find(|k| k.handle == g.handle))
+                .map(|k| (k.tag.clone(), k.members.clone()))
+                .collect();
+            let mut want: Vec<(String, Vec<String>)> = (0..crowd.people.len().div_ceil(GROUP))
+                .map(|g| {
+                    let end = ((g + 1) * GROUP).min(crowd.people.len());
+                    (group_tag(g), ids(&crowd.people[g * GROUP..end]))
+                })
+                .collect();
+            want.push(("opal".into(), small));
+            want.push(("opal".into(), large));
+            day30_want = want;
         }
         if day >= settings.days {
             for r in &readers {
@@ -628,12 +680,20 @@ pub async fn run(settings: &Settings) -> Result<String> {
                 "tag_act_totals",
                 "tag_act_resharers",
                 "tag_act_counts",
+                "tag_pairs_marked",
                 "tag_groups",
                 "tag_group_answers",
                 "tag_group_dismissed",
                 "tags_due",
                 "post_tags",
             ])?;
+            // Detected, kept and shown.
+            let detected = tokio::task::spawn_blocking({
+                let copy = copy.clone();
+                move || osp_node::groups_probe::detected(&copy)
+            })
+            .await??;
+            discovery = discovered(&day30_want, &detected, &day30_suggested, &day30_shown);
             let work = settings.dir.join("work.db");
             std::fs::copy(&copy, &work)?;
             let cost = tokio::task::spawn_blocking({
@@ -819,10 +879,10 @@ pub async fn run(settings: &Settings) -> Result<String> {
         },
     ));
     marks.push((
-        "Budget exhausted: the fair order",
+        "Budget exhausted: the drop order",
         fair_problems.is_empty(),
         if fair_problems.is_empty() {
-            "every drop from the largest tag's largest resharer".into()
+            "every tag cut within one act of the largest; no pair held below 3 days while one kept a fourth".into()
         } else {
             fair_problems
                 .iter()
@@ -851,6 +911,14 @@ pub async fn run(settings: &Settings) -> Result<String> {
             if *met { "met." } else { "MISSED." }
         )?;
     }
+    writeln!(
+        report,
+        "\n## Detected, kept and shown, day {}\n",
+        settings.days - 1
+    )?;
+    for line in &discovery {
+        writeln!(report, "- {line}")?;
+    }
     writeln!(report, "\n## Floods (reported)\n")?;
     for line in &flood_record {
         writeln!(report, "- {line}")?;
@@ -858,6 +926,60 @@ pub async fn run(settings: &Settings) -> Result<String> {
     writeln!(report, "\n## Log\n\n```\n{log}```")?;
     std::fs::write(settings.dir.join("cost-report.md"), &report)?;
     Ok(report)
+}
+
+/// The suggested group under `tag` holding the most of `want`, when it
+/// holds at least two thirds of them: (how many, its size).
+fn best(groups: &[(String, Vec<String>)], tag: &str, want: &[String]) -> Option<(usize, usize)> {
+    let set: HashSet<&String> = want.iter().collect();
+    groups
+        .iter()
+        .filter(|(t, _)| t == tag)
+        .map(|(_, m)| (m.iter().filter(|p| set.contains(p)).count(), m.len()))
+        .filter(|(shared, _)| shared * 3 >= want.len() * 2)
+        .max_by_key(|&(shared, size)| (shared, std::cmp::Reverse(size)))
+}
+
+/// The friend groups and `@-opal`'s two (the last two of `want`), as the
+/// finder detects them from the store, as the node keeps them (at most
+/// 200 suggested) and as the request shows them (at most 50).
+fn discovered(
+    want: &[(String, Vec<String>)],
+    detected: &[(String, Vec<String>)],
+    kept: &[(String, Vec<String>)],
+    shown: &[(String, Vec<String>)],
+) -> Vec<String> {
+    let (bands, opal) = want.split_at(want.len().saturating_sub(2));
+    let mut out = Vec::new();
+    let mut tally = |name: &str, groups: &[(String, Vec<String>)]| {
+        let found: Vec<(usize, usize)> = bands
+            .iter()
+            .filter_map(|(tag, people)| best(groups, tag, people))
+            .collect();
+        let precision = found
+            .iter()
+            .map(|(s, n)| *s as f64 / *n as f64)
+            .sum::<f64>()
+            / found.len().max(1) as f64;
+        let show = |b: Option<(usize, usize)>, of: usize| match b {
+            Some((s, n)) if s == of && n == of => "exact".to_string(),
+            Some((s, n)) => format!("{s} of {of} in {n}"),
+            None => "no".to_string(),
+        };
+        out.push(format!(
+            "{name}: {} suggested groups in all; {} of {} friend groups (at least two thirds of one in a group), precision {:.0}%; `@-opal`'s 4: {}; its 50: {}",
+            groups.len(),
+            found.len(),
+            bands.len(),
+            100.0 * precision,
+            show(best(groups, "opal", &opal[0].1), 4),
+            show(best(groups, "opal", &opal[1].1), 50),
+        ));
+    };
+    tally("Detected by the finder from the store", detected);
+    tally("Kept by the node (at most 200 suggested)", kept);
+    tally("Shown by `EmergingGroups` (at most 50)", shown);
+    out
 }
 
 fn day30_by_tag_snapshot(dir: &Path) -> Result<BTreeMap<String, u64>> {

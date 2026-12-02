@@ -95,7 +95,12 @@ type Act = (Person, Person, i64);
 enum Order {
     Unlimited,
     Resharer,
-    Relationship { reserve: f64, est: Est },
+    Relationship {
+        reserve: f64,
+        est: Est,
+    },
+    /// What the node does (`db::evidence::order`), from the same functions.
+    Production,
 }
 
 /// How established pairs go, once the stale ones have.
@@ -128,6 +133,7 @@ impl Order {
             Order::Relationship { reserve, est } => {
                 format!("relationship {est:?}, reserve {:.0}%", reserve * 100.0)
             }
+            Order::Production => "**the node's**".into(),
         }
     }
 }
@@ -138,6 +144,11 @@ struct Store {
     /// Pairs that have had acts on 3 days, while they keep any act: they
     /// stay in the established pool when their depth is dropped.
     established: BTreeMap<Tag, HashSet<(Person, Person)>>,
+    /// The node's marks (`Production`), as its triggers keep them: a pair
+    /// with an act today and acts on 3 days within the window as of the
+    /// last trim.
+    marks: BTreeMap<Tag, HashSet<(Person, Person)>>,
+    last_trim: i64,
 }
 
 impl Store {
@@ -150,6 +161,9 @@ impl Store {
     }
 
     fn trim(&mut self, today: i64, order: Order) {
+        if order == Order::Production {
+            self.mark(today);
+        }
         let from = today - TAG_WINDOW_DAYS + 1;
         for acts in self.tags.values_mut() {
             acts.retain(|a| a.2 >= from);
@@ -172,6 +186,10 @@ impl Store {
                     self.tags.get_mut(&tag).unwrap().remove(&(r, a, d));
                 }
             }
+        }
+        if order == Order::Production {
+            self.trim_as_the_node(today);
+            return;
         }
         // The fair split: a level every tag above is cut to.
         let total = self.len();
@@ -207,7 +225,7 @@ impl Store {
                 Order::Relationship { reserve, est } => {
                     by_relationship(acts, target, reserve, est, today, flags)
                 }
-                Order::Unlimited => unreachable!(),
+                Order::Unlimited | Order::Production => unreachable!(),
             };
             for act in gone {
                 acts.remove(&act);
@@ -219,6 +237,50 @@ impl Store {
                     acts.iter().map(|a| (a.0.min(a.1), a.0.max(a.1))).collect()
                 });
             flags.retain(|p| live.contains(p));
+        }
+    }
+}
+
+impl Store {
+    /// Marks pairs as the node's insert trigger does.
+    fn mark(&mut self, today: i64) {
+        let since = self.last_trim - TAG_WINDOW_DAYS;
+        for (&tag, acts) in &self.tags {
+            let mut days: HashMap<(Person, Person), BTreeSet<i64>> = HashMap::new();
+            for &(r, a, d) in acts {
+                if d > since {
+                    days.entry((r.min(a), r.max(a))).or_default().insert(d);
+                }
+            }
+            for (p, ds) in days {
+                if ds.len() >= 3 && ds.contains(&today) {
+                    self.marks.entry(tag).or_default().insert(p);
+                }
+            }
+        }
+        self.last_trim = today;
+    }
+
+    /// The budget step as the node runs it, through `db::evidence::order`.
+    fn trim_as_the_node(&mut self, today: i64) {
+        use crate::db::evidence::order;
+        let sizes: Vec<(Tag, usize)> = self.tags.iter().map(|(t, a)| (*t, a.len())).collect();
+        for (tag, target) in order::tag_targets(&sizes, MAX_ACTS) {
+            let acts: Vec<Act> = self.tags[&tag].iter().copied().collect();
+            let empty = HashSet::new();
+            let marked = self.marks.get(&tag).unwrap_or(&empty);
+            let gone = order::within_tag(&acts, target, today, marked, |p| mix(*p as u64));
+            let kept = self.tags.get_mut(&tag).unwrap();
+            for i in gone {
+                kept.remove(&acts[i]);
+            }
+        }
+        for (tag, marks) in &mut self.marks {
+            let live: HashSet<(Person, Person)> =
+                self.tags.get(tag).map_or_else(HashSet::new, |acts| {
+                    acts.iter().map(|a| (a.0.min(a.1), a.0.max(a.1))).collect()
+                });
+            marks.retain(|p| live.contains(p));
         }
     }
 }
@@ -923,7 +985,7 @@ fn explore_drop_order() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(46);
-    let mut orders = vec![Order::Unlimited, Order::Resharer];
+    let mut orders = vec![Order::Unlimited, Order::Resharer, Order::Production];
     for est in [Est::Oldest, Est::Balance, Est::Shed, Est::Depth] {
         orders.push(Order::Relationship { reserve: 0.25, est });
     }

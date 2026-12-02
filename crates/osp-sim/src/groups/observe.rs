@@ -116,15 +116,16 @@ impl Observed {
     }
 
     /// The store's totals: acts, copies and the copies' bytes.
-    pub fn totals(&self) -> Result<(u64, u64, u64)> {
+    pub fn totals(&self) -> Result<(u64, u64, u64, u64)> {
         Ok(self.conn.query_row(
-            "SELECT acts, copies, copy_bytes FROM tag_act_totals",
+            "SELECT acts, copies, copy_bytes, marks FROM tag_act_totals",
             [],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     r.get::<_, i64>(1)? as u64,
                     r.get::<_, i64>(2)? as u64,
+                    r.get::<_, i64>(3)? as u64,
                 ))
             },
         )?)
