@@ -143,7 +143,8 @@ What's left in a batch is mostly the flash's sync at each commit. The exploratio
 **Seed expansion,** pure code over one tag's links like `cluster.rs` (a new module `groups.rs`; numbers are starting values, choice 3):
 
 1. **Seeds** are links with acts on at least 3 different days, strongest first. A short burst never seeds.
-2. **Growing** a seed: someone joins the group when they have links to **at least two** of its members, and at least a third of their weight under this tag goes to the group. The strongest such person joins first, and it repeats until nobody qualifies or the group has 200 people. Needing two members means one prolific author can't pull in everyone who reshared them: each of those has a link to the author only. Needing a third rather than a half lets a bridge, Dana active in two groups, join both.
+2. **Growing** a seed (*amended 2026-12-01, see [Amendment: growth and checking](#amendment-2026-12-01-growth-and-checking)*): a group's **fitness** is the share of its members' weight under the tag that stays inside it, each link inside counting for both its people. Someone joins when they have links to **at least two** of its members and adding them raises the fitness. Whoever raises it most joins first (ties to the most weight to the group, then the lower identity), and it repeats until nobody raises it or the group has 200 people. Needing two members means one prolific author can't pull in everyone who reshared them: each of those has a link to the author only. Nobody is asked for a share of their own weight while the group is still small, so an even group of any size grows whole. Someone from another group with a few links to this one brings all their other links with them, which lowers the fitness, so they stay out.
+2a. **Checking** what grew: a member who gives the grown group less than **a third** of their weight under the tag leaves, repeated until nobody does. A bridge, Dana active in two groups, gives each about half and stays in both.
 3. **The next seed** is skipped if both its people are already in one group. Two groups sharing two-thirds of their people (Jaccard) are one: the larger is kept.
 4. **A group is suggested** when it has at least 3 people, acts inside it on at least 3 different days in the window, coming from at least 2 different pairs (with any one pair's acts left out, at least 2 of those days remain), and at least 3 **potential founders**: members with a tagged post of their own that another member reshared, links to at least two other members, and acts inside the group on at least 2 different days. A group that doesn't qualify yet is kept and looked at again. It's never shown. A group of 2, a seed pair nobody joined, is never kept: it could never be suggested.
 
@@ -182,7 +183,7 @@ CREATE TABLE tag_group_dismissed (
 
 **A handle stays with its group** as the group changes. When a tag is evaluated again, new and old groups of that tag are paired one to one: the pair sharing the most people (Jaccard) first, then the next, ties going to the older handle, and only pairs sharing at least half. So a group that gains or loses a few people keeps its handle and the owner's answer. When a group splits or two merge, only the closest part keeps the handle; the others get new handles with no answer, so Interested is never copied onto a group the owner didn't answer. An old group nothing matches is removed, with its answer. A handle is never sent anywhere and isn't a community ID.
 
-**When it runs:** a pass every 10 minutes, the first 10 minutes after the node starts, on a blocking thread as the Universe's background grouping is. A pass evaluates due tags, oldest mark first, until it has used 2 seconds, checking the time between seeds as well as between tags. A tag cut off in the middle stays due at the front of the queue, and the next pass resumes it at the seed it reached if its evidence hasn't changed since, or starts it over if it has. In a tag's graph each person keeps only their 50 strongest links (a link stays when it's among the 50 strongest of both its people), so one prolific person can't fill the graph and push others out, and the graph is bounded at 20,000 links, dropping the links whose last act is oldest. At most 1,000 tags and 200 suggested groups are kept; past that, the ones inactive longest are dropped first, not the weakest, so a small new group isn't pushed out by large old ones.
+**When it runs:** a pass every 10 minutes, the first 10 minutes after the node starts, on a blocking thread as the Universe's background grouping is. A pass evaluates due tags, oldest mark first, until it has used 2 seconds, checking the time between seeds as well as between tags. A tag cut off in the middle stays due at the front of the queue, and the next pass resumes it at the seed it reached if its evidence hasn't changed since, or starts it over if it has. In a tag's graph each person keeps only their 200 strongest links, as many as a full group has (a link stays when it's among the 200 strongest of both its people; 50 until the [growth amendment](#amendment-2026-12-01-growth-and-checking)), so one prolific person can't fill the graph and push others out, and the graph is bounded at 20,000 links, dropping the links whose last act is oldest. At most 1,000 tags and 200 suggested groups are kept; past that, the ones inactive longest are dropped first, not the weakest, so a small new group isn't pushed out by large old ones.
 
 **Interested, Later, No** (choice 4): saved by handle. Later hides the group for 7 days. No hides it until the owner takes it back. Interested only marks it in stage 3. Stage 9 is where interest starts coordination; until then it sends nothing.
 
@@ -195,6 +196,7 @@ Real nodes on the simulated network, with the test clock moving through 30 days.
 | Case | Passes when |
 | --- | --- |
 | Prospectors and investors, 8 people each, share `@-gold`, with Dana in both | Two groups, Dana in both, on every observing node that holds most of either's acts |
+| *Added with the growth amendment:* 10 and 50 prospectors all resharing each other | One group each |
 | A group resharing on only 2 days | No suggestion |
 | One prolific author with 50 resharers who don't reshare each other | No group containing more than the author and one resharer |
 | A burst: 30 new identities resharing each other's `@-gold` posts within one day | No suggestion |
@@ -265,10 +267,11 @@ An outside review of the accepted ADR raised eight points; all were judged valid
 
 | Number | Value | In the code |
 | --- | --- | --- |
-| Links kept per person, per tag | 50 strongest, kept by both | `groups::KEEP_LINKS_EACH` |
+| Links kept per person, per tag | 200 strongest, kept by both (50 before the growth amendment) | `groups::KEEP_LINKS_EACH` |
 | Links per tag | 20,000, oldest last act dropped | `groups::MAX_LINKS` |
 | Days on a seed link | 3 | `groups::SEED_DAYS` |
-| To join: links to members, share of weight | 2, a third | `JOIN_LINKS`, `JOIN_SHARE` |
+| To join: links to members, and raising the fitness | 2 | `JOIN_LINKS` |
+| To stay once grown: share of weight | a third | `MEMBER_SHARE` |
 | Most people in a group | 200 | `MAX_PEOPLE` |
 | Overlap to merge | two-thirds | `MERGE_OVERLAP` |
 | Smallest group kept | 3 | `KEEP_PEOPLE` |
@@ -283,6 +286,28 @@ Three points the text above left open, settled in 3.3:
 - **"From at least 2 pairs"** means the days don't all hang on one pair: with any one pair's acts left out, at least 2 of the group's days remain. Alice and Bob resharing each other on three days, with Carol and Dan joining on one of them, isn't suggested.
 - **Whether a cut-off tag's evidence changed** is checked by reading its links again and comparing them with the ones the cut-off expansion used. No change counter is kept. A new day changes every weight, so a tag cut off before midnight starts over after it.
 - **The daily marking** runs in the first pass of each UTC day, the node's first pass after it starts included.
+
+## Amendment (2026-12-01): growth and checking
+
+Choice 6's exploration found that the growing rule in §3.3 never found an evenly knit group of 8 or more. From a seed pair, everyone else had 2 of their 7 or more links in the group, under the third of their weight it asked for, so nobody joined and the pair was dropped. The more evenly connected a community, the harder it was to find, the opposite of the intent. Counting links instead of weight fails the same way, and starting from a triangle only moves the failure to 12. The maintainer had it fixed before the measured run, on the principle that **people shouldn't become harder to discover for having more healthy relationships**.
+
+The fix separates growing from checking (§3.3 steps 2 and 2a). Growing asks a newcomer only for links to two members and for making the group more closed on itself (the fitness of local community detection, as in Lancichinetti, Fortunato and Kertész, 2009). Checking asks each member of the grown group for a third of their weight. The graph is sorted on the way in, so the order evidence arrives in changes nothing, and each person keeps 200 links, so a full group where everyone reshares everyone keeps all its links. No other number changed.
+
+Explored on these graphs, now tests in `groups.rs` (a group "found" is suggested with exactly its people):
+
+| Graph | Before | Now |
+| --- | --- | --- |
+| 10, 50 or 200 people all resharing each other | Nothing | One group each |
+| 50 people each resharing 6 others of them; 200 each resharing 8 | Fragments of 3; nothing | One group each |
+| One author with 50 resharers who don't reshare each other | No group | No group |
+| Two groups of 10 with Dana fully in both | Nothing | Two groups, Dana in both |
+| Two groups of 10, a few one-day links between them, or each prospector resharing an investor as often as each other | Nothing | Two groups |
+| A chain of four groups of 8, each sharing 2 people with the next | Nothing | Four groups |
+| A group of 4 beside one of 50, a few links between | The 4 only | Both |
+| Two groups of 12 sharing 3, among 1,000 people resharing at random | Nothing | The two groups, nobody from the noise |
+| The overlapping and linked groups, their evidence shuffled | Nothing to compare | The same groups |
+
+The earlier graphs (Dana bridging two groups of 8 through three people each, thin evidence, a prolific person) give what they gave. A tag of 1,000 noisy people with 30 reshares each takes 65 ms on x86. The approach is frozen for 3.4, and §3.4's cases include the even groups of 10 and 50.
 
 ## Amendment (2026-12-01): kept evidence
 
