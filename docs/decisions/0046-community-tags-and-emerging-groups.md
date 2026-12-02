@@ -107,14 +107,34 @@ A directory merely no longer listing someone removes nothing.
 **Fair limits, in acts and in bytes.** Keys cost nothing, so neither first-come nor strongest-first decides what's kept:
 
 - **Per identity:** each resharer has a cap on their kept acts, across tags. A cap per tag isn't enough, because one person could then fill every tag.
-- **Overall:** the store has two budgets, a number of acts, which bounds a pass's work, and a hard limit in bytes, which bounds the disk. Signed posts vary in size, so a count alone doesn't bound bytes. The bytes counted are the records' and copies' own sizes, times an overhead for SQLite's pages and indexes that the exploration measures.
+- **Overall:** the store has two budgets, a number of acts, which bounds a pass's work, and a hard limit in bytes, which bounds the disk. Signed posts vary in size, so a count alone doesn't bound bytes. The bytes counted are a fixed amount per act and per copy plus each copy's signed JSON, as measured in SQLite (see the numbers below).
 - **Dropping:** when either budget is full, the act to drop is chosen by tag first, then by identity: from the tag with the most kept acts, the resharer with the most kept acts under that tag gives up their oldest act. Ties between tags or resharers go to the lower name. A copy goes when no kept act needs it, or when its object is held again. The pass trims the store before it evaluates tags: acts past the window first, then acts past a resharer's cap, oldest first, then the drops for the budgets.
 
 That gives the store out evenly. A burst under `@-gold` can't touch `@-prospecting`'s share. Within a tag, 30 new keys get the same share each as Jimmy, and a person resharing hundreds of posts a day can't crowd out three prospectors. Directories' limit on new listings an hour slows how fast new keys arrive at all.
 
 **What fairness doesn't do.** It shares the store evenly. It isn't a defence against coordinated abuse. Thousands of new identities under one tag thin out every resharer's share in it, and thousands of new tags thin out every tag's share, until real groups lose days they needed. Nothing extra is built against that in stage 3. The measured run sends these floods at a full store, reports how discovery behaves, and writes the limits it finds here. Stage 9's founding relies on witnessed evidence (Doc 36), not on this store.
 
-**The numbers** (choice 6): the per-identity cap and the overall budget, in acts, with the bytes they come to. They're found by exploring on representative home-node hardware before the measured run (the Pixel 3 XL until the SBC arrives) and written here with §3.3's. The starting points to explore from: **1,000 acts per identity**, **100,000 acts in all**, and a byte limit set from what those acts measure. Exploring measures the SQLite storage the store really takes: its tables and indexes (`dbstat`), the database file's growth, and the WAL's and temporary growth while it fills, evicts and is evaluated. It also measures a tag evaluation's time with a full store and the time to evict.
+**The numbers** (choice 6, fixed 2026-12-01 from exploring on the Pixel 3 XL and x86; checked again on the ODROID M1S when it arrives):
+
+| Limit | Value |
+|---|---|
+| Per identity | 1,000 acts |
+| Overall | 100,000 acts |
+| Disk | 256 MiB, as counted |
+| Window | 30 days (§3.2) |
+
+**What's counted against the 256 MiB:** 1,000 bytes for each act, and for each copy its signed JSON plus 450 bytes. Measured in SQLite (`dbstat`), an act's record and its indexes take about 800 bytes as filled and about 950 once trims have churned the pages. A copy takes about 440 bytes beyond its JSON (its id and author in the row and two indexes), whatever the JSON's size, so a fixed amount fits where a percentage didn't: copies came to 170% of their JSON for 280-character posts and 115% for 10,000-character ones. With every act's reshare and post kept as a copy, 100,000 acts of ordinary posts take a 200 MiB file and count 218 MiB, so the act budget binds. With long posts the byte limit binds first, at about 30,000–40,000 acts. Filling adds at most 58 MiB of WAL between checkpoints.
+
+**Trimming costs almost nothing when nothing is over.** Triggers keep running totals in the same transaction as each change: acts, copies and copy bytes in all (`tag_act_totals`), each resharer's acts (`tag_act_resharers`), and each resharer's under each tag (`tag_act_counts`), with each copy's size stored when it's kept. A copy goes the moment no act needs it, or when its object is held again. Expired acts are found through an index on the day, so expiry is checked every pass. A trim then reads the totals and indexes, not the acts. A large cleanup goes in batches of 100 acts, each its own transaction, letting go of the database lock between them, so it doesn't stop the node serving media, syncing or answering the app.
+
+| On the Pixel 3 XL, store full | Before | After |
+|---|---|---|
+| Trim, nothing to drop | 0.75 s | under 1 ms |
+| Trim, 100 acts over | 1.7 s | 80 ms |
+| Trim, a tenth over (10,000 acts) | 4–6 s, one transaction, 75 MiB WAL | 15–20 s in 100 batches, others wait at most 0.36 s, 8 MiB WAL |
+| Whole pass (trim, evaluate 20 tags, save) | 1.0 s | 0.25 s |
+
+What's left in a batch is mostly the flash's sync at each commit. The exploration is `db::evidence::explore`, an ignored test, run by hand on the hardware being sized.
 
 **What it can't do:** if Kim's node finds Jimmy today, it can't recover his last 30 days, because no directory lists them. It collects his acts from that day on, so a group that's been active for weeks shows up some days after her node finds it, not at once.
 
@@ -217,14 +237,14 @@ Real nodes on the simulated network, with the test clock moving through 30 days.
 
 ## Choices for the maintainer
 
-Choices 1–5 accepted as leaned, 2026-12-01. Choice 6 came with §3.2a.
+Choices 1–5 accepted as leaned, 2026-12-01. Choice 6 came with §3.2a, and was fixed the same day as explored.
 
 1. **The grammar.** Leaning: **as above**: NFC and lowercase (uppercase first since the [revision](#revision-2026-12-01)), letters, marks and digits with single inner hyphens, 64 characters, 16 tags a post, starting only after whitespace or an opening bracket or quote. Doc 42 leaned towards the `unicode-normalization` crate; **`icu_normalizer`**, already built into every node, does the same and adds nothing. The other choice for the key is NFKC, which also makes full-width `ｇｏｌｄ` and `gold` one tag. It folds more than Doc 21's "don't assume lookalikes are identical" wants, so the leaning is NFC.
 2. **Which day an act is on.** Leaning: **the reshare's signed date**, clamped to its arrival as every post's is. The other choice is the day it reached this node. That would stop backdating, but a node that comes across a group late would get all of its acts on one day and wait days before seeing a group that's been running for weeks. The harm from backdating: Mallory makes a dozen keys, signs reshares between them dated over three days, and gets them listed in a directory Kim reads. Kim then sees an emerging group around Mallory's tag on Discover. That costs Mallory an evening, and gets a suggestion on the nodes that hold the posts. It doesn't get members, authority or messages. Founding (stage 9) uses witnessed evidence (Doc 36), not these dates.
 3. **The seed-expansion numbers.** Leaning: **start with** 3 days for a seed, 2 members and a third of the weight to join, 200 people at most, two-thirds overlap to merge, half to keep a handle, 3 people, 3 days and 3 founders to suggest. 3.3 explores them on the test graphs first, and they're fixed and written here before the measured run. They aren't tuned afterwards to pass. **Fixed in 3.3 as started** (see [Numbers](#numbers-fixed-in-33)).
 4. **Later and No.** Leaning: **Later hides for 7 days; No hides until taken back.** Doc 21 says future interest can reopen coordination, so a No isn't permanent, but nothing reopens it except the owner.
 5. **The pass.** Leaning: **every 10 minutes, at most 2 seconds of CPU**, with the daily marking for fading. A group then shows up within about 10 minutes of the act that completes it, which is plenty for something that takes three days to form.
-6. **The kept evidence's limits** (§3.2a, added before the run). Leaning: **explore from** 1,000 acts per identity and 100,000 in all on the Pixel 3 XL, with a hard byte limit set from what those measure in SQLite, then fix all three here before the measured run. The other choice is fixing them now. The store's cost on an SBC isn't known yet, and the run shouldn't measure numbers picked blind.
+6. **The kept evidence's limits** (§3.2a, added before the run). Leaning: **explore from** 1,000 acts per identity and 100,000 in all on the Pixel 3 XL, with a hard byte limit set from what those measure in SQLite, then fix all three here before the measured run. The other choice is fixing them now. The store's cost on an SBC isn't known yet, and the run shouldn't measure numbers picked blind. **Fixed as explored** (§3.2a): 1,000 per identity, 100,000 in all, 256 MiB. Exploring found the trim, not the store's size, was the cost, so the maintainer kept the numbers and had the trim made cheap and batched instead of lowering them.
 
 ## Revision (2026-12-01)
 

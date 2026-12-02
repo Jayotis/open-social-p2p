@@ -974,6 +974,81 @@ const MIGRATIONS: &[&str] = &[
             WHERE (new.kind = 'account' AND actor = new.target)
                OR (new.kind = 'post' AND id = new.target);
     END;",
+    // Kept evidence's running totals (ADR 0046 §3.2a, choice 6), so a
+    // trim reads what the store holds instead of counting it: each copy's
+    // size, the acts, copies and copy bytes in all, each resharer's acts,
+    // and each resharer's under each tag. Triggers keep them in the same transaction as the change, and
+    // drop a copy as soon as no act needs it or its object is held again.
+    "ALTER TABLE tag_act_copies ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+    UPDATE tag_act_copies SET bytes = LENGTH(CAST(signed AS BLOB));
+    CREATE INDEX tag_acts_by_day ON tag_acts(day);
+    CREATE TABLE tag_act_totals (
+        id         INTEGER PRIMARY KEY CHECK (id = 0),
+        acts       INTEGER NOT NULL,
+        copies     INTEGER NOT NULL,
+        copy_bytes INTEGER NOT NULL
+    );
+    INSERT INTO tag_act_totals VALUES (0, (SELECT COUNT(*) FROM tag_acts),
+        (SELECT COUNT(*) FROM tag_act_copies),
+        (SELECT COALESCE(SUM(bytes), 0) FROM tag_act_copies));
+    CREATE TABLE tag_act_resharers (
+        resharer TEXT PRIMARY KEY,
+        acts     INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX tag_act_resharers_by_acts ON tag_act_resharers(acts);
+    INSERT INTO tag_act_resharers SELECT resharer, COUNT(*) FROM tag_acts GROUP BY resharer;
+    CREATE TABLE tag_act_counts (
+        tag      TEXT NOT NULL,
+        resharer TEXT NOT NULL,
+        acts     INTEGER NOT NULL,
+        PRIMARY KEY (tag, resharer)
+    ) WITHOUT ROWID;
+    INSERT INTO tag_act_counts SELECT tag, resharer, COUNT(*) FROM tag_acts GROUP BY tag, resharer;
+    DROP TRIGGER tag_acts_keep_copy;
+    CREATE TRIGGER tag_acts_keep_copy BEFORE DELETE ON objects
+    WHEN EXISTS (SELECT 1 FROM tag_acts WHERE reshare = old.id)
+      OR EXISTS (SELECT 1 FROM tag_acts WHERE post = old.id)
+    BEGIN
+        INSERT OR IGNORE INTO tag_act_copies (id, actor, signed, bytes)
+            VALUES (old.id, old.actor, old.signed, LENGTH(CAST(old.signed AS BLOB)));
+    END;
+    CREATE TRIGGER tag_acts_count AFTER INSERT ON tag_acts
+    BEGIN
+        UPDATE tag_act_totals SET acts = acts + 1;
+        INSERT INTO tag_act_resharers VALUES (new.resharer, 1)
+            ON CONFLICT (resharer) DO UPDATE SET acts = acts + 1;
+        INSERT INTO tag_act_counts VALUES (new.tag, new.resharer, 1)
+            ON CONFLICT (tag, resharer) DO UPDATE SET acts = acts + 1;
+    END;
+    CREATE TRIGGER tag_acts_uncount AFTER DELETE ON tag_acts
+    BEGIN
+        UPDATE tag_act_totals SET acts = acts - 1;
+        UPDATE tag_act_resharers SET acts = acts - 1 WHERE resharer = old.resharer;
+        DELETE FROM tag_act_resharers WHERE resharer = old.resharer AND acts <= 0;
+        UPDATE tag_act_counts SET acts = acts - 1
+            WHERE tag = old.tag AND resharer = old.resharer;
+        DELETE FROM tag_act_counts
+            WHERE tag = old.tag AND resharer = old.resharer AND acts <= 0;
+        DELETE FROM tag_act_copies WHERE id IN (old.reshare, old.post)
+            AND NOT EXISTS (SELECT 1 FROM tag_acts WHERE reshare = tag_act_copies.id)
+            AND NOT EXISTS (SELECT 1 FROM tag_acts WHERE post = tag_act_copies.id);
+    END;
+    CREATE TRIGGER tag_act_copies_count AFTER INSERT ON tag_act_copies
+    BEGIN
+        UPDATE tag_act_totals SET copies = copies + 1, copy_bytes = copy_bytes + new.bytes;
+    END;
+    CREATE TRIGGER tag_act_copies_uncount AFTER DELETE ON tag_act_copies
+    BEGIN
+        UPDATE tag_act_totals SET copies = copies - 1, copy_bytes = copy_bytes - old.bytes;
+    END;
+    CREATE TRIGGER tag_act_copies_held_again AFTER INSERT ON objects
+    BEGIN
+        DELETE FROM tag_act_copies WHERE id = new.id;
+    END;
+    DELETE FROM tag_act_copies
+        WHERE (NOT EXISTS (SELECT 1 FROM tag_acts WHERE reshare = tag_act_copies.id)
+           AND NOT EXISTS (SELECT 1 FROM tag_acts WHERE post = tag_act_copies.id))
+           OR EXISTS (SELECT 1 FROM objects WHERE id = tag_act_copies.id);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -5911,7 +5986,7 @@ pub(crate) mod tests {
                     .flat_map(|m| m.split(create.as_str()).skip(1))
                 {
                     let name = rest.split_whitespace().next().unwrap();
-                    later.push_str(&format!("DROP {what} {name}; "));
+                    later.push_str(&format!("DROP {what} IF EXISTS {name}; "));
                 }
             }
             db.conn()
@@ -8399,6 +8474,9 @@ pub(crate) mod tests {
                      DROP TABLE tag_group_dismissed;
                      DROP TABLE tag_acts; DROP TABLE tag_act_copies;
                      DROP TRIGGER tag_acts_keep_copy; DROP TRIGGER tag_acts_on_delete;
+                     DROP TABLE tag_act_totals; DROP TABLE tag_act_resharers;
+                     DROP TABLE tag_act_counts;
+                     DROP TRIGGER tag_act_copies_held_again;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
@@ -9238,5 +9316,117 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(db.trim_evidence(&bytes).unwrap().old, 1);
+    }
+
+    /// Checks the kept evidence's running totals against what it holds.
+    fn totals_match(db: &Db) {
+        let (acts, copies, bytes) = db.evidence_size().unwrap();
+        let (real_acts, real_copies, signed, off): (i64, i64, i64, i64) = db
+            .conn()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM tag_acts), (SELECT COUNT(*) FROM tag_act_copies),
+                        (SELECT COALESCE(SUM(LENGTH(CAST(signed AS BLOB))), 0)
+                         FROM tag_act_copies),
+                        (SELECT COUNT(*) FROM
+                            (SELECT resharer, COUNT(*) AS n FROM tag_acts GROUP BY resharer) t
+                            FULL JOIN tag_act_resharers r USING (resharer)
+                         WHERE t.n IS NOT r.acts)
+                        + (SELECT COUNT(*) FROM
+                            (SELECT tag, resharer, COUNT(*) AS n FROM tag_acts
+                             GROUP BY tag, resharer) t
+                            FULL JOIN tag_act_counts c USING (tag, resharer)
+                         WHERE t.n IS NOT c.acts)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (acts as i64, copies as i64, off),
+            (real_acts, real_copies, 0)
+        );
+        assert_eq!(
+            bytes,
+            acts as u64 * evidence::ACT_BYTES
+                + copies as u64 * evidence::COPY_BYTES
+                + signed as u64
+        );
+    }
+
+    /// The kept evidence's running totals follow every change: copies moving
+    /// in, one whose object is held again, a delete, a block, and a trim too
+    /// large for one transaction, which goes in batches.
+    #[test]
+    fn the_evidence_totals_follow_every_change() {
+        use evidence::{EvidenceLimits, TRIM_BATCH};
+        use osp_proto::rpc::BlockTarget;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let me = SecretKey::generate().public();
+        let (alice, jimmy) = (SecretKey::generate(), SecretKey::generate());
+        let post = signed_note(&alice, "A nugget @-gold", EARLIER);
+        let now = now_ms();
+        let shared: Vec<ObjectId> = [2, 1, 0]
+            .iter()
+            .map(|back| listed_reshare(&db, &jimmy, None, &post, now - back * DAY_MS))
+            .collect();
+        assert_eq!(db.evidence_copies().unwrap().len(), 2);
+        totals_match(&db);
+
+        // Jimmy's oldest reshare is held again: its copy goes.
+        let json: String = db
+            .conn()
+            .query_row(
+                "SELECT signed FROM tag_act_copies WHERE id = ?1",
+                params![shared[0].to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let obj: SignedObject = serde_json::from_str(&json).unwrap();
+        let payload = obj.verify().unwrap();
+        assert!(db.insert_object(&obj, &payload).unwrap());
+        assert!(
+            !db.evidence_copies()
+                .unwrap()
+                .contains(&shared[0].to_string())
+        );
+        assert_eq!(gold_days(&db), 3);
+        totals_match(&db);
+
+        let (delete, d) = signed_delete(&jimmy, shared[1]);
+        assert!(db.apply_delete(&delete, &d, false, &me).unwrap().is_some());
+        assert_eq!(gold_days(&db), 2);
+        totals_match(&db);
+
+        let n = 3 * TRIM_BATCH as i64 + 10;
+        acts(&db, "tin", "tom", n);
+        totals_match(&db);
+        let trimmed = db
+            .trim_evidence(&EvidenceLimits {
+                per_identity: 1_000,
+                acts: 12,
+                bytes: u64::MAX,
+            })
+            .unwrap();
+        // Tom's capped at 1,000, then down to 10 beside the 2 gold acts.
+        let dropped = n as usize - 10;
+        assert_eq!(trimmed.over_cap + trimmed.for_budget, dropped);
+        assert_eq!(trimmed.batches, dropped / TRIM_BATCH + 1);
+        assert_eq!(gold_days(&db), 2);
+        totals_match(&db);
+
+        db.block(
+            &BlockTarget::Account {
+                actor: alice.public(),
+            },
+            &me,
+        )
+        .unwrap();
+        assert_eq!(gold_days(&db), 0);
+        totals_match(&db);
+        // Tom's acts stay; none of Alice's copies do.
+        assert_eq!(
+            db.evidence_size().unwrap(),
+            (10, 0, 10 * evidence::ACT_BYTES)
+        );
     }
 }

@@ -15,9 +15,11 @@
 //! hide list removes acts through triggers on the tables that record them;
 //! a revoked key, a withdrawal and the hide list reaching a copy do it here.
 //!
-//! The store is shared out fairly (`trim`): a cap per resharer, then budgets
-//! in acts and bytes, dropping from the tag with the most acts the resharer
-//! with the most under it, oldest act first.
+//! The store is shared out fairly (`trim_batch`): a cap per resharer, then
+//! budgets in acts and bytes, dropping from the tag with the most acts the
+//! resharer with the most under it, oldest act first. Running totals kept by
+//! triggers (`tag_act_totals`, `tag_act_resharers`, `tag_act_counts`) let a
+//! trim read them instead of counting acts, and a large one goes in batches.
 
 use std::{
     cmp::Reverse,
@@ -29,6 +31,9 @@ use osp_proto::SignedObject;
 use rusqlite::{Connection, params};
 
 use super::{Db, day_of, now_ms, tags::TAG_WINDOW_DAYS};
+
+#[cfg(test)]
+mod explore;
 
 /// The kept evidence's limits (ADR 0046 choice 6). Starting values, to be
 /// explored on home-node hardware and fixed before the measured run.
@@ -52,13 +57,21 @@ impl Default for EvidenceLimits {
     }
 }
 
-/// What one act's record costs on disk, its indexes included, as counted
-/// against the byte budget. A starting estimate, measured in exploring.
-pub const ACT_BYTES: u64 = 600;
+/// What one act's record costs on disk, its indexes and counts included,
+/// as counted against the byte budget. Measured on the Pixel 3 XL and x86
+/// (ADR 0046 choice 6): about 800 bytes as filled, about 950 once trims
+/// have churned the pages.
+pub const ACT_BYTES: u64 = 1_000;
 
-/// What a copy costs on disk per byte of its signed JSON, as a percentage.
-/// A starting estimate, measured in exploring.
-pub const COPY_OVERHEAD_PERCENT: u64 = 130;
+/// What a copy costs on disk beyond its signed JSON: its id and author, in
+/// the row and in both indexes, and the row's overhead. Measured at about
+/// 440 bytes, whatever the JSON's size.
+pub const COPY_BYTES: u64 = 450;
+
+/// The most acts one transaction of a trim drops. The lock is let go
+/// between batches, so a large cleanup doesn't stop the node serving,
+/// syncing or answering the app.
+pub const TRIM_BATCH: usize = 100;
 
 /// Records the acts a reshare just stored makes, if its original is tagged
 /// and held.
@@ -163,16 +176,24 @@ pub(super) fn copies(conn: &Connection, actor: Option<&str>) -> Result<Vec<Signe
     Ok(out)
 }
 
-/// What the store takes, as counted against its byte budget: each act's
-/// record, and each copy's signed JSON with SQLite's overhead.
-pub fn store_bytes(conn: &Connection) -> Result<u64> {
-    let (acts, copied): (i64, i64) = conn.query_row(
-        "SELECT (SELECT COUNT(*) FROM tag_acts),
-                (SELECT COALESCE(SUM(LENGTH(signed)), 0) FROM tag_act_copies)",
+/// What the store holds, from its running totals: acts, copies, and the
+/// bytes counted against its budget, each act's record and each copy's
+/// signed JSON with what SQLite adds to it.
+fn totals(conn: &Connection) -> Result<(u64, u64, u64)> {
+    let (acts, copies, copy_bytes): (i64, i64, i64) = conn.query_row(
+        "SELECT acts, copies, copy_bytes FROM tag_act_totals",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    Ok(acts as u64 * ACT_BYTES + copied as u64 * COPY_OVERHEAD_PERCENT / 100)
+    let (acts, copies) = (acts.max(0) as u64, copies.max(0) as u64);
+    let bytes = acts * ACT_BYTES + copies * COPY_BYTES + copy_bytes.max(0) as u64;
+    Ok((acts, copies, bytes))
+}
+
+/// What the store takes, as counted against its byte budget.
+#[cfg(test)]
+pub fn store_bytes(conn: &Connection) -> Result<u64> {
+    Ok(totals(conn)?.2)
 }
 
 /// What a trim dropped.
@@ -184,40 +205,65 @@ pub struct Trimmed {
     pub over_cap: usize,
     /// Acts dropped for the budgets.
     pub for_budget: usize,
+    /// The transactions it took.
+    pub batches: usize,
 }
 
-/// Keeps the store within `limits` as of `today`: acts outside the window
-/// go, then those past each resharer's cap, oldest first, then, while either
-/// budget is over, acts in the fair order. Copies no act needs go, and so do
-/// those whose objects are held again. Every tag that lost an act is marked.
-pub(super) fn trim(conn: &Connection, today: i64, limits: &EvidenceLimits) -> Result<Trimmed> {
-    let mut trimmed = Trimmed::default();
+/// One batch of a trim, keeping the store within `limits` as of `today` and
+/// dropping at most `batch` acts: acts outside the window go, then those
+/// past each resharer's cap, oldest first, then, while either budget is
+/// over, acts in the fair order. The copies no act needs go with them
+/// (`tag_acts_uncount`), and every tag that lost an act is marked. With
+/// nothing to drop it reads only indexes and the totals. Adds what it
+/// dropped to `trimmed`; true when it used the whole batch, so there may be
+/// more.
+pub(super) fn trim_batch(
+    conn: &Connection,
+    today: i64,
+    limits: &EvidenceLimits,
+    batch: usize,
+    trimmed: &mut Trimmed,
+) -> Result<bool> {
+    let mut left = batch;
     let from = today - TAG_WINDOW_DAYS + 1;
+    let old = "SELECT rowid FROM tag_acts WHERE day < ?1 ORDER BY day LIMIT ?2";
     conn.execute(
-        "INSERT OR IGNORE INTO tags_due (tag) SELECT DISTINCT tag FROM tag_acts WHERE day < ?1",
-        params![from],
+        &format!(
+            "INSERT OR IGNORE INTO tags_due (tag)
+             SELECT tag FROM tag_acts WHERE rowid IN ({old})"
+        ),
+        params![from, left as i64],
     )?;
-    trimmed.old = conn.execute("DELETE FROM tag_acts WHERE day < ?1", params![from])?;
+    let n = conn.execute(
+        &format!("DELETE FROM tag_acts WHERE rowid IN ({old})"),
+        params![from, left as i64],
+    )?;
+    trimmed.old += n;
+    left -= n;
 
-    let over: Vec<(String, i64)> = {
-        let mut stmt = conn.prepare(
-            "SELECT resharer, COUNT(*) FROM tag_acts GROUP BY resharer HAVING COUNT(*) > ?1",
-        )?;
-        let rows = stmt.query_map(params![limits.per_identity as i64], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for (resharer, n) in over {
-        let excess = n - limits.per_identity as i64;
-        trimmed.over_cap += drop_oldest(conn, None, &resharer, excess)?;
+    if left > 0 {
+        let over: Vec<(String, i64)> = {
+            let mut stmt = conn.prepare_cached(
+                "SELECT resharer, acts FROM tag_act_resharers WHERE acts > ?1 ORDER BY resharer",
+            )?;
+            let rows = stmt.query_map(params![limits.per_identity as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (resharer, n) in over {
+            let excess = (n - limits.per_identity as i64).min(left as i64);
+            let n = drop_oldest(conn, None, &resharer, excess)?;
+            trimmed.over_cap += n;
+            left -= n;
+            if left == 0 {
+                break;
+            }
+        }
     }
-    sweep_copies(conn)?;
 
-    loop {
-        let acts: i64 = conn.query_row("SELECT COUNT(*) FROM tag_acts", [], |row| row.get(0))?;
-        let bytes = store_bytes(conn)?;
-        let acts = acts.max(0) as u64;
+    while left > 0 {
+        let (acts, _, bytes) = totals(conn)?;
         if acts <= limits.acts as u64 && bytes <= limits.bytes {
             break;
         }
@@ -229,15 +275,14 @@ pub(super) fn trim(conn: &Connection, today: i64, limits: &EvidenceLimits) -> Re
         } else {
             0
         };
-        let n = by_count.max(by_bytes) as usize;
-        let dropped = fair_drop(conn, n)?;
-        trimmed.for_budget += dropped;
-        sweep_copies(conn)?;
-        if dropped == 0 {
+        let n = fair_drop(conn, (by_count.max(by_bytes) as usize).min(left))?;
+        trimmed.for_budget += n;
+        left -= n;
+        if n == 0 {
             break;
         }
     }
-    Ok(trimmed)
+    Ok(left == 0)
 }
 
 /// Drops `n` acts in the fair order: each from the tag with the most acts,
@@ -247,8 +292,7 @@ fn fair_drop(conn: &Connection, n: usize) -> Result<usize> {
     // Acts by tag, then resharer.
     let mut counts: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
     {
-        let mut stmt =
-            conn.prepare("SELECT tag, resharer, COUNT(*) FROM tag_acts GROUP BY tag, resharer")?;
+        let mut stmt = conn.prepare_cached("SELECT tag, resharer, acts FROM tag_act_counts")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -299,55 +343,57 @@ fn fair_drop(conn: &Connection, n: usize) -> Result<usize> {
 /// Drops `resharer`'s `k` oldest acts, under `tag` or under any, marking the
 /// tags. Ties go to the lower tag, then author.
 fn drop_oldest(conn: &Connection, tag: Option<&str>, resharer: &str, k: i64) -> Result<usize> {
-    let pick = "SELECT rowid FROM tag_acts WHERE resharer = ?1 AND (?2 IS NULL OR tag = ?2)
-                ORDER BY day, tag, author LIMIT ?3";
-    conn.execute(
-        &format!(
-            "INSERT OR IGNORE INTO tags_due (tag)
-             SELECT tag FROM tag_acts WHERE rowid IN ({pick})"
-        ),
-        params![resharer, tag, k],
-    )?;
-    Ok(conn.execute(
-        &format!("DELETE FROM tag_acts WHERE rowid IN ({pick})"),
-        params![resharer, tag, k],
-    )?)
-}
-
-/// Drops the copies no act needs, and those whose objects are held again.
-fn sweep_copies(conn: &Connection) -> Result<()> {
-    conn.execute(
-        "DELETE FROM tag_act_copies
-         WHERE NOT EXISTS (SELECT 1 FROM tag_acts WHERE reshare = tag_act_copies.id)
-           AND NOT EXISTS (SELECT 1 FROM tag_acts WHERE post = tag_act_copies.id)
-            OR EXISTS (SELECT 1 FROM objects WHERE id = tag_act_copies.id)",
-        [],
-    )?;
-    Ok(())
+    // Prepared once each: a trim can call this for hundreds of resharers.
+    // Under one tag the primary key finds them.
+    let pick = match tag {
+        Some(_) => {
+            "SELECT rowid FROM tag_acts WHERE tag = ?2 AND resharer = ?1
+             ORDER BY day, author LIMIT ?3"
+        }
+        None => {
+            "SELECT rowid FROM tag_acts WHERE resharer = ?1 AND ?2 IS NULL
+             ORDER BY day, tag, author LIMIT ?3"
+        }
+    };
+    conn.prepare_cached(&format!(
+        "INSERT OR IGNORE INTO tags_due (tag) SELECT tag FROM tag_acts WHERE rowid IN ({pick})"
+    ))?
+    .execute(params![resharer, tag, k])?;
+    Ok(conn
+        .prepare_cached(&format!("DELETE FROM tag_acts WHERE rowid IN ({pick})"))?
+        .execute(params![resharer, tag, k])?)
 }
 
 impl Db {
     /// Keeps the kept evidence within `limits` (§3.2a), as the pass does
-    /// before evaluating tags.
+    /// before evaluating tags: in batches of [`TRIM_BATCH`] acts, each its
+    /// own transaction, letting go of the lock between them.
     pub fn trim_evidence(&self, limits: &EvidenceLimits) -> Result<Trimmed> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        let trimmed = trim(&tx, day_of(now_ms()), limits)?;
-        super::tags::stamp_due(&tx)?;
-        tx.commit()?;
-        Ok(trimmed)
+        let today = day_of(now_ms());
+        let mut trimmed = Trimmed::default();
+        loop {
+            let more = {
+                let conn = self.conn();
+                let tx = conn.unchecked_transaction()?;
+                let more = trim_batch(&tx, today, limits, TRIM_BATCH, &mut trimmed)?;
+                super::tags::stamp_due(&tx)?;
+                tx.commit()?;
+                more
+            };
+            trimmed.batches += 1;
+            if !more {
+                return Ok(trimmed);
+            }
+            // Long enough for a thread waiting on the lock to take it.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
 
     /// How many acts and copies the store holds, and its bytes as counted.
     #[cfg_attr(not(test), allow(dead_code))] // Read by 3.4's exploring.
     pub fn evidence_size(&self) -> Result<(usize, usize, u64)> {
-        let conn = self.conn();
-        let (acts, copies): (i64, i64) = conn.query_row(
-            "SELECT (SELECT COUNT(*) FROM tag_acts), (SELECT COUNT(*) FROM tag_act_copies)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        Ok((acts as usize, copies as usize, store_bytes(&conn)?))
+        let (acts, copies, bytes) = totals(&self.conn())?;
+        Ok((acts as usize, copies as usize, bytes))
     }
 
     /// The ids of the copies kept, for tests.
