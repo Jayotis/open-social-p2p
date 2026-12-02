@@ -4,8 +4,12 @@
 //! reshare is an act between two people under `@-gold`, and
 //! [`Db::tag_links`](crate::db::Db::tag_links) weighs a pair's acts into a
 //! link. This module finds groups in those links by seed expansion: start
-//! from a strong pair, and add whoever is linked to at least two of the group
-//! and gives it a good share of their weight under the tag. Unlike the
+//! from a strong pair and grow, then check what grew. Growing adds whoever
+//! is linked to at least two of the group and makes it more closed on
+//! itself: a larger share of its members' weight stays inside. Checking
+//! drops members who give it less than a third of their own weight. So ten
+//! prospectors who all reshare each other evenly grow into one group, while
+//! an investor with a couple of weak links to them doesn't join. Unlike the
 //! Universe's Louvain (`cluster.rs`), one person can be in several groups:
 //! Dana, who reshares both prospectors and investors, joins both.
 //!
@@ -31,8 +35,10 @@ use crate::{
 
 /// Each person keeps only their this many strongest links under a tag, and
 /// a link stays when it's among the strongest of both its people, so one
-/// prolific person can't fill a tag's graph.
-pub const KEEP_LINKS_EACH: usize = 50;
+/// prolific person can't fill a tag's graph. As many as a full group of
+/// [`MAX_PEOPLE`] has, so a group where everyone reshares everyone keeps
+/// all its links.
+pub const KEEP_LINKS_EACH: usize = MAX_PEOPLE;
 
 /// Most links in a tag's graph; past it the links whose last act is oldest
 /// go.
@@ -41,11 +47,13 @@ pub const MAX_LINKS: usize = 20_000;
 /// A link seeds a group when it has acts on this many different days.
 pub const SEED_DAYS: usize = 3;
 
-/// Someone joins a group when linked to at least this many of its members…
+/// Someone joins a growing group only when linked to at least this many of
+/// its members, and when they make it more closed on itself.
 pub const JOIN_LINKS: usize = 2;
 
-/// …and at least this share of their weight under the tag goes to it.
-pub const JOIN_SHARE: f64 = 1.0 / 3.0;
+/// Once a group has grown, a member stays when at least this share of their
+/// weight under the tag goes to it.
+pub const MEMBER_SHARE: f64 = 1.0 / 3.0;
 
 /// Most people in a group.
 pub const MAX_PEOPLE: usize = 200;
@@ -156,8 +164,10 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// The graph of `links` after [`prune`].
-    pub fn new(links: Vec<TagLink>) -> Self {
+    /// The graph of `links` after [`prune`]. The links are sorted by pair
+    /// first, so the order they came in changes nothing.
+    pub fn new(mut links: Vec<TagLink>) -> Self {
+        links.sort_by(|x, y| (&x.a, &x.b).cmp(&(&y.a, &y.b)));
         let links = prune(links);
         let mut people: Vec<String> = links
             .iter()
@@ -270,10 +280,20 @@ impl Expansion {
     }
 }
 
-/// The group grown from the seed pair `a`, `b`: whoever has links to at
-/// least [`JOIN_LINKS`] members and gives it at least [`JOIN_SHARE`] of
-/// their weight joins, the most weight to the group first, until nobody
-/// qualifies or it has [`MAX_PEOPLE`]. Sorted.
+/// The group grown from the seed pair `a`, `b`, then checked. Sorted.
+///
+/// Growing: the group's fitness is the share of its members' weight that
+/// stays inside it (each link inside counts for both its people). Of those
+/// linked to at least [`JOIN_LINKS`] members, whoever raises the fitness
+/// most joins, ties to the most weight to the group, then the lower
+/// identity, until nobody raises it or the group has [`MAX_PEOPLE`]. Nobody
+/// is asked for a share of their own weight while the group is still small,
+/// so an even group of any size grows whole. Someone from another group
+/// with a few weak links to this one brings all their other links with
+/// them, which lowers the fitness, so they stay out.
+///
+/// Checking: a member giving the grown group less than [`MEMBER_SHARE`] of
+/// their weight leaves, again until nobody does.
 fn grow(graph: &Graph, a: u32, b: u32) -> Vec<u32> {
     let mut members = vec![a, b];
     // Those next to the group: links to it, and weight to it.
@@ -290,20 +310,60 @@ fn grow(graph: &Graph, a: u32, b: u32) -> Vec<u32> {
     };
     add(a, &members, &mut near);
     add(b, &members, &mut near);
+    // Twice the weight inside, and all the members' weight.
+    let seed = near_weight(graph, a, b);
+    let mut inside = 2.0 * seed;
+    let mut all = graph.total[a as usize] + graph.total[b as usize];
     while members.len() < MAX_PEOPLE {
+        let fitness = inside / all;
         let best = near
             .iter()
-            .filter(|&(&p, &(links, weight))| {
-                links >= JOIN_LINKS && weight >= graph.total[p as usize] * JOIN_SHARE - 1e-12
+            .filter(|&(_, &(links, _))| links >= JOIN_LINKS)
+            .map(|(&p, &(_, weight))| {
+                let after = (inside + 2.0 * weight) / (all + graph.total[p as usize]);
+                (after, weight, p)
             })
-            .max_by(|(p, (_, w)), (q, (_, v))| w.total_cmp(v).then(q.cmp(p)))
-            .map(|(&p, _)| p);
-        let Some(person) = best else { break };
+            .filter(|&(after, _, _)| after > fitness + 1e-12)
+            .max_by(|x, y| {
+                x.0.total_cmp(&y.0)
+                    .then(x.1.total_cmp(&y.1))
+                    .then(y.2.cmp(&x.2))
+            });
+        let Some((_, weight, person)) = best else {
+            break;
+        };
         members.push(person);
+        inside += 2.0 * weight;
+        all += graph.total[person as usize];
         add(person, &members, &mut near);
     }
     members.sort_unstable();
-    members
+    loop {
+        let leaving: Vec<u32> = members
+            .iter()
+            .copied()
+            .filter(|&p| {
+                let to_group: f64 = graph.adjacent[p as usize]
+                    .iter()
+                    .filter(|(other, _)| members.binary_search(other).is_ok())
+                    .map(|&(_, edge)| graph.edges[edge as usize].weight)
+                    .sum();
+                to_group < graph.total[p as usize] * MEMBER_SHARE - 1e-12
+            })
+            .collect();
+        if leaving.is_empty() {
+            return members;
+        }
+        members.retain(|p| !leaving.contains(p));
+    }
+}
+
+/// The weight of the link between `a` and `b`, if any.
+fn near_weight(graph: &Graph, a: u32, b: u32) -> f64 {
+    graph.adjacent[a as usize]
+        .iter()
+        .find(|&&(other, _)| other == b)
+        .map_or(0.0, |&(_, edge)| graph.edges[edge as usize].weight)
 }
 
 /// Whether sorted `x` and `y` share at least `num / den` of their people.
@@ -650,10 +710,10 @@ mod tests {
         assert!(!found[0].suggested);
     }
 
-    /// Someone with hundreds of links keeps their 50 strongest, and the
-    /// links between other people all stay.
+    /// Someone with more links than [`KEEP_LINKS_EACH`] keeps their
+    /// strongest, and the links between other people all stay.
     #[test]
-    fn a_prolific_person_keeps_50_links_and_pushes_nobody_out() {
+    fn a_prolific_person_keeps_their_strongest_links_and_pushes_nobody_out() {
         let mut acts = Vec::new();
         for (i, r) in names("r", 300).into_iter().enumerate() {
             for d in 0..(1 + i as i64 % 7) {
@@ -727,5 +787,207 @@ mod tests {
         }
         assert!(stops > 0);
         assert_eq!(expansion.candidates(&graph), find(links(&acts)));
+    }
+
+    /// The ADR 0046 §3.3 graphs (amended 2026-12-01): people shouldn't get
+    /// harder to find for having more healthy links.
+    fn whole(found: &[Candidate], people: &[String]) -> bool {
+        let mut want = people.to_vec();
+        want.sort();
+        found.iter().any(|c| c.members == want && c.suggested)
+    }
+
+    /// An even group of 10, 50 or 200, everyone resharing everyone on the
+    /// same days, is one group.
+    #[test]
+    fn even_groups_of_any_size_are_one_group() {
+        for n in [10, 50, MAX_PEOPLE] {
+            let people = names("p", n);
+            let mut acts = Vec::new();
+            clique(&people, &[1, 4, 8, 12], &mut acts);
+            let found = find_in(&acts);
+            assert_eq!(found.len(), 1, "{n}: {} groups", found.len());
+            assert!(whole(&found, &people), "{n}: {:?}", found[0].members.len());
+        }
+    }
+
+    /// Dana is fully part of two dense groups: two groups, both with her.
+    #[test]
+    fn two_dense_groups_sharing_one_person_overlap() {
+        let (mut pros, mut inv) = (names("p", 10), names("i", 10));
+        pros.push("dana".into());
+        inv.push("dana".into());
+        let mut acts = Vec::new();
+        clique(&pros, &[1, 4, 8, 12], &mut acts);
+        clique(&inv, &[2, 5, 9, 13], &mut acts);
+        let found = find_in(&acts);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(whole(&found, &pros) && whole(&found, &inv));
+    }
+
+    /// Two groups with a few one-day links between them stay apart, even
+    /// where one person has two links into the other group.
+    #[test]
+    fn groups_with_weak_links_between_them_stay_apart() {
+        let (pros, inv) = (names("p", 10), names("i", 10));
+        let mut acts = Vec::new();
+        clique(&pros, &[1, 4, 8, 12], &mut acts);
+        clique(&inv, &[2, 5, 9, 13], &mut acts);
+        for k in 0..5 {
+            acts.push((pros[k].clone(), inv[k].clone(), 3));
+            acts.push((inv[k].clone(), pros[k + 1].clone(), 6));
+        }
+        let found = find_in(&acts);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(whole(&found, &pros) && whole(&found, &inv));
+    }
+
+    /// A group of 4 beside one of 50 under the same tag, a few weak links
+    /// between them: both are found.
+    #[test]
+    fn a_small_group_beside_a_large_one_is_found_too() {
+        let (small, large) = (names("s", 4), names("l", 50));
+        let mut acts = Vec::new();
+        clique(&small, &[1, 3, 6], &mut acts);
+        clique(&large, &[2, 5, 9, 13], &mut acts);
+        for k in 0..3 {
+            acts.push((small[k].clone(), large[k].clone(), 7));
+        }
+        let found = find_in(&acts);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(whole(&found, &small) && whole(&found, &large));
+    }
+
+    /// The overlapping and weakly linked graphs, their evidence shuffled:
+    /// the same groups.
+    #[test]
+    fn evidence_in_any_order_gives_the_same_groups() {
+        let (mut pros, mut inv) = (names("p", 10), names("i", 10));
+        let mut acts = Vec::new();
+        clique(&pros, &[1, 4, 8, 12], &mut acts);
+        clique(&inv, &[2, 5, 9, 13], &mut acts);
+        for k in 0..5 {
+            acts.push((pros[k].clone(), inv[k].clone(), 3));
+        }
+        pros.push("dana".into());
+        inv.push("dana".into());
+        for other in pros.iter().chain(&inv).filter(|p| *p != "dana") {
+            for d in [1, 6, 11] {
+                acts.push(("dana".into(), other.clone(), d));
+                acts.push((other.clone(), "dana".into(), d));
+            }
+        }
+        let first = find_in(&acts);
+        assert_eq!(first.len(), 2);
+        // A fixed shuffle: a multiplicative step through the indexes.
+        let n = acts.len();
+        let step = (1..n)
+            .rev()
+            .find(|k| gcd(*k, n) == 1 && *k > n / 3)
+            .unwrap();
+        let shuffled: Vec<_> = (0..n).map(|i| acts[i * step % n].clone()).collect();
+        assert_eq!(find_in(&shuffled), first);
+        let mut graph_links = links(
+            &shuffled
+                .iter()
+                .map(|(x, y, d)| (x.as_str(), y.as_str(), *d))
+                .collect::<Vec<_>>(),
+        );
+        let m = graph_links.len();
+        graph_links.rotate_left(m / 3);
+        graph_links.swap(0, m - 1);
+        assert_eq!(find(graph_links), first);
+    }
+
+    fn gcd(a: usize, b: usize) -> usize {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+
+    /// A fixed pseudo-random sequence below `n`, for the graphs below.
+    fn sequence(seed: u64) -> impl FnMut(u64) -> u64 {
+        let mut state = seed;
+        move |n| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % n
+        }
+    }
+
+    /// A community isn't a clique: 50 people each resharing 6 others of it,
+    /// and 200 each resharing 8, over the month, are one group each.
+    #[test]
+    fn sparse_communities_are_found_whole() {
+        let mut rnd = sequence(11);
+        for (n, each) in [(50, 6), (MAX_PEOPLE, 8)] {
+            let people = names("c", n);
+            let mut acts = Vec::new();
+            for x in &people {
+                for _ in 0..each {
+                    let y = &people[rnd(n as u64) as usize];
+                    for _ in 0..3 {
+                        acts.push((x.clone(), y.clone(), rnd(30) as i64));
+                    }
+                }
+            }
+            let found = find_in(&acts);
+            assert_eq!(found.len(), 1, "{n}: {} groups", found.len());
+            assert!(whole(&found, &people), "{n}");
+        }
+    }
+
+    /// Each of ten prospectors reshares an investor on as many days as
+    /// they reshare each other: still two groups. So is a chain of four
+    /// groups, each sharing two people with the next.
+    #[test]
+    fn groups_linked_as_often_as_within_stay_apart() {
+        let (pros, inv) = (names("p", 10), names("i", 10));
+        let mut acts = Vec::new();
+        clique(&pros, &[1, 4, 8, 12], &mut acts);
+        clique(&inv, &[2, 5, 9, 13], &mut acts);
+        for (k, p) in pros.iter().enumerate() {
+            for d in 20..24 {
+                acts.push((p.clone(), inv[k * 3 % 10].clone(), d));
+            }
+        }
+        let found = find_in(&acts);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(whole(&found, &pros) && whole(&found, &inv));
+
+        let mut acts = Vec::new();
+        let chain: Vec<Vec<String>> = (0..4)
+            .map(|g| (0..8).map(|i| format!("q{:02}", g * 6 + i)).collect())
+            .collect();
+        for group in &chain {
+            clique(group, &[1, 4, 8, 12], &mut acts);
+        }
+        let found = find_in(&acts);
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert!(chain.iter().all(|g| whole(&found, g)));
+    }
+
+    /// Two groups of 12 sharing three people, among 1,000 others resharing
+    /// at random, members too: the two groups, and nobody from the noise.
+    #[test]
+    fn groups_amid_noise_take_none_of_it() {
+        let mut rnd = sequence(7);
+        let noise = names("n", 1_000);
+        let mut acts = Vec::new();
+        let first = names("g", 12);
+        let mut second = names("h", 9);
+        second.extend(names("g", 3));
+        clique(&first, &[1, 4, 8, 12], &mut acts);
+        clique(&second, &[2, 5, 9, 13], &mut acts);
+        for x in noise.iter().chain(&first) {
+            for _ in 0..10 {
+                let y = &noise[rnd(1_000) as usize];
+                if x != y {
+                    acts.push((x.clone(), y.clone(), rnd(30) as i64));
+                }
+            }
+        }
+        let found = find_in(&acts);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(whole(&found, &first) && whole(&found, &second));
     }
 }
