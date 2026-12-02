@@ -246,3 +246,74 @@ Acceptance for the revised policy, set before it's run:
 | Inactive relationships | Expire |
 | Churn at a full store | No unacceptable lock delays |
 | Network | Measured again after startup has settled |
+
+## Exploring the drop order (2026-12-02)
+
+Before amending ADR 0046, the drop order was explored as plain code: `groups::drop_order`, an ignored test (`cargo test -p osp-node --lib --release groups::drop_order -- --ignored --nocapture`, `OSP_SEED`, 5 s). It rebuilds part 3's world in memory as acts:
+
+- 248 friend groups of 20, each under its own tag (the last group has 6)
+- regions and the three noise tags
+- `@-opal`'s 4 and 50
+
+It adds four cases:
+
+- a new group of 5 under `@-opal` from day 20
+- a group of 8 under `@-opal` that stops on day 10
+- someone resharing every post of band 2's, every day
+- the burst of 300 keys under band 0's tag on day 25
+
+Each day the store is kept to 100,000 acts as the node keeps it: the window, the cap per identity, the fair split between tags. Only the order within a tag changes. Every tag's groups are then found by `groups::find`, as the pass finds them. A friend group counts as found when one suggested group holds at least two thirds of it.
+
+**The model reproduces the measured run.** Under today's order, the resharer with the most acts first, 1 friend group of 248 is found on day 30. `@-opal`'s 4 is suggested and its 50 isn't, as on the nodes.
+
+**Keeping everything isn't the ceiling.** With no budget, every friend group is found, but at 17% precision on day 30. Each found group is about 120 people, its whole region: anyone who reshared two members' posts once joins, since all of their weight under that tag goes to the group. Dropping isolated acts first is what keeps groups exact.
+
+**The orders compared.** In every relationship order, a pair's core is one act on each of its latest 3 days, with an act in each direction if it has one. Everything else is surplus and goes first, oldest first. Established pairs (3 days) and new ones (1 or 2) then share the tag's room. New pairs are guaranteed the reserve; one-day pairs go first, then the oldest. A pair that has had 3 days stays established while it keeps any act. Established pairs with no act in a week go first, oldest first. The rules differ in what goes next:
+
+| Rule | What goes next |
+| --- | --- |
+| Oldest | The pair whose last act is oldest, whole |
+| Balance | The pair whose two people both keep the most pairs, whole, so everyone keeps a few |
+| Shed | The person keeping the most pairs gives one up, whole, to their partner ranked highest in a fixed random order. A dense core remains |
+| Depth | A pair has a link (its newest day) and depth (its two older days). Only seeds need 3 days; a member needs only links. In classes: depth where both people keep another seed, then links where both keep another link, then someone's last seed, then someone's last link. Shed within each class |
+
+Day 30, seed 46, a 25% reserve unless named:
+
+| Order | Friend groups found | Precision | `@-opal` 4 | `@-opal` 50 | New 5 (from day 20) | Stopped 8 (day 10) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Unlimited | 248 | 17% | exact | exact | exact | kept, 171 acts |
+| Today's | 1 | 9% | exact | no | exact | kept, 48 acts |
+| Oldest | 248 | 96% | no | no | exact | gone, 15 acts |
+| Balance | 248 | 96% | exact | no | exact | gone, 15 acts |
+| Shed | 248 | 95% | exact | no | exact | gone, 12 acts |
+| **Depth** | **248** | **95%** | **exact** | **47 of 50** | **exact, day 23** | **gone, 2 acts** |
+| Depth, no reserve | 248 | 100% | exact | 43 of 50 | never | gone |
+| Depth, 50% reserve | 248 | 62% | exact | 40 of 50 | exact | gone, 10 acts |
+
+Seeds 7 and 1234 give the same: depth finds all 248 friend groups, and 48 and 46 of the 50. With no reserve, the new group of 5 never emerges. With 50%, the reserve fills with outsiders' one-day pairs and precision falls.
+
+Floods, 3 days from the day-30 store, depth with a 25% reserve:
+
+| Flood | Friend groups found | A core of each found | `@-opal` 4 and 50 |
+| --- | --- | --- | --- |
+| 5,000 keys under region 0's tag | 248 | 247 | exact, 46 of 50 |
+| 5,000 keys under band 1's tag | 248, band 1 exact | 247 | exact, 46 of 50 |
+| 5,000 tags of 3 | 137 | 246 | both lost |
+
+In each flood within one tag, the fair split keeps every other tag whole (0 acts lost), and the tag's one-day pairs take the flood. The 5,000 tags of 3 halve every tag's share, and further in this model than on the nodes: 79 acts per real tag, against 184 measured, since here every flood act is seen at once. A core of each group stays: at least 3 of its people suggested as a group, two thirds of it theirs. Today's order finds none.
+
+**Against the acceptance table:**
+
+| Case | In this model |
+| --- | --- |
+| 250 friend groups in a full store | 248 of 248, 95% precision |
+| A small group beside a large one | `@-opal`'s 4 exact, its 50 at 47 of 50 |
+| Established groups holding the store | A new group of 5 under `@-opal` suggested on its third day |
+| Many isolated acts | The burst left band 0 found. Floods under one tag left every group found |
+| One prolific pair | A pair keeps at most 4 acts. Someone resharing all 20 of band 2's posts daily keeps 40 of its 362 acts, and band 2 is found |
+| Floods | Above |
+| Inactive relationships | The group that stopped on day 10 keeps 2 acts by day 20 and isn't suggested |
+| Churn at a full store | Not in this model: measured when built |
+| Network | Not in this model: measured when built |
+
+**For the amendment:** depth with a 25% reserve and a week to go stale. It needs one thing the store doesn't have: a mark on each pair that has reached 3 days, kept while the pair has any act. The mark only orders drops; links and groups come from acts alone, so a delete, block or withdrawal still removes what it removes.

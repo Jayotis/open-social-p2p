@@ -33,6 +33,8 @@ use crate::{
     node::Core,
 };
 
+#[cfg(test)]
+mod drop_order;
 #[cfg(any(test, feature = "sim"))]
 pub mod probe;
 
