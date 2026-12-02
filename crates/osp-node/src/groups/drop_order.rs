@@ -559,11 +559,13 @@ struct World {
     opal_gone: Vec<Person>,
     /// Reshares every one of band 2's posts every day.
     prolific: Person,
+    arrival: Arrival,
 }
 
 impl World {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64, arrival: Arrival) -> Self {
         let mut w = World {
+            arrival,
             rng: Rng(seed),
             next: 0,
             crowd: vec![],
@@ -637,8 +639,22 @@ impl World {
                 }
             }
         }
+        let arrival = self.arrival;
         let mut among = |people: &[Person], k: usize, tag: Tag, out: &mut Vec<_>| {
             for &p in people {
+                if arrival.distinct {
+                    // As `osp-groups` does: k others, each once, of which a
+                    // listing carries the newest `listed`.
+                    let mut others: Vec<Person> =
+                        people.iter().copied().filter(|&q| q != p).collect();
+                    let k = k.min(arrival.listed.unwrap_or(k)).min(others.len());
+                    for i in 0..k {
+                        let j = i + rng.below(others.len() - i);
+                        others.swap(i, j);
+                        out.push((tag, (p, others[i], d)));
+                    }
+                    continue;
+                }
                 for _ in 0..k {
                     let q = people[rng.below(people.len())];
                     if q != p {
@@ -649,20 +665,51 @@ impl World {
         };
         among(&self.opal_small, 3, OPAL, &mut out);
         among(&self.opal_large, 10, OPAL, &mut out);
-        if day >= 20 {
+        if arrival.extras && day >= 20 {
             among(&self.opal_new, 2, OPAL, &mut out);
         }
-        if day < 10 {
+        if arrival.extras && day < 10 {
             among(&self.opal_gone, 3, OPAL, &mut out);
         }
         for (tag, people) in floods {
             among(people, 5, *tag, &mut out);
         }
-        for q in self.band_members(2) {
-            out.push((band(2), (self.prolific, q, d)));
+        if arrival.extras {
+            for q in self.band_members(2) {
+                out.push((band(2), (self.prolific, q, d)));
+            }
         }
         out
     }
+}
+
+/// How acts reach the store: the exploration's way, or nearer to how
+/// `osp-groups` brings them to a node, to find what makes the two differ.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Arrival {
+    /// `@-opal`'s and the floods' reshares go to different people each day,
+    /// as `osp-groups` picks them, rather than at random with repeats.
+    distinct: bool,
+    /// At most this many of a person's reshares a day reach the store: a
+    /// listing carries their 5 newest, and the node reads it once a round,
+    /// after the day's reshares.
+    listed: Option<usize>,
+    /// The cases only the exploration has: a new group of 5 and one that
+    /// stops, both under `@-opal`, and band 2's prolific resharer.
+    extras: bool,
+    /// A day's acts arrive in this many parts, in the order of their
+    /// resharers as a directory lists them, the store trimmed after each:
+    /// the node trims at each pass while it reads.
+    parts: usize,
+}
+
+impl Arrival {
+    const EXPLORED: Arrival = Arrival {
+        distinct: false,
+        listed: None,
+        extras: true,
+        parts: 1,
+    };
 }
 
 /// Every tag's groups as of `today`.
@@ -829,7 +876,16 @@ const HEADER: &str = "| Order | Day | Acts | Bands found | Cores found | Coverag
 
 /// Runs one order through the month and the floods, printing a table.
 fn run(order: Order, seed: u64) -> (Vec<String>, Vec<String>) {
-    let mut world = World::new(seed);
+    run_with(order, seed, Arrival::EXPLORED, true)
+}
+
+fn run_with(
+    order: Order,
+    seed: u64,
+    arrival: Arrival,
+    with_floods: bool,
+) -> (Vec<String>, Vec<String>) {
+    let mut world = World::new(seed, arrival);
     let mut store = Store::default();
     let mut rows = Vec::new();
     // Burst: 300 new keys under band 0's tag, on day 25 only.
@@ -840,10 +896,18 @@ fn run(order: Order, seed: u64) -> (Vec<String>, Vec<String>) {
         } else {
             vec![]
         };
-        for (tag, act) in world.day(day, &floods) {
-            store.add(tag, act);
+        let mut acts = world.day(day, &floods);
+        if arrival.parts > 1 {
+            // A directory lists people in the order they were made.
+            acts.sort_by_key(|(_, a)| a.0);
         }
-        store.trim(BASE + day, order);
+        let per = acts.len().div_ceil(arrival.parts.max(1)).max(1);
+        for part in acts.chunks(per) {
+            for &(tag, act) in part {
+                store.add(tag, act);
+            }
+            store.trim(BASE + day, order);
+        }
         if [5, 10, 20, 23, 25, 26, 30].contains(&day) {
             let found = groups(&store, BASE + day);
             if std::env::var("OSP_DEBUG").is_ok() && day == 30 {
@@ -889,6 +953,9 @@ fn run(order: Order, seed: u64) -> (Vec<String>, Vec<String>) {
             rows.push(line(order, day, &store, &score(&world, &store, &found)));
         }
     }
+    if !with_floods {
+        return (rows, Vec::new());
+    }
     // Floods from the day-30 store, 3 days each.
     let mut flood_rows = Vec::new();
     let before: BTreeMap<Tag, usize> = store.tags.iter().map(|(t, a)| (*t, a.len())).collect();
@@ -916,6 +983,7 @@ fn run(order: Order, seed: u64) -> (Vec<String>, Vec<String>) {
             opal_new: world.opal_new.clone(),
             opal_gone: world.opal_gone.clone(),
             prolific: world.prolific,
+            arrival: world.arrival,
         };
         let mut s = store.clone();
         for day in DAYS..DAYS + FLOOD_DAYS {
@@ -1015,6 +1083,78 @@ fn explore_drop_order() {
     for (_, floods) in &results {
         for r in floods {
             println!("{r}");
+        }
+    }
+}
+
+/// Why do the nodes keep `@-opal`'s 50 as a group of 36 where the
+/// exploration kept 47 (P12 3.4, the rerun on the relationship order)? The
+/// node's order, unchanged, with acts arriving more and more as
+/// `osp-groups` brings them: every 5 of a day's acts are the store's, then
+/// trims while they arrive. Ignored: run by hand,
+///
+/// ```text
+/// cargo test -p osp-node --lib --release groups::drop_order::explore_arrival -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore]
+fn explore_arrival() {
+    let seed = std::env::var("OSP_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(46);
+    let harness = Arrival {
+        distinct: true,
+        listed: None,
+        extras: false,
+        parts: 1,
+    };
+    let ways: Vec<(&str, Arrival)> = vec![
+        ("as explored", Arrival::EXPLORED),
+        ("the harness's world, whole days", harness),
+        (
+            "listings carry 5 a day",
+            Arrival {
+                listed: Some(5),
+                ..harness
+            },
+        ),
+        (
+            "trimmed 10 times while a day arrives",
+            Arrival {
+                parts: 10,
+                ..harness
+            },
+        ),
+        (
+            "trimmed 100 times while a day arrives",
+            Arrival {
+                parts: 100,
+                ..harness
+            },
+        ),
+        (
+            "5 a day, trimmed 100 times",
+            Arrival {
+                listed: Some(5),
+                parts: 100,
+                ..harness
+            },
+        ),
+    ];
+    let results: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = ways
+            .iter()
+            .map(|&(_, a)| s.spawn(move || run_with(Order::Production, seed, a, false)))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    println!("\nSeed {seed}, the node's order, day 30.\n");
+    println!("| Arrival | {}", &HEADER[2..HEADER.find('\n').unwrap()]);
+    println!("| --- {}", &HEADER[HEADER.find('\n').unwrap() + 1..]);
+    for ((what, _), (rows, _)) in ways.iter().zip(&results) {
+        for r in rows.iter().filter(|r| r.contains("| 30 |")) {
+            println!("| {what} {r}");
         }
     }
 }

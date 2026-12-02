@@ -37,6 +37,44 @@ pub mod order;
 #[cfg(test)]
 mod parity;
 
+/// For the measured run (P12 3.4): each tag a trim cuts for the budgets, as
+/// it was just before and just after, so the harness can check the drops
+/// against the order's rules at every trim rather than from daily
+/// snapshots. Only in the simulator's build.
+#[cfg(feature = "sim")]
+pub mod audit {
+    use std::sync::{Arc, Mutex};
+
+    /// One tag cut by a trim.
+    pub struct Cut {
+        /// The database file, telling one node from another.
+        pub db: String,
+        pub tag: String,
+        pub today: i64,
+        /// The acts the tag was to keep.
+        pub target: usize,
+        /// Its marked pairs and its acts (resharer, author, day) as read
+        /// for the cut, then read again once its drops were deleted.
+        pub marked: Vec<(String, String)>,
+        pub before: Vec<super::order::Act<String>>,
+        pub after: Vec<super::order::Act<String>>,
+    }
+
+    pub type Hook = Arc<dyn Fn(Cut) + Send + Sync>;
+
+    static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+
+    /// Calls `hook` with every cut from now on, in every node of the
+    /// process; `None` stops.
+    pub fn set(hook: Option<Hook>) {
+        *HOOK.lock().unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    pub(super) fn hook() -> Option<Hook> {
+        HOOK.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 /// The kept evidence's limits (ADR 0046 choice 6). Starting values, to be
 /// explored on home-node hardware and fixed before the measured run.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -401,6 +439,20 @@ impl Db {
                     trimmed.for_budget += n;
                     trimmed.batches += 1;
                     dropped += n;
+                }
+                #[cfg(feature = "sim")]
+                if let Some(hook) = audit::hook() {
+                    let (after, _) = self.tag_store(&tag)?;
+                    let db = self.conn().path().unwrap_or_default().to_string();
+                    hook(audit::Cut {
+                        db,
+                        tag: tag.clone(),
+                        today,
+                        target,
+                        marked: marked.into_iter().collect(),
+                        before: acts,
+                        after,
+                    });
                 }
             }
             if dropped == 0 {
