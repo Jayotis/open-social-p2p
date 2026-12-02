@@ -263,7 +263,12 @@ const STALE_DAYS: i64 = 7;
 ///
 /// 1. The cut keeps its target.
 /// 2. Surplus first: if a pair lost one of its newest 3 days, no pair
-///    keeps a fourth.
+///    keeps more than its core. A pair's core is one act on each of its
+///    newest 3 days and, when those don't cover both directions, its
+///    newest act the other way, which can be on an older day. Bounded
+///    here from outside the order: at most one act on each of the newest
+///    3 days, plus one if the pair has acts both ways. (A first version
+///    took any fourth day as surplus, and flagged the other way's act.)
 /// 3. New pairs (fewer than 3 days, not marked): a two-day pair loses a
 ///    day only when no one-day pair keeps an act; and when new pairs lose
 ///    a day, they keep at least the reserve, or every day they had if
@@ -288,15 +293,17 @@ fn check_cut(cut: &osp_node::evidence_audit::Cut) -> Vec<String> {
     let mut problems = Vec::new();
     if kept.len() != cut.target {
         problems.push(format!(
-            "kept {} of {} acts, its target {}",
+            "target: kept {} of {} acts, its target {}",
             kept.len(),
             cut.before.len(),
             cut.target
         ));
     }
     let mut days_before: BTreeMap<Pair, BTreeSet<i64>> = BTreeMap::new();
+    let mut resharers: HashMap<Pair, HashSet<&String>> = HashMap::new();
     for (r, a, d) in &cut.before {
         days_before.entry(pair(r, a)).or_default().insert(*d);
+        resharers.entry(pair(r, a)).or_default().insert(r);
     }
     let mut days_after: HashMap<Pair, BTreeSet<i64>> = HashMap::new();
     let mut acts_after: HashMap<Pair, usize> = HashMap::new();
@@ -306,7 +313,7 @@ fn check_cut(cut: &osp_node::evidence_audit::Cut) -> Vec<String> {
     }
     let marked: HashSet<Pair> = cut.marked.iter().cloned().collect();
     let reserve = (RESERVE * cut.target as f64).ceil() as usize;
-    let (mut lost_core, mut fourth) = (0, 0);
+    let (mut lost_core, mut over_core) = (0, 0);
     let (mut new_lost, mut new_two_day_lost, mut new_one_day_kept) = (false, false, false);
     let (mut new_kept, mut new_days) = (0, 0);
     let (mut est_lost, mut active_lost, mut stale_kept) = (false, false, false);
@@ -318,7 +325,9 @@ fn check_cut(cut: &osp_node::evidence_audit::Cut) -> Vec<String> {
             .take(3)
             .any(|d| !after.is_some_and(|a| a.contains(d)));
         lost_core += usize::from(lost);
-        fourth += usize::from(after.map_or(0, |a| a.len()) > 3);
+        let both_ways = resharers.get(p).is_some_and(|r| r.len() == 2);
+        let core = days.len().min(3) + usize::from(both_ways);
+        over_core += usize::from(acts_after.get(p).copied().unwrap_or(0) > core);
         if days.len() >= 3 || marked.contains(p) {
             let newest = *days.last().expect("a pair has a day");
             if newest <= cut.today - STALE_DAYS {
@@ -335,26 +344,29 @@ fn check_cut(cut: &osp_node::evidence_audit::Cut) -> Vec<String> {
             new_one_day_kept |= days.len() == 1 && after.is_some();
         }
     }
-    if lost_core > 0 && fourth > 0 {
+    if lost_core > 0 && over_core > 0 {
         problems.push(format!(
-            "{lost_core} pairs lost one of their newest 3 days while {fourth} keep a fourth"
+            "surplus: {lost_core} pairs lost one of their newest 3 days while {over_core} keep more than their core"
         ));
     }
     if new_two_day_lost && new_one_day_kept {
-        problems.push("a two-day new pair lost a day while a one-day pair kept one".into());
+        problems
+            .push("new pairs: a two-day new pair lost a day while a one-day pair kept one".into());
     }
     if new_lost && new_kept < reserve.min(new_days) {
         problems.push(format!(
-            "new pairs lost days, keeping {new_kept} acts, below the reserve of {reserve}"
+            "reserve: new pairs lost days, keeping {new_kept} acts, below the reserve of {reserve}"
         ));
     }
     if est_lost && new_kept > reserve {
         problems.push(format!(
-            "an established pair lost a day while new pairs kept {new_kept} acts, over the reserve of {reserve}"
+            "reserve: an established pair lost a day while new pairs kept {new_kept} acts, over the reserve of {reserve}"
         ));
     }
     if active_lost && stale_kept {
-        problems.push("an active established pair lost a day while a stale one kept an act".into());
+        problems.push(
+            "stale: an active established pair lost a day while a stale one kept an act".into(),
+        );
     }
     problems
 }
@@ -1034,9 +1046,14 @@ pub async fn run(settings: &Settings) -> Result<String> {
             .unwrap_or_else(|| db.to_string())
     };
     for (db, (cuts, problems)) in &audit {
+        let mut by_rule: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in problems {
+            let rule = p.split(": ").nth(2).unwrap_or("");
+            *by_rule.entry(rule).or_default() += 1;
+        }
         writeln!(
             log,
-            "drop order, {}: {cuts} cuts checked before and after, {} problems",
+            "drop order, {}: {cuts} cuts checked before and after, {} problems {by_rule:?}",
             label(db),
             problems.len()
         )?;
@@ -1236,7 +1253,7 @@ mod tests {
             .chain((0..3).map(|d| ("dan", "kim", 100 - d)))
             .collect();
         let after: Vec<(&str, &str, i64)> = (0..4).map(|d| ("al", "jim", 100 - d)).collect();
-        assert!(check_cut(&cut(&before, &after, &[]))[0].contains("keep a fourth"));
+        assert!(check_cut(&cut(&before, &after, &[]))[0].contains("more than their core"));
 
         // A two-day new pair loses a day while a one-day pair keeps one.
         let before = [("a", "b", 100), ("a", "b", 99), ("c", "d", 100)];
@@ -1290,5 +1307,29 @@ mod tests {
         let mut c = cut(&[("a", "b", 100), ("c", "d", 100)], &[("a", "b", 100)], &[]);
         c.target = 2;
         assert!(check_cut(&c)[0].contains("target"));
+    }
+
+    /// The other way's newest act is core, though on a fourth day: no
+    /// problem when another pair loses a day.
+    #[test]
+    fn the_other_ways_act_is_core() {
+        let before = [
+            ("al", "jim", 100),
+            ("al", "jim", 99),
+            ("al", "jim", 98),
+            ("jim", "al", 90),
+            ("dan", "kim", 100),
+            ("dan", "kim", 99),
+            ("dan", "kim", 98),
+        ];
+        let after = [
+            ("al", "jim", 100),
+            ("al", "jim", 99),
+            ("al", "jim", 98),
+            ("jim", "al", 90),
+            ("dan", "kim", 100),
+            ("dan", "kim", 99),
+        ];
+        assert!(check_cut(&cut(&before, &after, &[])).is_empty());
     }
 }
