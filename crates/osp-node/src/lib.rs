@@ -73,6 +73,9 @@ pub use config::{
 };
 pub use db::BlobClass;
 pub use endpoints::PeerEndpoints;
+/// Measures of the emerging groups pass, for the measured run (ADR 0046 §3.4).
+#[cfg(feature = "sim")]
+pub use groups::probe as groups_probe;
 pub use home::Home;
 pub use meet::{Acquaintance, IntroductionCounts, MeetingTimes, Stage};
 #[cfg(feature = "sim")]
