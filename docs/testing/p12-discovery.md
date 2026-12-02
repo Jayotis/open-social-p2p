@@ -203,7 +203,26 @@ The first run, on 74a69cf, missed four marks through two harness bugs, not the n
 - The 30 burst keys went on acting every day after day 20, which made them a group active for weeks. The plan has them on day 20 only. That gave the false `@-gold` group of 30, the "No suggestion" miss, and precision falling to 84% from day 30.
 - The answers are given after day 10's record, so the checks should start at day 11, and Later's 7 days end in day 18's record, not day 17's.
 
-The rerun on 0eb4d86 follows below.
+The rerun on 0eb4d86 met every mark, in 15 minutes:
+
+| Mark | Result |
+| --- | --- |
+| Expected groups | **Met.** All 12 observers running on day 59 suggested exactly their expected groups, with no false suggestion; Dana in both `@-gold` groups on Wide readers and Late |
+| Partial views | **Met.** Never |
+| Time to suggestion | **Met.** Every group first suggested on day 2, its third day of acts |
+| No suggestion | **Met.** Two days, star, burst, listed together and prolific never suggested |
+| Burst doesn't disturb | **Met.** Prospectors and investors exact on days 20 and 21 |
+| Listings move on | **Met.** Ten exact everywhere |
+| Weeks-old found late | **Met.** Late suggested it on day 15, its first day reading: a listing's 5 newest reshares already spanned 3 days |
+| Prolific within their share | **Met.** At most 435 kept acts |
+| Handles and answers | **Met.** One handle per group per observer, restarts included; Interested kept; Later's group back on day 18 with its handle |
+| No outlives its group | **Met.** On the 3 answering observers still running, fifty's new group from day 49 was kept under a new handle and never shown |
+| Window | **Met.** No acts of fifty's and no group of its on days 46–48 |
+| The stopped node | **Met.** 12 ran to the end: Wide 3 stopped, Wide 2, North 0 and South 0 restarted |
+
+Precision was 100% on every day sampled, and recall 100% except 98% on days 20 and 30. That's Late and fifty: Late started on day 15, after fifty had gone quiet, so it never had fifty to find, but the daily tally counted it.
+
+**Louvain** on a Wide reader's `@-gold` links put Dana with the investors (9) and the prospectors on their own (8). The seed expansion kept her in both, which Louvain can't.
 
 ## Decision (2026-12-02)
 
