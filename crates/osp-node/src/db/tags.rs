@@ -21,7 +21,7 @@ use osp_proto::{Note, Payload, SignedObject, tags::tags};
 use rusqlite::{Connection, params};
 use tracing::info;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "sim"))]
 use super::Db;
 use super::{NOT_OPENED, day_of, now_ms};
 
@@ -55,7 +55,7 @@ impl TagLink {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "sim"))]
 impl Db {
     /// The links under `tag` (its key) from the last
     /// [`TAG_WINDOW_DAYS`] of reshares, sorted by pair.
@@ -70,6 +70,20 @@ impl Db {
         let mut stmt = conn.prepare("SELECT tag, since_ms FROM tags_due ORDER BY since_ms, tag")?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Marks every tag with kept acts due, for measuring a pass with all of
+    /// them (`groups::probe`).
+    pub fn mark_every_tag_due(&self) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO tags_due (tag) SELECT DISTINCT tag FROM tag_acts",
+            [],
+        )?;
+        stamp_due(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 }
 

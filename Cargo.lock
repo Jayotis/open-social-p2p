@@ -3132,6 +3132,7 @@ dependencies = [
  "osp-node",
  "osp-proto",
  "osp-tor",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

@@ -198,6 +198,19 @@ fn new_group(tree: &mut Tree, parent: Option<u32>, people: usize) -> u32 {
     (tree.groups.len() - 1) as u32
 }
 
+/// Plain Louvain at resolution 1 over the whole graph, with no tree and no
+/// limit on a group's size: for comparing with the emerging groups' seed
+/// expansion in the measured run (ADR 0046 §3.4).
+#[cfg(any(test, feature = "sim"))]
+pub fn communities(graph: &Graph) -> Vec<Vec<u32>> {
+    let members: Vec<u32> = (0..graph.adj.len() as u32).collect();
+    let whole = Weighted {
+        adj: graph.adj.clone(),
+        own: vec![0.0; members.len()],
+    };
+    collect(&louvain(&whole, 1.0), &members)
+}
+
 /// Splits `members` into at least two parts by the lines between them.
 fn split(graph: &Graph, members: &[u32]) -> Vec<Vec<u32>> {
     let place: HashMap<u32, u32> = members

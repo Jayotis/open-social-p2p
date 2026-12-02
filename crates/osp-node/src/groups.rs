@@ -33,6 +33,9 @@ use crate::{
     node::Core,
 };
 
+#[cfg(any(test, feature = "sim"))]
+pub mod probe;
+
 /// Each person keeps only their this many strongest links under a tag, and
 /// a link stays when it's among the strongest of both its people, so one
 /// prolific person can't fill a tag's graph. As many as a full group of
