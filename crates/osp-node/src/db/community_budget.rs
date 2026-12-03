@@ -40,6 +40,29 @@ use super::Db;
 /// Most former subscriptions whose remains are kept.
 pub(crate) const MAX_FORMER: usize = 100;
 
+/// What one tombstone counts for in the budget: a target's and an author's
+/// IDs, and the row around them.
+pub(crate) const TOMBSTONE_BYTES: u64 = 192;
+
+/// The room the node gave a record before checking it (ADR 0047 §4.5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Admission {
+    /// Bytes of ordinary records to remove first, by community, in the
+    /// record's own transaction once it has passed every check.
+    pub removals: Vec<(CommunityId, u64)>,
+    /// Former subscriptions whose remains go first, the same way.
+    pub former: Vec<CommunityId>,
+    /// No room at all: check it, store nothing, and say whether it passed.
+    pub check_only: bool,
+}
+
+/// What became of an admitted record, and the bytes removed for it.
+#[derive(Debug)]
+pub(crate) struct Admitted {
+    pub received: crate::community::Received,
+    pub freed: Vec<(CommunityId, u64)>,
+}
+
 /// The scopes a community catches up in: those with kinds a node may read
 /// from another (ADR 0045 §2.2). The others are closed until their stages,
 /// so no peer would list them, and they aren't waited for.
@@ -65,21 +88,47 @@ pub(crate) struct RecordBytes {
 
 impl Db {
     /// Bytes of the records this node keeps for `community`, and of the
-    /// essential ones among them.
+    /// essential ones among them: those stored, those waiting for one they
+    /// depend on, and its tombstones, which are essential.
     pub(crate) fn community_record_bytes(&self, community: &CommunityId) -> Result<RecordBytes> {
         let (all, essential): (i64, i64) = self.conn().query_row(
             &format!(
-                "SELECT COALESCE(SUM(r.bytes), 0),
-                        COALESCE(SUM(CASE WHEN {ESSENTIAL} THEN r.bytes END), 0)
-                 FROM community_records r WHERE r.community = ?1"
+                "SELECT
+                   (SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
+                    WHERE r.community = ?1)
+                   + (SELECT COALESCE(SUM(bytes), 0) FROM community_pending
+                      WHERE community = ?1)
+                   + (SELECT COUNT(*) * ?2 FROM community_tombstones WHERE community = ?1),
+                   (SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
+                    WHERE r.community = ?1 AND {ESSENTIAL})
+                   + (SELECT COALESCE(SUM(bytes), 0) FROM community_pending
+                      WHERE community = ?1 AND essential)
+                   + (SELECT COUNT(*) * ?2 FROM community_tombstones WHERE community = ?1)"
             ),
-            params![community.to_string()],
+            params![community.to_string(), TOMBSTONE_BYTES as i64],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         Ok(RecordBytes {
             all: all.max(0) as u64,
             essential: essential.max(0) as u64,
         })
+    }
+
+    /// What `community` would keep if paused for room with its founding
+    /// record: that record, and a tombstone for each of its deletes. None
+    /// if the founding record isn't here.
+    pub(crate) fn paused_remains_bytes(&self, community: &CommunityId) -> Result<Option<u64>> {
+        let Some(founding) = self.founding_bytes(community)? else {
+            return Ok(None);
+        };
+        let tombstones: i64 = self.conn().query_row(
+            "SELECT (SELECT COUNT(*) FROM community_records
+                     WHERE community = ?1 AND kind = 'delete')
+                  + (SELECT COUNT(*) FROM community_tombstones WHERE community = ?1)",
+            params![community.to_string()],
+            |r| r.get(0),
+        )?;
+        Ok(Some(founding + tombstones.max(0) as u64 * TOMBSTONE_BYTES))
     }
 
     /// The size of `community`'s founding record, if it's here.
@@ -104,40 +153,10 @@ impl Db {
         community: &CommunityId,
         need: u64,
     ) -> Result<u64> {
-        if need == 0 {
-            return Ok(0);
-        }
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let c = community.to_string();
-        let sql = format!(
-            "SELECT r.id, r.bytes FROM community_records r
-             WHERE r.community = ?1 AND NOT {ESSENTIAL}
-             ORDER BY EXISTS (SELECT 1 FROM community_records d
-                              WHERE d.kind = 'delete' AND d.target = r.id
-                                AND d.actor = r.actor AND d.community = r.community) DESC,
-                      r.published_ms, r.seq
-             LIMIT 256"
-        );
-        let mut freed = 0u64;
-        'removing: loop {
-            let batch: Vec<(String, i64)> = tx
-                .prepare(&sql)?
-                .query_map(params![c], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?;
-            if batch.is_empty() {
-                break;
-            }
-            for (id, bytes) in batch {
-                if freed >= need {
-                    break 'removing;
-                }
-                remove_record(&tx, &c, &id)?;
-                freed += bytes.max(0) as u64;
-            }
-        }
+        let freed = remove_ordinary_in(&tx, &community.to_string(), need)?;
         if freed > 0 {
-            reset_cursors(&tx, &c)?;
             next_epoch(&tx)?;
         }
         tx.commit()?;
@@ -166,7 +185,7 @@ impl Db {
         } else {
             "0"
         };
-        let freed = remove_all_but(&tx, &c, keep)?;
+        let freed = remove_all_but(&tx, &c, keep, keep_founding)?;
         if freed.is_some() {
             next_epoch(&tx)?;
         }
@@ -207,7 +226,7 @@ impl Db {
             ),
             None => "r.id = r.community".to_string(),
         };
-        let mut removed = remove_all_but(&tx, &c, &keep)?.is_some();
+        let mut removed = remove_all_but(&tx, &c, &keep, true)?.is_some();
         tx.execute(
             "INSERT INTO community_former (community, ended_ms) VALUES (?1, ?2)
              ON CONFLICT (community) DO UPDATE SET ended_ms = excluded.ended_ms",
@@ -225,7 +244,7 @@ impl Db {
                 "DELETE FROM community_former WHERE community = ?1",
                 params![o],
             )?;
-            removed |= remove_all_but(&tx, &o, "0")?.is_some();
+            removed |= remove_all_but(&tx, &o, "0", false)?.is_some();
         }
         if removed {
             next_epoch(&tx)?;
@@ -250,7 +269,7 @@ impl Db {
             .collect::<rusqlite::Result<_>>()?;
         let mut removed = false;
         for c in untrimmed {
-            removed |= remove_all_but(&tx, &c, REMAINS)?.is_some();
+            removed |= remove_all_but(&tx, &c, REMAINS, true)?.is_some();
         }
         if removed {
             next_epoch(&tx)?;
@@ -260,9 +279,13 @@ impl Db {
                 "SELECT f.community,
                         (SELECT COALESCE(SUM(bytes), 0) FROM community_records r
                          WHERE r.community = f.community)
+                        + (SELECT COUNT(*) * ?1 FROM community_tombstones t
+                           WHERE t.community = f.community)
                  FROM community_former f ORDER BY f.ended_ms, f.community",
             )?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![TOMBSTONE_BYTES as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
         rows.into_iter()
@@ -275,14 +298,7 @@ impl Db {
     pub(crate) fn remove_former(&self, community: &CommunityId) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let c = community.to_string();
-        // Only a former one: never a community subscribed to meanwhile.
-        let former = tx.execute(
-            "DELETE FROM community_former WHERE community = ?1
-               AND community NOT IN (SELECT community FROM community_subscriptions)",
-            params![c],
-        )?;
-        if former > 0 && remove_all_but(&tx, &c, "0")?.is_some() {
+        if remove_former_in(&tx, &community.to_string())?.is_some() {
             next_epoch(&tx)?;
         }
         tx.commit()?;
@@ -343,16 +359,33 @@ impl Db {
             params![c],
             |r| r.get(0),
         )?;
+        let caught_up = taken > 0 && left == 0;
+        if caught_up {
+            tx.execute(
+                "UPDATE community_subscriptions SET out_of_date = 0 WHERE community = ?1",
+                params![c],
+            )?;
+        }
         tx.commit()?;
-        Ok(taken > 0 && left == 0)
+        Ok(caught_up)
     }
 
-    /// `community` has nothing to catch up from: no peer of any kind.
-    pub(crate) fn end_catch_up(&self, community: &CommunityId) -> Result<()> {
-        self.conn().execute(
-            "DELETE FROM community_catch_up WHERE community = ?1",
-            params![community.to_string()],
+    /// An essential record of an active subscription to `community`,
+    /// checked, found no room: it's out of date, and shows and serves nothing but its founding record until
+    /// it has room and has caught up again.
+    pub(crate) fn mark_out_of_date(&self, community: &CommunityId) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        let marked = tx.execute(
+            "UPDATE community_subscriptions SET out_of_date = 1
+             WHERE community = ?1 AND state = 'active'",
+            params![c],
         )?;
+        if marked > 0 {
+            begin_catch_up(&tx, &c)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -427,9 +460,33 @@ fn begin_catch_up(tx: &Transaction, community: &str) -> Result<()> {
 
 /// Removes every record of `community` but those `keep` (a condition on
 /// `r`) holds for, and those waiting for anything, the founding record
-/// last, and resets this node's cursors for it. The bytes freed, if
-/// anything went: the caller picks the transaction's one new epoch.
-fn remove_all_but(tx: &Transaction, community: &str, keep: &str) -> Result<Option<u64>> {
+/// last, and resets this node's cursors for it. With `tombstones`, each
+/// delete removed leaves its target's and author's IDs, so what it deleted
+/// never shows again; without, the community's tombstones go too. The
+/// bytes freed, if anything went: the caller picks the transaction's one
+/// new epoch.
+fn remove_all_but(
+    tx: &Transaction,
+    community: &str,
+    keep: &str,
+    tombstones: bool,
+) -> Result<Option<u64>> {
+    if tombstones {
+        tx.execute(
+            &format!(
+                "INSERT OR IGNORE INTO community_tombstones (community, target, actor)
+                 SELECT r.community, r.target, r.actor FROM community_records r
+                 WHERE r.community = ?1 AND r.kind = 'delete' AND r.target IS NOT NULL
+                   AND NOT ({keep})"
+            ),
+            params![community],
+        )?;
+    } else {
+        tx.execute(
+            "DELETE FROM community_tombstones WHERE community = ?1",
+            params![community],
+        )?;
+    }
     let rows: Vec<(String, i64)> = tx
         .prepare(&format!(
             "SELECT r.id, r.bytes FROM community_records r
@@ -460,6 +517,67 @@ fn remove_all_but(tx: &Transaction, community: &str, keep: &str) -> Result<Optio
     Ok(Some(freed))
 }
 
+/// Removes a former subscription's remains, and the bytes they freed, if
+/// any went; only a former one, never a community subscribed to
+/// meanwhile. The caller picks the new epoch.
+pub(super) fn remove_former_in(tx: &Transaction, community: &str) -> Result<Option<u64>> {
+    let former = tx.execute(
+        "DELETE FROM community_former WHERE community = ?1
+           AND community NOT IN (SELECT community FROM community_subscriptions)",
+        params![community],
+    )?;
+    if former == 0 {
+        return Ok(None);
+    }
+    let tombstones: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM community_tombstones WHERE community = ?1",
+        params![community],
+        |r| r.get(0),
+    )?;
+    let freed = remove_all_but(tx, community, "0", false)?.unwrap_or(0);
+    Ok(Some(freed + tombstones.max(0) as u64 * TOMBSTONE_BYTES))
+}
+
+/// Removes `community`'s ordinary records, deleted targets first, then the
+/// oldest, never one a kept record depends on, until at least `need` bytes
+/// are freed or none is left, and resets this node's cursors for it if any
+/// went. Returns the bytes freed; the caller picks the new epoch.
+pub(super) fn remove_ordinary_in(tx: &Transaction, community: &str, need: u64) -> Result<u64> {
+    if need == 0 {
+        return Ok(0);
+    }
+    let sql = format!(
+        "SELECT r.id, r.bytes FROM community_records r
+         WHERE r.community = ?1 AND NOT {ESSENTIAL}
+         ORDER BY EXISTS (SELECT 1 FROM community_records d
+                          WHERE d.kind = 'delete' AND d.target = r.id
+                            AND d.actor = r.actor AND d.community = r.community) DESC,
+                  r.published_ms, r.seq
+         LIMIT 256"
+    );
+    let mut freed = 0u64;
+    'removing: loop {
+        let batch: Vec<(String, i64)> = tx
+            .prepare(&sql)?
+            .query_map(params![community], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if batch.is_empty() {
+            break;
+        }
+        for (id, bytes) in batch {
+            if freed >= need {
+                break 'removing;
+            }
+            remove_record(tx, community, &id)?;
+            freed += bytes.max(0) as u64;
+        }
+    }
+    if freed > 0 {
+        reset_cursors(tx, community)?;
+    }
+    Ok(freed)
+}
+
 /// Removes one record and what the views derived from it.
 fn remove_record(tx: &Transaction, community: &str, id: &str) -> Result<()> {
     tx.execute("DELETE FROM community_records WHERE id = ?1", params![id])?;
@@ -481,7 +599,7 @@ fn remove_record(tx: &Transaction, community: &str, id: &str) -> Result<()> {
 
 /// A new epoch for the node, so peers list from the start: once a
 /// transaction, however much it removed.
-fn next_epoch(tx: &Transaction) -> Result<()> {
+pub(super) fn next_epoch(tx: &Transaction) -> Result<()> {
     tx.execute(
         "UPDATE community_state SET epoch = lower(hex(randomblob(16)))",
         [],

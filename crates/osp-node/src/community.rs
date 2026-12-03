@@ -207,19 +207,19 @@ impl Core {
         obj: &SignedObject,
         from: Option<EndpointId>,
     ) -> Result<Received> {
-        // A peer's record comes in only if its community has room (§4.5);
-        // the owner's own always do, and count.
-        if from.is_some()
-            && let Some(refused) = self.admit_record(obj)?
-        {
-            return Ok(refused);
-        }
-        let received = self
-            .db
-            .receive_community(obj, from, now_ms(), |o| self.verify_received(o))?;
-        if from.is_some() && matches!(received, Received::Stored { .. }) {
-            self.note_record(obj);
-        }
+        // Every record, the owner's own too, comes in only within its
+        // community's room (§4.5), taken before it's checked; anything
+        // removed for it goes only once it has passed its checks.
+        let gate = self.gate(obj, from.is_none())?;
+        let admitted = self.db.receive_admitted(
+            obj,
+            from,
+            now_ms(),
+            |o| self.verify_received(o),
+            gate.admission().as_ref(),
+        );
+        self.settle(&gate, &admitted)?;
+        let received = admitted?.received;
         // A delete, or records woken by one, may leave a file no live
         // record of the community uses: its hold goes at once (§4.3).
         if let Received::Stored { woke } = received
@@ -357,14 +357,6 @@ impl Core {
             active.rotate_left(first);
         }
         for community in &active {
-            // Nobody to catch up from: nobody can send back what was
-            // removed either.
-            if self.db.catching_up(community)?
-                && self.db.reachable_peers(community)?.is_empty()
-                && self.db.potential_peers(community)?.is_empty()
-            {
-                self.db.end_catch_up(community)?;
-            }
             self.pull_places(community, &mut pulled).await?;
             self.survey_copies(community).await?;
         }
@@ -633,10 +625,10 @@ impl Core {
                 self.check_founding(community, contact).await?;
             }
         }
-        let sub = self
-            .db
-            .subscription(community)?
-            .context("its founding record didn't check out: not subscribed")?;
+        let sub = self.db.subscription(community)?.context(
+            "its founding record didn't check out, or found no room in the community \
+                 budget: not subscribed",
+        )?;
         let budget = self.community_budget(now_ms())?;
         self.show_subscription(sub, &budget)
     }
@@ -663,7 +655,10 @@ impl Core {
             .and_then(|obj| Ok((self.store_founding(community, &obj, peer)?, obj)));
         match checked {
             Ok((new, obj)) => {
-                self.activate_subscription(community)?;
+                if let Err(e) = self.activate_subscription(community) {
+                    info!("community {}: {e:#}", community.fmt_short());
+                    return Ok(());
+                }
                 self.db.note_served(community, &peer, now_ms())?;
                 // Kim lacked it and it passed: work for the partner record.
                 if new {
@@ -777,8 +772,18 @@ impl Core {
         if !self.db.activate_subscription(community, now_ms())? {
             return Ok(());
         }
-        let declared =
-            self.sign_community(community, CommunityBody::Participation(Participation {}))?;
+        // Its room first: the declaration counts in it (§4.5). With no room
+        // for it, the subscription isn't made.
+        let declared = self.refresh_rooms_now().and_then(|()| {
+            self.sign_community(community, CommunityBody::Participation(Participation {}))
+        });
+        let declared = match declared {
+            Ok(declared) => declared,
+            Err(e) => {
+                self.db.end_subscription(community)?;
+                bail!("no room in the community budget to subscribe: {e:#}");
+            }
+        };
         self.db.set_declaration(community, &declared)?;
         info!(%community, "subscribed");
         Ok(())
@@ -861,6 +866,7 @@ impl Core {
                     SubscriptionState::Paused,
                     SubscriptionState::Active,
                 )?;
+                self.refresh_rooms_now()?;
                 let declared = self
                     .db
                     .subscription(community)?
@@ -904,16 +910,21 @@ impl Core {
                 Some(d) if self.db.community_stored(&d)? => Some(d),
                 _ => None,
             };
-            if let Some(declaration) = declaration {
-                self.sign_community(
-                    community,
-                    CommunityBody::Withdrawal(Withdrawal { declaration }),
-                )?;
-            }
             self.db
                 .leave_remains(community, declaration.as_ref(), now_ms())?;
             // Remains stay within the budget at once, the oldest going.
             self.fit_former(&self.community_budget(now_ms())?)?;
+            self.refresh_rooms_now()?;
+            // Kept within the room left, like any record: without it, there's
+            // nothing to say on this node alone that wasn't said by ending it.
+            if let Some(declaration) = declaration
+                && let Err(e) = self.sign_community(
+                    community,
+                    CommunityBody::Withdrawal(Withdrawal { declaration }),
+                )
+            {
+                info!(%community, "the withdrawal wasn't kept: {e:#}");
+            }
             freed
         };
         self.store.let_go(&freed).await;

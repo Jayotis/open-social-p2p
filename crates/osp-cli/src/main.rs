@@ -2998,6 +2998,7 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     match sub.catch_up {
         Some(CatchUp::Synchronizing) => line.push_str(", synchronizing"),
         Some(CatchUp::Unavailable) => line.push_str(", unavailable: no peer answers"),
+        Some(CatchUp::OutOfDate) => line.push_str(", out of date: needs more room"),
         None => {}
     }
     let mb = |b: u64| b.div_ceil(1 << 20);

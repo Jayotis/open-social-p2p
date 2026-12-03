@@ -72,6 +72,20 @@ impl Db {
         )?)
     }
 
+    /// The communities whose live records use `blob`, or that hold it.
+    pub(crate) fn communities_using(&self, blob: &BlobHash) -> Result<Vec<CommunityId>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT community FROM community_media WHERE blob = ?1
+             UNION
+             SELECT post FROM holds WHERE kind = 'community' AND hash = ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![blob.to_string()], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(|c| c.parse()).collect()
+    }
+
     /// The communities `blob` is held for, for tests.
     pub(crate) fn community_holds_of(&self, blob: &BlobHash) -> Result<Vec<CommunityId>> {
         let conn = self.conn();

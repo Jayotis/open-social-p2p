@@ -107,9 +107,6 @@ pub(crate) struct Room {
     floor: AtomicU64,
     /// Each community's room for records this round (ADR 0047 §4.5).
     pub(crate) records: Mutex<crate::community_budget::RecordRooms>,
-    /// Communities whose reserve is all essential records: they take
-    /// nothing more until they have more room.
-    pub(crate) stale: Mutex<BTreeSet<CommunityId>>,
     /// Communities catching up none of whose peers answered last round.
     pub(crate) unanswered: Mutex<BTreeSet<CommunityId>>,
     /// Community files being fetched now, and the most there have been at
@@ -126,7 +123,6 @@ impl Room {
             under_floor: AtomicBool::new(false),
             floor: AtomicU64::new(crate::health::LOW_DISK_BYTES),
             records: Mutex::new(Default::default()),
-            stale: Mutex::new(BTreeSet::new()),
             unanswered: Mutex::new(BTreeSet::new()),
             fetching: AtomicUsize::new(0),
             most_fetching: AtomicUsize::new(0),
@@ -168,18 +164,7 @@ impl Room {
                 )
             })
             .collect();
-        problems.extend(
-            self.stale
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .map(|c| {
-                    format!(
-                        "community {} needs more room than its share to stay up to date",
-                        c.fmt_short()
-                    )
-                }),
-        );
+
         if self.under_floor.load(Ordering::Relaxed) {
             problems.push(
                 "the disk is nearly full, so copies kept for communities are being let go".into(),
@@ -258,7 +243,7 @@ impl Budget {
 /// Each community's share of `quota` by what it wants: the level cut of
 /// ADR 0046 §3.2a, so a community wanting less than an even share keeps all
 /// of it, and the rest is shared among the larger ones.
-fn shares_of(wants: &[(CommunityId, u64)], quota: u64) -> HashMap<CommunityId, u64> {
+pub(crate) fn shares_of(wants: &[(CommunityId, u64)], quota: u64) -> HashMap<CommunityId, u64> {
     let sizes: Vec<(CommunityId, usize)> = wants
         .iter()
         .map(|(c, w)| (*c, usize::try_from(*w).unwrap_or(usize::MAX)))
@@ -346,7 +331,14 @@ impl Core {
             let (media, media_want) = self.db.community_wants(&sub.community, now, target)?;
             let records = self.db.community_record_bytes(&sub.community)?;
             let limit = sub.limit_mb.map(|mb| mb.saturating_mul(1 << 20));
-            let want = (records.all + media_want).min(limit.unwrap_or(u64::MAX));
+            // One that passed records over for room wants more than it
+            // holds: as much as it may have.
+            let want = if sub.behind {
+                limit.unwrap_or(quota)
+            } else {
+                records.all + media_want
+            }
+            .min(limit.unwrap_or(u64::MAX));
             rows.push((sub.community, media + records.all, want, records, limit));
         }
         let wants: Vec<(CommunityId, u64)> = rows.iter().map(|r| (r.0, r.2)).collect();
@@ -503,7 +495,12 @@ impl Core {
                 continue;
             }
             if s.records.essential > s.share {
-                let keep = self.db.founding_bytes(c)?.is_some_and(|b| b <= s.share);
+                // The founding record stays, with a tombstone for each
+                // delete, if they fit: what was deleted can't show again.
+                let keep = self
+                    .db
+                    .paused_remains_bytes(c)?
+                    .is_some_and(|b| b <= s.share);
                 self.db.pause_for_room(c, keep)?;
                 freed.extend(self.db.release_community(c)?);
                 info!(

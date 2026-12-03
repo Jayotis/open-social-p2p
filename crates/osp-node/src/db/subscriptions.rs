@@ -32,9 +32,16 @@ pub(crate) struct Subscription {
     /// Paused because its essential records didn't fit its share (ADR 0047
     /// §4.5).
     pub room_paused: bool,
+    /// An essential record found no room: it shows nothing until it has
+    /// room and has caught up again.
+    pub out_of_date: bool,
+    /// Ordinary records were passed over for room: it wants more than it
+    /// holds.
+    pub behind: bool,
 }
 
-const COLUMNS: &str = "community, state, since_ms, declaration, limit_mb, room_paused";
+const COLUMNS: &str =
+    "community, state, since_ms, declaration, limit_mb, room_paused, out_of_date, behind";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok((
@@ -44,13 +51,24 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         r.get(3)?,
         r.get(4)?,
         r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
     ))
 }
 
-type Row = (String, String, i64, Option<String>, Option<i64>, bool);
+type Row = (
+    String,
+    String,
+    i64,
+    Option<String>,
+    Option<i64>,
+    bool,
+    bool,
+    bool,
+);
 
 fn parse(
-    (community, state, since_ms, declaration, limit_mb, room_paused): Row,
+    (community, state, since_ms, declaration, limit_mb, room_paused, out_of_date, behind): Row,
 ) -> Result<Subscription> {
     Ok(Subscription {
         community: community.parse()?,
@@ -59,6 +77,8 @@ fn parse(
         declaration: declaration.map(|d| d.parse()).transpose()?,
         limit_mb: limit_mb.map(|mb| mb.max(0) as u64),
         room_paused,
+        out_of_date,
+        behind,
     })
 }
 

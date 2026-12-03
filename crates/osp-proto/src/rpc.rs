@@ -1878,4 +1878,7 @@ pub enum CatchUp {
     Synchronizing,
     /// None of its peers answered in the last round; still trying.
     Unavailable,
+    /// An essential record found no room: it needs more room than its share
+    /// to be up to date again.
+    OutOfDate,
 }

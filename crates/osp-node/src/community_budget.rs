@@ -5,7 +5,9 @@
 //! Each round, after the owner's limits are met (`fit_community_room`),
 //! every community gets its room for records: the share it would have if it
 //! wanted more (its ceiling), with a fifth of that as its essential
-//! reserve. A record from a peer then comes in only if it fits:
+//! reserve. Every record, the owner's own included, then comes in only if it
+//! fits (`gate`), and the room is taken before it's checked, so two records
+//! can't both count on the same bytes:
 //!
 //! - **An ordinary record** while the community's records and it fit the
 //!   room, and the budget has it. Otherwise it's passed over, and the
@@ -13,32 +15,44 @@
 //!   pulls fetch, by the have/want comparison, what was passed over.
 //! - **An essential record** (the founding record, a delete) the same way,
 //!   or, if the reserve has room for it, by removing ordinary records to
-//!   make it. Otherwise nothing more comes in for the community, and the
-//!   owner is told it needs more room to stay up to date. It never goes
-//!   over.
+//!   make it: in its own transaction, and only once it has passed every
+//!   check, so nothing is removed for a record that fails one, or that would
+//!   wait for one it depends on. Otherwise, once it has passed its checks,
+//!   the community is out of date: it shows and serves nothing but its
+//!   founding record until it has room and has caught up again.
+//! - **A community not yet given room**, as a subscription still checking,
+//!   takes it from the budget left, or, if that's short, from what other
+//!   communities hold past the shares they'd have with it among them, as a
+//!   community short of its share does (§4.5, as built 2). Anything else
+//!   without room gets none.
 //!
-//! The owner's own records always come in, and count: one that leaves too
-//! little room is met by the next round's fit.
+//! A record waiting for one it depends on holds its room while it waits, and
+//! keeps it when it's stored. Nothing goes over.
 
 use std::{collections::HashMap, sync::atomic::Ordering};
 
 use anyhow::{Result, ensure};
 use osp_proto::{
     Payload, SignedObject,
-    community::{CommunityId, MAX_RECORD_BYTES},
+    community::CommunityId,
     rpc::{CatchUp, CommunitySubscription, SubscriptionState},
 };
 use tracing::{debug, info};
 
 use crate::{
     community::Received,
-    community_copies::{Budget, mark},
-    db::{now_ms, subscriptions::Subscription},
+    community_copies::{Budget, shares_of},
+    db::{community_budget::Admission, now_ms, subscriptions::Subscription},
     node::Core,
 };
 
+/// A small record's size: less free room than this is no room for
+/// ordinary records, and this much again is room to fetch what was passed
+/// over. Each record is let in by its own size.
+const SMALL_RECORD: u64 = 1024;
+
 /// A community's room for records in one round, in bytes.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RecordRoom {
     /// What its records may take: its ceiling.
     pub room: u64,
@@ -56,32 +70,39 @@ pub(crate) struct RecordRooms {
     pub left: u64,
 }
 
-/// Whether a record from a peer comes in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Admit {
-    Yes,
-    /// If this many bytes of ordinary records are removed first.
-    MakeRoom(u64),
-    No,
-}
-
 impl RecordRooms {
-    fn admit(&self, community: &CommunityId, size: u64, essential: bool) -> Admit {
-        // Not yet given room, as a subscription still checking: the next
-        // round's fit meets the limits.
+    /// Takes room for a record of `size` in `community`, with what to remove
+    /// first if it's essential and only the reserve has it. None if it has
+    /// no room, or the community hasn't been given any.
+    fn reserve(
+        &mut self,
+        community: &CommunityId,
+        size: u64,
+        essential: bool,
+    ) -> Option<Admission> {
+        let left = self.left;
         let Some(r) = self.by.get(community) else {
-            return Admit::Yes;
+            if size > left {
+                return None;
+            }
+            self.left -= size;
+            return Some(Admission::default());
         };
-        if r.records + size <= r.room && size <= self.left {
-            return Admit::Yes;
-        }
-        if essential && r.essential + size <= r.reserve {
+        let removals = if r.records + size <= r.room && size <= left {
+            Vec::new()
+        } else if essential && r.essential + size <= r.reserve {
             let need = (r.records + size)
                 .saturating_sub(r.room)
-                .max(size.saturating_sub(self.left));
-            return Admit::MakeRoom(need);
-        }
-        Admit::No
+                .max(size.saturating_sub(left));
+            vec![(*community, need)]
+        } else {
+            return None;
+        };
+        self.note(community, size, essential);
+        Some(Admission {
+            removals,
+            ..Admission::default()
+        })
     }
 
     fn note(&mut self, community: &CommunityId, size: u64, essential: bool) {
@@ -94,6 +115,17 @@ impl RecordRooms {
         self.left = self.left.saturating_sub(size);
     }
 
+    /// Gives back room taken for a record that didn't come in.
+    fn unreserve(&mut self, community: &CommunityId, size: u64, essential: bool) {
+        if let Some(r) = self.by.get_mut(community) {
+            r.records = r.records.saturating_sub(size);
+            if essential {
+                r.essential = r.essential.saturating_sub(size);
+            }
+        }
+        self.left += size;
+    }
+
     fn freed(&mut self, community: &CommunityId, bytes: u64) {
         if let Some(r) = self.by.get_mut(community) {
             r.records = r.records.saturating_sub(bytes);
@@ -101,11 +133,45 @@ impl RecordRooms {
         self.left += bytes;
     }
 
-    /// Whether an ordinary record of the largest size couldn't come in.
+    /// Whether `community` has less room than a small record takes, so
+    /// its ordinary records aren't fetched. Each that is fetched is still
+    /// let in only if it fits.
     pub(crate) fn ordinary_full(&self, community: &CommunityId) -> bool {
-        self.by.get(community).is_some_and(|r| {
-            r.records + MAX_RECORD_BYTES as u64 > r.room || (MAX_RECORD_BYTES as u64) > self.left
-        })
+        self.by
+            .get(community)
+            .is_some_and(|r| r.records + SMALL_RECORD > r.room || SMALL_RECORD > self.left)
+    }
+}
+
+/// What the gate decided for a record, before it's checked.
+#[derive(Debug)]
+pub(crate) enum Gate {
+    /// Nothing to count: already here, or not a community record.
+    Open,
+    /// Room taken for it, and what to remove first.
+    Reserved {
+        community: CommunityId,
+        size: u64,
+        essential: bool,
+        admission: Admission,
+    },
+    /// No room: it's only checked.
+    Full {
+        community: CommunityId,
+        essential: bool,
+    },
+}
+
+impl Gate {
+    pub(crate) fn admission(&self) -> Option<Admission> {
+        match self {
+            Gate::Open => None,
+            Gate::Reserved { admission, .. } => Some(admission.clone()),
+            Gate::Full { .. } => Some(Admission {
+                check_only: true,
+                ..Admission::default()
+            }),
+        }
     }
 }
 
@@ -122,8 +188,7 @@ pub(crate) fn essential_on_arrival(
 
 impl Core {
     /// Each community's room for records from `budget`. A community behind
-    /// with room again starts its cursors over; one told it needs more
-    /// room isn't once it has some.
+    /// with room again starts its cursors over.
     pub(crate) fn refresh_record_rooms(&self, budget: &Budget) -> Result<()> {
         let mut by = HashMap::new();
         for (c, s) in &budget.shares {
@@ -134,13 +199,9 @@ impl Core {
                 essential: s.records.essential,
             };
             let free = room.room.saturating_sub(room.records).min(budget.left);
-            let largest = MAX_RECORD_BYTES as u64;
-            if free >= largest.max(room.room / 10) && self.db.behind(c)? {
+            if free >= SMALL_RECORD.max(room.room / 10) && self.db.behind(c)? {
                 self.db.catch_up_passed_over(c)?;
                 debug!(community = %c.fmt_short(), "room again: what was passed over is fetched");
-            }
-            if free >= largest || room.essential + largest <= room.reserve {
-                mark(&self.community_room.stale, c, false);
             }
             by.insert(*c, room);
         }
@@ -155,82 +216,214 @@ impl Core {
         Ok(())
     }
 
-    /// Lets `obj`, from a peer, into `community` if it fits (module docs),
-    /// removing ordinary records for an essential one if it must. None if
-    /// it may go through the checking path; otherwise why it didn't.
-    pub(crate) fn admit_record(&self, obj: &SignedObject) -> Result<Option<Received>> {
+    /// Each community's room for records now, as after a change to the
+    /// subscriptions.
+    pub(crate) fn refresh_rooms_now(&self) -> Result<()> {
+        let budget = self.community_budget(now_ms())?;
+        self.refresh_record_rooms(&budget)
+    }
+
+    /// Takes room for `obj` before it's checked (module docs), the owner's
+    /// own if `own`. Room from other communities at once is only for an
+    /// essential record or the owner's: an ordinary one waits for the
+    /// round's fit to give its community its share.
+    pub(crate) fn gate(&self, obj: &SignedObject, own: bool) -> Result<Gate> {
         let Ok(Payload::Community(record)) = obj.stored_payload() else {
-            return Ok(None);
+            return Ok(Gate::Open);
         };
         let id = obj.id();
         if self.db.community_has(&id)? {
-            return Ok(None);
+            return Ok(Gate::Open);
         }
         let community = record.community_of(id);
         let essential = record.deletes().is_some() || record.body.is_founding();
         let size = serde_json::to_string(obj)?.len() as u64;
-        let admit = self
+        let given = {
+            let mut rooms = self
+                .community_room
+                .records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match rooms.reserve(&community, size, essential) {
+                Some(admission) => Some(Some(admission)),
+                // Within its room, only the budget left is short: others
+                // hold past their shares.
+                None => match rooms.by.get(&community) {
+                    Some(r) if r.records + size > r.room || !(essential || own) => Some(None),
+                    _ => None,
+                },
+            }
+        };
+        let admission = match given {
+            Some(admission) => admission,
+            None => {
+                let subscribed = self.db.subscription(&community)?.is_some();
+                self.room_from_others(&community, size, essential, subscribed)?
+            }
+        };
+        Ok(match admission {
+            Some(admission) => Gate::Reserved {
+                community,
+                size,
+                essential,
+                admission,
+            },
+            None => Gate::Full {
+                community,
+                essential,
+            },
+        })
+    }
+
+    /// Room for `size` bytes of `community` that the budget left doesn't
+    /// have: from former subscriptions' remains, the oldest first, as they
+    /// give way to anything else; then, for a subscription, from the
+    /// ordinary records other communities hold past the shares they'd have
+    /// with it wanting this too (as built 2: a community short of its
+    /// share). Taken if there's enough; what's to go goes only once the
+    /// record has passed its checks.
+    fn room_from_others(
+        &self,
+        community: &CommunityId,
+        size: u64,
+        essential: bool,
+        subscribed: bool,
+    ) -> Result<Option<Admission>> {
+        let budget = self.community_budget(now_ms())?;
+        let former = self.db.former_subscriptions()?;
+        let held = budget.shares.get(community).map_or(0, |s| s.held);
+        let shares = subscribed.then(|| {
+            let mut wants: Vec<(CommunityId, u64)> = budget
+                .shares
+                .iter()
+                .map(|(c, s)| (*c, s.want.max(s.held)))
+                .collect();
+            match wants.iter_mut().find(|(c, _)| c == community) {
+                Some((_, w)) => *w = held + size,
+                None => wants.push((*community, size)),
+            }
+            let quota = budget.quota + former.iter().map(|(_, b)| b).sum::<u64>();
+            shares_of(&wants, quota)
+        });
+        if let Some(shares) = &shares
+            && shares.get(community).copied().unwrap_or(0) < held + size
+        {
+            return Ok(None);
+        }
+        let mut rooms = self
             .community_room
             .records
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .admit(&community, size, essential);
-        match admit {
-            Admit::Yes => Ok(None),
-            Admit::MakeRoom(need) => {
-                let freed = self.db.remove_ordinary_records(&community, need)?;
-                let files = self.db.release_unused_community_files(&community)?;
+            .unwrap_or_else(|e| e.into_inner());
+        let mut room = rooms.left;
+        let mut admission = Admission::default();
+        for (c, bytes) in &former {
+            if room >= size {
+                break;
+            }
+            if c != community {
+                admission.former.push(*c);
+                room += bytes;
+            }
+        }
+        if let Some(shares) = &shares {
+            for (c, s) in &budget.shares {
+                if room >= size {
+                    break;
+                }
+                if c == community {
+                    continue;
+                }
+                let over = s
+                    .records
+                    .all
+                    .saturating_sub(shares.get(c).copied().unwrap_or(0))
+                    .min(size - room);
+                if over > 0 {
+                    admission.removals.push((*c, over));
+                    room += over;
+                }
+            }
+        }
+        if room < size {
+            return Ok(None);
+        }
+        rooms.note(community, size, essential);
+        Ok(Some(admission))
+    }
+
+    /// Settles the room `gate` took once the record went through the
+    /// checking path: kept if it was stored or waits, given back otherwise;
+    /// what was removed for it is counted, and the files no live record
+    /// uses now go. A checked essential record with no room makes its
+    /// community out of date; an ordinary one passed over makes it behind.
+    pub(crate) fn settle(
+        &self,
+        gate: &Gate,
+        admitted: &Result<crate::db::community_budget::Admitted>,
+    ) -> Result<()> {
+        let received = admitted.as_ref().ok().map(|a| &a.received);
+        match gate {
+            Gate::Open => {}
+            Gate::Reserved {
+                community,
+                size,
+                essential,
+                ..
+            } => {
+                let kept = matches!(
+                    received,
+                    Some(Received::Stored { .. } | Received::Waiting { .. })
+                );
+                let mut files = Vec::new();
+                {
+                    let mut rooms = self
+                        .community_room
+                        .records
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if !kept {
+                        rooms.unreserve(community, *size, *essential);
+                    }
+                    if let Ok(a) = admitted {
+                        for (c, bytes) in &a.freed {
+                            rooms.freed(c, *bytes);
+                        }
+                    }
+                }
+                if let Ok(a) = admitted {
+                    for (c, bytes) in &a.freed {
+                        debug!(
+                            community = %c.fmt_short(),
+                            bytes,
+                            "ordinary records removed to make room for a checked record"
+                        );
+                        files.extend(self.db.release_unused_community_files(c)?);
+                    }
+                }
                 self.letting_go
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .extend(files);
-                self.community_room
-                    .records
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .freed(&community, freed);
-                if freed >= need {
-                    debug!(
-                        community = %community.fmt_short(),
-                        freed,
-                        "ordinary records removed to make room for an essential one"
-                    );
-                    return Ok(None);
-                }
-                self.no_room(&community, essential)
             }
-            Admit::No => self.no_room(&community, essential),
+            Gate::Full {
+                community,
+                essential,
+            } => match received {
+                Some(Received::NoRoom { essential: true }) if *essential => {
+                    self.db.mark_out_of_date(community)?;
+                    info!(
+                        community = %community.fmt_short(),
+                        "an essential record found no room: out of date until it has more"
+                    );
+                }
+                Some(Received::NoRoom { essential: false }) => {
+                    self.db.set_behind(community, true)?;
+                }
+                _ => {}
+            },
         }
-    }
-
-    /// A record didn't fit `community`: an ordinary one is passed over, and
-    /// the community is behind; for an essential one, nothing more comes in
-    /// and the owner is told.
-    fn no_room(&self, community: &CommunityId, essential: bool) -> Result<Option<Received>> {
-        if essential {
-            mark(&self.community_room.stale, community, true);
-            info!(
-                community = %community.fmt_short(),
-                "its essential records fill its reserve: it needs more room to stay up to date"
-            );
-        } else {
-            self.db.set_behind(community, true)?;
-        }
-        Ok(Some(Received::NoRoom { essential }))
-    }
-
-    /// Counts a record just stored from a peer in its community's room.
-    pub(crate) fn note_record(&self, obj: &SignedObject) {
-        let Ok(Payload::Community(record)) = obj.stored_payload() else {
-            return;
-        };
-        let size = serde_json::to_string(obj).map_or(0, |s| s.len() as u64);
-        let essential = record.deletes().is_some() || record.body.is_founding();
-        self.community_room
-            .records
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .note(&record.community_of(obj.id()), size, essential);
+        Ok(())
     }
 
     /// Whether an ordinary record of `community` couldn't come in now.
@@ -271,6 +464,7 @@ impl Core {
                 .community_files(&c, now_ms(), self.sim.community_copies.max(1))?;
         let catch_up = match self.db.catching_up(&c)? {
             false => None,
+            true if sub.out_of_date => Some(CatchUp::OutOfDate),
             true if self
                 .community_room
                 .unanswered
@@ -286,14 +480,9 @@ impl Core {
         if sub.room_paused {
             problems.push("paused: its records need more room than its share".to_string());
         }
-        if self
-            .community_room
-            .stale
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&c)
-        {
-            problems.push("needs more room than its share to stay up to date".to_string());
+        if sub.out_of_date {
+            problems
+                .push("out of date: needs more room than its share to stay up to date".to_string());
         }
         if self.community_room.is_short(&c) {
             problems.push("wants more room than its share".to_string());
@@ -333,6 +522,12 @@ impl Core {
                     sub.community.fmt_short()
                 ));
             }
+            if sub.out_of_date {
+                problems.push(format!(
+                    "community {} is out of date: it needs more room than its share to stay up to date",
+                    sub.community.fmt_short()
+                ));
+            }
         }
         Ok(problems)
     }
@@ -364,28 +559,44 @@ mod tests {
         )
     }
 
+    /// What `reserve` gives: none, or the bytes to remove first.
+    fn take(r: &mut RecordRooms, c: &CommunityId, size: u64, essential: bool) -> Option<u64> {
+        r.reserve(c, size, essential)
+            .map(|a| a.removals.iter().map(|(_, n)| n).sum())
+    }
+
     /// The reserve is a fifth of the room, inside it: ordinary records use
     /// all of the room, and an essential one takes back from them only up
-    /// to the reserve. A room of 0 has no reserve.
+    /// to the reserve. A room of 0 has no reserve. Room taken is counted at
+    /// once, and given back if the record doesn't come in.
     #[test]
     fn the_reserve_is_a_fifth_of_the_room_and_inside_it() {
-        let (c, r) = rooms(1_000, 900, 0, 100);
-        assert_eq!(r.admit(&c, 100, false), Admit::Yes);
-        assert_eq!(r.admit(&c, 101, false), Admit::No);
+        let (c, mut r) = rooms(1_000, 900, 0, 100);
+        assert_eq!(take(&mut r, &c, 101, false), None);
+        assert_eq!(take(&mut r, &c, 100, false), Some(0));
+        assert_eq!(take(&mut r, &c, 1, false), None, "the same room twice");
+        r.unreserve(&c, 100, false);
+        assert_eq!(take(&mut r, &c, 100, false), Some(0));
         // Full of ordinary records: an essential one makes room.
-        let (c, r) = rooms(1_000, 1_000, 100, 0);
-        assert_eq!(r.admit(&c, 100, true), Admit::MakeRoom(100));
-        assert_eq!(r.admit(&c, 101, true), Admit::No);
+        let (c, mut r) = rooms(1_000, 1_000, 100, 0);
+        assert_eq!(take(&mut r, &c, 101, true), None);
+        assert_eq!(take(&mut r, &c, 100, true), Some(100));
         // The reserve all essential: nothing more.
-        let (c, r) = rooms(1_000, 1_000, 200, 0);
-        assert_eq!(r.admit(&c, 1, true), Admit::No);
+        let (c, mut r) = rooms(1_000, 1_000, 200, 0);
+        assert_eq!(take(&mut r, &c, 1, true), None);
         // A room of 0: nothing at all.
-        let (c, r) = rooms(0, 0, 0, 1_000);
-        assert_eq!(r.admit(&c, 1, true), Admit::No);
-        assert_eq!(r.admit(&c, 1, false), Admit::No);
+        let (c, mut r) = rooms(0, 0, 0, 1_000);
+        assert_eq!(take(&mut r, &c, 1, true), None);
+        assert_eq!(take(&mut r, &c, 1, false), None);
         // The budget left counts too, though the room has it.
-        let (c, r) = rooms(1_000, 0, 0, 50);
-        assert_eq!(r.admit(&c, 60, false), Admit::No);
-        assert_eq!(r.admit(&c, 60, true), Admit::MakeRoom(10));
+        let (c, mut r) = rooms(1_000, 0, 0, 50);
+        assert_eq!(take(&mut r, &c, 60, false), None);
+        assert_eq!(take(&mut r, &c, 60, true), Some(10));
+        // A community given no room takes only from what's left.
+        let (_, mut r) = rooms(1_000, 0, 0, 50);
+        let other = CommunityId::from_bytes([2; 32]);
+        assert_eq!(take(&mut r, &other, 51, true), None);
+        assert_eq!(take(&mut r, &other, 50, true), Some(0));
+        assert_eq!(r.left, 0);
     }
 }
