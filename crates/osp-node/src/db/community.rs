@@ -653,8 +653,9 @@ fn update_views(
     seq: i64,
 ) -> Result<()> {
     if let Some(target) = record.deletes() {
-        // Taken out of the live records if it's here, and its author's.
-        tx.execute(
+        // Taken out of the live records if it's here, and its author's, with
+        // the files it used.
+        let taken = tx.execute(
             "DELETE FROM community_live WHERE id = ?1 AND actor = ?2 AND community = ?3",
             params![
                 target.to_string(),
@@ -662,6 +663,12 @@ fn update_views(
                 community.to_string()
             ],
         )?;
+        if taken > 0 {
+            tx.execute(
+                "DELETE FROM community_media WHERE record = ?1",
+                params![target.to_string()],
+            )?;
+        }
         return Ok(());
     }
     add_founding(tx, id, record, published_ms)?;
@@ -693,6 +700,29 @@ fn update_views(
                 record.actor.to_string(),
                 published_ms,
                 seq
+            ],
+        )?;
+        add_media(tx, id, record, community)?;
+    }
+    Ok(())
+}
+
+/// The files a live record uses (ADR 0047 §4.3).
+fn add_media(
+    tx: &Connection,
+    id: &ObjectId,
+    record: &CommunityRecord,
+    community: &CommunityId,
+) -> Result<()> {
+    for m in record.media() {
+        tx.execute(
+            "INSERT OR IGNORE INTO community_media (record, community, blob, size)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                id.to_string(),
+                community.to_string(),
+                m.blob.to_string(),
+                m.size as i64
             ],
         )?;
     }
@@ -762,7 +792,8 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
     tx.execute_batch(
         "DELETE FROM community_live;
          DELETE FROM community_founding;
-         DELETE FROM community_members;",
+         DELETE FROM community_members;
+         DELETE FROM community_media;",
     )?;
     tx.execute(
         "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
@@ -778,6 +809,21 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
         .prepare("SELECT id, signed, published_ms FROM community_records WHERE community = id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let live: Vec<(String, String, String)> = tx
+        .prepare(
+            "SELECT l.id, l.community, r.signed FROM community_live l
+             JOIN community_records r ON r.id = l.id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, community, signed) in live {
+        let obj: SignedObject =
+            serde_json::from_str(&signed).context("corrupt community record")?;
+        let Payload::Community(record) = obj.stored_payload()? else {
+            bail!("a stored community record isn't one");
+        };
+        add_media(tx, &id.parse()?, &record, &community.parse()?)?;
+    }
     for (id, signed, published_ms) in foundings {
         let obj: SignedObject =
             serde_json::from_str(&signed).context("corrupt community record")?;
@@ -802,6 +848,7 @@ impl Db {
                 "community, actor, kind, name, published_ms",
             ),
             ("community_members", "community, member"),
+            ("community_media", "record, community, blob, size"),
             (
                 "community_live",
                 "id, community, kind, scope, actor, published_ms, seq",
@@ -839,8 +886,13 @@ impl Db {
 #[cfg(all(test, feature = "community-fixtures"))]
 mod tests {
     use iroh::SecretKey;
+
+    use crate::db::{BlobClass, BlobHold};
     use osp_proto::{
-        community::{CommunityDelete, FixtureFounding, FixtureNote, Participation, Withdrawal},
+        community::{
+            CommunityDelete, CommunityMedia, FixtureFounding, FixtureNote, Participation,
+            Withdrawal,
+        },
         rpc::SubscriptionState,
     };
     use tempfile::TempDir;
@@ -889,6 +941,7 @@ mod tests {
     fn note(by: &SecretKey, community: CommunityId, text: &str) -> SignedObject {
         let body = CommunityBody::FixtureNote(FixtureNote {
             content: text.into(),
+            media: Vec::new(),
         });
         sign(by, Some(community), body)
     }
@@ -961,6 +1014,7 @@ mod tests {
         // 2. The kind's rules: a date nobody can read.
         let body = CommunityBody::FixtureNote(FixtureNote {
             content: "hello".into(),
+            media: Vec::new(),
         });
         let undated = sign_dated(&alice, Some(gardeners), body, "last Tuesday".into());
         refused(&undated, "date");
@@ -1112,6 +1166,134 @@ mod tests {
                 .is_none()
         );
         assert!(db.end_subscription(&birds).unwrap().is_none());
+    }
+
+    fn file(byte: u8) -> CommunityMedia {
+        CommunityMedia {
+            blob: osp_proto::BlobHash::from_bytes([byte; 32]),
+            size: 1_000,
+        }
+    }
+
+    fn note_with(
+        by: &SecretKey,
+        community: CommunityId,
+        text: &str,
+        media: &[CommunityMedia],
+    ) -> SignedObject {
+        let body = CommunityBody::FixtureNote(FixtureNote {
+            content: text.into(),
+            media: media.to_vec(),
+        });
+        sign(by, Some(community), body)
+    }
+
+    /// ADR 0047 §4.3: a file in two communities and a reshare is on disk
+    /// once with three holds; releasing one community leaves the others.
+    /// An author's delete releases the community's hold on a file no other
+    /// live record of it uses, and not a replica of the same file; a file
+    /// nothing else holds is freed.
+    #[test]
+    fn community_holds_follow_live_records_and_leave_other_holds() {
+        let (_dir, db) = open();
+        let alice = key(1);
+        let (garden, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        let (birding, birders) = founding(&alice, "Birders", &[&alice]);
+        for obj in [&garden, &birding] {
+            receive(&db, obj, T0).unwrap();
+        }
+        let (shared, only_here) = (file(1), file(2));
+        let tomatoes = note_with(&alice, gardeners, "Tomatoes", &[shared, only_here]);
+        let again = note_with(&alice, gardeners, "Tomatoes again", &[shared]);
+        let heron = note_with(&alice, birders, "A heron", &[shared]);
+        for obj in [&tomatoes, &again, &heron] {
+            receive(&db, obj, T0).unwrap();
+        }
+        assert_eq!(
+            db.community_files_wanted(&gardeners, 10).unwrap(),
+            [(shared.blob, 1_000), (only_here.blob, 1_000)]
+        );
+        let reshare = ObjectId::from_bytes([9; 32]);
+        db.put_blob(&shared.blob, BlobHold::community(&gardeners), 1_000)
+            .unwrap();
+        db.put_blob(&shared.blob, BlobHold::community(&birders), 1_000)
+            .unwrap();
+        db.put_blob(&shared.blob, BlobHold::replica(reshare), 1_000)
+            .unwrap();
+        db.put_blob(&only_here.blob, BlobHold::community(&gardeners), 1_000)
+            .unwrap();
+        assert!(
+            db.community_files_wanted(&gardeners, 10)
+                .unwrap()
+                .is_empty()
+        );
+        let one_row: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM blobs WHERE hash = ?1",
+                params![shared.blob.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(one_row, 1);
+        let mut both = vec![gardeners, birders];
+        both.sort();
+        assert_eq!(db.community_holds_of(&shared.blob).unwrap(), both);
+        assert_eq!(
+            db.blob_class(&shared.blob).unwrap(),
+            Some(BlobClass::Replica)
+        );
+
+        // Another record still uses the shared file: nothing goes.
+        receive(&db, &delete(&alice, gardeners, &tomatoes), T0).unwrap();
+        assert_eq!(
+            db.release_unused_community_files(&gardeners).unwrap(),
+            [only_here.blob]
+        );
+        assert_eq!(db.community_holds_of(&shared.blob).unwrap(), both);
+        assert!(db.blob_class(&only_here.blob).unwrap().is_none());
+        // The last one goes: Gardeners' hold, not Birders' or the replica.
+        receive(&db, &delete(&alice, gardeners, &again), T0).unwrap();
+        assert!(
+            db.release_unused_community_files(&gardeners)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(db.community_holds_of(&shared.blob).unwrap(), [birders]);
+        // Unsubscribing from Birders leaves the replica.
+        assert!(db.release_community(&birders).unwrap().is_empty());
+        assert!(db.community_holds_of(&shared.blob).unwrap().is_empty());
+        assert_eq!(
+            db.blob_class(&shared.blob).unwrap(),
+            Some(BlobClass::Replica)
+        );
+        // The views agree when built again from the records.
+        let kept = db.community_views().unwrap();
+        db.rebuild_community_views().unwrap();
+        assert_eq!(db.community_views().unwrap(), kept);
+    }
+
+    /// A community's file is on the public list only while its subscription
+    /// is active; never one held only in the cache.
+    #[test]
+    fn a_community_file_is_served_only_while_its_subscription_is_active() {
+        let (_dir, db) = open();
+        let gardeners = CommunityId::from_bytes([1; 32]);
+        let (held, cached) = (file(1).blob, file(2).blob);
+        db.put_blob(&held, BlobHold::community(&gardeners), 1_000)
+            .unwrap();
+        db.put_blob(&cached, BlobClass::Cache, 1_000).unwrap();
+        assert!(!db.community_file_served(&held).unwrap(), "not subscribed");
+        db.activate_subscription(&gardeners, T0).unwrap();
+        assert!(db.community_file_served(&held).unwrap());
+        assert!(!db.community_file_served(&cached).unwrap());
+        db.move_subscription(
+            &gardeners,
+            SubscriptionState::Active,
+            SubscriptionState::Paused,
+        )
+        .unwrap();
+        assert!(!db.community_file_served(&held).unwrap());
     }
 
     #[test]

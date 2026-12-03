@@ -106,7 +106,7 @@ impl Core {
                 ClientResponse::Ok
             }
             ClientRequest::CommunityUnsubscribe { community } => {
-                self.unsubscribe(&community)?;
+                self.unsubscribe(&community).await?;
                 ClientResponse::Ok
             }
             ClientRequest::CommunityContact {

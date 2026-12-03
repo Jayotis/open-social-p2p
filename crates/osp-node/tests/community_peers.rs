@@ -54,6 +54,7 @@ fn sign(by: &SecretKey, community: Option<CommunityId>, body: CommunityBody) -> 
 fn note(by: &SecretKey, community: CommunityId, text: &str) -> SignedObject {
     let body = CommunityBody::FixtureNote(FixtureNote {
         content: text.into(),
+        media: Vec::new(),
     });
     sign(by, Some(community), body)
 }

@@ -199,11 +199,22 @@ pub struct FixtureFounding {
     pub rules: String,
 }
 
-/// A post in a test-only community, by one of the members it lists.
+/// A post in a test-only community, by one of the members it lists, with
+/// files of its own for stage 4's holds (ADR 0047 §4.3).
 #[cfg(feature = "community-fixtures")]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FixtureNote {
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<CommunityMedia>,
+}
+
+/// A file a community record uses: its hash and size. A node fetches it by
+/// hash and checks it against it, so a wrong size only fails the fetch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityMedia {
+    pub blob: crate::BlobHash,
+    pub size: u64,
 }
 
 impl CommunityBody {
@@ -283,6 +294,17 @@ impl CommunityBody {
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureNote(n) => {
                 ensure!(!n.content.trim().is_empty(), "the post is empty");
+                ensure!(
+                    n.media.len() <= crate::types::MAX_ATTACHMENTS,
+                    "a post has at most {} files",
+                    crate::types::MAX_ATTACHMENTS
+                );
+                for m in &n.media {
+                    ensure!(
+                        m.size > 0 && m.size <= crate::types::MAX_ATTACHMENT_BYTES,
+                        "a file's size is out of bounds"
+                    );
+                }
             }
         }
         Ok(())
@@ -310,6 +332,24 @@ impl CommunityRecord {
             deps.push(w.declaration);
         }
         deps
+    }
+
+    /// The files this record uses, each once (ADR 0047 §4.3).
+    pub fn media(&self) -> Vec<CommunityMedia> {
+        match &self.body {
+            #[cfg(feature = "community-fixtures")]
+            CommunityBody::FixtureNote(n) => {
+                let mut files: Vec<CommunityMedia> = Vec::new();
+                for m in &n.media {
+                    if !files.iter().any(|f| f.blob == m.blob) {
+                        files.push(*m);
+                    }
+                }
+                files
+            }
+            #[allow(unreachable_patterns)]
+            _ => Vec::new(),
+        }
     }
 
     /// The record this one deletes, if it's a delete.
@@ -659,6 +699,7 @@ mod tests {
         fn note(text: &str) -> CommunityBody {
             CommunityBody::FixtureNote(FixtureNote {
                 content: text.into(),
+                media: Vec::new(),
             })
         }
 

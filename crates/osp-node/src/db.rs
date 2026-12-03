@@ -25,6 +25,7 @@ mod activity;
 mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
+pub(crate) mod community_holds;
 pub(crate) mod community_peers;
 pub(crate) mod evidence;
 pub(crate) mod groups;
@@ -1175,11 +1176,16 @@ const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE community_state ADD COLUMN referral_salt TEXT;
     UPDATE community_state SET referral_salt = lower(hex(randomblob(16)));",
+    // The community views gain the files live records use (ADR 0047 §4.3):
+    // dropped, so `Db::open` builds them again from the records.
+    "DROP TABLE IF EXISTS community_live; DROP TABLE IF EXISTS community_founding;
+    DROP TABLE IF EXISTS community_members; DROP TABLE IF EXISTS community_media;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
 /// 0045 §2.3): each community's founding fields and members, and its live
-/// records, those neither a delete nor deleted. Not in `MIGRATIONS`:
+/// records, those neither a delete nor deleted, and the files those use
+/// (ADR 0047 §4.3). Not in `MIGRATIONS`:
 /// `Db::open` builds them from the records whenever they're missing, so a
 /// migration that changes them drops them.
 const COMMUNITY_VIEWS_SCHEMA: &str = "
@@ -1205,6 +1211,14 @@ CREATE TABLE community_live (
     seq          INTEGER NOT NULL
 );
 CREATE INDEX community_live_by_community ON community_live(community, seq);
+CREATE TABLE community_media (
+    record    TEXT NOT NULL,
+    community TEXT NOT NULL,
+    blob      TEXT NOT NULL,
+    size      INTEGER NOT NULL,
+    PRIMARY KEY (record, blob)
+);
+CREATE INDEX community_media_by_community ON community_media(community, blob);
 ";
 
 /// Withdrawals from being listed kept (`withdrawn_people`), the newest: about
@@ -1352,6 +1366,12 @@ pub enum BlobClass {
     /// (`swarm.share_prefetched`), otherwise only to my devices. Evicted
     /// after `Cache`.
     Prefetch,
+    /// Media a live record of a community this node subscribes to uses
+    /// (ADR 0047 §4.3), one hold per file and community. Served to anyone
+    /// while the subscription is active, never while it's paused. Below own
+    /// posts, replicas and distributions, above prefetched copies and the
+    /// cache; not evicted by their quota.
+    Community,
     /// Media I help distribute (ADR 0026): served only by the hosting key,
     /// never by the media endpoint or the public ID. Not evicted.
     Distribute,
@@ -1366,6 +1386,7 @@ impl BlobClass {
         match self {
             BlobClass::Cache => "cache",
             BlobClass::Prefetch => "prefetch",
+            BlobClass::Community => "community",
             BlobClass::Distribute => "distribute",
             BlobClass::Replica => "replica",
             BlobClass::Own => "own",
@@ -1376,6 +1397,7 @@ impl BlobClass {
         Ok(match s {
             "cache" => BlobClass::Cache,
             "prefetch" => BlobClass::Prefetch,
+            "community" => BlobClass::Community,
             "distribute" => BlobClass::Distribute,
             "replica" => BlobClass::Replica,
             "own" => BlobClass::Own,
@@ -1426,6 +1448,14 @@ impl BlobHold {
         Self {
             class: BlobClass::Distribute,
             post: Some(post),
+        }
+    }
+
+    /// Holding a file a live record of `community` uses.
+    pub fn community(community: &osp_proto::CommunityId) -> Self {
+        Self {
+            class: BlobClass::Community,
+            post: Some(community.founding()),
         }
     }
 
@@ -6118,7 +6148,7 @@ pub(crate) mod tests {
             db.conn()
                 .execute_batch(&format!(
                     "DROP TABLE community_founding; DROP TABLE community_members;
-                     DROP TABLE community_live;
+                     DROP TABLE community_live; DROP TABLE community_media;
                      {later}PRAGMA user_version = {holds};"
                 ))
                 .unwrap();
@@ -8595,7 +8625,7 @@ pub(crate) mod tests {
                      DROP TABLE community_peers; DROP TABLE community_excluded;
                      DROP TABLE community_referred; DROP TABLE community_tries;
                      DROP TABLE community_founding; DROP TABLE community_members;
-                     DROP TABLE community_live;
+                     DROP TABLE community_live; DROP TABLE community_media;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;

@@ -381,6 +381,10 @@ pub(crate) struct Core {
     /// signed, so an unsubscription never misses the declaration it
     /// withdraws (ADR 0047 §4.1). Never held across the network.
     pub subscribing: std::sync::Mutex<()>,
+    /// Files whose last hold went with a community record's delete, whose
+    /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
+    /// forgotten them already, so they're refused meanwhile.
+    pub letting_go: std::sync::Mutex<Vec<osp_proto::BlobHash>>,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
     pub sim: SimSettings,
@@ -795,6 +799,7 @@ impl Node {
             gathering: tokio::sync::Mutex::new(()),
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),
+            letting_go: std::sync::Mutex::new(Vec::new()),
             trying_replies: Default::default(),
             sim,
             #[cfg(feature = "sim")]
