@@ -190,6 +190,16 @@ class _AdvancedScreenState extends State<AdvancedScreen> {
                     ),
                   ),
               ],
+              _Section('Front Page'),
+              SwitchListTile(
+                title: const Text('Show the Front Page'),
+                subtitle: const Text(
+                  'Unfinished: for now it shows only groups your node '
+                  'notices forming around @- tags.',
+                ),
+                value: node.frontPage,
+                onChanged: (on) => setState(() => node.setFrontPage(on)),
+              ),
               _Section('This phone'),
               _Row('Device ID', '${node.app.deviceId().substring(0, 10)}…'),
               if (node.paired != null) ...[

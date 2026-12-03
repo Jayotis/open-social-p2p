@@ -227,6 +227,26 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  /// Whether the Front Page tab shows (ADR 0031's revision): off until
+  /// P12's core is done, turned on in Advanced (Doc 42). Kept on this
+  /// phone as a file; the node isn't told.
+  bool frontPage = false;
+  File? _frontPageFile;
+
+  void setFrontPage(bool on) {
+    frontPage = on;
+    try {
+      if (on) {
+        _frontPageFile?.writeAsStringSync('on');
+      } else if (_frontPageFile?.existsSync() ?? false) {
+        _frontPageFile!.deleteSync();
+      }
+    } on FileSystemException catch (e) {
+      debugPrint('Front Page switch not kept: $e');
+    }
+    notifyListeners();
+  }
+
   /// Whether this phone told its owner about the project's hide list (ADR
   /// 0042 §6), which nodes use unless turned off. Kept as a file, as it's
   /// told before pairing; one with an earlier answer in it counts.
@@ -345,6 +365,8 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     node._termsFile = File('$dir/terms-agreed');
     node._hideListFile = File('$dir/hide-list-answer');
     node._hideListTold = node._hideListFile!.existsSync();
+    node._frontPageFile = File('$dir/front-page');
+    node.frontPage = node._frontPageFile!.existsSync();
     try {
       node._termsAgreed =
           int.tryParse(node._termsFile!.readAsStringSync().trim()) ?? 0;

@@ -711,7 +711,10 @@ pub async fn run(settings: &Settings) -> Result<String> {
             // What the owner is shown: the request's groups, by handle.
             let ClientResponse::EmergingGroups { groups, .. } = readers[0]
                 .node()
-                .handle(ClientRequest::EmergingGroups { dismissed: false })
+                .handle(ClientRequest::EmergingGroups {
+                    dismissed: false,
+                    page: 0,
+                })
                 .await
             else {
                 bail!("EmergingGroups failed");

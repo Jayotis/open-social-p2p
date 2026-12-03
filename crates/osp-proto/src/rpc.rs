@@ -516,14 +516,18 @@ pub enum ClientRequest {
         named: Vec<PublicKey>,
     },
     /// Discover's emerging groups (ADR 0046 §3.5): the groups under `@-`
-    /// tags this node suggests, not hidden by an answer, at most
-    /// [`MAX_EMERGING_GROUPS`]. With `dismissed`, the groups answered No
+    /// tags this node suggests, not hidden by an answer, one `page` of at
+    /// most [`MAX_EMERGING_GROUPS`], counted from 0. Newest activity first,
+    /// with at most [`GROUPS_PER_TAG`] of one tag on a page while other
+    /// tags have groups left. With `dismissed`, the groups answered No
     /// instead, so a No can be found and taken back. Built from what the node
     /// holds when asked: a post deleted or hidden and a person blocked since
     /// the last pass are already gone. It sends nothing to any other node.
     EmergingGroups {
         #[serde(default)]
         dismissed: bool,
+        #[serde(default)]
+        page: u32,
     },
     /// The owner's answer to the emerging group `handle`, or none to take
     /// an answer back. Kept on the node only, and it sends nothing.
@@ -539,8 +543,12 @@ pub enum ClientRequest {
     },
 }
 
-/// Most groups in `EmergingGroups`.
+/// Most groups in one page of `EmergingGroups`.
 pub const MAX_EMERGING_GROUPS: usize = 50;
+
+/// Most groups of one tag on a page of `EmergingGroups` while other tags
+/// have groups left, so one busy tag can't fill Discover.
+pub const GROUPS_PER_TAG: usize = 3;
 
 /// Most people shown for one emerging group, its potential founders and
 /// members together.
@@ -897,12 +905,14 @@ pub enum ClientResponse {
         card: crate::share::ShareCard,
     },
     /// The answer to `EmergingGroups`: `groups`, or with `dismissed`,
-    /// `dismissed`.
+    /// `dismissed`, and whether there's a next page.
     EmergingGroups {
         #[serde(default)]
         groups: Vec<EmergingGroup>,
         #[serde(default)]
         dismissed: Vec<DismissedGroup>,
+        #[serde(default)]
+        more: bool,
     },
     Error {
         message: String,

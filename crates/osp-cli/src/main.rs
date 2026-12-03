@@ -193,6 +193,9 @@ enum Command {
         /// List the groups you answered No instead
         #[arg(long)]
         dismissed: bool,
+        /// Which page of 50, from 0
+        #[arg(long, default_value_t = 0)]
+        page: u32,
         #[command(subcommand)]
         change: Option<GroupsCommand>,
     },
@@ -898,8 +901,12 @@ async fn main() -> Result<()> {
             target: block_target(&home, what).await?,
         },
         Command::Blocks => ClientRequest::Blocks,
-        Command::Groups { dismissed, change } => match change {
-            None => ClientRequest::EmergingGroups { dismissed },
+        Command::Groups {
+            dismissed,
+            page,
+            change,
+        } => match change {
+            None => ClientRequest::EmergingGroups { dismissed, page },
             Some(GroupsCommand::Answer { handle, answer }) => ClientRequest::AnswerGroup {
                 handle,
                 answer: match answer {
@@ -2492,7 +2499,11 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 "Blocked. Your node dropped {posts} post(s) and {files} file(s) it held, and told nobody."
             );
         }
-        ClientResponse::EmergingGroups { groups, dismissed } => {
+        ClientResponse::EmergingGroups {
+            groups,
+            dismissed,
+            more,
+        } => {
             let names = |people: &[osp_proto::rpc::PersonInfo]| {
                 people
                     .iter()
@@ -2539,6 +2550,9 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 if !d.members.is_empty() {
                     println!("    {}", names(&d.members));
                 }
+            }
+            if more {
+                println!("More on the next page: --page with the next number.");
             }
         }
         ClientResponse::Blocks { blocks } => {

@@ -654,17 +654,24 @@ impl Client {
         Ok((people, posts))
     }
 
-    /// Discover's emerging groups (ADR 0046 §3.5), or with `dismissed` the
-    /// groups answered No.
+    /// One page of Discover's emerging groups (ADR 0046 §3.5), or with
+    /// `dismissed` of the groups answered No, and whether there's a next
+    /// page.
     pub async fn emerging_groups(
         &self,
         dismissed: bool,
-    ) -> Result<(Vec<EmergingGroup>, Vec<DismissedGroup>)> {
-        let req = ClientRequest::EmergingGroups { dismissed };
-        let ClientResponse::EmergingGroups { groups, dismissed } = self.request(&req).await? else {
+        page: u32,
+    ) -> Result<(Vec<EmergingGroup>, Vec<DismissedGroup>, bool)> {
+        let req = ClientRequest::EmergingGroups { dismissed, page };
+        let ClientResponse::EmergingGroups {
+            groups,
+            dismissed,
+            more,
+        } = self.request(&req).await?
+        else {
             bail!("unexpected reply to EmergingGroups");
         };
-        Ok((groups, dismissed))
+        Ok((groups, dismissed, more))
     }
 
     /// Answers the emerging group `handle`, or takes the answer back.

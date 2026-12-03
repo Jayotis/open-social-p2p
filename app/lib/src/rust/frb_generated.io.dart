@@ -76,6 +76,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CarrierState dco_decode_box_autoadd_carrier_state(dynamic raw);
 
   @protected
+  GroupChoice dco_decode_box_autoadd_group_choice(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
@@ -130,6 +133,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionPath dco_decode_connection_path(dynamic raw);
 
   @protected
+  DiscoverGroup dco_decode_discover_group(dynamic raw);
+
+  @protected
+  DiscoverPage dco_decode_discover_page(dynamic raw);
+
+  @protected
+  DismissedGroup dco_decode_dismissed_group(dynamic raw);
+
+  @protected
   EventKind dco_decode_event_kind(dynamic raw);
 
   @protected
@@ -146,6 +158,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FoundPerson dco_decode_found_person(dynamic raw);
+
+  @protected
+  GroupChoice dco_decode_group_choice(dynamic raw);
 
   @protected
   HideExceptionPerson dco_decode_hide_exception_person(dynamic raw);
@@ -191,6 +206,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ConnectionPath> dco_decode_list_connection_path(dynamic raw);
+
+  @protected
+  List<DiscoverGroup> dco_decode_list_discover_group(dynamic raw);
+
+  @protected
+  List<DismissedGroup> dco_decode_list_dismissed_group(dynamic raw);
 
   @protected
   List<Followed> dco_decode_list_followed(dynamic raw);
@@ -272,6 +293,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CarrierState? dco_decode_opt_box_autoadd_carrier_state(dynamic raw);
+
+  @protected
+  GroupChoice? dco_decode_opt_box_autoadd_group_choice(dynamic raw);
 
   @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
@@ -467,6 +491,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  GroupChoice sse_decode_box_autoadd_group_choice(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
@@ -529,6 +556,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionPath sse_decode_connection_path(SseDeserializer deserializer);
 
   @protected
+  DiscoverGroup sse_decode_discover_group(SseDeserializer deserializer);
+
+  @protected
+  DiscoverPage sse_decode_discover_page(SseDeserializer deserializer);
+
+  @protected
+  DismissedGroup sse_decode_dismissed_group(SseDeserializer deserializer);
+
+  @protected
   EventKind sse_decode_event_kind(SseDeserializer deserializer);
 
   @protected
@@ -545,6 +581,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FoundPerson sse_decode_found_person(SseDeserializer deserializer);
+
+  @protected
+  GroupChoice sse_decode_group_choice(SseDeserializer deserializer);
 
   @protected
   HideExceptionPerson sse_decode_hide_exception_person(
@@ -600,6 +639,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ConnectionPath> sse_decode_list_connection_path(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DiscoverGroup> sse_decode_list_discover_group(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<DismissedGroup> sse_decode_list_dismissed_group(
     SseDeserializer deserializer,
   );
 
@@ -697,6 +746,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CarrierState? sse_decode_opt_box_autoadd_carrier_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  GroupChoice? sse_decode_opt_box_autoadd_group_choice(
     SseDeserializer deserializer,
   );
 
@@ -916,6 +970,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_group_choice(
+    GroupChoice self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
     SseSerializer serializer,
@@ -1003,6 +1063,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_discover_group(DiscoverGroup self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_discover_page(DiscoverPage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_dismissed_group(
+    DismissedGroup self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_event_kind(EventKind self, SseSerializer serializer);
 
   @protected
@@ -1019,6 +1091,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_found_person(FoundPerson self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_group_choice(GroupChoice self, SseSerializer serializer);
 
   @protected
   void sse_encode_hide_exception_person(
@@ -1083,6 +1158,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_connection_path(
     List<ConnectionPath> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_discover_group(
+    List<DiscoverGroup> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_dismissed_group(
+    List<DismissedGroup> self,
     SseSerializer serializer,
   );
 
@@ -1203,6 +1290,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_carrier_state(
     CarrierState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_group_choice(
+    GroupChoice? self,
     SseSerializer serializer,
   );
 

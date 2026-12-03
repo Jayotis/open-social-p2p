@@ -275,7 +275,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(app.excepted, [('id-Kim', false)]);
 
-    await tester.tap(find.byType(Switch));
+    final hideList = find.widgetWithText(
+      SwitchListTile,
+      "Use the project's hide list",
+    );
+    // Back up from the exceptions to the switch.
+    await tester.scrollUntilVisible(
+      hideList,
+      -100,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(
+      find.descendant(of: hideList, matching: find.byType(Switch)),
+    );
     await tester.pumpAndSettle();
     expect(app.turned, [false]);
   });

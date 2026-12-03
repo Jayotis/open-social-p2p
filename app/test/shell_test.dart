@@ -55,6 +55,12 @@ class FakeApp implements OspApp {
   @override
   Future<List<FoundPerson>> people({required int limit}) async => found;
 
+  @override
+  Future<DiscoverPage> emergingGroups({
+    required bool dismissed,
+    required int page,
+  }) async => const DiscoverPage(groups: [], dismissed: [], more: false);
+
   /// The node's Universe now: the top, and other regions by name. Each
   /// `since` it was asked with, and each region.
   UniverseSnapshot snapshot = world([]);
@@ -357,6 +363,7 @@ void main() {
   /// The way to each destination, as taps: none needs more than two.
   final routes = <String, (List<Finder>, Finder)>{
     'Home': ([_nav('Home')], _title('Home')),
+    'Front Page': ([_nav('Front Page')], _title('Front Page')),
     'Universe': ([_nav('Universe')], _title('Universe')),
     'You': ([_nav('You')], _title('You')),
     'Post': ([find.byTooltip('Post')], find.byType(ComposeScreen)),
@@ -374,6 +381,8 @@ void main() {
         tester,
       ) async {
         expect(taps.length, lessThanOrEqualTo(2));
+        // Every place, the Front Page with its switch in Advanced on.
+        node.frontPage = true;
         await start(tester, place);
         for (final tap in taps) {
           await tester.tap(tap);
@@ -1474,6 +1483,7 @@ void main() {
 
 String _label(Place place) => switch (place) {
   Place.home => 'Home',
+  Place.frontPage => 'Front Page',
   Place.universe => 'Universe',
   Place.you => 'You',
 };
