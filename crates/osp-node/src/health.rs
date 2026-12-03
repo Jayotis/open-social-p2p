@@ -78,6 +78,7 @@ impl Core {
                 quota >> 20
             ));
         }
+        problems.extend(self.community_room.problems());
         if let Some(tor) = &self.tor {
             problems.extend(tor.problems());
         }

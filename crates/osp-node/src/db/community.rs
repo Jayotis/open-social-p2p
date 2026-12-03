@@ -1209,10 +1209,16 @@ mod tests {
         for obj in [&tomatoes, &again, &heron] {
             receive(&db, obj, T0).unwrap();
         }
-        assert_eq!(
-            db.community_files_wanted(&gardeners, 10).unwrap(),
-            [(shared.blob, 1_000), (only_here.blob, 1_000)]
-        );
+        let mut wanted: Vec<_> = db
+            .wanted_by_scarcity(&gardeners, T0, 5, 10)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.blob, f.size))
+            .collect();
+        wanted.sort();
+        let mut expected = [(shared.blob, 1_000), (only_here.blob, 1_000)];
+        expected.sort();
+        assert_eq!(wanted, expected);
         let reshare = ObjectId::from_bytes([9; 32]);
         db.put_blob(&shared.blob, BlobHold::community(&gardeners), 1_000)
             .unwrap();
@@ -1223,7 +1229,7 @@ mod tests {
         db.put_blob(&only_here.blob, BlobHold::community(&gardeners), 1_000)
             .unwrap();
         assert!(
-            db.community_files_wanted(&gardeners, 10)
+            db.wanted_by_scarcity(&gardeners, T0, 5, 10)
                 .unwrap()
                 .is_empty()
         );

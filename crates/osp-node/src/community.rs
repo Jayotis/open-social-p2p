@@ -28,7 +28,8 @@ use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, SignedObject,
     community::{
         COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, HeldRecord, MAX_GET_IDS,
-        MAX_GET_PAGE_BYTES, MAX_IDS_PAGE, MAX_REFERRALS, Participation, Scope, Withdrawal,
+        MAX_GET_PAGE_BYTES, MAX_HAVE_BLOBS, MAX_IDS_PAGE, MAX_REFERRALS, Participation, Scope,
+        Withdrawal,
     },
     framing::{read_frame_max, write_frame},
     rfc3339_from_ms,
@@ -234,6 +235,15 @@ impl Core {
             CommunityRequest::Peers { community } => Ok(CommunityResponse::Peers {
                 peers: self.db.referrals_for(community, asker, now_ms())?,
             }),
+            CommunityRequest::Have { community, blobs } => {
+                ensure!(
+                    blobs.len() <= MAX_HAVE_BLOBS,
+                    "ask about at most {MAX_HAVE_BLOBS} files at once"
+                );
+                Ok(CommunityResponse::Have {
+                    blobs: self.db.holds_for_community(community, blobs)?,
+                })
+            }
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
                 debug!(?taken, "an introduction for {}", community.fmt_short());
@@ -311,6 +321,8 @@ impl Core {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         self.store.let_go(&freed).await;
+        // The owner's limits first, at once (§4.4).
+        self.fit_community_room().await?;
         let forgotten = self.db.forget_quiet_peers(now_ms())?;
         if forgotten > 0 {
             debug!("{forgotten} community peers served nothing checked for 14 days");
@@ -330,10 +342,17 @@ impl Core {
             let first = round % active.len();
             active.rotate_left(first);
         }
-        for community in active {
-            self.pull_places(&community, &mut pulled).await?;
-            self.fetch_community_files(&community).await?;
+        for community in &active {
+            self.pull_places(community, &mut pulled).await?;
+            self.survey_copies(community).await?;
         }
+        // Shares by what each community wants now, with the copies just
+        // counted; then each community's scarcest files in turn.
+        let mut budget = self.community_budget(now_ms())?;
+        for community in &active {
+            self.fetch_community_files(community, &mut budget).await?;
+        }
+        self.run_due_releases().await?;
         Ok(pulled)
     }
 
@@ -408,22 +427,24 @@ impl Core {
 
     /// Fetches files live records of `community` use that this node doesn't
     /// hold for it (ADR 0047 §4.3), at most `MAX_FILES_AT_ONCE` at once for
-    /// the whole node, as rounds take the communities in turn. One already
-    /// here for another reason is only held for the community too. Each
-    /// comes from the community's reachable peers, one at a time, and is
-    /// checked against its hash; if the subscription is paused or ended
-    /// meanwhile, the fetch is cancelled. Which files first, and how many
-    /// fit the community's share, are 4.4's and 4.5's.
-    async fn fetch_community_files(&self, community: &CommunityId) -> Result<()> {
+    /// the whole node, as rounds take the communities in turn: the scarcest
+    /// first, within its share of `budget` (§4.4). One already here for
+    /// another reason is only held for the community too. Each comes from
+    /// the community's reachable peers, one at a time, and is checked
+    /// against its hash; if the subscription is paused or ended meanwhile,
+    /// the fetch is cancelled.
+    async fn fetch_community_files(
+        &self,
+        community: &CommunityId,
+        budget: &mut crate::community_copies::Budget,
+    ) -> Result<()> {
         if !self.db.subscription_active(community)? {
             return Ok(());
         }
         let hold = BlobHold::community(community);
         let mut fetches = Vec::new();
-        for (blob, size) in self
-            .db
-            .community_files_wanted(community, MAX_FILES_AT_ONCE)?
-        {
+        for f in self.files_to_fetch(community, budget, MAX_FILES_AT_ONCE)? {
+            let (blob, size) = (f.blob, f.size);
             if self.store.hold_if_complete(&blob, hold).await? {
                 continue;
             }
@@ -642,6 +663,32 @@ impl Core {
         community: &CommunityId,
         peer: EndpointId,
     ) -> Result<Option<SignedObject>> {
+        let (_lease, conn) = self.connect_viewing(peer).await?;
+        let found = founding_over(&conn, community).await;
+        conn.close(0u32.into(), b"done");
+        found
+    }
+
+    /// One question to `peer`'s media endpoint, through a viewing endpoint,
+    /// on a connection of its own.
+    pub(crate) async fn ask_community(
+        &self,
+        peer: EndpointId,
+        req: &CommunityRequest,
+    ) -> Result<CommunityResponse> {
+        let (_lease, conn) = self.connect_viewing(peer).await?;
+        let answer = ask(&conn, req).await;
+        conn.close(0u32.into(), b"done");
+        answer
+    }
+
+    /// A connection to `peer`'s media endpoint from a viewing endpoint, so
+    /// it doesn't see this node's address.
+    /// The lease comes with it: the viewing endpoint stays while it's held.
+    async fn connect_viewing(
+        &self,
+        peer: EndpointId,
+    ) -> Result<(crate::viewing::Lease<'_>, Connection)> {
         let lease = self.viewing.lease(peer, || self.viewing_endpoint()).await?;
         let conn = tokio::time::timeout(
             PULL_WAIT,
@@ -652,9 +699,7 @@ impl Core {
         )
         .await
         .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
-        let found = founding_over(&conn, community).await;
-        conn.close(0u32.into(), b"done");
-        found
+        Ok((lease, conn))
     }
 
     /// A founding record a peer sent, checked as founding `community`
@@ -807,16 +852,7 @@ impl Core {
         peer: EndpointId,
         pulled: &mut Pulled,
     ) -> Result<bool> {
-        let lease = self.viewing.lease(peer, || self.viewing_endpoint()).await?;
-        let conn = tokio::time::timeout(
-            PULL_WAIT,
-            lease
-                .inner
-                .endpoint
-                .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
-        )
-        .await
-        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let (_lease, conn) = self.connect_viewing(peer).await?;
         let mut served = false;
         if self.db.needs_check(community, &peer, now_ms())? {
             match founding_over(&conn, community).await {
@@ -868,7 +904,7 @@ async fn founding_over(conn: &Connection, community: &CommunityId) -> Result<Opt
 }
 
 /// `v` in a random order.
-fn shuffled(mut v: Vec<EndpointId>) -> Vec<EndpointId> {
+pub(crate) fn shuffled(mut v: Vec<EndpointId>) -> Vec<EndpointId> {
     v.sort_by_cached_key(|_| {
         let mut bytes = [0; 8];
         let _ = getrandom::fill(&mut bytes);
@@ -1224,6 +1260,74 @@ impl Node {
             self.core.store.stored_size(blob).await?.is_some(),
             self.core.db.community_holds_of(blob)?,
         ))
+    }
+
+    /// Sets the community budget, `storage.community_quota_mb`, in bytes,
+    /// as the owner lowering or raising it does: copies over it go at once.
+    pub async fn set_community_quota(&self, bytes: u64) -> Result<()> {
+        self.core.set_community_quota(bytes).await
+    }
+
+    /// Copies of `blob` confirmed elsewhere for `community`, as this node
+    /// estimates them. For tests and `osp-sim`.
+    pub fn community_copies(
+        &self,
+        community: &CommunityId,
+        blob: &osp_proto::BlobHash,
+    ) -> Result<usize> {
+        self.core.db.copies_elsewhere(community, blob, now_ms())
+    }
+
+    /// Notes `peer` as a confirmed copy of `blob` for `community` now, as
+    /// a passed piece check does.
+    #[cfg(feature = "community-fixtures")]
+    pub fn note_community_copy(
+        &self,
+        community: &CommunityId,
+        blob: &osp_proto::BlobHash,
+        peer: &EndpointId,
+    ) -> Result<()> {
+        self.core.db.note_confirmed(community, blob, peer, now_ms())
+    }
+
+    /// Notes that `peer` claims to hold `blob` for `community`, as an
+    /// answer to `have` does: unchecked.
+    #[cfg(feature = "community-fixtures")]
+    pub fn note_community_claim(
+        &self,
+        community: &CommunityId,
+        blob: &osp_proto::BlobHash,
+        peer: &EndpointId,
+    ) -> Result<()> {
+        let one = std::slice::from_ref(blob);
+        self.core
+            .db
+            .note_claims(community, peer, one, one, now_ms())
+    }
+
+    /// Whether `peer`'s claim to `blob` for `community` stands, checked or
+    /// not.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_claimed(
+        &self,
+        community: &CommunityId,
+        blob: &osp_proto::BlobHash,
+        peer: &EndpointId,
+    ) -> Result<bool> {
+        Ok(self.core.db.claimed_at(community, blob, peer)?.is_some())
+    }
+
+    /// Makes every copy waiting to be let go due now, as if its random wait
+    /// had passed. Returns how many there are.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_releases_due_now(&self) -> Result<usize> {
+        self.core.db.releases_due_now(now_ms())
+    }
+
+    /// Sets the free disk below which community copies go at once.
+    #[cfg(feature = "community-fixtures")]
+    pub fn set_community_disk_floor(&self, bytes: u64) {
+        self.core.community_room.set_floor(bytes);
     }
 
     /// Picks a new community epoch, as trimming the records will.
