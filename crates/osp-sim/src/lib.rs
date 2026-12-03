@@ -36,6 +36,7 @@ use tracing::info;
 
 pub mod deleting;
 pub mod groups;
+pub mod hosting;
 pub mod meeting;
 pub mod month;
 pub mod newcomers;

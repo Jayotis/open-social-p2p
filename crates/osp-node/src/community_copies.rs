@@ -54,7 +54,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use iroh::EndpointId;
 use n0_future::{BufferedStreamExt, StreamExt, stream};
 use osp_proto::{
@@ -174,6 +174,83 @@ impl Room {
     }
 }
 
+/// A file, with the peers whose copies a node counts confirmed elsewhere
+/// and when each was confirmed: the node's estimate of it, for `osp-sim`.
+pub type FileEstimate = (BlobHash, Vec<(EndpointId, i64)>);
+
+/// One of a node's community decisions, kept for `osp-sim` with
+/// `SimSettings::record_community_decisions` (ADR 0047 §4.6). Times are the
+/// test clock's; `newest_ms` is the newest confirmation counted in the
+/// estimate the decision used, none if no copy was confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommunityDecision {
+    /// A file planned to be fetched, with the copies counted elsewhere.
+    Fetch {
+        community: CommunityId,
+        blob: BlobHash,
+        copies: usize,
+        newest_ms: Option<i64>,
+        at_ms: i64,
+    },
+    /// A wanted file with no room: the one the room is held for while
+    /// copies wait to go, or one too large to fit.
+    NoRoom {
+        community: CommunityId,
+        blob: BlobHash,
+        at_ms: i64,
+    },
+    /// A held copy picked to be let go after its delay.
+    Pick {
+        community: CommunityId,
+        blob: BlobHash,
+        copies: usize,
+        newest_ms: Option<i64>,
+        at_ms: i64,
+        due_ms: i64,
+    },
+    /// A picked copy checked again after its delay: the peers that passed
+    /// a fresh check, how many were checked, and whether it went.
+    Retire {
+        community: CommunityId,
+        blob: BlobHash,
+        passed: Vec<EndpointId>,
+        checked: usize,
+        went: bool,
+        at_ms: i64,
+    },
+    /// A copy that stopped waiting as its room wasn't needed any more.
+    Unneeded {
+        community: CommunityId,
+        blob: BlobHash,
+        at_ms: i64,
+    },
+    /// A copy let go at once: the owner's limits or the disk floor.
+    AtOnce {
+        community: CommunityId,
+        blob: BlobHash,
+        at_ms: i64,
+    },
+    /// A `have` asked of a peer: the files asked about, and those it
+    /// claimed. None claimed if it didn't answer.
+    Have {
+        community: CommunityId,
+        peer: EndpointId,
+        asked: Vec<BlobHash>,
+        held: Vec<BlobHash>,
+        at_ms: i64,
+    },
+    /// A piece check of a peer's copy, estimating or releasing, and how it
+    /// failed if it did.
+    Check {
+        community: CommunityId,
+        blob: BlobHash,
+        peer: EndpointId,
+        releasing: bool,
+        failed: Option<String>,
+        at_ms: i64,
+    },
+}
+
 /// Adds `community` to `set`, or takes it out.
 pub(crate) fn mark(set: &Mutex<BTreeSet<CommunityId>>, community: &CommunityId, on: bool) {
     let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
@@ -270,6 +347,8 @@ pub(crate) struct Plan {
     /// Whether a wanted file can't fit even with every copy that could go
     /// gone: smaller files go on past it, and it's first when room comes.
     pub too_large: bool,
+    /// The files too large to fit, passed over for now.
+    pub passed_over: Vec<BlobHash>,
 }
 
 /// Plans `wanted`, the scarcest first, in `budget`, taking room for each
@@ -294,6 +373,7 @@ fn plan(community: &CommunityId, wanted: Vec<File>, budget: &mut Budget, releasa
             break;
         }
         plan.too_large = true;
+        plan.passed_over.push(f.blob);
     }
     plan
 }
@@ -306,6 +386,25 @@ fn due_within(now: i64, delay: Duration) -> i64 {
 impl Core {
     fn target_copies(&self) -> usize {
         self.sim.community_copies.max(1)
+    }
+
+    fn recording(&self) -> bool {
+        self.sim.record_community_decisions
+    }
+
+    /// Keeps `decision` for the simulator, if it's recording.
+    fn record(&self, decision: impl FnOnce() -> Result<CommunityDecision>) {
+        if !self.recording() {
+            return;
+        }
+        match decision() {
+            Ok(d) => self
+                .community_decisions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(d),
+            Err(e) => debug!("recording a community decision: {e:#}"),
+        }
     }
 
     /// The budget at `now` (ADR 0047 §4.5): every subscription's share,
@@ -411,6 +510,13 @@ impl Core {
                     need = need.saturating_sub(f.size);
                     freed.push(gone);
                 }
+                self.record(|| {
+                    Ok(CommunityDecision::AtOnce {
+                        community: c,
+                        blob: f.blob,
+                        at_ms: now,
+                    })
+                });
             }
             info!(
                 files = freed.len(),
@@ -484,6 +590,13 @@ impl Core {
                     if let Some(gone) = self.db.release_community_file(c, &f.blob)? {
                         freed.push(gone);
                     }
+                    self.record(|| {
+                        Ok(CommunityDecision::AtOnce {
+                            community: *c,
+                            blob: f.blob,
+                            at_ms: now,
+                        })
+                    });
                     held = held.saturating_sub(f.size);
                 }
                 debug!(
@@ -557,7 +670,7 @@ impl Core {
             if !self.db.take_estimate_check(&blob, now_ms())? {
                 continue;
             }
-            self.check_copy(community, &blob, size, peer).await?;
+            self.check_copy(community, &blob, size, peer, false).await?;
         }
         Ok(())
     }
@@ -573,10 +686,24 @@ impl Core {
             community: *community,
             blobs: blobs.clone(),
         };
-        let CommunityResponse::Have { blobs: held } = self.ask_community(peer, &req).await? else {
-            bail!("it answered `have` with something else");
+        let answer = self.ask_community(peer, &req).await;
+        let held: Result<Vec<BlobHash>> = match answer {
+            Ok(CommunityResponse::Have { blobs: held }) => {
+                Ok(held.into_iter().filter(|b| blobs.contains(b)).collect())
+            }
+            Ok(_) => Err(anyhow::anyhow!("it answered `have` with something else")),
+            Err(e) => Err(e),
         };
-        Ok(held.into_iter().filter(|b| blobs.contains(b)).collect())
+        self.record(|| {
+            Ok(CommunityDecision::Have {
+                community: *community,
+                peer,
+                asked: blobs.clone(),
+                held: held.as_ref().cloned().unwrap_or_default(),
+                at_ms: now_ms(),
+            })
+        });
+        held
     }
 
     /// One piece check of `peer`'s claim to `blob`. A pass confirms the
@@ -599,8 +726,23 @@ impl Core {
         blob: &BlobHash,
         size: u64,
         peer: EndpointId,
+        releasing: bool,
     ) -> Result<bool> {
-        let Err(e) = self.store.check_piece(blob, size, Source::from(peer)).await else {
+        let checked = self.store.check_piece(blob, size, Source::from(peer)).await;
+        self.record(|| {
+            Ok(CommunityDecision::Check {
+                community: *community,
+                blob: *blob,
+                peer,
+                releasing,
+                failed: checked
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("{:?}", crate::store::piece_failure(e))),
+                at_ms: now_ms(),
+            })
+        });
+        let Err(e) = checked else {
             self.db.note_confirmed(community, blob, &peer, now_ms())?;
             return Ok(true);
         };
@@ -666,6 +808,29 @@ impl Core {
         let fetch: Vec<File> = plan.fetch.into_iter().take(at_most).collect();
         for f in &fetch {
             budget.take(community, f.size);
+            self.record(|| {
+                Ok(CommunityDecision::Fetch {
+                    community: *community,
+                    blob: f.blob,
+                    copies: f.copies,
+                    newest_ms: self.db.newest_confirmation(community, &f.blob, now)?,
+                    at_ms: now,
+                })
+            });
+        }
+        for blob in plan
+            .waiting_for
+            .iter()
+            .map(|f| f.blob)
+            .chain(plan.passed_over.iter().copied())
+        {
+            self.record(|| {
+                Ok(CommunityDecision::NoRoom {
+                    community: *community,
+                    blob,
+                    at_ms: now,
+                })
+            });
         }
         let mut waiting = self.db.waiting_bytes(community)?;
         while waiting < plan.need {
@@ -676,6 +841,16 @@ impl Core {
             if !self.db.schedule_release(community, &f.blob, due)? {
                 break;
             }
+            self.record(|| {
+                Ok(CommunityDecision::Pick {
+                    community: *community,
+                    blob: f.blob,
+                    copies: f.copies,
+                    newest_ms: self.db.newest_confirmation(community, &f.blob, now)?,
+                    at_ms: now,
+                    due_ms: due,
+                })
+            });
             waiting += f.size;
         }
         let stuck = plan.waiting_for.is_some() && waiting < plan.need;
@@ -705,6 +880,13 @@ impl Core {
             };
             if *left == 0 {
                 self.db.unschedule_release(&c, &blob)?;
+                self.record(|| {
+                    Ok(CommunityDecision::Unneeded {
+                        community: c,
+                        blob,
+                        at_ms: now,
+                    })
+                });
                 debug!(
                     community = %c.fmt_short(),
                     blob = %blob.fmt_short(),
@@ -745,6 +927,7 @@ impl Core {
         let budget = target + RELEASE_SPARE_CHECKS;
         let mut passed = 0;
         let mut checked = 0;
+        let mut passed_by = Vec::new();
         for peer in crate::community::shuffled(self.db.reachable_ready(community, now_ms())?) {
             if checked == budget || passed >= target {
                 break;
@@ -770,11 +953,23 @@ impl Core {
                 continue;
             }
             checked += 1;
-            if self.check_copy(community, blob, size, peer).await? {
+            if self.check_copy(community, blob, size, peer, true).await? {
                 passed += 1;
+                passed_by.push(peer);
             }
         }
-        if passed >= target && self.db.subscription_active(community)? {
+        let went = passed >= target && self.db.subscription_active(community)?;
+        self.record(|| {
+            Ok(CommunityDecision::Retire {
+                community: *community,
+                blob: *blob,
+                passed: passed_by.clone(),
+                checked,
+                went,
+                at_ms: now_ms(),
+            })
+        });
+        if went {
             if let Some(gone) = self.db.release_community_file(community, blob)? {
                 self.store.let_go(&[gone]).await;
             }

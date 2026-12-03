@@ -1,0 +1,149 @@
+//! `osp-hosting`: the exploratory run of community hosting (ADR 0047 §4.6,
+//! `docs/testing/p12-hosting.md`). Each part writes its report into `--dir`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, bail};
+use clap::{Parser, Subcommand};
+use osp_sim::hosting::{grid, scale};
+
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    part: Part,
+}
+
+#[derive(Subcommand)]
+enum Part {
+    /// Part 1a, one cell: a target and a delay.
+    Cell {
+        /// An empty directory for the nodes' homes and the report.
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 47)]
+        seed: u64,
+        #[arg(long, default_value_t = 5)]
+        target: usize,
+        /// The longest delay before a picked copy is checked again, in hours.
+        #[arg(long, default_value_t = 24)]
+        delay: u64,
+        /// Fewer days, to try the harness.
+        #[arg(long, default_value_t = 10)]
+        days: i64,
+    },
+    /// Part 1a, the grid: targets 3, 5 and 8 and delays of 6, 24 and 72
+    /// hours, each cell in its own directory under `--dir`.
+    Grid {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 47)]
+        seed: u64,
+        #[arg(long, default_value_t = 10)]
+        days: i64,
+    },
+    /// Part 1b: Kim's estimates with 3,000 files.
+    Scale {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 48)]
+        seed: u64,
+        #[arg(long, default_value_t = 5)]
+        target: usize,
+        #[arg(long, default_value_t = 24)]
+        delay: u64,
+        #[arg(long, default_value_t = 10)]
+        days: i64,
+    },
+    /// The tables and the decision for every cell found under `--dir`, one
+    /// level down.
+    Table {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+}
+
+fn empty(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if std::fs::read_dir(dir)?.next().is_some() {
+        bail!("{} isn't empty", dir.display());
+    }
+    Ok(())
+}
+
+fn table(dir: &Path) -> Result<String> {
+    let cells = grid::summaries(dir)?;
+    let text = format!(
+        "# Part 1a: target and delay\n\n{}\n## The decision\n\n{}",
+        grid::report(&cells),
+        grid::decide(&cells)
+    );
+    std::fs::write(dir.join("report.md"), &text)?;
+    Ok(text)
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .init();
+    match Cli::parse().part {
+        Part::Cell {
+            dir,
+            seed,
+            target,
+            delay,
+            days,
+        } => {
+            empty(&dir)?;
+            let s = grid::Settings {
+                dir,
+                seed,
+                target,
+                delay_hours: delay,
+                days,
+            };
+            let summary = grid::run(&s).await?;
+            println!("{}", grid::report(&[summary]));
+        }
+        Part::Grid { dir, seed, days } => {
+            empty(&dir)?;
+            for target in [3, 5, 8] {
+                for delay in [6, 24, 72] {
+                    let cell = dir.join(format!("t{target}-d{delay}-s{seed}"));
+                    empty(&cell)?;
+                    let s = grid::Settings {
+                        dir: cell,
+                        seed,
+                        target,
+                        delay_hours: delay,
+                        days,
+                    };
+                    grid::run(&s).await?;
+                }
+            }
+            println!("{}", table(&dir)?);
+        }
+        Part::Scale {
+            dir,
+            seed,
+            target,
+            delay,
+            days,
+        } => {
+            empty(&dir)?;
+            let s = scale::Settings {
+                dir,
+                seed,
+                target,
+                delay_hours: delay,
+                days,
+            };
+            println!("{}", scale::report(&scale::run(&s).await?));
+        }
+        Part::Table { dir } => println!("{}", table(&dir)?),
+    }
+    Ok(())
+}
