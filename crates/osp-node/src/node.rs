@@ -151,6 +151,15 @@ pub struct SimSettings {
     /// How often the emerging groups pass runs (ADR 0046 §3.3), and how
     /// long after the node starts the first does. Tests shorten it.
     pub groups_every: Duration,
+    /// Copies of a community's file confirmed elsewhere that the node aims
+    /// for, and longest a copy waits before it's checked again and let go
+    /// (ADR 0047 §4.4, choice 2). The exploratory run (§4.6) varies them;
+    /// tests shorten the wait.
+    pub community_copies: usize,
+    pub community_release_delay: Duration,
+    /// Below this much free disk, community copies go at once. Tests raise
+    /// it.
+    pub community_disk_floor: u64,
     /// The node sends and receives through this simulated network instead
     /// of IP sockets (`simnet`). Its config should have relays disabled.
     #[cfg(feature = "sim")]
@@ -196,6 +205,9 @@ impl Default for SimSettings {
             hosting_after_listed: directory::HOSTING_AFTER_LISTED,
             new_name_for: directory::NEW_NAME_FOR,
             groups_every: crate::groups::PASS_EVERY,
+            community_copies: crate::community_copies::TARGET_COPIES,
+            community_release_delay: crate::community_copies::RELEASE_DELAY,
+            community_disk_floor: health::LOW_DISK_BYTES,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
             #[cfg(feature = "sim")]
             network: None,
@@ -385,6 +397,9 @@ pub(crate) struct Core {
     /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
     /// forgotten them already, so they're refused meanwhile.
     pub letting_go: std::sync::Mutex<Vec<osp_proto::BlobHash>>,
+    /// The community budget and what the owner is told of it (ADR 0047
+    /// §4.4).
+    pub community_room: crate::community_copies::Room,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
     pub sim: SimSettings,
@@ -727,6 +742,7 @@ impl Node {
         let (prefetch_later, later) = mpsc::channel(sync::MAX_WAITING);
         let hide_on = config.lists.hide != Some(false);
         let hops = config.carrier.hops;
+        let community_room = crate::community_copies::Room::new(&config.storage);
         let seed_descriptors = crate::hops::SeedDescriptors::load(
             home.seed_descriptors(),
             config.carrier.known.iter().map(|s| s.machine).collect(),
@@ -800,6 +816,7 @@ impl Node {
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),
             letting_go: std::sync::Mutex::new(Vec::new()),
+            community_room,
             trying_replies: Default::default(),
             sim,
             #[cfg(feature = "sim")]
@@ -811,6 +828,7 @@ impl Node {
             atlas: Default::default(),
         });
 
+        core.community_room.set_floor(core.sim.community_disk_floor);
         core.start_uploads()?;
         let (blobs, serving_rules) = core
             .store

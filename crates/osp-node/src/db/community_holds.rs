@@ -15,32 +15,6 @@ use rusqlite::params;
 use super::{Db, refresh_class};
 
 impl Db {
-    /// Files live records of `community` use that this node doesn't hold
-    /// for it, with their declared sizes, at most `limit`.
-    pub(crate) fn community_files_wanted(
-        &self,
-        community: &CommunityId,
-        limit: usize,
-    ) -> Result<Vec<(BlobHash, u64)>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT m.blob, MAX(m.size) FROM community_media m
-             WHERE m.community = ?1
-               AND NOT EXISTS (SELECT 1 FROM holds h
-                               WHERE h.hash = m.blob AND h.kind = 'community'
-                                 AND h.post = m.community)
-             GROUP BY m.blob ORDER BY m.blob LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![community.to_string(), limit as i64], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
-            .map(|(blob, size)| Ok((blob.parse()?, size.max(0) as u64)))
-            .collect()
-    }
-
     /// Drops `community`'s holds on files none of its live records use any
     /// more, as after an author's delete: at once, whatever else holds
     /// them. Returns the files no hold keeps now, whose bytes may go.

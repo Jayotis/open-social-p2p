@@ -146,6 +146,20 @@ At most 8 files of one community waiting at once, so the checks after the delay 
 
 This mitigates many nodes letting the same file go together; it doesn't guarantee any number of copies.
 
+#### As built (2026-12-03, for the maintainer's review)
+
+Details this section left open, decided while building 4.4:
+
+**1. The budget before 4.5.** 4.4 needs a share to be full, and an owner's budget to lower, before 4.5 builds the budget whole. So 4.4 adds `storage.community_quota_mb` (10 GiB, choice 1) counting community media only, shared by 4.5's level cut: each community wants what it holds plus the files it would fetch, those under the target. A community can then let go of well-copied files for its own scarce ones, and one over its share as others grew lets copies go by the staggered path. 4.5 adds records to the want, the reserve, the per-community limit and the requests.
+
+**2. Who is asked, and how often.** Each round asks up to 3 of a community's reachable peers `have`, each at most once an hour, about up to 256 of the community's files picked at random, so every file's count is refreshed in turn. `have` goes from a throwaway viewing endpoint, like a pull, as it's a question that changes nothing. Piece checks go from the media endpoint, as a fetch does. Each round checks at most 16 claims a community, the files with the fewest confirmed copies first, within the day's estimating budget.
+
+**3. What confirms a copy, and what a failed check costs.** A passed piece check, or a peer sending part of a complete download whose every chunk was checked. Copies are counted per community, as `have` answers per community. A failed check drops the claim and any earlier confirmation of that peer's copy, and the peer isn't a partner of the community for 30 days, as bad data does (ADR 0023). It stays a reachable peer: a failed check is about one file. A peer that answers `have` without a file no longer counts as holding it.
+
+**4. When the owner is told.** "Wants more room than its share" shows when a community's scarcest wanted file doesn't fit and no copy of it waits to be let go. A cancelled release keeps its copy for 7 days, so from the next round the community shows it. Under the disk floor, the status says copies are being let go, and nothing is fetched until the disk is back over it. Copies another hold keeps are never let go for the disk: they would free nothing.
+
+**5. Order within a round.** Pulls and the survey of copies go first for every community, then the shares are cut with the copies just counted, then each community's fetches, then the releases due, at most 8 at once. The owner's limits are met at the start of each round and at once when the budget is set.
+
 ### 4.5 One budget
 
 - **One setting, `storage.community_quota_mb`** (choice 1), counting every file under a community hold and every community record the node keeps. It's a limit: the node keeps what it holds for communities within it at all times except while it's releasing after the owner lowered it. Like the other quotas, it counts holds: a file held by two communities counts in each of their shares, and once on disk.

@@ -420,10 +420,20 @@ pub enum CommunityRequest {
     /// checked records from it before it's reachable, and the answer is
     /// the same whatever became of it.
     Introduce { community: CommunityId },
+    /// Which of these files, at most [`MAX_HAVE_BLOBS`], the answering node
+    /// holds for `community` (ADR 0047 §4.4). A claim, not a copy: the
+    /// asking node counts a copy only once a piece of it checks out.
+    Have {
+        community: CommunityId,
+        blobs: Vec<crate::BlobHash>,
+    },
 }
 
 /// Most peers named in one answer to `peers`.
 pub const MAX_REFERRALS: usize = 8;
+
+/// Most files asked about in one `have`.
+pub const MAX_HAVE_BLOBS: usize = 256;
 
 /// A record listed in an `ids` page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,6 +467,11 @@ pub enum CommunityResponse {
     },
     /// The answer to `introduce`, whatever became of it.
     Introduced,
+    /// The answer to `have`: those asked about that the node holds for the
+    /// community while it subscribes to it, in the order asked.
+    Have {
+        blobs: Vec<crate::BlobHash>,
+    },
     Error {
         message: String,
     },

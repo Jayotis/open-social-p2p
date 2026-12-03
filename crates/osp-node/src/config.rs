@@ -115,6 +115,11 @@ pub struct StorageConfig {
     /// deleted to make room, media opened on your devices before media
     /// fetched ahead of time.
     pub cache_quota_mb: u64,
+    /// Media held for the communities this node subscribes to (ADR 0047
+    /// §4.4). A limit, not a target: shared out among the communities by
+    /// what each needs, and lowering it lets copies go at once, the
+    /// scarcest last.
+    pub community_quota_mb: u64,
 }
 
 /// The follower swarm (doc 13): sharing what this node fetched ahead of
@@ -464,6 +469,7 @@ impl Default for StorageConfig {
         Self {
             replica_quota_mb: 10 * 1024,
             cache_quota_mb: 5 * 1024,
+            community_quota_mb: 10 * 1024,
         }
     }
 }

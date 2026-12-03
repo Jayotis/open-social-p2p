@@ -12,6 +12,7 @@ mod carrier;
 mod client;
 mod cluster;
 pub mod community;
+mod community_copies;
 pub mod config;
 mod connected;
 mod control;

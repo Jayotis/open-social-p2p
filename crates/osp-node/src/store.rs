@@ -480,6 +480,7 @@ impl ContentStore {
             && let Some(founding) = hold.post
             && let Err(e) = self.note_community_partners(
                 &osp_proto::CommunityId::from_bytes(*founding.as_bytes()),
+                hash,
                 &tally,
             )
         {
@@ -523,14 +524,19 @@ impl ContentStore {
     }
 
     /// Credits the nodes that sent part of a community's file, now complete
-    /// and checked, as partners for the community's swarm.
+    /// and checked, as partners for the community's swarm, and counts each
+    /// as a confirmed copy of it (ADR 0047 §4.4).
     fn note_community_partners(
         &self,
         community: &osp_proto::CommunityId,
+        blob: &BlobHash,
         tally: &Tally,
     ) -> Result<()> {
         let now = now_ms();
         for (node, bytes) in &tally.sent {
+            if *bytes > 0 {
+                self.db.note_confirmed(community, blob, node, now)?;
+            }
             let endpoint = tally
                 .reached_at
                 .iter()
@@ -631,6 +637,11 @@ impl ContentStore {
         tokio::time::timeout(HOSTING_CHECK_TIMEOUT, check)
             .await
             .context("it took too long")?
+    }
+
+    /// Space free on the disk the blobs are on, if it can be read.
+    pub(crate) fn disk_free(&self) -> Option<u64> {
+        health::disk_free(&self.dir)
     }
 
     /// Promises disk space to a file a device is uploading, until the
@@ -2930,6 +2941,7 @@ mod tests {
             let quotas = StorageConfig {
                 replica_quota_mb: mb,
                 cache_quota_mb: mb,
+                community_quota_mb: mb,
             };
             let blobs = self.dir.path().join("blobs");
             ContentStore::open(
