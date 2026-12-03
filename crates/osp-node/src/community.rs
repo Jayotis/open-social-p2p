@@ -1305,6 +1305,18 @@ impl Node {
             .note_claims(community, peer, one, one, now_ms())
     }
 
+    /// Whether `peer`'s claim to `blob` for `community` stands, checked or
+    /// not.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_claimed(
+        &self,
+        community: &CommunityId,
+        blob: &osp_proto::BlobHash,
+        peer: &EndpointId,
+    ) -> Result<bool> {
+        Ok(self.core.db.claimed_at(community, blob, peer)?.is_some())
+    }
+
     /// Makes every copy waiting to be let go due now, as if its random wait
     /// had passed. Returns how many there are.
     #[cfg(feature = "community-fixtures")]

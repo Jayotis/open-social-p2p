@@ -40,7 +40,7 @@ use iroh_blobs::{
         GetError,
         fsm::{self, AtBlobHeaderNextError, DecodeError},
     },
-    protocol::{ChunkRanges, ChunkRangesExt, ERR_LIMIT, ERR_PERMISSION, GetRequest},
+    protocol::{ChunkRanges, ChunkRangesExt, ERR_INTERNAL, ERR_LIMIT, ERR_PERMISSION, GetRequest},
     provider::events::{
         AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage,
         RequestMode, RequestUpdate, ThrottleMode,
@@ -1867,6 +1867,62 @@ fn log_link(
 
 /// What a failed attempt to connect says about the node. The pool's own
 /// limits, and its shutting down, say nothing: it didn't try.
+/// Why a piece check failed (ADR 0047 §4.4, as built): what a node sent
+/// is told apart from whether it could be reached, so a poor connection is
+/// never taken for dishonesty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PieceFailure {
+    /// It sent bytes that don't match the hash.
+    BadData,
+    /// It answered that it doesn't have the piece, or won't serve it.
+    NotHeld,
+    /// It refused because it was busy.
+    Busy,
+    /// It couldn't be reached, or the connection failed or ran out of time:
+    /// says nothing about what it holds.
+    Unreachable,
+}
+
+/// What a failed `check_piece` says of the node.
+pub(crate) fn piece_failure(e: &anyhow::Error) -> PieceFailure {
+    for cause in e.chain() {
+        if let Some(d) = cause.downcast_ref::<DecodeError>() {
+            return match d {
+                DecodeError::LeafHashMismatch { .. } | DecodeError::ParentHashMismatch { .. } => {
+                    PieceFailure::BadData
+                }
+                DecodeError::ChunkNotFound { .. }
+                | DecodeError::ParentNotFound { .. }
+                | DecodeError::LeafNotFound { .. } => PieceFailure::NotHeld,
+                DecodeError::Read { source, .. } => reset_failure(source),
+                _ => PieceFailure::Unreachable,
+            };
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return reset_failure(io);
+        }
+    }
+    PieceFailure::Unreachable
+}
+
+/// A stream the node reset with a reason: busy, or not serving it. A
+/// refused range arrives as `ERR_INTERNAL`, as iroh-blobs sends it, which a
+/// node's own fault sends too: so not serving it never means dishonest.
+fn reset_failure(io: &std::io::Error) -> PieceFailure {
+    match io
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<iroh::endpoint::ReadError>())
+    {
+        Some(iroh::endpoint::ReadError::Reset(code)) if *code == ERR_LIMIT => PieceFailure::Busy,
+        Some(iroh::endpoint::ReadError::Reset(code))
+            if *code == ERR_PERMISSION || *code == ERR_INTERNAL =>
+        {
+            PieceFailure::NotHeld
+        }
+        _ => PieceFailure::Unreachable,
+    }
+}
+
 fn connect_outcome(e: &PoolConnectError) -> Outcome {
     match e {
         PoolConnectError::TooManyPendingConnections { .. }
@@ -3261,25 +3317,31 @@ mod tests {
         let one_byte = f
             .serve(Fake([&1u64.to_le_bytes()[..], &[7]].concat()))
             .await;
-        for node in [
-            busy.id(),
-            refusing.id(),
-            without_it.id(),
-            silent.id(),
-            nowhere,
-            just_a_size.id(),
-            one_byte.id(),
+        // Each failure says what it shows of the node: busy, not holding
+        // it, not reachable, or bytes that don't match: a size and a byte
+        // the hash doesn't cover.
+        for (node, why) in [
+            (busy.id(), PieceFailure::Busy),
+            (refusing.id(), PieceFailure::NotHeld),
+            (without_it.id(), PieceFailure::NotHeld),
+            (silent.id(), PieceFailure::NotHeld),
+            (nowhere, PieceFailure::Unreachable),
+            (just_a_size.id(), PieceFailure::NotHeld),
+            (one_byte.id(), PieceFailure::BadData),
         ] {
             let checked = store.check_hosting(&ours, node.into()).await;
-            assert!(checked.is_err(), "{}", node.fmt_short());
+            let e = checked.expect_err(&node.fmt_short().to_string());
+            assert_eq!(piece_failure(&e), why, "{}: {e:#}", node.fmt_short());
         }
         // The liar sends 1 KB that doesn't match the hash, and the right
         // size for a 1 KB blob.
         let small = f.add(&store, 8, KB, BlobClass::Own).await;
         let liar = f.serve(Fake::liar()).await;
         let checked = store.check_hosting(&small, liar.id().into()).await;
-        let error = format!("{:#}", checked.unwrap_err());
+        let e = checked.unwrap_err();
+        let error = format!("{e:#}");
         assert!(error.contains("hash mismatch"), "{error}");
+        assert_eq!(piece_failure(&e), PieceFailure::BadData);
         // A blob we don't hold can't be checked.
         let (other, hash) = f.provider(b"not ours", None).await;
         let checked = store
@@ -3290,7 +3352,11 @@ mod tests {
         // One that takes too long fails too.
         let (slow, _) = f.waiting_provider(&data, Duration::from_secs(20)).await;
         let started = Instant::now();
-        assert!(store.check_hosting(&ours, slow.id().into()).await.is_err());
+        let e = store
+            .check_hosting(&ours, slow.id().into())
+            .await
+            .unwrap_err();
+        assert_eq!(piece_failure(&e), PieceFailure::Unreachable);
         assert!(started.elapsed() < Duration::from_secs(19));
     }
 

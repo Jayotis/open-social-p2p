@@ -44,6 +44,12 @@ pub(crate) const MAX_WAITING: i64 = 8;
 pub(crate) const KEPT_FOR_MS: i64 = 7 * DAY_MS;
 /// Least time between two `have`s to one peer about one community.
 pub(crate) const HAVE_EVERY_MS: i64 = 60 * 60 * 1000;
+/// A claim this recent that its peer can't back with a piece contradicts
+/// itself; an older one may simply have been let go since.
+pub(crate) const FRESH_CLAIM_MS: i64 = 10 * 60 * 1000;
+/// How long a peer's claims aren't taken after it sent bad data or
+/// couldn't send what it had just claimed.
+pub(crate) const DOUBTED_FOR_MS: i64 = 7 * DAY_MS;
 
 /// One of a community's files, with its size and the copies confirmed
 /// elsewhere.
@@ -86,6 +92,9 @@ impl Db {
         held: &[BlobHash],
         now: i64,
     ) -> Result<()> {
+        if self.claims_doubted(community, peer, now)? {
+            return Ok(());
+        }
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
@@ -130,6 +139,80 @@ impl Db {
             ],
         )?;
         Ok(())
+    }
+
+    /// `peer` couldn't be reached to check its copy of `blob`: the copy
+    /// isn't confirmed any more, and the claim stays, to be checked again.
+    /// Nothing is held against the peer.
+    pub(crate) fn note_check_unanswered(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        peer: &EndpointId,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_copies SET confirmed_ms = NULL
+             WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+            params![community.to_string(), blob.to_string(), peer.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// When `peer` last claimed `blob` for `community`, if it does.
+    pub(crate) fn claimed_at(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        peer: &EndpointId,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT claimed_ms FROM community_copies
+                 WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+                params![community.to_string(), blob.to_string(), peer.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// `peer`'s claims in `community` aren't taken for 7 days from `now`,
+    /// and those it made are forgotten.
+    pub(crate) fn doubt_claims(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        now: i64,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, p) = (community.to_string(), peer.to_string());
+        tx.execute(
+            "INSERT OR REPLACE INTO community_doubted (community, peer, until_ms)
+             VALUES (?1, ?2, ?3)",
+            params![c, p, now + DOUBTED_FOR_MS],
+        )?;
+        tx.execute(
+            "DELETE FROM community_copies WHERE community = ?1 AND peer = ?2",
+            params![c, p],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether `peer`'s claims in `community` aren't taken at `now`.
+    pub(crate) fn claims_doubted(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        now: i64,
+    ) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM community_doubted
+                            WHERE community = ?1 AND peer = ?2 AND until_ms > ?3)",
+            params![community.to_string(), peer.to_string(), now],
+            |r| r.get(0),
+        )?)
     }
 
     /// `peer` claimed `blob` and failed its piece check: neither a claim
@@ -398,6 +481,62 @@ impl Db {
         Ok(files(row.into_iter().collect())?.pop())
     }
 
+    /// Bytes of the files this node holds for `community` that could be let
+    /// go at `now`: those with at least `target` copies confirmed
+    /// elsewhere, waiting or not, but none kept after a cancelled release.
+    pub(crate) fn releasable_bytes(
+        &self,
+        community: &CommunityId,
+        now: i64,
+        target: usize,
+    ) -> Result<u64> {
+        let sql = format!(
+            "SELECT COALESCE(SUM(size), 0) FROM (
+                 SELECT b.size, {} AS copies
+                 FROM holds h JOIN blobs b ON b.hash = h.hash
+                 WHERE h.kind = 'community' AND h.post = ?1
+                   AND NOT EXISTS (SELECT 1 FROM community_releases r
+                                   WHERE r.community = h.post AND r.blob = h.hash
+                                     AND r.due_ms IS NULL))
+             WHERE copies >= ?3",
+            copies_of("b.hash")
+        );
+        let n: i64 = self.conn().query_row(
+            &sql,
+            params![community.to_string(), now - CONFIRMED_FOR_MS, target as i64],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
+    /// Bytes of `community`'s copies waiting to be let go.
+    pub(crate) fn waiting_bytes(&self, community: &CommunityId) -> Result<u64> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COALESCE(SUM(b.size), 0) FROM community_releases r
+             JOIN blobs b ON b.hash = r.blob
+             WHERE r.community = ?1 AND r.due_ms IS NOT NULL",
+            params![community.to_string()],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
+    /// `blob` no longer waits to be let go from `community`: the room it
+    /// would free isn't needed now. It isn't kept for 7 days, as a
+    /// cancelled release is, and may be picked again.
+    pub(crate) fn unschedule_release(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+    ) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM community_releases
+             WHERE community = ?1 AND blob = ?2 AND due_ms IS NOT NULL",
+            params![community.to_string(), blob.to_string()],
+        )?;
+        Ok(())
+    }
+
     /// Copies of `community` waiting to be let go.
     pub(crate) fn releases_waiting(&self, community: &CommunityId) -> Result<usize> {
         let n: i64 = self.conn().query_row(
@@ -515,6 +654,10 @@ impl Db {
         tx.execute(
             "DELETE FROM community_checks WHERE day < ?1",
             params![day_of(now)],
+        )?;
+        tx.execute(
+            "DELETE FROM community_doubted WHERE until_ms <= ?1",
+            params![now],
         )?;
         tx.execute(
             "DELETE FROM community_releases
@@ -648,6 +791,26 @@ mod tests {
         assert_eq!(unknown, expected);
         // At the target of 2, file 1 isn't wanted.
         assert_eq!(db.wanted_by_scarcity(&c, T0, 2, 10).unwrap().len(), 3);
+    }
+
+    /// A peer that couldn't be reached keeps its claim, unconfirmed. A
+    /// doubted peer's claims go and aren't taken for 7 days.
+    #[test]
+    fn an_unreachable_copy_is_unconfirmed_and_a_doubted_peer_unheard() {
+        let (_dir, db) = temp_db();
+        let (c, f) = (community(1), blob(1));
+        db.note_confirmed(&c, &f, &peer(1), T0).unwrap();
+        db.note_check_unanswered(&c, &f, &peer(1)).unwrap();
+        assert_eq!(db.copies_elsewhere(&c, &f, T0).unwrap(), 0);
+        assert_eq!(db.claimed_at(&c, &f, &peer(1)).unwrap(), Some(T0));
+        db.doubt_claims(&c, &peer(1), T0).unwrap();
+        assert_eq!(db.claimed_at(&c, &f, &peer(1)).unwrap(), None);
+        db.note_claims(&c, &peer(1), &[f], &[f], T0 + 1).unwrap();
+        assert_eq!(db.claimed_at(&c, &f, &peer(1)).unwrap(), None);
+        let later = T0 + DOUBTED_FOR_MS;
+        db.prune_copies(later).unwrap();
+        db.note_claims(&c, &peer(1), &[f], &[f], later).unwrap();
+        assert_eq!(db.claimed_at(&c, &f, &peer(1)).unwrap(), Some(later));
     }
 
     /// Estimating checks: 2 a file and 600 on the node a day.

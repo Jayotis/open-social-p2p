@@ -1185,7 +1185,9 @@ const MIGRATIONS: &[&str] = &[
     // subscribers claim to hold of a community's files, and when a piece
     // of each last checked out; the node's estimating checks a day by
     // file; copies waiting to be let go, or kept after a release was
-    // cancelled; and when each peer was last asked `have`.
+    // cancelled; peers whose claims aren't taken for a while, after they
+    // sent bad data or couldn't send what they had just claimed; and when
+    // each peer was last asked `have`.
     "CREATE TABLE community_copies (
         community    TEXT NOT NULL,
         blob         TEXT NOT NULL,
@@ -1206,6 +1208,12 @@ const MIGRATIONS: &[&str] = &[
         due_ms        INTEGER,
         kept_until_ms INTEGER,
         PRIMARY KEY (community, blob)
+    );
+    CREATE TABLE community_doubted (
+        community TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        until_ms  INTEGER NOT NULL,
+        PRIMARY KEY (community, peer)
     );
     ALTER TABLE community_peers ADD COLUMN have_ms INTEGER;",
 ];
@@ -8653,7 +8661,7 @@ pub(crate) mod tests {
                      DROP TABLE community_peers; DROP TABLE community_excluded;
                      DROP TABLE community_referred; DROP TABLE community_tries;
                      DROP TABLE community_copies; DROP TABLE community_checks;
-                     DROP TABLE community_releases;
+                     DROP TABLE community_releases; DROP TABLE community_doubted;
                      DROP TABLE community_founding; DROP TABLE community_members;
                      DROP TABLE community_live; DROP TABLE community_media;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;

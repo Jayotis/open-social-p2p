@@ -10,22 +10,29 @@
 //! first, within the estimating budget: 2 checks a file and 600 on the node
 //! a day. A passed check, or a peer sending part of a complete, checked
 //! download, confirms a copy for 7 days (`db::community_copies`). A failed
-//! check ends the claim and the peer's standing as a partner of the
-//! community for 30 days, as bad data does (ADR 0023, ADR 0025).
+//! check is judged by what it shows (`check_copy`): bad data costs the peer
+//! its partner standing; a claim it can't back just after making it costs
+//! it its claims for a while; a peer out of reach, busy, or that let its
+//! copy go since it claimed it is never held to account.
 //!
 //! **What it fetches.** The files a community wants, fewest confirmed copies
 //! elsewhere first, at random among equals, and none that already has the
-//! target, within the community's share of the budget.
-//!
+//! target, within the community's share. A file that doesn't fit holds the
+//! room for itself only while letting go of copies with the target could
+//! make it fit; otherwise smaller files use the room, and it's first again
+//! whenever room comes (`plan`).
+
 //! **Letting a copy go**, three ways, kept apart:
 //!
 //! - *The node's own optimizing,* when a community's share is full and a
 //!   scarcer file wants the room, or the share shrank as others grew: the
 //!   held file with the most confirmed copies, if that's at least the
-//!   target, waits a random delay of up to a day, then is let go only if at
-//!   least the target number of peers pass a fresh check now, within the
-//!   release budget of the target plus 2 checks. Otherwise it's kept, and
-//!   not picked again for 7 days. Checks from before the wait never count.
+//!   target, waits a random delay of up to a day. Then it's let go only if
+//!   the room is still needed, planned again now, and at least the target
+//!   number of peers pass a fresh check, within the release budget of the
+//!   target plus 2 checks. A copy whose room isn't needed any more simply
+//!   stops waiting; one whose checks fall short is kept, and not picked
+//!   again for 7 days. Checks from before the wait never count.
 //! - *The owner's lower budget:* copies go at once until each community is
 //!   within its share, the most confirmed copies first, the scarcest last.
 //!   Scarcity decides the order, never whether the limit holds.
@@ -39,7 +46,7 @@
 //! disk.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, hash_map::Entry},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -59,9 +66,12 @@ use tracing::{debug, info};
 
 use crate::{
     config::StorageConfig,
-    db::{community_copies::File, now_ms},
+    db::{
+        community_copies::{FRESH_CLAIM_MS, File},
+        now_ms,
+    },
     node::Core,
-    store::Source,
+    store::{PieceFailure, Source},
 };
 
 /// Copies confirmed elsewhere a community's file is fetched up to, and
@@ -79,6 +89,8 @@ const CHECKS_A_ROUND: usize = 16;
 const RELEASES_AT_ONCE: usize = 8;
 /// Release checks beyond the target: up to the target plus 2.
 const RELEASE_SPARE_CHECKS: usize = 2;
+/// Wanted files of a community looked at a round, the scarcest first.
+const WANTED_LOOKAHEAD: usize = 64;
 
 /// The community budget, and what its owner is told of it.
 pub(crate) struct Room {
@@ -154,7 +166,7 @@ pub(crate) struct Share {
 }
 
 /// The room left for fetching in one round.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Budget {
     pub shares: HashMap<CommunityId, Share>,
     /// The quota less everything held for communities.
@@ -162,6 +174,20 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
+    /// Room `community` has free now: within its share and the quota.
+    fn free(&self, community: &CommunityId) -> u64 {
+        self.shares
+            .get(community)
+            .map_or(0, |s| s.share.saturating_sub(s.held).min(self.left))
+    }
+
+    /// Bytes `community` holds past its share, as others grew.
+    fn over(&self, community: &CommunityId) -> u64 {
+        self.shares
+            .get(community)
+            .map_or(0, |s| s.held.saturating_sub(s.share))
+    }
+
     /// Takes `size` from `community`'s share and the quota if both have it.
     fn take(&mut self, community: &CommunityId, size: u64) -> bool {
         let Some(s) = self.shares.get_mut(community) else {
@@ -186,6 +212,49 @@ fn shares_of(wants: &[(CommunityId, u64)], quota: u64) -> HashMap<CommunityId, u
         shares.insert(c, cut as u64);
     }
     shares
+}
+
+/// What a community would do with its room, the scarcest files first.
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    /// Files that fit, in order.
+    pub fetch: Vec<File>,
+    /// The scarcest file that doesn't fit now but can, once copies with the
+    /// target are let go: the free room is held for it, and smaller files
+    /// after it wait.
+    pub waiting_for: Option<File>,
+    /// Bytes to let go: what `waiting_for` lacks, and anything held past
+    /// the community's share.
+    pub need: u64,
+    /// Whether a wanted file can't fit even with every copy that could go
+    /// gone: smaller files go on past it, and it's first when room comes.
+    pub too_large: bool,
+}
+
+/// Plans `wanted`, the scarcest first, in `budget`, taking room for each
+/// that fits. One that doesn't fit holds the free room only while letting
+/// go of `releasable` bytes could make it fit; otherwise it's passed over
+/// for now, so an oversized file never leaves the room unused, and it's
+/// still first whenever room comes.
+fn plan(community: &CommunityId, wanted: Vec<File>, budget: &mut Budget, releasable: u64) -> Plan {
+    let mut plan = Plan {
+        need: budget.over(community),
+        ..Plan::default()
+    };
+    for f in wanted {
+        if budget.take(community, f.size) {
+            plan.fetch.push(f);
+            continue;
+        }
+        let free = budget.free(community);
+        if f.size <= free + releasable {
+            plan.need += f.size - free;
+            plan.waiting_for = Some(f);
+            break;
+        }
+        plan.too_large = true;
+    }
+    plan
 }
 
 /// A random time within `delay` of `now`.
@@ -308,7 +377,9 @@ impl Core {
             if asked == HAVE_PEERS || !self.db.subscription_active(community)? {
                 break;
             }
-            if !self.db.take_have_turn(community, &peer, now_ms())? {
+            if self.db.claims_doubted(community, &peer, now)?
+                || !self.db.take_have_turn(community, &peer, now_ms())?
+            {
                 continue;
             }
             asked += 1;
@@ -352,8 +423,20 @@ impl Core {
         Ok(held.into_iter().filter(|b| blobs.contains(b)).collect())
     }
 
-    /// One piece check of `peer`'s claim to `blob`: a pass confirms the
-    /// copy; a failure ends the claim, and the peer's standing as a partner.
+    /// One piece check of `peer`'s claim to `blob`. A pass confirms the
+    /// copy. A failure is judged by what it shows (ADR 0047 §4.4, as built),
+    /// so a poor connection is never taken for dishonesty:
+    ///
+    /// - **Bad data:** the claim goes, the peer isn't a partner of the
+    ///   community for 30 days, and its claims aren't taken for 7.
+    /// - **Not held, just after claiming it** (`FRESH_CLAIM_MS`): the claim
+    ///   goes and its claims aren't taken for 7 days, as it said one thing
+    ///   and did another. Its partner standing stays.
+    /// - **Not held, an older claim:** the claim goes. It may have let the
+    ///   copy go since, as it's free to.
+    /// - **Unreachable:** the copy isn't confirmed any more; the claim stays
+    ///   to be checked again, and nothing is held against the peer.
+    /// - **Busy:** nothing changes.
     async fn check_copy(
         &self,
         community: &CommunityId,
@@ -361,30 +444,56 @@ impl Core {
         size: u64,
         peer: EndpointId,
     ) -> Result<bool> {
-        match self.store.check_piece(blob, size, Source::from(peer)).await {
-            Ok(()) => {
-                self.db.note_confirmed(community, blob, &peer, now_ms())?;
-                Ok(true)
+        let Err(e) = self.store.check_piece(blob, size, Source::from(peer)).await else {
+            self.db.note_confirmed(community, blob, &peer, now_ms())?;
+            return Ok(true);
+        };
+        let why = crate::store::piece_failure(&e);
+        debug!(
+            ?why,
+            "{}'s copy of {} failed its piece check: {e:#}",
+            peer.fmt_short(),
+            blob.fmt_short()
+        );
+        let now = now_ms();
+        match why {
+            PieceFailure::BadData => {
+                self.db.bad_partner(community, &peer, &peer, now)?;
+                self.db.doubt_claims(community, &peer, now)?;
             }
-            Err(e) => {
-                debug!(
-                    "{}'s copy of {} failed its piece check: {e:#}",
-                    peer.fmt_short(),
-                    blob.fmt_short()
-                );
-                self.db.note_check_failed(community, blob, &peer)?;
-                self.db.bad_partner(community, &peer, &peer, now_ms())?;
-                Ok(false)
+            PieceFailure::NotHeld => {
+                let fresh = self
+                    .db
+                    .claimed_at(community, blob, &peer)?
+                    .is_some_and(|at| at >= now - FRESH_CLAIM_MS);
+                if fresh {
+                    self.db.doubt_claims(community, &peer, now)?;
+                } else {
+                    self.db.note_check_failed(community, blob, &peer)?;
+                }
             }
+            PieceFailure::Unreachable => self.db.note_check_unanswered(community, blob, &peer)?,
+            PieceFailure::Busy => {}
         }
+        Ok(false)
     }
 
-    /// The files `community` wants, in the order to fetch them, the share
-    /// taken for each: fewest confirmed copies elsewhere first, none with
-    /// the target. Stops at the first that doesn't fit, as a scarcer file
-    /// is never passed over for a smaller one: then a copy with the target
-    /// waits to be let go for it, and if none can, the owner is told. A
-    /// community over its share, as others grew, has a copy wait too.
+    /// How `community` would use its room in `budget` at `now`, without
+    /// taking it.
+    fn plan_room(&self, community: &CommunityId, budget: &Budget, now: i64) -> Result<Plan> {
+        let target = self.target_copies();
+        let wanted = self
+            .db
+            .wanted_by_scarcity(community, now, target, WANTED_LOOKAHEAD)?;
+        let releasable = self.db.releasable_bytes(community, now, target)?;
+        Ok(plan(community, wanted, &mut budget.clone(), releasable))
+    }
+
+    /// The files `community` fetches now, at most `at_most`, the share taken
+    /// for each, by its plan: the scarcest first, none with the target,
+    /// none past one the room is held for. Copies with the target wait to
+    /// be let go for the room the plan needs, up to 8. If a wanted file
+    /// can't get room, the owner is told.
     pub(crate) fn files_to_fetch(
         &self,
         community: &CommunityId,
@@ -397,38 +506,61 @@ impl Core {
         }
         let now = now_ms();
         let target = self.target_copies();
-        let mut fetch = Vec::new();
-        let mut short = false;
-        for f in self
-            .db
-            .wanted_by_scarcity(community, now, target, at_most)?
-        {
-            if !budget.take(community, f.size) {
-                short = true;
+        let plan = self.plan_room(community, budget, now)?;
+        let fetch: Vec<File> = plan.fetch.into_iter().take(at_most).collect();
+        for f in &fetch {
+            budget.take(community, f.size);
+        }
+        let mut waiting = self.db.waiting_bytes(community)?;
+        while waiting < plan.need {
+            let Some(f) = self.db.release_candidate(community, now, target)? else {
+                break;
+            };
+            let due = due_within(now, self.sim.community_release_delay);
+            if !self.db.schedule_release(community, &f.blob, due)? {
                 break;
             }
-            fetch.push(f);
+            waiting += f.size;
         }
-        let over = budget
-            .shares
-            .get(community)
-            .is_some_and(|s| s.held > s.share);
-        let mut waiting = self.db.releases_waiting(community)? > 0;
-        if (short || over)
-            && let Some(f) = self.db.release_candidate(community, now, target)?
-        {
-            let due = due_within(now, self.sim.community_release_delay);
-            waiting |= self.db.schedule_release(community, &f.blob, due)?;
-        }
-        self.community_room.set_short(community, short && !waiting);
+        let stuck = plan.waiting_for.is_some() && waiting < plan.need;
+        self.community_room
+            .set_short(community, plan.too_large || stuck);
         Ok(fetch)
     }
 
     /// Checks again each copy due to be let go, at most 8 at once on the
-    /// node, and lets it go only if enough peers pass a fresh check.
+    /// node, and lets it go only if the room it would free is still needed
+    /// and enough peers pass a fresh check. The need is planned again now:
+    /// the owner may have raised the budget, the scarce file been deleted,
+    /// other copies let go or the share grown meanwhile. Copies past what's
+    /// needed no longer wait, and may be picked again later.
     pub(crate) async fn run_due_releases(&self) -> Result<()> {
-        let due = self.db.due_releases(now_ms())?;
-        let checks = due.into_iter().map(|(c, blob)| async move {
+        let now = now_ms();
+        let budget = self.community_budget(now)?;
+        let mut need: HashMap<CommunityId, u64> = HashMap::new();
+        let mut checked = Vec::new();
+        for (c, blob) in self.db.due_releases(now)? {
+            if !self.db.subscription_active(&c)? {
+                continue;
+            }
+            let left = match need.entry(c) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => e.insert(self.plan_room(&c, &budget, now)?.need),
+            };
+            if *left == 0 {
+                self.db.unschedule_release(&c, &blob)?;
+                debug!(
+                    community = %c.fmt_short(),
+                    blob = %blob.fmt_short(),
+                    "the room isn't needed now: the copy stays"
+                );
+                continue;
+            }
+            let size = self.store.stored_size(&blob).await?.unwrap_or(0);
+            *left = left.saturating_sub(size.max(1));
+            checked.push((c, blob));
+        }
+        let checks = checked.into_iter().map(|(c, blob)| async move {
             if let Err(e) = self.release_checked(&c, &blob).await {
                 debug!("letting a copy of {} go: {e:#}", blob.fmt_short());
             }
@@ -460,6 +592,9 @@ impl Core {
         for peer in crate::community::shuffled(self.db.reachable_ready(community, now_ms())?) {
             if checked == budget || passed >= target {
                 break;
+            }
+            if self.db.claims_doubted(community, &peer, now_ms())? {
+                continue;
             }
             let claims = match self.ask_have(community, peer, vec![*blob]).await {
                 Ok(held) => held.contains(blob),
@@ -533,6 +668,82 @@ mod tests {
         assert!(shares[&c(2)].abs_diff(shares[&c(3)]) <= 1);
         let shares = shares_of(&wants, 2_000);
         assert_eq!(shares[&c(3)], 800);
+    }
+
+    fn file(b: u8, mb: u64, copies: usize) -> File {
+        File {
+            blob: BlobHash::from_bytes([b; 32]),
+            size: mb << 20,
+            copies,
+        }
+    }
+
+    fn room(free_mb: u64) -> Budget {
+        Budget {
+            shares: [(
+                c(1),
+                Share {
+                    held: 0,
+                    share: free_mb << 20,
+                },
+            )]
+            .into(),
+            left: free_mb << 20,
+        }
+    }
+
+    /// 500 MiB free, the scarcest file 800 MiB, and nothing that could be
+    /// let go: the smaller files use the room, and the large one is first
+    /// when room comes.
+    #[test]
+    fn an_oversized_file_doesnt_leave_the_room_unused() {
+        let wanted = vec![
+            file(1, 800, 0),
+            file(2, 200, 0),
+            file(3, 200, 1),
+            file(4, 200, 1),
+        ];
+        let mut budget = room(500);
+        let p = plan(&c(1), wanted.clone(), &mut budget, 0);
+        assert_eq!(p.fetch, [wanted[1], wanted[2]]);
+        assert!(p.too_large && p.waiting_for.is_none());
+        assert_eq!(p.need, 0);
+        let p = plan(&c(1), wanted.clone(), &mut room(1_000), 0);
+        assert_eq!(p.fetch[0], wanted[0]);
+    }
+
+    /// The same, but 300 MiB held could be let go: the room is held for
+    /// the large file, and its lack is what's let go.
+    #[test]
+    fn room_that_can_come_is_held_for_the_scarcest_file() {
+        let wanted = vec![file(1, 800, 0), file(2, 200, 0)];
+        let p = plan(&c(1), wanted.clone(), &mut room(500), 300 << 20);
+        assert!(p.fetch.is_empty());
+        assert_eq!(p.waiting_for, Some(wanted[0]));
+        assert_eq!(p.need, 300 << 20);
+        // A file that fits before it still comes first.
+        let wanted = vec![file(3, 100, 0), file(1, 800, 0), file(2, 50, 0)];
+        let p = plan(&c(1), wanted.clone(), &mut room(500), 1_000 << 20);
+        assert_eq!(p.fetch, [wanted[0]]);
+        assert_eq!(p.need, 400 << 20);
+    }
+
+    /// Held past its share, as others grew, is a need of its own.
+    #[test]
+    fn a_community_over_its_share_needs_room_let_go() {
+        let mut budget = Budget {
+            shares: [(
+                c(1),
+                Share {
+                    held: 700,
+                    share: 500,
+                },
+            )]
+            .into(),
+            left: 0,
+        };
+        let p = plan(&c(1), Vec::new(), &mut budget, 0);
+        assert_eq!(p.need, 200);
     }
 
     /// A fetch takes from its community's share and the quota, and never

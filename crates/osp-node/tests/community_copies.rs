@@ -321,24 +321,76 @@ async fn the_owners_limits_are_met_at_once_scarcest_last() {
     );
 }
 
-/// A claim isn't a copy. Kim aims for 2 copies of file 1 elsewhere; Alice
-/// holds one, and a node holding nothing claims another. Kim checks both
-/// claims: the lie fails, so file 1 has 1 copy and Kim fetches it.
+/// A failed check is judged by what it shows. Kim's node holds files 1 and
+/// 2, with Alice's node's copies. A subscriber holding neither has just
+/// claimed file 1, and one that can't be reached claims file 2. The lie fails: the
+/// liar's claims aren't taken for a while. The node out of reach isn't held
+/// to account: its claim stays, unconfirmed, to be checked again.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_claim_that_fails_its_check_is_no_copy() {
+async fn a_claim_is_judged_by_its_check() {
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(74);
     let gardeners = Gardeners::found(dir.path(), &net, 2).await;
     let one = gardeners.post(dir.path(), "one", 1).await;
+    let two = gardeners.post(dir.path(), "two", 1).await;
     let kim = start(dir.path(), &net, "Kim", 2).await;
     kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
         .await
         .unwrap();
-    let liar = start(dir.path(), &net, "Liar", 2).await;
-    kim.note_community_claim(&gardeners.id, &one.blob, &media(&liar).await)
-        .unwrap();
-    assert_eq!(kim.community_copies(&gardeners.id, &one.blob).unwrap(), 0);
     kim.pull_communities().await.unwrap();
-    assert!(held(&kim, &one.blob).await, "file 1 didn't come");
+    assert!(held(&kim, &one.blob).await && held(&kim, &two.blob).await);
+    // A subscriber with no room holds none of the files.
+    let liars_node = start(dir.path(), &net, "Liar", 2).await;
+    liars_node.set_community_quota(0).await.unwrap();
+    liars_node
+        .subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    liars_node.pull_communities().await.unwrap();
+    assert!(!held(&liars_node, &one.blob).await);
+    let liar = media(&liars_node).await;
+    let away = SecretKey::generate().public();
+    kim.note_community_claim(&gardeners.id, &one.blob, &liar)
+        .unwrap();
+    kim.note_community_claim(&gardeners.id, &two.blob, &away)
+        .unwrap();
+    kim.pull_communities().await.unwrap();
     assert_eq!(kim.community_copies(&gardeners.id, &one.blob).unwrap(), 1);
+    assert!(
+        !kim.community_claimed(&gardeners.id, &one.blob, &liar)
+            .unwrap()
+    );
+    kim.note_community_claim(&gardeners.id, &one.blob, &liar)
+        .unwrap();
+    assert!(
+        !kim.community_claimed(&gardeners.id, &one.blob, &liar)
+            .unwrap(),
+        "the liar's claims are taken"
+    );
+    assert!(
+        kim.community_claimed(&gardeners.id, &two.blob, &away)
+            .unwrap()
+    );
+    assert_eq!(kim.community_copies(&gardeners.id, &two.blob).unwrap(), 1);
+}
+
+/// File 1 waits to be let go for file 2, then Kim raises her budget before
+/// its wait is over: the room isn't needed, file 1 stays, and file 2 comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_copy_stays_when_its_room_isnt_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(75);
+    let gardeners = Gardeners::found(dir.path(), &net, 2).await;
+    let (kim, _others, one) = four_holders(dir.path(), &net, &gardeners, 2).await;
+    kim.set_community_quota(5 * MB).await.unwrap();
+    let two = gardeners.post(dir.path(), "two", 4).await;
+    kim.pull_communities().await.unwrap();
+    assert!(!held(&kim, &two.blob).await);
+
+    kim.set_community_quota(100 * MB).await.unwrap();
+    assert_eq!(kim.community_releases_due_now().unwrap(), 1);
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &one.blob).await, "file 1 went though not needed");
+    assert!(held(&kim, &two.blob).await, "file 2 didn't come");
+    assert_eq!(kim.community_releases_due_now().unwrap(), 0);
 }
