@@ -521,13 +521,24 @@ enum CommunityCommand {
         #[arg(long = "member", required = true)]
         members: Vec<PublicKey>,
     },
-    /// Carry a community, pulling it from another node's media endpoint
-    Carry {
+    /// Subscribe to a community (ADR 0047): your node pulls its records,
+    /// keeps them and serves them to its other subscribers. Subscribing to a
+    /// paused one resumes it
+    Subscribe {
         community: osp_proto::CommunityId,
-        /// The media endpoint to pull from
+        /// A node's media endpoint to reach it through, where you found it;
+        /// not needed for one your node founded
         #[arg(long)]
         from: Option<EndpointId>,
     },
+    /// Stop a community's network work, serving included, keeping what's held
+    Pause { community: osp_proto::CommunityId },
+    /// Resume a paused subscription
+    Resume { community: osp_proto::CommunityId },
+    /// Unsubscribe from a community, at once
+    Unsubscribe { community: osp_proto::CommunityId },
+    /// Your subscriptions
+    List,
 }
 
 #[derive(Subcommand)]
@@ -941,12 +952,26 @@ async fn main() -> Result<()> {
             ClientRequest::CommunityFixture { name, members }
         }
         #[cfg(feature = "community-fixtures")]
-        Command::Community(CommunityCommand::Carry { community, from }) => {
-            ClientRequest::CarryCommunity {
+        Command::Community(CommunityCommand::Subscribe { community, from }) => {
+            ClientRequest::CommunitySubscribe {
                 community,
-                peer: from,
+                contact: from,
             }
         }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Pause { community }) => {
+            ClientRequest::CommunityPause { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Resume { community }) => {
+            ClientRequest::CommunityResume { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Unsubscribe { community }) => {
+            ClientRequest::CommunityUnsubscribe { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::List) => ClientRequest::CommunitySubscriptions,
         Command::Hops { answer } => {
             let yes = matches!(answer, YesNo::Yes);
             done(send(&home, ClientRequest::SetHops { yes }).await?)?;
@@ -2494,6 +2519,15 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
         },
         ClientResponse::Ticket { ticket } => println!("{ticket}"),
         ClientResponse::Community { id } => println!("{id}"),
+        ClientResponse::Subscription(sub) => println!("{}", subscription_line(&sub)),
+        ClientResponse::Subscriptions { subscriptions } => {
+            if subscriptions.is_empty() {
+                println!("No subscriptions.");
+            }
+            for sub in &subscriptions {
+                println!("{}", subscription_line(sub));
+            }
+        }
         ClientResponse::Blocked { posts, files } => {
             println!(
                 "Blocked. Your node dropped {posts} post(s) and {files} file(s) it held, and told nobody."
@@ -2927,6 +2961,17 @@ async fn carrier(home: &Path, change: Option<CarrierCommand>, json: bool) -> Res
 }
 
 /// Ok for `Ok`, the node's message for an error.
+/// A subscription in one line: the community and its state.
+fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
+    use osp_proto::rpc::SubscriptionState;
+    let state = match sub.state {
+        SubscriptionState::Checking => "checking: pulling its founding record (up to 10 minutes)",
+        SubscriptionState::Active => "active",
+        SubscriptionState::Paused => "paused",
+    };
+    format!("{}  {state}", sub.community)
+}
+
 fn done(response: ClientResponse) -> Result<()> {
     match response {
         ClientResponse::Ok => Ok(()),

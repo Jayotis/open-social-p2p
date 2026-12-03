@@ -374,9 +374,13 @@ pub(crate) struct Core {
     pub viewing: Viewing,
     /// Held while the owner's side is gathered (ADR 0029), one at a time.
     pub gathering: tokio::sync::Mutex<()>,
-    /// Held while carried communities are pulled, so two rounds never move
-    /// the same cursor (ADR 0045 §2.4).
+    /// Held while subscribed communities are pulled, so two rounds never
+    /// move the same cursor (ADR 0045 §2.4).
     pub pulling_communities: tokio::sync::Mutex<()>,
+    /// Held while a subscription changes state and its declaration is
+    /// signed, so an unsubscription never misses the declaration it
+    /// withdraws (ADR 0047 §4.1). Never held across the network.
+    pub subscribing: std::sync::Mutex<()>,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
     pub sim: SimSettings,
@@ -790,6 +794,7 @@ impl Node {
             viewing: Viewing::new(sim.viewing_reuse, sim.viewing_life),
             gathering: tokio::sync::Mutex::new(()),
             pulling_communities: tokio::sync::Mutex::new(()),
+            subscribing: std::sync::Mutex::new(()),
             trying_replies: Default::default(),
             sim,
             #[cfg(feature = "sim")]

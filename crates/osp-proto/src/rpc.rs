@@ -46,15 +46,33 @@ pub enum ClientRequest {
         name: String,
         members: Vec<PublicKey>,
     },
-    /// Carries a community, pulling it from the media endpoint `peer` if
-    /// one is given. Stage 4's subscriptions replace this; until then it's
-    /// only in a build with `community-fixtures`.
-    #[cfg(feature = "community-fixtures")]
-    CarryCommunity {
+    /// Subscribes to a community (ADR 0047 §4.1), reached through the media
+    /// endpoint `contact`, where it was found. None only when the founding
+    /// record is already on the node, as on the founder's. Answered with
+    /// `Subscription`: active once its founding record is pulled and
+    /// checked, or checking while no contact has answered, for at most 10
+    /// minutes. Subscribing again resumes a paused one and changes nothing
+    /// else.
+    CommunitySubscribe {
         community: crate::community::CommunityId,
         #[serde(default)]
-        peer: Option<EndpointId>,
+        contact: Option<EndpointId>,
     },
+    /// Stops all of a community's network work, serving included, and keeps
+    /// what's held.
+    CommunityPause {
+        community: crate::community::CommunityId,
+    },
+    /// Resumes a paused subscription.
+    CommunityResume {
+        community: crate::community::CommunityId,
+    },
+    /// Ends a subscription at once and signs its withdrawal.
+    CommunityUnsubscribe {
+        community: crate::community::CommunityId,
+    },
+    /// Every subscription. Answered with `Subscriptions`.
+    CommunitySubscriptions,
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -693,6 +711,11 @@ pub enum ClientResponse {
     /// built with the feature ever sends it.
     Community {
         id: crate::community::CommunityId,
+    },
+    /// One subscription, as `CommunitySubscribe` left it.
+    Subscription(CommunitySubscription),
+    Subscriptions {
+        subscriptions: Vec<CommunitySubscription>,
     },
     Ok,
     Posted {
@@ -1783,4 +1806,25 @@ pub struct FetchedFile {
     pub media_type: String,
     pub size: u64,
     pub path: Option<PathBuf>,
+}
+
+/// What a subscription's node does for its community (ADR 0047 §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionState {
+    /// Pulling and checking the founding record, and nothing else.
+    Checking,
+    /// Pulling, fetching and serving.
+    Active,
+    /// No network work for it; what's held is kept.
+    Paused,
+}
+
+/// A community subscribed to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunitySubscription {
+    pub community: crate::community::CommunityId,
+    pub state: SubscriptionState,
+    /// When the owner subscribed, in Unix milliseconds.
+    pub since_ms: i64,
 }

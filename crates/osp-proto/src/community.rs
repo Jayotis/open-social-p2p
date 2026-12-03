@@ -156,6 +156,8 @@ pub struct CommunityRecord {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CommunityBody {
     Delete(CommunityDelete),
+    Participation(Participation),
+    Withdrawal(Withdrawal),
     #[cfg(feature = "community-fixtures")]
     FixtureFounding(FixtureFounding),
     #[cfg(feature = "community-fixtures")]
@@ -167,6 +169,21 @@ pub enum CommunityBody {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CommunityDelete {
     pub object: ObjectId,
+}
+
+/// Its author subscribes to the community (ADR 0047 §4.1, Doc 36 decision
+/// 35): signed by the subscriber's node when they subscribe. A low-cost
+/// statement, not Sybil resistance, and it grants nothing. In the membership
+/// scope, which is closed: kept on the subscriber's node and served to
+/// nobody until stage 6 decides who sees it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Participation {}
+
+/// Its author unsubscribes, naming the participation record they signed on
+/// subscribing. Closed as that is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Withdrawal {
+    pub declaration: ObjectId,
 }
 
 /// A test-only community's founding record. Anyone may write one in a build
@@ -194,6 +211,8 @@ impl CommunityBody {
     pub fn kind(&self) -> &'static str {
         match self {
             CommunityBody::Delete(_) => "delete",
+            CommunityBody::Participation(_) => "participation",
+            CommunityBody::Withdrawal(_) => "withdrawal",
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => "fixture_founding",
             #[cfg(feature = "community-fixtures")]
@@ -204,7 +223,9 @@ impl CommunityBody {
     /// Whether this kind founds a community, and so has no `community`.
     pub fn is_founding(&self) -> bool {
         match self {
-            CommunityBody::Delete(_) => false,
+            CommunityBody::Delete(_)
+            | CommunityBody::Participation(_)
+            | CommunityBody::Withdrawal(_) => false,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => true,
             #[cfg(feature = "community-fixtures")]
@@ -215,6 +236,9 @@ impl CommunityBody {
     pub fn scope(&self) -> KindScope {
         match self {
             CommunityBody::Delete(d) => KindScope::SameAs(d.object),
+            CommunityBody::Participation(_) | CommunityBody::Withdrawal(_) => {
+                KindScope::Is(Scope::Membership)
+            }
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => KindScope::Is(Scope::Administration),
             #[cfg(feature = "community-fixtures")]
@@ -225,7 +249,9 @@ impl CommunityBody {
     /// Largest payload of this kind, in bytes.
     pub fn max_bytes(&self) -> usize {
         match self {
-            CommunityBody::Delete(_) => MAX_RECORD_BYTES,
+            CommunityBody::Delete(_)
+            | CommunityBody::Participation(_)
+            | CommunityBody::Withdrawal(_) => MAX_RECORD_BYTES,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => MAX_FOUNDING_BYTES,
             #[cfg(feature = "community-fixtures")]
@@ -235,7 +261,9 @@ impl CommunityBody {
 
     fn check(&self) -> Result<()> {
         match self {
-            CommunityBody::Delete(_) => {}
+            CommunityBody::Delete(_)
+            | CommunityBody::Participation(_)
+            | CommunityBody::Withdrawal(_) => {}
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(f) => {
                 ensure!(!f.name.trim().is_empty(), "a community needs a name");
@@ -270,13 +298,18 @@ impl CommunityRecord {
     }
 
     /// What must already be stored before this record can be checked: the
-    /// community's founding record, for everything but a founding record.
+    /// community's founding record, for everything but a founding record,
+    /// and for a withdrawal, the participation record it names.
     ///
     /// A delete also depends on its target ([`Self::deletes`]) but doesn't
     /// wait for it: it may arrive first, and is kept so the target is never
     /// shown when it comes (ADR 0045 §2.3, deletes win).
     pub fn dependencies(&self) -> Vec<ObjectId> {
-        self.community.iter().map(CommunityId::founding).collect()
+        let mut deps: Vec<ObjectId> = self.community.iter().map(CommunityId::founding).collect();
+        if let CommunityBody::Withdrawal(w) = &self.body {
+            deps.push(w.declaration);
+        }
+        deps
     }
 
     /// The record this one deletes, if it's a delete.
@@ -421,6 +454,49 @@ mod tests {
         assert_eq!(r.dependencies(), vec![some_community().founding()]);
         assert_eq!(r.deletes(), Some(target));
         assert_eq!(r.community_of(obj.id()), some_community());
+    }
+
+    /// ADR 0047 §4.1: a participation record says only which community, in
+    /// the membership scope; a withdrawal names it and depends on it.
+    #[test]
+    fn a_participation_and_its_withdrawal_round_trip_in_the_membership_scope() {
+        let kim = key(2);
+        let joined = record(
+            &kim,
+            Some(some_community()),
+            CommunityBody::Participation(Participation {}),
+        );
+        let declared = SignedObject::sign(&kim, &joined).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(declared.payload_bytes()).unwrap();
+        assert_eq!(json["body"], serde_json::json!({ "kind": "participation" }));
+        assert_eq!(declared.verify().unwrap(), joined);
+
+        let left = record(
+            &kim,
+            Some(some_community()),
+            CommunityBody::Withdrawal(Withdrawal {
+                declaration: declared.id(),
+            }),
+        );
+        let withdrawn = SignedObject::sign(&kim, &left).unwrap();
+        assert_eq!(withdrawn.verify().unwrap(), left);
+        for payload in [joined, left] {
+            let Payload::Community(r) = payload else {
+                unreachable!()
+            };
+            assert_eq!(r.body.scope(), KindScope::Is(Scope::Membership));
+            assert!(!r.body.is_founding());
+            if let CommunityBody::Withdrawal(_) = r.body {
+                assert_eq!(
+                    r.dependencies(),
+                    vec![some_community().founding(), declared.id()]
+                );
+            }
+        }
+
+        // Like any record but a founding one, it names its community.
+        let nowhere = record(&kim, None, CommunityBody::Participation(Participation {}));
+        assert!(SignedObject::sign(&kim, &nowhere).is_err());
     }
 
     #[test]

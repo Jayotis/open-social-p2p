@@ -1,11 +1,14 @@
 //! Communities (P12). Stage 2 (ADR 0045): records are checked and kept in
 //! the community store (`db::community`), whoever they came from, and pulled
-//! between nodes that carry a community over `osp/community/0` (§2.4).
+//! between nodes that subscribe to a community over `osp/community/0`
+//! (§2.4). Stage 4 (ADR 0047 §4.1): a subscription, made only by the owner's
+//! request, is checking until its founding record is pulled and checked,
+//! then active, or paused; only an active one is pulled and served.
 //!
 //! Bob's media endpoint answers two requests: `ids`, what he holds in one
 //! community and scope after a place in his own order of arrival, and `get`,
 //! records by ID. Kim's node asks from a viewing endpoint, so Bob's node
-//! doesn't see her address, for each community she carries and each peer
+//! doesn't see her address, for each community she subscribes to and each peer
 //! she pulls it from: scope by scope, governance first, only what she lacks,
 //! deletes first. Bob never sends what wasn't asked for.
 
@@ -15,26 +18,28 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler},
 };
 use osp_proto::{
-    ObjectId, SignedObject,
+    CommunityBody, CommunityRecord, ObjectId, Payload, SignedObject,
     community::{
         COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, HeldRecord, MAX_GET_IDS,
-        MAX_GET_PAGE_BYTES, MAX_IDS_PAGE, Scope,
+        MAX_GET_PAGE_BYTES, MAX_IDS_PAGE, Participation, Scope, Withdrawal,
     },
     framing::{read_frame_max, write_frame},
+    rfc3339_from_ms,
+    rpc::{CommunitySubscription, SubscriptionState},
     social::MAX_REQUEST_LEN,
 };
 use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
-    db::now_ms,
+    db::{now_ms, subscriptions::Subscription},
     node::{Core, Node},
 };
 
@@ -84,7 +89,8 @@ const MAX_ANSWER_FRAME: u32 = 2 * MAX_GET_PAGE_BYTES as u32;
 /// Most `ids` pages in one pull of a community from one peer, so a busy one
 /// can't take all of the node's sync time (§2.4).
 const MAX_PAGES: usize = 10;
-/// How often carried communities are pulled. Stage 4 measures the cadence.
+/// How often subscribed communities are pulled. Stage 4 measures the
+/// cadence.
 const PULL_EVERY: Duration = Duration::from_secs(3 * 60);
 
 /// Answers `osp/community/0` on the media endpoint.
@@ -151,16 +157,14 @@ impl ProtocolHandler for CommunityProtocol {
 impl Core {
     /// `osp community fixture` (ADR 0045 §2.5): signs a test community's
     /// founding record with the node's identity, stores it through the
-    /// checking path and carries the community.
+    /// checking path and subscribes to the community.
     #[cfg(feature = "community-fixtures")]
     pub(crate) fn found_fixture(
         &self,
         name: String,
         members: Vec<iroh::PublicKey>,
     ) -> Result<CommunityId> {
-        use osp_proto::{
-            CommunityBody, CommunityRecord, Payload, community::FixtureFounding, rfc3339_from_ms,
-        };
+        use osp_proto::community::FixtureFounding;
         let founding = self.signer.sign(&Payload::Community(CommunityRecord {
             actor: self.signer.identity(),
             published: rfc3339_from_ms(now_ms() as u64),
@@ -176,7 +180,7 @@ impl Core {
             other => bail!("the founding record wasn't stored: {other:?}"),
         }
         let id = CommunityId::of_founding(founding.id());
-        self.db.carry_community(&id, None)?;
+        self.activate_subscription(&id)?;
         info!(%id, "made a test community");
         Ok(id)
     }
@@ -238,17 +242,31 @@ impl Core {
         }
     }
 
-    /// Pulls every carried community from each peer it's pulled from, one
-    /// round, one at a time (ADR 0045 §2.4). Records waiting too long are let
-    /// go first, so they can be fetched again.
+    /// Pulls every active subscription from each peer it's pulled from, one
+    /// round, one at a time (ADR 0045 §2.4), after trying again the founding
+    /// records of subscriptions still checking. Records waiting too long are
+    /// let go first, so they can be fetched again, and subscriptions
+    /// checking for 10 minutes are removed.
     pub(crate) async fn pull_communities(&self) -> Result<Pulled> {
         let _one = self.pulling_communities.lock().await;
         let expired = self.db.expire_community_pending(now_ms())?;
         if expired > 0 {
             debug!("{expired} community records waited too long and were let go");
         }
+        for community in self.db.expire_checking(now_ms())? {
+            info!(
+                "no contact for community {} answered in 10 minutes: not subscribed",
+                community.fmt_short()
+            );
+        }
+        for (community, peer) in self.db.subscription_peers(SubscriptionState::Checking)? {
+            // An earlier contact may have settled it.
+            if self.subscription_state(&community)? == Some(SubscriptionState::Checking) {
+                self.check_founding(&community, peer).await?;
+            }
+        }
         let mut pulled = Pulled::default();
-        for (community, peer) in self.db.community_pulls()? {
+        for (community, peer) in self.db.subscription_peers(SubscriptionState::Active)? {
             if let Err(e) = self.pull_community(&community, peer, &mut pulled).await {
                 pulled.failed += 1;
                 debug!(
@@ -259,6 +277,246 @@ impl Core {
             }
         }
         Ok(pulled)
+    }
+
+    fn subscription_state(&self, community: &CommunityId) -> Result<Option<SubscriptionState>> {
+        Ok(self.db.subscription(community)?.map(|s| s.state))
+    }
+
+    /// The owner's subscribe request (ADR 0047 §4.1). Active at once if the
+    /// founding record is already here; otherwise checking, through
+    /// `contact`, until it's pulled and checked. Subscribing to an active
+    /// one changes nothing, and to a paused one resumes it.
+    pub(crate) async fn subscribe_community(
+        &self,
+        community: &CommunityId,
+        contact: Option<EndpointId>,
+    ) -> Result<CommunitySubscription> {
+        match self.subscription_state(community)? {
+            Some(SubscriptionState::Active) => {}
+            Some(SubscriptionState::Paused) => self.resume_subscription(community)?,
+            None | Some(SubscriptionState::Checking) => {
+                if self.db.community_founded(community)? {
+                    self.activate_subscription(community)?;
+                } else {
+                    ensure!(
+                        contact.is_some(),
+                        "name a node to reach the community through: \
+                         its founding record isn't on this node"
+                    );
+                    self.db.begin_subscription(community, now_ms())?;
+                }
+            }
+        }
+        // The owner's contact is always taken (§4.2).
+        if let Some(contact) = contact {
+            self.db.add_contact(community, &contact, now_ms())?;
+            if self.subscription_state(community)? == Some(SubscriptionState::Checking) {
+                self.check_founding(community, contact).await?;
+            }
+        }
+        let sub = self
+            .db
+            .subscription(community)?
+            .context("its founding record didn't check out: not subscribed")?;
+        Ok(shown(sub))
+    }
+
+    /// Asks `peer` for a checking subscription's founding record and runs
+    /// it through the checking path. If it passes, the subscription is
+    /// active. If the peer answers without it, or with one that fails, the
+    /// subscription is removed, leaving nothing. If the peer doesn't answer,
+    /// it stays checking, for the next round to try again.
+    async fn check_founding(&self, community: &CommunityId, peer: EndpointId) -> Result<()> {
+        let answer = match self.fetch_founding(community, peer).await {
+            Ok(answer) => answer,
+            Err(e) => {
+                debug!(
+                    "the founding record of {} didn't come from {}: {e:#}",
+                    community.fmt_short(),
+                    peer.fmt_short()
+                );
+                return Ok(());
+            }
+        };
+        let checked = answer
+            .context("its node doesn't have the community")
+            .and_then(|obj| self.store_founding(community, &obj, peer));
+        match checked {
+            Ok(()) => self.activate_subscription(community),
+            Err(e) => {
+                if self.db.drop_checking(community)? {
+                    info!(
+                        "community {} from {}: {e:#}; not subscribed",
+                        community.fmt_short(),
+                        peer.fmt_short()
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// `community`'s founding record from `peer`'s media endpoint, if it
+    /// sent it.
+    async fn fetch_founding(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+    ) -> Result<Option<SignedObject>> {
+        let lease = self.viewing.lease(peer, || self.viewing_endpoint()).await?;
+        let conn = tokio::time::timeout(
+            PULL_WAIT,
+            lease
+                .inner
+                .endpoint
+                .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let asked = ask(
+            &conn,
+            &CommunityRequest::Get {
+                community: *community,
+                ids: vec![community.founding()],
+            },
+        )
+        .await;
+        conn.close(0u32.into(), b"done");
+        let CommunityResponse::Records { records } = asked? else {
+            bail!("it answered `get` with something else");
+        };
+        Ok(records
+            .into_iter()
+            .find(|obj| obj.id() == community.founding()))
+    }
+
+    /// A founding record a contact sent, checked as founding `community`
+    /// before it's stored through the checking path.
+    fn store_founding(
+        &self,
+        community: &CommunityId,
+        obj: &SignedObject,
+        peer: EndpointId,
+    ) -> Result<()> {
+        let Payload::Community(record) = self.verify_received(obj)? else {
+            bail!("what it sent isn't a community record");
+        };
+        ensure!(
+            record.body.is_founding() && CommunityId::of_founding(obj.id()) == *community,
+            "what it sent doesn't found the community"
+        );
+        match self.receive_community(obj, Some(peer))? {
+            Received::Stored { .. } | Received::Had => {}
+            other => bail!("the founding record wasn't stored: {other:?}"),
+        }
+        ensure!(
+            self.db.community_founded(community)?,
+            "the founding record wasn't stored"
+        );
+        Ok(())
+    }
+
+    /// Makes a new or checking subscription active and signs its
+    /// participation record (Doc 36, decision 35), kept on this node only.
+    fn activate_subscription(&self, community: &CommunityId) -> Result<()> {
+        let _held = self
+            .subscribing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.db.activate_subscription(community, now_ms())? {
+            return Ok(());
+        }
+        let declared =
+            self.sign_community(community, CommunityBody::Participation(Participation {}))?;
+        self.db.set_declaration(community, &declared)?;
+        info!(%community, "subscribed");
+        Ok(())
+    }
+
+    /// Signs a record in `community` with the node's identity and stores it
+    /// through the checking path.
+    fn sign_community(&self, community: &CommunityId, body: CommunityBody) -> Result<ObjectId> {
+        let obj = self.signer.sign(&Payload::Community(CommunityRecord {
+            actor: self.signer.identity(),
+            published: rfc3339_from_ms(now_ms() as u64),
+            community: Some(*community),
+            body,
+        }))?;
+        match self.receive_community(&obj, None)? {
+            Received::Stored { .. } | Received::Had => Ok(obj.id()),
+            other => bail!("the record wasn't stored: {other:?}"),
+        }
+    }
+
+    /// Stops the community's network work at once, serving included, and
+    /// keeps what it holds.
+    pub(crate) fn pause_subscription(&self, community: &CommunityId) -> Result<()> {
+        let _held = self
+            .subscribing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match self.subscription_state(community)? {
+            Some(SubscriptionState::Paused) => Ok(()),
+            Some(SubscriptionState::Active) => {
+                self.db.move_subscription(
+                    community,
+                    SubscriptionState::Active,
+                    SubscriptionState::Paused,
+                )?;
+                Ok(())
+            }
+            Some(SubscriptionState::Checking) => {
+                bail!("the community is still being checked: unsubscribe instead")
+            }
+            None => bail!("not subscribed to that community"),
+        }
+    }
+
+    pub(crate) fn resume_subscription(&self, community: &CommunityId) -> Result<()> {
+        let _held = self
+            .subscribing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match self.subscription_state(community)? {
+            Some(SubscriptionState::Active | SubscriptionState::Checking) => Ok(()),
+            Some(SubscriptionState::Paused) => {
+                self.db.move_subscription(
+                    community,
+                    SubscriptionState::Paused,
+                    SubscriptionState::Active,
+                )?;
+                Ok(())
+            }
+            None => bail!("not subscribed to that community"),
+        }
+    }
+
+    /// Ends the subscription at once: no more pulling or serving, its peers
+    /// and cursors forgotten, before anything else. Then signs the
+    /// withdrawal of its declaration, kept on this node only. Records stay
+    /// until 4.5 removes them; partners fade as they do.
+    pub(crate) fn unsubscribe(&self, community: &CommunityId) -> Result<()> {
+        let _held = self
+            .subscribing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ended = self
+            .db
+            .end_subscription(community)?
+            .context("not subscribed to that community")?;
+        if let Some(declaration) = ended.declaration {
+            self.sign_community(
+                community,
+                CommunityBody::Withdrawal(Withdrawal { declaration }),
+            )?;
+        }
+        info!(%community, "unsubscribed");
+        Ok(())
+    }
+
+    pub(crate) fn community_subscriptions(&self) -> Result<Vec<CommunitySubscription>> {
+        Ok(self.db.subscriptions()?.into_iter().map(shown).collect())
     }
 
     /// One community from one peer's media endpoint, through a viewing
@@ -306,6 +564,10 @@ impl Pull<'_> {
         for scope in Scope::SYNC_ORDER {
             loop {
                 if pages == MAX_PAGES {
+                    return Ok(());
+                }
+                // Paused or ended meanwhile: its work stops at once.
+                if !db.subscription_active(self.community)? {
                     return Ok(());
                 }
                 pages += 1;
@@ -461,21 +723,39 @@ impl Pull<'_> {
         Ok(())
     }
 
-    /// One request in its own stream, and its answer.
+    /// One request, if the subscription is still active.
     async fn ask(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
-        let asked = async {
-            let (mut send, mut recv) = self.conn.open_bi().await?;
-            write_frame(&mut send, req).await?;
-            send.finish()?;
-            read_frame_max(&mut recv, MAX_ANSWER_FRAME).await
-        };
-        match tokio::time::timeout(PULL_WAIT, asked).await {
-            Ok(Ok(CommunityResponse::Error { message })) => {
-                bail!("its node answered: {message}")
-            }
-            Ok(resp) => resp,
-            Err(_) => bail!("its node didn't answer in time"),
+        ensure!(
+            self.core.db.subscription_active(self.community)?,
+            "the subscription was paused or ended"
+        );
+        ask(self.conn, req).await
+    }
+}
+
+/// One request in its own stream, and its answer.
+async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityResponse> {
+    let asked = async {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        write_frame(&mut send, req).await?;
+        send.finish()?;
+        read_frame_max(&mut recv, MAX_ANSWER_FRAME).await
+    };
+    match tokio::time::timeout(PULL_WAIT, asked).await {
+        Ok(Ok(CommunityResponse::Error { message })) => {
+            bail!("its node answered: {message}")
         }
+        Ok(resp) => resp,
+        Err(_) => bail!("its node didn't answer in time"),
+    }
+}
+
+/// A subscription as the owner's requests show it.
+fn shown(sub: Subscription) -> CommunitySubscription {
+    CommunitySubscription {
+        community: sub.community,
+        state: sub.state,
+        since_ms: sub.since_ms,
     }
 }
 
@@ -497,7 +777,7 @@ fn cursor_after(
     Ok(cursor)
 }
 
-/// Pulls carried communities every few minutes. Waits first, so a node just
+/// Pulls subscribed communities every few minutes. Waits first, so a node just
 /// started settles, and tests pull when they choose.
 pub(crate) async fn pull_loop(core: Arc<Core>) {
     loop {
@@ -535,13 +815,17 @@ impl Node {
         self.core.db.community_live(community)
     }
 
-    /// Carries `community`, pulling it from the media endpoint `peer`, if
-    /// any. Stage 4's subscriptions replace this (ADR 0045 §2.3).
-    pub fn carry_community(&self, community: &CommunityId, peer: Option<EndpointId>) -> Result<()> {
-        self.core.db.carry_community(community, peer.as_ref())
+    /// The owner's subscribe request, as `CommunitySubscribe` makes it.
+    pub async fn subscribe_community(
+        &self,
+        community: &CommunityId,
+        contact: Option<EndpointId>,
+    ) -> Result<CommunitySubscription> {
+        self.core.subscribe_community(community, contact).await
     }
 
-    /// Pulls every carried community from its peers once, now.
+    /// Pulls every active subscription from its peers once, now, after
+    /// trying again the founding records of those checking.
     pub async fn pull_communities(&self) -> Result<Pulled> {
         self.core.pull_communities().await
     }
