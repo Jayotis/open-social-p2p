@@ -1,0 +1,500 @@
+//! One budget (ADR 0047 §4.5): what a community's records take of the
+//! community budget, and removing them when it's short.
+//!
+//! **Essential records** are those others are checked against: the founding
+//! record, deletes, the owner's own declarations, and any record a kept
+//! record depends on (`community_deps`). The rest are ordinary.
+//!
+//! **Removing records** (`remove_ordinary_records`): only ordinary ones, and
+//! none a kept record depends on; deleted records' targets first, as they're
+//! never shown anyway, then the oldest. It repeats, so a record that
+//! depended on another goes before it. If even the essential records don't
+//! fit, the subscription is paused and all the community's records go, the
+//! founding record last, and it too if it doesn't fit (`pause_for_room`).
+//! Each removal is one transaction and picks one new epoch, so peers
+//! pulling from this node list from the start, and resets this node's own
+//! cursors for the community, so with room again its pulls fetch only what
+//! went.
+//!
+//! **Catching up:** after its records were all removed, or on subscribing
+//! again, a community shows and serves nothing but its founding record
+//! until, for each scope this node may read, one peer's list has been read
+//! to its end (`community_catch_up`). A delete removed with everything else
+//! so comes back before what it removed can show again.
+//!
+//! **Former subscriptions** keep their founding record and the owner's own
+//! declaration and withdrawal, within the budget and at most 100 of them,
+//! the oldest going first. Removing them is only removing records: whether
+//! the node subscribes lives in `community_subscriptions`, which only the
+//! owner's subscribe request fills.
+
+use anyhow::Result;
+use osp_proto::{
+    ObjectId,
+    community::{CommunityId, Scope},
+};
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use super::Db;
+
+/// Most former subscriptions whose remains are kept.
+pub(crate) const MAX_FORMER: usize = 100;
+
+/// The scopes a community catches up in: those with kinds a node may read
+/// from another (ADR 0045 §2.2). The others are closed until their stages,
+/// so no peer would list them, and they aren't waited for.
+pub(crate) const CATCH_UP_SCOPES: [Scope; 2] = [Scope::Administration, Scope::Content];
+
+/// Whether `community_records r` is essential: its community's founding
+/// record, a delete, one of the owner's declarations (kinds kept only from
+/// the owner), or one a kept record depends on.
+const ESSENTIAL: &str = "(r.id = r.community
+    OR r.kind IN ('delete', 'participation', 'withdrawal')
+    OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id))";
+
+/// What a former subscription kept before 4.5 may keep at most: its
+/// founding record and the owner's own declarations.
+const REMAINS: &str = "(r.id = r.community OR r.kind IN ('participation', 'withdrawal'))";
+
+/// Bytes of a community's records.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RecordBytes {
+    pub all: u64,
+    pub essential: u64,
+}
+
+impl Db {
+    /// Bytes of the records this node keeps for `community`, and of the
+    /// essential ones among them.
+    pub(crate) fn community_record_bytes(&self, community: &CommunityId) -> Result<RecordBytes> {
+        let (all, essential): (i64, i64) = self.conn().query_row(
+            &format!(
+                "SELECT COALESCE(SUM(r.bytes), 0),
+                        COALESCE(SUM(CASE WHEN {ESSENTIAL} THEN r.bytes END), 0)
+                 FROM community_records r WHERE r.community = ?1"
+            ),
+            params![community.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(RecordBytes {
+            all: all.max(0) as u64,
+            essential: essential.max(0) as u64,
+        })
+    }
+
+    /// The size of `community`'s founding record, if it's here.
+    pub(crate) fn founding_bytes(&self, community: &CommunityId) -> Result<Option<u64>> {
+        let bytes: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT bytes FROM community_records WHERE id = ?1 AND community = ?1",
+                params![community.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(bytes.map(|b| b.max(0) as u64))
+    }
+
+    /// Removes `community`'s ordinary records, deleted targets first, then
+    /// the oldest, never one a kept record depends on, until at least
+    /// `need` bytes are freed or none is left. One transaction and, if
+    /// anything went, one new epoch. Returns the bytes freed.
+    pub(crate) fn remove_ordinary_records(
+        &self,
+        community: &CommunityId,
+        need: u64,
+    ) -> Result<u64> {
+        if need == 0 {
+            return Ok(0);
+        }
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        let sql = format!(
+            "SELECT r.id, r.bytes FROM community_records r
+             WHERE r.community = ?1 AND NOT {ESSENTIAL}
+             ORDER BY EXISTS (SELECT 1 FROM community_records d
+                              WHERE d.kind = 'delete' AND d.target = r.id
+                                AND d.actor = r.actor AND d.community = r.community) DESC,
+                      r.published_ms, r.seq
+             LIMIT 256"
+        );
+        let mut freed = 0u64;
+        'removing: loop {
+            let batch: Vec<(String, i64)> = tx
+                .prepare(&sql)?
+                .query_map(params![c], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            if batch.is_empty() {
+                break;
+            }
+            for (id, bytes) in batch {
+                if freed >= need {
+                    break 'removing;
+                }
+                remove_record(&tx, &c, &id)?;
+                freed += bytes.max(0) as u64;
+            }
+        }
+        if freed > 0 {
+            reset_cursors(&tx, &c)?;
+            next_epoch(&tx)?;
+        }
+        tx.commit()?;
+        Ok(freed)
+    }
+
+    /// Pauses the subscription to `community` because its essential records
+    /// don't fit its share, and removes all its records, all but the
+    /// founding record if `keep_founding`. It shows nothing once resumed
+    /// until it has caught up. Returns the bytes freed.
+    pub(crate) fn pause_for_room(
+        &self,
+        community: &CommunityId,
+        keep_founding: bool,
+    ) -> Result<u64> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        tx.execute(
+            "UPDATE community_subscriptions SET state = 'paused', room_paused = 1, behind = 0
+             WHERE community = ?1 AND state != 'checking'",
+            params![c],
+        )?;
+        let keep = if keep_founding {
+            "r.id = r.community"
+        } else {
+            "0"
+        };
+        let freed = remove_all_but(&tx, &c, keep)?;
+        if freed.is_some() {
+            next_epoch(&tx)?;
+        }
+        begin_catch_up(&tx, &c)?;
+        tx.commit()?;
+        Ok(freed.unwrap_or(0))
+    }
+
+    /// Takes the room pause off `community`'s subscription, if it had one.
+    pub(crate) fn clear_room_pause(&self, community: &CommunityId) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_subscriptions SET room_paused = 0 WHERE community = ?1",
+            params![community.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// After unsubscribing: `community`'s records go but for its founding
+    /// record, the owner's `declaration` and its withdrawal, and it's a
+    /// former subscription from `now`. Earlier declarations go, so
+    /// subscribing again and again leaves nothing that builds up. Past 100
+    /// former subscriptions, the oldest one's remains go too, in the same
+    /// transaction.
+    pub(crate) fn leave_remains(
+        &self,
+        community: &CommunityId,
+        declaration: Option<&ObjectId>,
+        now: i64,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        // An ID is hex, so it's safe in the condition.
+        let keep = match declaration {
+            Some(d) => format!(
+                "r.id = r.community OR r.id = '{d}'
+                 OR r.id IN (SELECT record FROM community_deps WHERE needs = '{d}')"
+            ),
+            None => "r.id = r.community".to_string(),
+        };
+        let mut removed = remove_all_but(&tx, &c, &keep)?.is_some();
+        tx.execute(
+            "INSERT INTO community_former (community, ended_ms) VALUES (?1, ?2)
+             ON CONFLICT (community) DO UPDATE SET ended_ms = excluded.ended_ms",
+            params![c, now],
+        )?;
+        let over: Vec<String> = tx
+            .prepare(
+                "SELECT community FROM community_former
+                 ORDER BY ended_ms DESC, community DESC LIMIT -1 OFFSET ?1",
+            )?
+            .query_map(params![MAX_FORMER as i64], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for o in over {
+            tx.execute(
+                "DELETE FROM community_former WHERE community = ?1",
+                params![o],
+            )?;
+            removed |= remove_all_but(&tx, &o, "0")?.is_some();
+        }
+        if removed {
+            next_epoch(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Former subscriptions, the oldest first, with the bytes their remains
+    /// take. Any keeping more than remains, as from before 4.5, is trimmed
+    /// to them first, in one transaction.
+    pub(crate) fn former_subscriptions(&self) -> Result<Vec<(CommunityId, u64)>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let untrimmed: Vec<String> = tx
+            .prepare(&format!(
+                "SELECT DISTINCT f.community FROM community_former f
+                 JOIN community_records r ON r.community = f.community
+                 WHERE NOT {REMAINS}"
+            ))?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut removed = false;
+        for c in untrimmed {
+            removed |= remove_all_but(&tx, &c, REMAINS)?.is_some();
+        }
+        if removed {
+            next_epoch(&tx)?;
+        }
+        let rows: Vec<(String, i64)> = tx
+            .prepare(
+                "SELECT f.community,
+                        (SELECT COALESCE(SUM(bytes), 0) FROM community_records r
+                         WHERE r.community = f.community)
+                 FROM community_former f ORDER BY f.ended_ms, f.community",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.commit()?;
+        rows.into_iter()
+            .map(|(c, bytes)| Ok((c.parse()?, bytes.max(0) as u64)))
+            .collect()
+    }
+
+    /// Removes a former subscription's remains. It changes nothing about
+    /// whether the node subscribes, or any role.
+    pub(crate) fn remove_former(&self, community: &CommunityId) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        // Only a former one: never a community subscribed to meanwhile.
+        let former = tx.execute(
+            "DELETE FROM community_former WHERE community = ?1
+               AND community NOT IN (SELECT community FROM community_subscriptions)",
+            params![c],
+        )?;
+        if former > 0 && remove_all_but(&tx, &c, "0")?.is_some() {
+            next_epoch(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The owner subscribes to `community` again: it's no longer a former
+    /// subscription. True if it was one, with remains here, so it catches
+    /// up before it shows anything.
+    pub(crate) fn subscribe_again(&self, community: &CommunityId) -> Result<bool> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        let was = tx.execute(
+            "DELETE FROM community_former WHERE community = ?1",
+            params![c],
+        )? > 0;
+        let has_records = tx
+            .query_row(
+                "SELECT 1 FROM community_records WHERE community = ?1",
+                params![c],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if was && has_records {
+            begin_catch_up(&tx, &c)?;
+        }
+        tx.commit()?;
+        Ok(was && has_records)
+    }
+
+    /// Whether `community` shows nothing until it has caught up.
+    pub(crate) fn catching_up(&self, community: &CommunityId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM community_catch_up WHERE community = ?1",
+                params![community.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// A peer's list of `community` in `scope` was read to its end. True if
+    /// that caught the community up.
+    pub(crate) fn scope_read(&self, community: &CommunityId, scope: Scope) -> Result<bool> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        let taken = tx.execute(
+            "DELETE FROM community_catch_up WHERE community = ?1 AND scope = ?2",
+            params![c, scope.as_str()],
+        )?;
+        let left: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM community_catch_up WHERE community = ?1",
+            params![c],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        Ok(taken > 0 && left == 0)
+    }
+
+    /// `community` has nothing to catch up from: no peer of any kind.
+    pub(crate) fn end_catch_up(&self, community: &CommunityId) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM community_catch_up WHERE community = ?1",
+            params![community.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Sets the owner's cap on `community`, in megabytes, or takes it away.
+    /// False if it isn't subscribed to.
+    pub(crate) fn set_community_limit(
+        &self,
+        community: &CommunityId,
+        mb: Option<u64>,
+    ) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE community_subscriptions SET limit_mb = ?2 WHERE community = ?1",
+            params![
+                community.to_string(),
+                mb.map(|mb| i64::try_from(mb).unwrap_or(i64::MAX))
+            ],
+        )? > 0)
+    }
+
+    /// Notes whether `community`'s ordinary records were passed over for
+    /// room, so its cursors start again once room comes.
+    pub(crate) fn set_behind(&self, community: &CommunityId, behind: bool) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_subscriptions SET behind = ?2 WHERE community = ?1",
+            params![community.to_string(), behind],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `community`'s ordinary records were passed over for room.
+    pub(crate) fn behind(&self, community: &CommunityId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT behind FROM community_subscriptions WHERE community = ?1",
+                params![community.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Room came back for `community`: its cursors start again, so its
+    /// pulls fetch, by the have/want comparison, what was passed over.
+    pub(crate) fn catch_up_passed_over(&self, community: &CommunityId) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        tx.execute(
+            "UPDATE community_subscriptions SET behind = 0 WHERE community = ?1",
+            params![c],
+        )?;
+        tx.execute(
+            "DELETE FROM community_cursors WHERE community = ?1",
+            params![c],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// Marks `community` to catch up in every scope it may read.
+fn begin_catch_up(tx: &Transaction, community: &str) -> Result<()> {
+    for scope in CATCH_UP_SCOPES {
+        tx.execute(
+            "INSERT OR IGNORE INTO community_catch_up (community, scope) VALUES (?1, ?2)",
+            params![community, scope.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
+/// Removes every record of `community` but those `keep` (a condition on
+/// `r`) holds for, and those waiting for anything, the founding record
+/// last, and resets this node's cursors for it. The bytes freed, if
+/// anything went: the caller picks the transaction's one new epoch.
+fn remove_all_but(tx: &Transaction, community: &str, keep: &str) -> Result<Option<u64>> {
+    let rows: Vec<(String, i64)> = tx
+        .prepare(&format!(
+            "SELECT r.id, r.bytes FROM community_records r
+             WHERE r.community = ?1 AND NOT ({keep})
+             ORDER BY r.id = r.community, r.published_ms DESC, r.seq DESC"
+        ))?
+        .query_map(params![community], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut freed = 0u64;
+    for (id, bytes) in &rows {
+        remove_record(tx, community, id)?;
+        freed += (*bytes).max(0) as u64;
+    }
+    let waiting: Vec<String> = tx
+        .prepare("DELETE FROM community_pending WHERE community = ?1 RETURNING id")?
+        .query_map(params![community], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in waiting {
+        tx.execute(
+            "DELETE FROM community_waits WHERE waiting = ?1",
+            params![id],
+        )?;
+    }
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    reset_cursors(tx, community)?;
+    Ok(Some(freed))
+}
+
+/// Removes one record and what the views derived from it.
+fn remove_record(tx: &Transaction, community: &str, id: &str) -> Result<()> {
+    tx.execute("DELETE FROM community_records WHERE id = ?1", params![id])?;
+    tx.execute("DELETE FROM community_live WHERE id = ?1", params![id])?;
+    tx.execute("DELETE FROM community_media WHERE record = ?1", params![id])?;
+    tx.execute("DELETE FROM community_deps WHERE record = ?1", params![id])?;
+    if id == community {
+        tx.execute(
+            "DELETE FROM community_founding WHERE community = ?1",
+            params![community],
+        )?;
+        tx.execute(
+            "DELETE FROM community_members WHERE community = ?1",
+            params![community],
+        )?;
+    }
+    Ok(())
+}
+
+/// A new epoch for the node, so peers list from the start: once a
+/// transaction, however much it removed.
+fn next_epoch(tx: &Transaction) -> Result<()> {
+    tx.execute(
+        "UPDATE community_state SET epoch = lower(hex(randomblob(16)))",
+        [],
+    )?;
+    Ok(())
+}
+
+/// This node's own cursors for `community` start again, so with room it
+/// fetches back what it removed.
+fn reset_cursors(tx: &Transaction, community: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM community_cursors WHERE community = ?1",
+        params![community],
+    )?;
+    Ok(())
+}

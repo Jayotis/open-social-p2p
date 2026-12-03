@@ -27,6 +27,39 @@ pub(crate) struct Subscription {
     /// The participation record signed on subscribing; none while checking,
     /// or for a community carried before subscriptions.
     pub declaration: Option<ObjectId>,
+    /// The owner's cap on what it takes of the budget, in megabytes.
+    pub limit_mb: Option<u64>,
+    /// Paused because its essential records didn't fit its share (ADR 0047
+    /// §4.5).
+    pub room_paused: bool,
+}
+
+const COLUMNS: &str = "community, state, since_ms, declaration, limit_mb, room_paused";
+
+fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+    ))
+}
+
+type Row = (String, String, i64, Option<String>, Option<i64>, bool);
+
+fn parse(
+    (community, state, since_ms, declaration, limit_mb, room_paused): Row,
+) -> Result<Subscription> {
+    Ok(Subscription {
+        community: community.parse()?,
+        state: state_of(&state)?,
+        since_ms,
+        declaration: declaration.map(|d| d.parse()).transpose()?,
+        limit_mb: limit_mb.map(|mb| mb.max(0) as u64),
+        room_paused,
+    })
 }
 
 fn state_name(state: SubscriptionState) -> &'static str {
@@ -49,53 +82,27 @@ fn state_of(name: &str) -> Result<SubscriptionState> {
 impl Db {
     /// The subscription to `community`, if there is one.
     pub(crate) fn subscription(&self, community: &CommunityId) -> Result<Option<Subscription>> {
-        let row: Option<(String, i64, Option<String>)> = self
+        let found: Option<Row> = self
             .conn()
             .query_row(
-                "SELECT state, since_ms, declaration FROM community_subscriptions
-                 WHERE community = ?1",
+                &format!("SELECT {COLUMNS} FROM community_subscriptions WHERE community = ?1"),
                 params![community.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                row,
             )
             .optional()?;
-        row.map(|(state, since_ms, declaration)| {
-            Ok(Subscription {
-                community: *community,
-                state: state_of(&state)?,
-                since_ms,
-                declaration: declaration.map(|d| d.parse()).transpose()?,
-            })
-        })
-        .transpose()
+        found.map(parse).transpose()
     }
 
     /// Every subscription, oldest first.
     pub(crate) fn subscriptions(&self) -> Result<Vec<Subscription>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT community, state, since_ms, declaration FROM community_subscriptions
-             ORDER BY since_ms, community",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM community_subscriptions ORDER BY since_ms, community"
+        ))?;
         let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            })?
+            .query_map([], row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
-            .map(|(community, state, since_ms, declaration)| {
-                Ok(Subscription {
-                    community: community.parse()?,
-                    state: state_of(&state)?,
-                    since_ms,
-                    declaration: declaration.map(|d| d.parse()).transpose()?,
-                })
-            })
-            .collect()
+        rows.into_iter().map(parse).collect()
     }
 
     /// Starts a subscription in the Checking state. Nothing if there's
@@ -168,13 +175,15 @@ impl Db {
 
     /// Removes a subscription still checking, with its peers: its founding
     /// record failed, or no contact answered in time. False if it isn't
-    /// checking, as when it was ended or checked meanwhile.
+    /// checking, as when it was ended or checked meanwhile, or if it was
+    /// resumed after its records were removed: then another peer is tried.
     pub(crate) fn drop_checking(&self, community: &CommunityId) -> Result<bool> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
         let dropped = tx.execute(
-            "DELETE FROM community_subscriptions WHERE community = ?1 AND state = 'checking'",
+            "DELETE FROM community_subscriptions WHERE community = ?1 AND state = 'checking'
+               AND community NOT IN (SELECT community FROM community_catch_up)",
             params![c],
         )?;
         if dropped > 0 {
@@ -185,13 +194,16 @@ impl Db {
     }
 
     /// Removes subscriptions that have been checking for 10 minutes, and
-    /// returns them.
+    /// returns them. One resumed after its records were removed (ADR 0047
+    /// §4.5) goes on trying instead: it's the owner's, and shows as
+    /// unavailable meanwhile.
     pub(crate) fn expire_checking(&self, now: i64) -> Result<Vec<CommunityId>> {
         let stale: Vec<String> = self
             .conn()
             .prepare(
                 "SELECT community FROM community_subscriptions
-                 WHERE state = 'checking' AND since_ms <= ?1",
+                 WHERE state = 'checking' AND since_ms <= ?1
+                   AND community NOT IN (SELECT community FROM community_catch_up)",
             )?
             .query_map(params![now - CHECKING_FOR_MS], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -259,6 +271,7 @@ fn forget_peers(tx: &rusqlite::Transaction, community: &str) -> Result<()> {
         "community_copies",
         "community_releases",
         "community_doubted",
+        "community_catch_up",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE community = ?1"),

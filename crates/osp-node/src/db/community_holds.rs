@@ -65,7 +65,8 @@ impl Db {
         Ok(self.conn().query_row(
             "SELECT EXISTS (SELECT 1 FROM holds h
                             JOIN community_subscriptions s ON s.community = h.post
-                            WHERE h.hash = ?1 AND h.kind = 'community' AND s.state = 'active')",
+                            WHERE h.hash = ?1 AND h.kind = 'community' AND s.state = 'active'
+                              AND s.community NOT IN (SELECT community FROM community_catch_up))",
             params![blob.to_string()],
             |r| r.get(0),
         )?)

@@ -185,10 +185,12 @@ impl Db {
             KindScope::SameAs(_) => target_row.as_ref().and_then(|t| t.scope.clone()),
         };
         let seq = next_seq(&tx)?;
+        let signed = serde_json::to_string(obj)?;
         tx.execute(
             "INSERT INTO community_records
-             (id, seq, community, kind, scope, actor, target, published_ms, received_ms, signed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             (id, seq, community, kind, scope, actor, target, published_ms, received_ms, signed,
+              bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id.to_string(),
                 seq,
@@ -199,9 +201,21 @@ impl Db {
                 target.map(|t| t.to_string()),
                 published_ms,
                 arrived,
-                serde_json::to_string(obj)?
+                signed,
+                signed.len() as i64
             ],
         )?;
+        // What it needs beyond its founding record, which stays while any
+        // of the community's records do: none of these is removed while
+        // this one is kept (ADR 0047 §4.5).
+        for needs in record.dependencies() {
+            if needs != community.founding() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO community_deps (record, needs) VALUES (?1, ?2)",
+                    params![id.to_string(), needs.to_string()],
+                )?;
+            }
+        }
         // Its author's deletes that came before it now have a scope, and a
         // new `seq` in it, so a peer's cursor there doesn't pass them by.
         // Anyone else's count for nothing, keep none, and are never served.
@@ -317,11 +331,17 @@ impl Db {
             .transpose()
     }
 
-    /// A community's live records, in this node's order of arrival.
+    /// A community's live records, in this node's order of arrival: none
+    /// while it catches up after its records were removed (ADR 0047 §4.5),
+    /// so nothing a removed delete took back shows before the delete is
+    /// here again.
     pub(crate) fn community_live(&self, community: &CommunityId) -> Result<Vec<ObjectId>> {
         let conn = self.conn();
-        let mut stmt =
-            conn.prepare("SELECT id FROM community_live WHERE community = ?1 ORDER BY seq")?;
+        let mut stmt = conn.prepare(
+            "SELECT id FROM community_live WHERE community = ?1
+               AND community NOT IN (SELECT community FROM community_catch_up)
+             ORDER BY seq",
+        )?;
         let ids = stmt
             .query_map(params![community.to_string()], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -411,7 +431,7 @@ impl Db {
     }
 
     /// Picks a new epoch, as a rebuild or trim of the records would, so
-    /// peers list from the start (§2.4). For tests until something trims.
+    /// peers list from the start (§2.4).
     #[cfg(feature = "community-fixtures")]
     pub(crate) fn new_community_epoch(&self) -> Result<()> {
         self.conn().execute(
@@ -490,11 +510,16 @@ impl Db {
 /// served. Membership, moderation and the rest of administration stay
 /// closed until their stages; a delete is read as its target is, which is
 /// never a closed kind: a declaration can't be deleted, and other closed
-/// kinds are refused on intake.
+/// kinds are refused on intake. While a community catches up after its
+/// records were removed (ADR 0047 §4.5), only its founding record is
+/// served, which others check theirs against and which lets nothing
+/// deleted back.
 const SERVABLE: &str = "r.kind IN ('delete', 'fixture_founding', 'fixture_note')
     AND r.community IN (SELECT community FROM community_subscriptions WHERE state = 'active')
-    AND (r.id IN (SELECT id FROM community_live)
-         OR (r.kind = 'delete' AND r.scope IS NOT NULL))";
+    AND (r.id = r.community
+         OR (r.community NOT IN (SELECT community FROM community_catch_up)
+             AND (r.id IN (SELECT id FROM community_live)
+                  OR (r.kind = 'delete' AND r.scope IS NOT NULL))))";
 
 /// A record let through from the pending table.
 struct Ready {
@@ -1595,5 +1620,227 @@ mod tests {
         let db = Db::open(&path).unwrap();
         assert_eq!(db.community_views().unwrap(), kept);
         assert_eq!(db.community_epoch().unwrap(), epoch);
+    }
+
+    /// A note by `by` published `minutes` after T0.
+    fn note_at(by: &SecretKey, community: CommunityId, text: &str, minutes: i64) -> SignedObject {
+        let body = CommunityBody::FixtureNote(FixtureNote {
+            content: text.into(),
+            media: Vec::new(),
+        });
+        let published = osp_proto::rfc3339_from_ms((T0 + minutes * MINUTE) as u64);
+        sign_dated(by, Some(community), body, published)
+    }
+
+    /// Counts the epochs picked from now on, in a temporary table.
+    fn count_epochs(db: &Db) {
+        db.conn()
+            .execute_batch(
+                "CREATE TEMP TABLE epochs (n INTEGER);
+                 INSERT INTO epochs VALUES (0);
+                 CREATE TEMP TRIGGER count_epochs AFTER UPDATE OF epoch ON community_state
+                 BEGIN UPDATE epochs SET n = n + 1; END;",
+            )
+            .unwrap();
+    }
+
+    fn epochs(db: &Db) -> i64 {
+        db.conn()
+            .query_row("SELECT n FROM temp.epochs", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// ADR 0047 §4.5's removal order. Gardeners holds notes 1 to 4, oldest
+    /// first, note 2 deleted by its author, and note 4 depending on note 1
+    /// (as a reply will on its parent). One record at a time: note 2 goes
+    /// first, as a deleted target; then note 3, the oldest nothing needs;
+    /// then note 4, and only then note 1. The delete and the founding record
+    /// stay. Each removal picks one new epoch and resets Kim's cursors.
+    #[test]
+    fn removal_takes_deleted_targets_then_the_oldest_and_never_what_is_needed() {
+        let (_dir, db) = open();
+        let alice = key(1);
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        receive(&db, &founded, T0).unwrap();
+        db.activate_subscription(&gardeners, T0).unwrap();
+        let notes: Vec<SignedObject> = (1..=4)
+            .map(|i| note_at(&alice, gardeners, &format!("Note {i}"), i))
+            .collect();
+        for n in &notes {
+            receive(&db, n, T0).unwrap();
+        }
+        let gone = delete(&alice, gardeners, &notes[1]);
+        receive(&db, &gone, T0).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO community_deps (record, needs) VALUES (?1, ?2)",
+                params![notes[3].id().to_string(), notes[0].id().to_string()],
+            )
+            .unwrap();
+        let bob = key(9).public();
+        count_epochs(&db);
+
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            db.set_community_cursor(&bob, &gardeners, Scope::Content, 7, "e")
+                .unwrap();
+            let freed = db.remove_ordinary_records(&gardeners, 1).unwrap();
+            assert!(freed > 0);
+            assert_eq!(
+                db.community_cursor(&bob, &gardeners, Scope::Content)
+                    .unwrap(),
+                None,
+                "Kim's cursor wasn't reset"
+            );
+            let left: Vec<usize> = (0..4)
+                .filter(|&i| db.community_stored(&notes[i].id()).unwrap())
+                .collect();
+            order.push(left);
+        }
+        assert_eq!(order, [vec![0, 2, 3], vec![0, 3], vec![0], vec![]]);
+        assert_eq!(epochs(&db), 4);
+        assert_eq!(db.remove_ordinary_records(&gardeners, 1).unwrap(), 0);
+        assert_eq!(epochs(&db), 4, "nothing removed, yet a new epoch");
+        assert!(db.community_stored(&gone.id()).unwrap());
+        assert!(db.community_founded(&gardeners).unwrap());
+        let bytes = db.community_record_bytes(&gardeners).unwrap();
+        assert_eq!(bytes.all, bytes.essential);
+        assert_eq!(db.community_live(&gardeners).unwrap(), [founded.id()]);
+    }
+
+    /// Many records removed together pick one epoch: a batch of notes, and
+    /// 101 former subscriptions where the oldest goes in the same
+    /// transaction as the newest's records.
+    #[test]
+    fn a_batch_removed_together_picks_one_epoch() {
+        let (_dir, db) = open();
+        let alice = key(1);
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        receive(&db, &founded, T0).unwrap();
+        db.activate_subscription(&gardeners, T0).unwrap();
+        for i in 0..10 {
+            receive(&db, &note_at(&alice, gardeners, &format!("{i}"), i), T0).unwrap();
+        }
+        count_epochs(&db);
+        let all = db.community_record_bytes(&gardeners).unwrap().all;
+        assert!(db.remove_ordinary_records(&gardeners, all).unwrap() > 0);
+        assert_eq!(epochs(&db), 1);
+        assert_eq!(db.community_live(&gardeners).unwrap(), [founded.id()]);
+    }
+
+    /// Pausing for room removes every record but the founding record if
+    /// it fits, or that too; the community then shows nothing, and serves
+    /// only its founding record, until it has caught up in every scope it
+    /// may read.
+    #[test]
+    fn pausing_for_room_removes_the_records_and_resuming_waits_to_catch_up() {
+        let (_dir, db) = open();
+        let alice = key(1);
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        receive(&db, &founded, T0).unwrap();
+        db.activate_subscription(&gardeners, T0).unwrap();
+        let tomatoes = note(&alice, gardeners, "Tomatoes are in");
+        receive(&db, &tomatoes, T0).unwrap();
+        receive(&db, &delete(&alice, gardeners, &tomatoes), T0).unwrap();
+        receive(&db, &note(&alice, gardeners, "Beans"), T0).unwrap();
+
+        db.pause_for_room(&gardeners, true).unwrap();
+        let sub = db.subscription(&gardeners).unwrap().unwrap();
+        assert_eq!(sub.state, SubscriptionState::Paused);
+        assert!(sub.room_paused);
+        let bytes = db.community_record_bytes(&gardeners).unwrap();
+        assert_eq!(Some(bytes.all), db.founding_bytes(&gardeners).unwrap());
+        assert!(db.catching_up(&gardeners).unwrap());
+
+        db.clear_room_pause(&gardeners).unwrap();
+        db.move_subscription(
+            &gardeners,
+            SubscriptionState::Paused,
+            SubscriptionState::Active,
+        )
+        .unwrap();
+        let beans = note(&alice, gardeners, "Beans again");
+        receive(&db, &beans, T0).unwrap();
+        assert!(db.community_live(&gardeners).unwrap().is_empty());
+        let served = db
+            .community_ids(&gardeners, Scope::Content, 0, 100)
+            .unwrap();
+        assert!(served.is_empty(), "{served:?}");
+        assert!(
+            db.community_servable(&gardeners, &gardeners.founding())
+                .unwrap()
+                .is_some()
+        );
+        assert!(!db.scope_read(&gardeners, Scope::Administration).unwrap());
+        assert!(db.scope_read(&gardeners, Scope::Content).unwrap());
+        assert_eq!(
+            db.community_live(&gardeners).unwrap(),
+            [founded.id(), beans.id()]
+        );
+
+        db.pause_for_room(&gardeners, false).unwrap();
+        assert_eq!(db.community_record_bytes(&gardeners).unwrap().all, 0);
+        assert!(!db.community_founded(&gardeners).unwrap());
+    }
+
+    /// Former subscriptions keep their founding record and the owner's own
+    /// declarations, at most 100 of them, the oldest going first. Removing
+    /// one subscribes nobody; one subscribed again catches up first.
+    #[test]
+    fn former_subscriptions_keep_their_remains_up_to_100() {
+        let (_dir, db) = open();
+        let alice = key(1);
+        let mut communities = Vec::new();
+        for i in 0..101 {
+            let (founded, c) = founding(&alice, &format!("Club {i}"), &[&alice]);
+            receive(&db, &founded, T0).unwrap();
+            db.activate_subscription(&c, T0).unwrap();
+            let declared = sign(
+                &alice,
+                Some(c),
+                CommunityBody::Participation(Participation {}),
+            );
+            receive(&db, &declared, T0).unwrap();
+            receive(&db, &note(&alice, c, "Hello"), T0).unwrap();
+            db.end_subscription(&c).unwrap();
+            let withdrawn = sign(
+                &alice,
+                Some(c),
+                CommunityBody::Withdrawal(Withdrawal {
+                    declaration: declared.id(),
+                }),
+            );
+            receive(&db, &withdrawn, T0).unwrap();
+            db.leave_remains(&c, Some(&declared.id()), T0 + i).unwrap();
+            communities.push(c);
+        }
+        let former = db.former_subscriptions().unwrap();
+        assert_eq!(former.len(), 100);
+        assert_eq!(former[0].0, communities[1]);
+        assert!(!db.community_founded(&communities[0]).unwrap());
+        let last = communities[100];
+        let kinds: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM community_records WHERE community = ?1",
+                params![last.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kinds, 3, "founding, participation and withdrawal");
+        assert_eq!(former[99].1, db.community_record_bytes(&last).unwrap().all);
+
+        db.remove_former(&communities[50]).unwrap();
+        assert!(db.subscription(&communities[50]).unwrap().is_none());
+        assert_eq!(db.community_record_bytes(&communities[50]).unwrap().all, 0);
+
+        assert!(db.subscribe_again(&last).unwrap());
+        db.activate_subscription(&last, T0).unwrap();
+        assert!(db.catching_up(&last).unwrap());
+        db.remove_former(&last).unwrap();
+        assert!(
+            db.community_founded(&last).unwrap(),
+            "a subscription's records went"
+        );
     }
 }

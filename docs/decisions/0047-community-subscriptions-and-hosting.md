@@ -200,6 +200,24 @@ A peer that answers `have` without a file no longer counts as holding it, and lo
 
 **No community gets its own worker.** Pulls stay in the one 3-minute loop, one community after another, at most 10 pages each per peer, so twenty communities catching up at once take turns, and a small community's turn comes as often as a large one's. Ordinary follower sync has its own loop and isn't behind them. Media fetches go through the store's background fetches, at most 2 community files at once for the whole node, taken from the communities in turn. They count within `serving.max_upload_mbps` and the existing download limits like any other transfer, behind followed authors' media and anything an owner opened.
 
+#### As built (2026-12-03, for the maintainer's review)
+
+Details this section left open, decided while building 4.5:
+
+**1. The share and the room for records.** Each community wants its records, the files it holds and those it would fetch, capped by the owner's limit, and the budget less former subscriptions' remains is cut level, as in 4.4. Records are admitted against the community's *ceiling*: the share it would have if it wanted more, never past its limit. A community wanting only its records would otherwise have a share exactly equal to them and could never take another. The reserve is a fifth of the ceiling. Records growing into the ceiling raise the community's want, so the next round's cut gives it that share. Its files past the share then go by the staggered path: media goes first, as this section asks.
+
+**2. Records go at once only when the room is needed:** when the owner lowered the budget or a community's limit, or when what's held leaves another community short of its share. Otherwise a file another community would fetch, which doesn't exist on the node yet, could remove records. Files past a share as others grew still go by 4.4's staggered path.
+
+**3. "The cursors stop" is built as passing over.** When a community's records fill its room, ordinary records it lacks aren't fetched, and its cursors move past them, so deletes later in the same list still come in. The community is marked behind. Once it has room again (a tenth of its room, at least one record's worth), its cursors start over, and the have/want comparison fetches only what was passed over. Stopping the cursor itself would have left every delete after the first ordinary record unfetched while the community was full.
+
+**4. What's essential.** On arrival: the founding record and deletes. When removing: these, the owner's own declarations, and any record another kept record depends on. A new table, `community_deps`, records what each record depends on beyond its founding record. Today that's only a withdrawal's declaration; later kinds, such as replies, fill it.
+
+**5. While catching up, the founding record is still served.** Peers check theirs against it, and it can't let a deleted record back. Nothing else is shown or served, files included. Catch-up waits for the administration and content scopes, the ones open kinds use. A community with no peer of any kind ends its catch-up at once: no one can send back what was removed. Resuming a community paused for room puts it back in Checking if its founding record went. A Checking subscription the owner resumed doesn't expire after 10 minutes, and isn't removed by a peer that lacks the founding record. It shows as unavailable instead.
+
+**6. Remains are the founding record, the declaration being withdrawn, and its withdrawal.** Earlier declarations go, so subscribing to the same community again and again doesn't pile them up. Remains give way first: past 100 former subscriptions, or while the subscriptions' wants need the room. Both limits are applied at unsubscribing as well as each round. A former subscription made by subscribing again catches up before it shows anything. Communities with records but no subscription when the migration runs become former subscriptions and are trimmed to remains.
+
+**7. Requests.** `CommunityLimit { community, mb }` and `osp community limit` set the per-community limit. `CommunitySubscriptions` now gives each subscription's catch-up state (synchronizing or unavailable), its records' and files' bytes, its share, its limit, its files and how many are under the target, and the messages for the owner. Pause, Resume, Unsubscribe and Contact were already there from 4.1 and 4.2. The quota itself is still set in `config.toml`; the config request comes with 4.7.
+
 ### 4.6 The measured run
 
 In `osp-sim` on the simulated network, with real nodes. The marks go in `docs/testing/p12-hosting.md` before it runs, written against the five aims above, not only the rules.

@@ -427,8 +427,7 @@ impl Db {
 
     /// What `community` holds and what it wants at `now`, in bytes: what it
     /// holds, and with it the files it would fetch, those under `target`
-    /// copies elsewhere (ADR 0047 §4.5's want, media only until records
-    /// count).
+    /// copies elsewhere: the files' part of ADR 0047 §4.5's want.
     pub(crate) fn community_wants(
         &self,
         community: &CommunityId,
@@ -448,6 +447,32 @@ impl Db {
             .sum();
         let held = held.max(0) as u64;
         Ok((held, held + wanted))
+    }
+
+    /// Of the files `community`'s live records use, how many this node
+    /// holds for it, and how many have fewer than `target` copies confirmed
+    /// elsewhere at `now`.
+    pub(crate) fn community_files(
+        &self,
+        community: &CommunityId,
+        now: i64,
+        target: usize,
+    ) -> Result<(u64, u64)> {
+        let sql = format!(
+            "SELECT COALESCE(SUM(held), 0), COALESCE(SUM(copies < ?3), 0) FROM (
+                 SELECT EXISTS (SELECT 1 FROM holds h
+                                WHERE h.hash = m.blob AND h.kind = 'community'
+                                  AND h.post = m.community) AS held,
+                        {} AS copies
+                 FROM community_media m WHERE m.community = ?1 GROUP BY m.blob)",
+            copies_of("m.blob")
+        );
+        let (held, under): (i64, i64) = self.conn().query_row(
+            &sql,
+            params![community.to_string(), now - CONFIRMED_FOR_MS, target as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((held.max(0) as u64, under.max(0) as u64))
     }
 
     /// Of the files this node holds for `community`, the one with the most
@@ -679,7 +704,7 @@ impl Db {
         community: &CommunityId,
         blobs: &[BlobHash],
     ) -> Result<Vec<BlobHash>> {
-        if !self.subscription_active(community)? {
+        if !self.subscription_active(community)? || self.catching_up(community)? {
             return Ok(Vec::new());
         }
         let conn = self.conn();

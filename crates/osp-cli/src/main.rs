@@ -545,6 +545,13 @@ enum CommunityCommand {
     },
     /// Your subscriptions
     List,
+    /// Cap what one community may take of your community budget, in
+    /// megabytes; without --mb, take the cap away. What's over goes at once
+    Limit {
+        community: osp_proto::CommunityId,
+        #[arg(long)]
+        mb: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -986,6 +993,10 @@ async fn main() -> Result<()> {
         },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::List) => ClientRequest::CommunitySubscriptions,
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Limit { community, mb }) => {
+            ClientRequest::CommunityLimit { community, mb }
+        }
         Command::Hops { answer } => {
             let yes = matches!(answer, YesNo::Yes);
             done(send(&home, ClientRequest::SetHops { yes }).await?)?;
@@ -2977,13 +2988,34 @@ async fn carrier(home: &Path, change: Option<CarrierCommand>, json: bool) -> Res
 /// Ok for `Ok`, the node's message for an error.
 /// A subscription in one line: the community and its state.
 fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
-    use osp_proto::rpc::SubscriptionState;
+    use osp_proto::rpc::{CatchUp, SubscriptionState};
     let state = match sub.state {
         SubscriptionState::Checking => "checking: pulling its founding record (up to 10 minutes)",
         SubscriptionState::Active => "active",
         SubscriptionState::Paused => "paused",
     };
-    format!("{}  {state}", sub.community)
+    let mut line = format!("{}  {state}", sub.community);
+    match sub.catch_up {
+        Some(CatchUp::Synchronizing) => line.push_str(", synchronizing"),
+        Some(CatchUp::Unavailable) => line.push_str(", unavailable: no peer answers"),
+        None => {}
+    }
+    let mb = |b: u64| b.div_ceil(1 << 20);
+    line.push_str(&format!(
+        "\n    records {} MB, files {} ({} MB, {} under the target), share {} MB",
+        mb(sub.records_bytes),
+        sub.files,
+        mb(sub.held_bytes),
+        sub.files_under_target,
+        mb(sub.share_bytes)
+    ));
+    if let Some(limit) = sub.limit_mb {
+        line.push_str(&format!(", limit {limit} MB"));
+    }
+    for p in &sub.problems {
+        line.push_str(&format!("\n    {p}"));
+    }
+    line
 }
 
 fn done(response: ClientResponse) -> Result<()> {

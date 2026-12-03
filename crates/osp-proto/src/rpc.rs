@@ -73,6 +73,14 @@ pub enum ClientRequest {
     },
     /// Every subscription. Answered with `Subscriptions`.
     CommunitySubscriptions,
+    /// Caps what one community may take of the community budget (ADR 0047
+    /// §4.5), in megabytes, or takes the cap away. It never raises a share
+    /// past the budget. Lowering it lets go at once of what's over.
+    CommunityLimit {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        mb: Option<u64>,
+    },
     /// Adds a node to reach a subscribed community through (ADR 0047
     /// §4.2), by its media endpoint: tried whatever a referral said of it.
     CommunityContact {
@@ -1833,4 +1841,41 @@ pub struct CommunitySubscription {
     pub state: SubscriptionState,
     /// When the owner subscribed, in Unix milliseconds.
     pub since_ms: i64,
+    /// Set while the community shows nothing, after its records were
+    /// removed or on subscribing again, until it has caught up (ADR 0047
+    /// §4.5).
+    #[serde(default)]
+    pub catch_up: Option<CatchUp>,
+    /// Bytes of its files this node holds for it.
+    #[serde(default)]
+    pub held_bytes: u64,
+    /// Bytes of its records this node keeps.
+    #[serde(default)]
+    pub records_bytes: u64,
+    /// Its share of the community budget now, in bytes.
+    #[serde(default)]
+    pub share_bytes: u64,
+    /// The owner's cap on it, `CommunityLimit`, in megabytes.
+    #[serde(default)]
+    pub limit_mb: Option<u64>,
+    /// Files its live records use that this node holds.
+    #[serde(default)]
+    pub files: u64,
+    /// Files its live records use with fewer copies confirmed elsewhere
+    /// than the target.
+    #[serde(default)]
+    pub files_under_target: u64,
+    /// What the owner should know about it, in plain words.
+    #[serde(default)]
+    pub problems: Vec<String>,
+}
+
+/// Why a subscription shows nothing yet (ADR 0047 §4.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatchUp {
+    /// Reading its records from its peers.
+    Synchronizing,
+    /// None of its peers answered in the last round; still trying.
+    Unavailable,
 }
