@@ -45,6 +45,9 @@ enum Part {
         days: i64,
         #[arg(long, default_value_t = 3)]
         flood_days: i64,
+        /// Days read after the floods stop.
+        #[arg(long, default_value_t = 4)]
+        recovery_days: i64,
     },
 }
 
@@ -78,6 +81,7 @@ async fn main() -> Result<()> {
             seed,
             days,
             flood_days,
+            recovery_days,
         } => {
             empty(&dir)?;
             let settings = cost::Settings {
@@ -85,6 +89,7 @@ async fn main() -> Result<()> {
                 seed,
                 days,
                 flood_days,
+                recovery_days,
             };
             println!("{}", cost::run(&settings).await?);
         }
