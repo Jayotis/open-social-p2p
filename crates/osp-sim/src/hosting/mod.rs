@@ -39,7 +39,7 @@ pub const DAY_MS: i64 = 24 * HOUR_MS;
 /// simulated links have no delay, so a live peer answers well within it;
 /// each report counts checks that timed out against a peer online, to show
 /// it did.
-pub const NETWORK_WAIT: Duration = Duration::from_millis(500);
+pub const NETWORK_WAIT: Duration = Duration::from_secs(1);
 
 /// The test clock's step between rounds: the node's own loop's.
 pub const ROUND_MS: i64 = 3 * MINUTE_MS;
