@@ -436,7 +436,31 @@ Under one region's tag, no real tag lost a kept act; the cores that go are group
 The maintainer accepted 3.4 with three exceptions, recorded here as they stand. None holds up the next stage.
 
 - **`@-opal`'s 50: missed, accepted as a limitation.** The mark stays as written and stays missed. A node can't find relationships it never received evidence of. A directory carries a person's 5 newest reshares at the time it's read, not 5 a day: the harness reads once after each day's reshares, so it sees at most 5 a day, while a real node reading through the day could see more of someone who reshares 10. No change to directory limits or to discovery now.
-- **The 5,000-tags flood: to investigate, not to defend against.** Stage 3 doesn't defend against coordinated tag floods (§3.2a). The node and the model aren't yet measured alike: the model scores every group the finder detects, while the node's core count above is over the 200 groups it keeps. Next: count cores among the groups detected from the store, apart from the kept and shown limits; then look at arrival timing and at recovery after the flood ends.
+- **The 5,000-tags flood: to investigate, not to defend against.** Stage 3 doesn't defend against coordinated tag floods (§3.2a). The node and the model aren't yet measured alike: the model scores every group the finder detects, while the node's core count above is over the 200 groups it keeps. Next: count cores among the groups detected from the store, apart from the kept and shown limits; then look at arrival timing and at recovery after the flood ends. Measured below.
 - **One cut over its target: unresolved.** One cut in 514,557 kept one act over its target, during a flood; the store stayed within its budgets. It's recorded as an unresolved finding, not a confirmed race. A targeted concurrency test can look at it later.
+
+### The 5,000-tags flood, measured alike (2026-12-02)
+
+The same run with the floods measured as the model measures them (`osp-groups cost`, seed 46, on f3be07c): cores counted among every group the finder detects from the store as well as among the kept 200, each round's acts, the friend pairs kept on 3 days or more, and 4 more days read after the floods stop. 30 days, 3 of floods and 4 after, 65 minutes. The marks came out as in the corrected run, the drop order with 0 problems in 294,850 cuts on Kim's node and 335,912 on Twin's.
+
+Twin's node, under the 5,000 tags of 3:
+
+| Day | Acts under the flood's tags | Acts under each friend group's tag | Friend pairs kept on 3 days | Cores among the detected | Cores among the kept 200 |
+| --- | --- | --- | --- | --- | --- |
+| 29 | 0 | 361 | — | 248 of 248 | 163 |
+| 30 (flood) | 16,981 | 300 | 15,577 of 34,824 | 247 | 180 |
+| 31 (flood) | 33,681 | 240 | 10,439 of 31,158 | 248 | 187 |
+| 32 (flood) | 50,228 | 180 | 5,209 of 27,812 | 247 | **0** |
+| 33 (after) | 50,227 | 180 | 4,826 of 28,096 | 247 | 192 |
+| 36 (after) | 50,226 | 180 | 5,092 of 27,444 | 248 | 190 |
+
+Kim's node, under 5,000 identities in one region's tag, kept 361 acts under each friend group's tag and 20,264–20,382 of about 39,100 pairs on 3 days throughout. Its cores among the detected stayed at 247, and among the kept 146–168.
+
+- **Measured alike, the node agrees with the model.** Every friend group keeps a core among the groups detected from the store, 247 or 248 of 248 on every day of the flood and after; the model kept 246. The flood halves each friend group's evidence, and the friend pairs kept on 3 days fall from 15,577 to 5,209, but the drop order keeps each group's dense core, as it was built to.
+- **Day 32's 0 is the kept limit.** The node keeps at most 200 suggested groups, dropping the longest inactive first. On the flood's third day its groups have acts on 3 days and are suggested, and they are the newest, so most likely they took all 200 places. This is inferred from the order and the counts, not checked group by group. The next day, with the flood stopped, the friend groups' new acts made them the newest again and 192 came back. While it lasts, the Front Page and Discover show only the flood's groups.
+- **Arrival.** The flood arrives at about 16,700 acts a day, and each friend group's tag loses about 60 acts a day: 361, 300, 240, 180. A node sees a flood over the days it runs, and the model saw it all at once. This explains why the model's real tags kept 79 acts and the node's 180, not why the cores differed. The cores differed only because they were counted differently.
+- **Recovery: the evidence doesn't recover within 4 days.** The 50,000 flood acts stay. Each flood tag holds 4 to 16 acts, under the level the store is shared at, so the trim never cuts them. They go only when they leave the 30-day window (`TAG_WINDOW_DAYS`), about 30 days after the flood. Until then each friend group's tag keeps 180 acts, not 361. The groups stay found and shown meanwhile.
+
+**Harm and effort.** The harm is one day of a directory reader's Front Page and Discover filled with the flood's groups, and a month of half shares for every real tag, without losing a group. It takes 15,000 identities, each posting and resharing every day for 3 days, through a directory that lists them. As §3.2a says, stage 3 doesn't defend against this; this is the measure of it. Sybil resistance in community discovery is a review item before the public release, in P15 ([roadmap](../06-roadmap.md)), and these numbers are its starting point.
 
 **Carried into 3.5b (Front Page and Discover):** on day 29 the finder detects all 248 friend groups, the node keeps 164 and a request returns 35. Fair presentation and paging are part of building Discover.

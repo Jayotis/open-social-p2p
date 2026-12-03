@@ -8,7 +8,8 @@
 //! cut of every trim is checked against the drop order as it's made
 //! (`evidence_audit`). After day 30, the pass's cost is measured on a copy
 //! of Kim's database (kept as `day30.db` for the Pixel), then the two
-//! floods run for 3 days, one on each node.
+//! floods run for 3 days, one on each node, and the nodes read on for
+//! `recovery_days` after the floods stop.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -42,6 +43,8 @@ pub struct Settings {
     pub seed: u64,
     pub days: i64,
     pub flood_days: i64,
+    /// Days read after the floods stop.
+    pub recovery_days: i64,
 }
 
 struct Crowd {
@@ -513,7 +516,11 @@ pub async fn run(settings: &Settings) -> Result<String> {
     let mut day30_shown: Vec<(String, Vec<String>)> = Vec::new();
     let mut day30_want: Vec<(String, Vec<String>)> = Vec::new();
     let mut discovery: Vec<String> = Vec::new();
-    let total_days = settings.days + settings.flood_days;
+    let flood_end = settings.days + settings.flood_days;
+    let total_days = flood_end + settings.recovery_days;
+    // During the floods and after: each round, what the flooded tags and
+    // the friend groups' tags keep on each node.
+    let mut arrival: Vec<String> = Vec::new();
 
     for day in 0..total_days {
         let day_start = day0 + day * DAY_MS;
@@ -537,7 +544,11 @@ pub async fn run(settings: &Settings) -> Result<String> {
         if day == 26 {
             flood.retain(|(k, _, _)| *k != 0);
         }
-        if day == settings.days {
+        if day == flood_end {
+            // The floods stop; the burst stopped on day 26.
+            flood.clear();
+        }
+        if day == settings.days && settings.flood_days > 0 {
             // The floods: Kim's directory gets 5,000 new identities under
             // one region's tag; Twin's, 5,000 new tags of 3 identities.
             let mut one = Vec::new();
@@ -613,6 +624,16 @@ pub async fn run(settings: &Settings) -> Result<String> {
                 without.pass()?;
             }
             settle(&readers, &dirs).await?;
+            if day >= settings.days {
+                for r in &readers {
+                    let by_tag = r.observed().acts_by_tag()?;
+                    let (flooded, bands) = flood_split(&by_tag);
+                    arrival.push(format!(
+                        "{} day {day} round {round}: {flooded} acts under the flooded tags; the friend groups' tags keep {:.0} acts each",
+                        r.name, bands
+                    ));
+                }
+            }
         }
 
         // The day's checks, on Kim's store.
@@ -735,6 +756,7 @@ pub async fn run(settings: &Settings) -> Result<String> {
             day30_want = want;
         }
         if day >= settings.days {
+            let bands = &day30_want[..day30_want.len().saturating_sub(2)];
             for r in &readers {
                 let kept = r.observed().groups()?;
                 let lost = day30_suggested
@@ -745,40 +767,44 @@ pub async fn run(settings: &Settings) -> Result<String> {
                             .any(|k| k.suggested && &k.tag == tag && same(&k.members, members))
                     })
                     .count();
-                // A core: a suggested group of at least 3 of a friend
-                // group's people, two thirds of it theirs.
-                let bands = &day30_want[..day30_want.len().saturating_sub(2)];
-                let cores = bands
-                    .iter()
-                    .filter(|(tag, people)| {
-                        let set: HashSet<&String> = people.iter().collect();
-                        kept.iter().any(|k| {
-                            let shared = k.members.iter().filter(|m| set.contains(m)).count();
-                            k.suggested
-                                && &k.tag == tag
-                                && shared >= 3
-                                && shared * 3 >= k.members.len() * 2
-                        })
-                    })
-                    .count();
+                let kept: Vec<(String, Vec<String>)> = kept
+                    .into_iter()
+                    .filter(|k| k.suggested)
+                    .map(|k| (k.tag, k.members))
+                    .collect();
+                // The same measure over every group the finder detects
+                // from the store, before the kept and shown limits, as
+                // the exploration's model scores them.
+                let copy = settings
+                    .dir
+                    .join(format!("flood-{}.db", r.name.to_lowercase()));
+                copy_db(&r.db(), &copy)?;
+                let detected = tokio::task::spawn_blocking({
+                    let copy = copy.clone();
+                    move || osp_node::groups_probe::detected(&copy)
+                })
+                .await??;
+                std::fs::remove_file(&copy)?;
                 let by_tag = r.observed().acts_by_tag()?;
-                let flood_acts: u64 = by_tag
-                    .iter()
-                    .filter(|(t, _)| t.starts_with("flood") || **t == region_tag(1))
-                    .map(|(_, n)| n)
-                    .sum();
+                let (flood_acts, band_acts) = flood_split(&by_tag);
+                let (pairs, three) = pair_days(&r.observed().acts()?);
                 flood_record.push(format!(
-                    "{} day {day}: {} of day {}'s {} suggested groups no longer suggested exactly; {} of {} friend groups keep a core; {} acts under the flooded tags; {} acts in all",
+                    "{} day {day} ({}): {} of day {}'s {} suggested groups no longer suggested exactly; friend groups keeping a core: {} of {} among the kept, {} among the detected; {} acts under the flooded tags, {:.0} under each friend group's tag; {} of {} friend pairs kept on 3 days or more; {} acts in all",
                     r.name,
+                    if day < flood_end { "flood" } else { "after" },
                     lost,
                     settings.days - 1,
                     day30_suggested.len(),
-                    cores,
+                    cores(bands, &kept),
                     bands.len(),
+                    cores(bands, &detected),
                     flood_acts,
+                    band_acts,
+                    three,
+                    pairs,
                     by_tag.values().sum::<u64>(),
                 ));
-                if day == total_days - 1 {
+                if day == flood_end - 1 || day == total_days - 1 {
                     let mut losses: Vec<(String, i64)> = Vec::new();
                     let at30 = &day30_by_tag_snapshot(&settings.dir)?;
                     for (tag, n) in at30 {
@@ -1106,10 +1132,11 @@ pub async fn run(settings: &Settings) -> Result<String> {
     let mut report = String::new();
     writeln!(
         report,
-        "# Part 3: cost, a full store, and floods\n\nSeed {}, {} days and {} of floods, {} people made, {:.0} s.\n",
+        "# Part 3: cost, a full store, and floods\n\nSeed {}, {} days, {} of floods and {} after them, {} people made, {:.0} s.\n",
         settings.seed,
         settings.days,
         settings.flood_days,
+        settings.recovery_days,
         world.people.len(),
         started.elapsed().as_secs_f64()
     )?;
@@ -1133,9 +1160,60 @@ pub async fn run(settings: &Settings) -> Result<String> {
     for line in &flood_record {
         writeln!(report, "- {line}")?;
     }
+    writeln!(report, "\n## Flood arrival, each round\n")?;
+    for line in &arrival {
+        writeln!(report, "- {line}")?;
+    }
     writeln!(report, "\n## Log\n\n```\n{log}```")?;
     std::fs::write(settings.dir.join("cost-report.md"), &report)?;
     Ok(report)
+}
+
+/// Friend groups keeping a core among `groups` (tag, members): a group of
+/// at least 3 of a friend group's people, two thirds of it theirs.
+fn cores(bands: &[(String, Vec<String>)], groups: &[(String, Vec<String>)]) -> usize {
+    bands
+        .iter()
+        .filter(|(tag, people)| {
+            let set: HashSet<&String> = people.iter().collect();
+            groups.iter().any(|(t, members)| {
+                let shared = members.iter().filter(|m| set.contains(m)).count();
+                t == tag && shared >= 3 && shared * 3 >= members.len() * 2
+            })
+        })
+        .count()
+}
+
+/// Acts kept under the flooded tags, and under each friend group's tag on
+/// average.
+fn flood_split(by_tag: &BTreeMap<String, u64>) -> (u64, f64) {
+    let flooded = by_tag
+        .iter()
+        .filter(|(t, _)| t.starts_with("flood") || **t == region_tag(1))
+        .map(|(_, n)| n)
+        .sum();
+    let bands: Vec<u64> = by_tag
+        .iter()
+        .filter(|(t, _)| t.starts_with("band"))
+        .map(|(_, n)| *n)
+        .collect();
+    (
+        flooded,
+        bands.iter().sum::<u64>() as f64 / bands.len().max(1) as f64,
+    )
+}
+
+/// Pairs under the friend groups' tags (either way round) with kept acts,
+/// and how many of them have acts kept on 3 days or more.
+fn pair_days(acts: &[(String, String, String, i64)]) -> (usize, usize) {
+    let mut days: HashMap<(&str, &str, &str), HashSet<i64>> = HashMap::new();
+    for (tag, a, b, day) in acts {
+        if tag.starts_with("band") {
+            let (a, b) = if a < b { (a, b) } else { (b, a) };
+            days.entry((tag, a, b)).or_default().insert(*day);
+        }
+    }
+    (days.len(), days.values().filter(|d| d.len() >= 3).count())
 }
 
 /// The suggested group under `tag` holding the most of `want`, when it
