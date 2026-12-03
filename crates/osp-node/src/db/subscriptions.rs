@@ -109,23 +109,6 @@ impl Db {
         Ok(())
     }
 
-    /// Adds a node to reach a subscription through: the contact the owner
-    /// gave. Nothing if there's no subscription.
-    pub(crate) fn add_contact(
-        &self,
-        community: &CommunityId,
-        contact: &EndpointId,
-        now: i64,
-    ) -> Result<()> {
-        self.conn().execute(
-            "INSERT OR IGNORE INTO community_peers (community, peer, added_ms)
-             SELECT ?1, ?2, ?3
-             WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?1)",
-            params![community.to_string(), contact.to_string(), now],
-        )?;
-        Ok(())
-    }
-
     /// Makes the subscription to `community` active: a new one, for a
     /// community whose founding record is already here, or one checking.
     /// True if it became active now, so its declaration is to be signed.
@@ -163,8 +146,8 @@ impl Db {
         )? > 0)
     }
 
-    /// Ends the subscription to `community` at once: its row, its peers and
-    /// its cursors go together. Returns it as it was, if there was one.
+    /// Ends the subscription to `community` at once: its row, its peers of
+    /// every kind and its cursors go together. Returns it as it was, if there was one.
     /// Records and partners stay (ADR 0047 §4.1; 4.5 removes records).
     pub(crate) fn end_subscription(&self, community: &CommunityId) -> Result<Option<Subscription>> {
         let was = self.subscription(community)?;
@@ -178,14 +161,7 @@ impl Db {
             "DELETE FROM community_subscriptions WHERE community = ?1",
             params![c],
         )?;
-        tx.execute(
-            "DELETE FROM community_peers WHERE community = ?1",
-            params![c],
-        )?;
-        tx.execute(
-            "DELETE FROM community_cursors WHERE community = ?1",
-            params![c],
-        )?;
+        forget_peers(&tx, &c)?;
         tx.commit()?;
         Ok(was)
     }
@@ -202,14 +178,7 @@ impl Db {
             params![c],
         )?;
         if dropped > 0 {
-            tx.execute(
-                "DELETE FROM community_peers WHERE community = ?1",
-                params![c],
-            )?;
-            tx.execute(
-                "DELETE FROM community_cursors WHERE community = ?1",
-                params![c],
-            )?;
+            forget_peers(&tx, &c)?;
         }
         tx.commit()?;
         Ok(dropped > 0)
@@ -277,4 +246,21 @@ impl Db {
             .subscription(community)?
             .is_some_and(|s| s.state == SubscriptionState::Active))
     }
+}
+
+/// Forgets a community's peers of every kind, what referrals were taken
+/// and refused for it, and its cursors.
+fn forget_peers(tx: &rusqlite::Transaction, community: &str) -> Result<()> {
+    for table in [
+        "community_peers",
+        "community_excluded",
+        "community_referred",
+        "community_cursors",
+    ] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE community = ?1"),
+            params![community],
+        )?;
+    }
+    Ok(())
 }

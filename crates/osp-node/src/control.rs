@@ -109,6 +109,13 @@ impl Core {
                 self.unsubscribe(&community)?;
                 ClientResponse::Ok
             }
+            ClientRequest::CommunityContact {
+                community,
+                endpoint,
+            } => {
+                self.add_community_contact(&community, endpoint)?;
+                ClientResponse::Ok
+            }
             ClientRequest::CommunitySubscriptions => ClientResponse::Subscriptions {
                 subscriptions: self.community_subscriptions()?,
             },

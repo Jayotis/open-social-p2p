@@ -369,7 +369,21 @@ pub enum CommunityRequest {
         community: CommunityId,
         ids: Vec<ObjectId>,
     },
+    /// Referrals (ADR 0047 §4.2): up to [`MAX_REFERRALS`] of the answering
+    /// node's reachable peers in `community`, by media endpoint. Asked from
+    /// the asking node's own media endpoint, as it answers only nodes that
+    /// are reachable peers of its own; anyone else gets none.
+    Peers { community: CommunityId },
+    /// A subscriber introduces itself, from its media endpoint, so the
+    /// answering node may try it as a potential peer (ADR 0047 §4.2, as
+    /// built). It's only a lead: the answering node must reach it and get
+    /// checked records from it before it's reachable, and the answer is
+    /// the same whatever became of it.
+    Introduce { community: CommunityId },
 }
+
+/// Most peers named in one answer to `peers`.
+pub const MAX_REFERRALS: usize = 8;
 
 /// A record listed in an `ids` page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -397,6 +411,12 @@ pub enum CommunityResponse {
     Records {
         records: Vec<crate::SignedObject>,
     },
+    /// The answer to `peers`: media endpoints, at most [`MAX_REFERRALS`].
+    Peers {
+        peers: Vec<iroh_base::EndpointId>,
+    },
+    /// The answer to `introduce`, whatever became of it.
+    Introduced,
     Error {
         message: String,
     },

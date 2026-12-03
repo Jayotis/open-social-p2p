@@ -492,3 +492,127 @@ async fn a_founding_record_that_doesnt_come_leaves_nothing() {
     assert_eq!(live(&kim, &gardeners), live(&alices_node, &gardeners));
     assert_eq!(declarations(&kim, &gardeners), ["participation"]);
 }
+
+/// ADR 0047 §4.2's run row: Kim subscribes through Bob and ends up pulling
+/// from a peer other than Bob, Carol, whom Bob referred, with Bob and the
+/// founder offline. Carol gets her chance in the first round after the
+/// referral, and serving checked records makes Bob, then Carol, Kim's
+/// partners.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_referred_peer_keeps_the_community_going_without_bob_or_the_founder() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(49);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let bob = start(dir.path(), &net, "Bob").await;
+    let carol = start(dir.path(), &net, "Carol").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let (alices_media, bobs_media) = (media(&alices_node).await, media(&bob).await);
+    let (carols_media, kims_media) = (media(&carol).await, media(&kim).await);
+
+    let alice = SecretKey::generate();
+    let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+    write(&alices_node, &founded);
+    write(&alices_node, &note(&alice, gardeners, "Tomatoes are in"));
+    subscribe(&alices_node, &gardeners, None).await;
+    for node in [&bob, &carol] {
+        subscribe(node, &gardeners, Some(alices_media)).await;
+        pull(node).await;
+    }
+
+    // Bob's owner adds Carol, and later Kim, as contacts; each becomes
+    // reachable to Bob by serving him a checked record.
+    let contact = |endpoint| ClientRequest::CommunityContact {
+        community: gardeners,
+        endpoint,
+    };
+    ok(&bob, contact(carols_media)).await;
+    pull(&bob).await;
+    subscribe(&kim, &gardeners, Some(bobs_media)).await;
+    ok(&bob, contact(kims_media)).await;
+    pull(&bob).await;
+    let (reachable, potential) = bob.community_peers(&gardeners).unwrap();
+    assert!(potential.is_empty(), "{potential:?}");
+    for peer in [alices_media, carols_media, kims_media] {
+        assert!(reachable.contains(&peer), "{reachable:?}");
+    }
+
+    // Kim pulls from Bob, who refers Alice and Carol to her.
+    assert_eq!(pull(&kim).await.stored, 1);
+    let (reachable, mut potential) = kim.community_peers(&gardeners).unwrap();
+    assert_eq!(reachable, [bobs_media]);
+    potential.sort();
+    let mut referred = vec![alices_media, carols_media];
+    referred.sort();
+    assert_eq!(potential, referred);
+    assert_eq!(kim.community_partners(&gardeners).unwrap(), [bobs_media]);
+
+    // Alice writes once more; only Carol pulls it. Then Alice and Bob go.
+    let late = note(&alice, gardeners, "Squash next week");
+    write(&alices_node, &late);
+    assert_eq!(pull(&carol).await.stored, 1);
+    alices_node.shutdown().await.unwrap();
+    bob.shutdown().await.unwrap();
+
+    // Kim's next round tries a referred peer; Alice's absence gives her
+    // place to Carol at once.
+    let pulled = kim.pull_communities().await.unwrap();
+    assert_eq!(pulled.stored, 1, "{pulled:?}");
+    assert!(kim.community_record(&late.id()).unwrap().is_some());
+    let (reachable, _) = kim.community_peers(&gardeners).unwrap();
+    assert!(reachable.contains(&carols_media), "{reachable:?}");
+    assert!(
+        kim.community_partners(&gardeners)
+            .unwrap()
+            .contains(&carols_media)
+    );
+}
+
+/// Asking is no relationship (ADR 0047 §4.2): Mallory's node subscribes
+/// through Kim's, pulling the founding record as any viewer could, and is
+/// in none of Kim's tables. Pulling from her, it introduces itself and asks
+/// for referrals: that makes it a potential peer of Kim's and nothing more.
+/// It gets no referrals, isn't reachable until Kim's node reaches it, and
+/// is no one's partner.
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_is_no_relationship_and_an_introduction_only_a_lead() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(50);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let mallory = start(dir.path(), &net, "Mallory").await;
+    let (alices_media, kims_media) = (media(&alices_node).await, media(&kim).await);
+    let mallorys_media = media(&mallory).await;
+
+    let alice = SecretKey::generate();
+    let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+    write(&alices_node, &founded);
+    write(&alices_node, &note(&alice, gardeners, "Tomatoes are in"));
+    subscribe(&alices_node, &gardeners, None).await;
+    subscribe(&kim, &gardeners, Some(alices_media)).await;
+    pull(&kim).await;
+
+    let nowhere = |node: &Node| {
+        let (reachable, potential) = node.community_peers(&gardeners).unwrap();
+        !reachable.contains(&mallorys_media)
+            && !potential.contains(&mallorys_media)
+            && !node
+                .community_partners(&gardeners)
+                .unwrap()
+                .contains(&mallorys_media)
+    };
+    subscribe(&mallory, &gardeners, Some(kims_media)).await;
+    assert!(nowhere(&kim) && nowhere(&alices_node));
+
+    assert_eq!(pull(&mallory).await.stored, 1);
+    // Mallory asked Kim for referrals after pulling, and got none.
+    assert_eq!(
+        mallory.community_peers(&gardeners).unwrap(),
+        (vec![kims_media], vec![])
+    );
+    let (reachable, potential) = kim.community_peers(&gardeners).unwrap();
+    assert_eq!(reachable, [alices_media]);
+    assert_eq!(potential, [mallorys_media]);
+    // Kim's partner is Alice, who served her records she lacked.
+    assert_eq!(kim.community_partners(&gardeners).unwrap(), [alices_media]);
+    assert!(nowhere(&alices_node));
+}

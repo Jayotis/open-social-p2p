@@ -25,6 +25,7 @@ mod activity;
 mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
+pub(crate) mod community_peers;
 pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;
@@ -1128,6 +1129,52 @@ const MIGRATIONS: &[&str] = &[
         SELECT community, peer, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
         FROM community_carried WHERE peer != '';
     DROP TABLE community_carried;",
+    // Community peers in kinds (ADR 0047 §4.2, `db::community_peers`): a
+    // potential peer, from the owner's contact or a referral, is tried at
+    // most 3 times a day apart (`tries`, `tried_ms`); one that serves a
+    // checked record is reachable while it has done so in the last 14 days
+    // (`served_ms`), and is asked for referrals once a day (`asked_ms`); one
+    // that didn't answer isn't picked again for an hour (`failed_ms`). A
+    // subscriber's introduction of itself makes a potential peer too.
+    // `community_excluded` holds the peers whose tries ran out, not taken
+    // from a referral again for 30 days; `community_referred` what each
+    // referrer gave a day; `community_tries` the node's tries a day. The
+    // salt picks each day's 8 referrals, the same all day. Peers carried
+    // over from before were pulled from, so they're reachable.
+    "ALTER TABLE community_peers ADD COLUMN kind TEXT NOT NULL DEFAULT 'potential'
+        CHECK (kind IN ('potential', 'reachable'));
+    ALTER TABLE community_peers ADD COLUMN source TEXT NOT NULL DEFAULT 'contact'
+        CHECK (source IN ('contact', 'referral', 'introduction'));
+    ALTER TABLE community_peers ADD COLUMN referrer TEXT;
+    ALTER TABLE community_peers ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE community_peers ADD COLUMN tried_ms INTEGER;
+    ALTER TABLE community_peers ADD COLUMN served_ms INTEGER;
+    ALTER TABLE community_peers ADD COLUMN asked_ms INTEGER;
+    ALTER TABLE community_peers ADD COLUMN failed_ms INTEGER;
+    CREATE INDEX community_peers_by_kind ON community_peers(kind, community);
+    CREATE INDEX community_peers_by_peer ON community_peers(peer);
+    UPDATE community_peers SET kind = 'reachable', served_ms = added_ms
+        WHERE community IN (SELECT community FROM community_subscriptions
+                            WHERE state != 'checking');
+    CREATE TABLE community_excluded (
+        community TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        until_ms  INTEGER NOT NULL,
+        PRIMARY KEY (community, peer)
+    );
+    CREATE TABLE community_referred (
+        community TEXT NOT NULL,
+        referrer  TEXT NOT NULL,
+        day       INTEGER NOT NULL,
+        count     INTEGER NOT NULL,
+        PRIMARY KEY (community, referrer, day)
+    );
+    CREATE TABLE community_tries (
+        day   INTEGER PRIMARY KEY,
+        count INTEGER NOT NULL
+    );
+    ALTER TABLE community_state ADD COLUMN referral_salt TEXT;
+    UPDATE community_state SET referral_salt = lower(hex(randomblob(16)));",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8545,7 +8592,8 @@ pub(crate) mod tests {
                      DROP TABLE community_state; DROP TABLE community_records;
                      DROP TABLE community_pending; DROP TABLE community_waits;
                      DROP TABLE community_cursors; DROP TABLE community_subscriptions;
-                     DROP TABLE community_peers;
+                     DROP TABLE community_peers; DROP TABLE community_excluded;
+                     DROP TABLE community_referred; DROP TABLE community_tries;
                      DROP TABLE community_founding; DROP TABLE community_members;
                      DROP TABLE community_live;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;

@@ -16,6 +16,7 @@
 
 use anyhow::Result;
 use iroh::{EndpointId, PublicKey};
+use osp_proto::community::CommunityId;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Db, day_of};
@@ -23,6 +24,25 @@ use crate::{
     db::carriers::{DAY_MS, STANDING_WINDOW_DAYS},
     peers::{FORGET_AFTER, HALF_LIFE},
 };
+
+/// What a swarm is keyed by: a media author's key (ADR 0023), or a
+/// community (ADR 0047 §4.2), as `community:` and its ID, so a community's
+/// key never matches an author's.
+pub(crate) trait Swarm {
+    fn swarm_key(&self) -> String;
+}
+
+impl Swarm for PublicKey {
+    fn swarm_key(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl Swarm for CommunityId {
+    fn swarm_key(&self) -> String {
+        format!("community:{self}")
+    }
+}
 
 /// Partners tried first for a swarm's posts, at most (a starting value).
 pub(crate) const MAX_PARTNERS: usize = 4;
@@ -61,7 +81,7 @@ impl Db {
     /// `node`, reached at `endpoint`, in a completed transfer at `now`.
     pub(crate) fn credit_partner(
         &self,
-        swarm: &PublicKey,
+        swarm: &impl Swarm,
         node: &EndpointId,
         endpoint: &EndpointId,
         way: Way,
@@ -73,7 +93,7 @@ impl Db {
         }
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let (swarm, id) = (swarm.to_string(), node.to_string());
+        let (swarm, id) = (swarm.swarm_key(), node.to_string());
         tx.execute(
             "DELETE FROM partners WHERE faded_ms < ?1 AND bad_until_ms < ?2",
             params![now - FORGET_AFTER.as_millis() as i64, now],
@@ -121,14 +141,14 @@ impl Db {
     /// `BAD_FOR_MS`, and its work so far no longer counts.
     pub(crate) fn bad_partner(
         &self,
-        swarm: &PublicKey,
+        swarm: &impl Swarm,
         node: &EndpointId,
         endpoint: &EndpointId,
         now: i64,
     ) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let (swarm, id) = (swarm.to_string(), node.to_string());
+        let (swarm, id) = (swarm.swarm_key(), node.to_string());
         let known: bool = tx.query_row(
             "SELECT COUNT(*) FROM partners WHERE swarm = ?1 AND node = ?2",
             params![swarm, id],
@@ -157,11 +177,11 @@ impl Db {
     /// reached at. None that sent bad data lately.
     pub(crate) fn partners(
         &self,
-        swarm: &PublicKey,
+        swarm: &impl Swarm,
         now: i64,
     ) -> Result<Vec<(EndpointId, EndpointId)>> {
         let conn = self.conn();
-        let mut rows = rows(&conn, &swarm.to_string(), now)?;
+        let mut rows = rows(&conn, &swarm.swarm_key(), now)?;
         rows.retain(|row| !row.bad && row.work > 0.0);
         rows.sort_by(|a, b| b.work.total_cmp(&a.work));
         Ok(rows
