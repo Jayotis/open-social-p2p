@@ -430,3 +430,13 @@ Ran on e95b0d9, 60 minutes. A first corrected run on 5988ea0 gave the same resul
 | 32 | 155 | 0 |
 
 Under one region's tag, no real tag lost a kept act; the cores that go are groups the kept 200 no longer hold exactly as the flood's day changes the weights. Under 5,000 new tags, every real tag lost 181 acts, half its share, and by the third day no friend group kept a core, where the exploration's model kept 246. The model sees a flood's acts all at once; on the node they arrive over the days at the tags' expense, and three days of half shares leave no pair three days. As §3.2a says, fairness between tags doesn't defend against floods of tags; this is the measure of it.
+
+## Acceptance (2026-12-02)
+
+The maintainer accepted 3.4 with three exceptions, recorded here as they stand. None holds up the next stage.
+
+- **`@-opal`'s 50: missed, accepted as a limitation.** The mark stays as written and stays missed. A node can't find relationships it never received evidence of. A directory carries a person's 5 newest reshares at the time it's read, not 5 a day: the harness reads once after each day's reshares, so it sees at most 5 a day, while a real node reading through the day could see more of someone who reshares 10. No change to directory limits or to discovery now.
+- **The 5,000-tags flood: to investigate, not to defend against.** Stage 3 doesn't defend against coordinated tag floods (§3.2a). The node and the model aren't yet measured alike: the model scores every group the finder detects, while the node's core count above is over the 200 groups it keeps. Next: count cores among the groups detected from the store, apart from the kept and shown limits; then look at arrival timing and at recovery after the flood ends.
+- **One cut over its target: unresolved.** One cut in 514,557 kept one act over its target, during a flood; the store stayed within its budgets. It's recorded as an unresolved finding, not a confirmed race. A targeted concurrency test can look at it later.
+
+**Carried into 3.5b (Front Page and Discover):** on day 29 the finder detects all 248 friend groups, the node keeps 164 and a request returns 35. Fair presentation and paging are part of building Discover.
