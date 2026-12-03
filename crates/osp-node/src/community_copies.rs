@@ -49,7 +49,7 @@ use std::{
     collections::{BTreeSet, HashMap, hash_map::Entry},
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -67,6 +67,7 @@ use tracing::{debug, info};
 use crate::{
     config::StorageConfig,
     db::{
+        community_budget::{MAX_FORMER, RecordBytes},
         community_copies::{FRESH_CLAIM_MS, File},
         now_ms,
     },
@@ -104,6 +105,14 @@ pub(crate) struct Room {
     under_floor: AtomicBool,
     /// Below this much free disk, copies go at once.
     floor: AtomicU64,
+    /// Each community's room for records this round (ADR 0047 §4.5).
+    pub(crate) records: Mutex<crate::community_budget::RecordRooms>,
+    /// Communities catching up none of whose peers answered last round.
+    pub(crate) unanswered: Mutex<BTreeSet<CommunityId>>,
+    /// Community files being fetched now, and the most there have been at
+    /// once.
+    pub(crate) fetching: AtomicUsize,
+    pub(crate) most_fetching: AtomicUsize,
 }
 
 impl Room {
@@ -113,6 +122,10 @@ impl Room {
             short: Mutex::new(BTreeSet::new()),
             under_floor: AtomicBool::new(false),
             floor: AtomicU64::new(crate::health::LOW_DISK_BYTES),
+            records: Mutex::new(Default::default()),
+            unanswered: Mutex::new(BTreeSet::new()),
+            fetching: AtomicUsize::new(0),
+            most_fetching: AtomicUsize::new(0),
         }
     }
 
@@ -126,12 +139,15 @@ impl Room {
     }
 
     fn set_short(&self, community: &CommunityId, short: bool) {
-        let mut set = self.short.lock().unwrap_or_else(|e| e.into_inner());
-        if short {
-            set.insert(*community);
-        } else {
-            set.remove(community);
-        }
+        mark(&self.short, community, short);
+    }
+
+    /// Whether `community` wants more room than its share for its files.
+    pub(crate) fn is_short(&self, community: &CommunityId) -> bool {
+        self.short
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(community)
     }
 
     /// What the owner should know, in plain words.
@@ -148,6 +164,7 @@ impl Room {
                 )
             })
             .collect();
+
         if self.under_floor.load(Ordering::Relaxed) {
             problems.push(
                 "the disk is nearly full, so copies kept for communities are being let go".into(),
@@ -157,20 +174,41 @@ impl Room {
     }
 }
 
-/// A community's place in the budget for one round: what it holds and its
-/// share, both in bytes.
+/// Adds `community` to `set`, or takes it out.
+pub(crate) fn mark(set: &Mutex<BTreeSet<CommunityId>>, community: &CommunityId, on: bool) {
+    let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
+    if on {
+        set.insert(*community);
+    } else {
+        set.remove(community);
+    }
+}
+
+/// A community's place in the budget for one round, in bytes: what it
+/// holds, records and files, and its share.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Share {
     pub held: u64,
     pub share: u64,
+    /// Its records and files held, and the files it would fetch, those
+    /// under the target, within the owner's cap on it.
+    pub want: u64,
+    /// The share it would have if it wanted more: what its records may
+    /// grow to.
+    pub ceiling: u64,
+    pub records: RecordBytes,
+    /// The owner's cap on it.
+    pub limit: Option<u64>,
 }
 
 /// The room left for fetching in one round.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Budget {
     pub shares: HashMap<CommunityId, Share>,
-    /// The quota less everything held for communities.
+    /// The quota less everything held for communities and former ones.
     pub left: u64,
+    /// The quota less former subscriptions' remains: what's shared out.
+    pub quota: u64,
 }
 
 impl Budget {
@@ -205,8 +243,11 @@ impl Budget {
 /// Each community's share of `quota` by what it wants: the level cut of
 /// ADR 0046 §3.2a, so a community wanting less than an even share keeps all
 /// of it, and the rest is shared among the larger ones.
-fn shares_of(wants: &[(CommunityId, u64)], quota: u64) -> HashMap<CommunityId, u64> {
-    let sizes: Vec<(CommunityId, usize)> = wants.iter().map(|(c, w)| (*c, *w as usize)).collect();
+pub(crate) fn shares_of(wants: &[(CommunityId, u64)], quota: u64) -> HashMap<CommunityId, u64> {
+    let sizes: Vec<(CommunityId, usize)> = wants
+        .iter()
+        .map(|(c, w)| (*c, usize::try_from(*w).unwrap_or(usize::MAX)))
+        .collect();
     let mut shares: HashMap<CommunityId, u64> = wants.iter().copied().collect();
     for (c, cut) in crate::db::evidence::order::tag_targets(&sizes, quota as usize) {
         shares.insert(c, cut as u64);
@@ -267,32 +308,65 @@ impl Core {
         self.sim.community_copies.max(1)
     }
 
-    /// The budget at `now`: every subscription's share, paused ones
-    /// included, as what they hold counts against it.
+    /// The budget at `now` (ADR 0047 §4.5): every subscription's share,
+    /// paused ones included, as what they hold counts against it. Each
+    /// wants its records, the files it holds and those it would fetch,
+    /// within the owner's cap on it, and the quota less former
+    /// subscriptions' remains is cut level from the top. Its ceiling is the
+    /// share it would have if it wanted more, never past its cap.
     pub(crate) fn community_budget(&self, now: i64) -> Result<Budget> {
         let target = self.target_copies();
-        let mut wants = Vec::new();
-        let mut held = HashMap::new();
+        let former: u64 = self
+            .db
+            .former_subscriptions()?
+            .iter()
+            .map(|(_, bytes)| bytes)
+            .sum();
+        let quota = self.community_room.quota().saturating_sub(former);
+        let mut rows = Vec::new();
         for sub in self.db.subscriptions()? {
             if sub.state == SubscriptionState::Checking {
                 continue;
             }
-            let (h, w) = self.db.community_wants(&sub.community, now, target)?;
-            wants.push((sub.community, w));
-            held.insert(sub.community, h);
+            let (media, media_want) = self.db.community_wants(&sub.community, now, target)?;
+            let records = self.db.community_record_bytes(&sub.community)?;
+            let limit = sub.limit_mb.map(|mb| mb.saturating_mul(1 << 20));
+            // One that passed records over for room wants more than it
+            // holds: as much as it may have.
+            let want = if sub.behind {
+                limit.unwrap_or(quota)
+            } else {
+                records.all + media_want
+            }
+            .min(limit.unwrap_or(u64::MAX));
+            rows.push((sub.community, media + records.all, want, records, limit));
         }
-        let quota = self.community_room.quota();
+        let wants: Vec<(CommunityId, u64)> = rows.iter().map(|r| (r.0, r.2)).collect();
         let shares = shares_of(&wants, quota);
-        let total: u64 = held.values().sum();
+        let total: u64 = rows.iter().map(|r| r.1).sum();
+        let mut out = HashMap::new();
+        for (c, held, want, records, limit) in rows {
+            let more: Vec<(CommunityId, u64)> = wants
+                .iter()
+                .map(|&(o, w)| (o, if o == c { limit.unwrap_or(quota) } else { w }))
+                .collect();
+            let ceiling = shares_of(&more, quota).get(&c).copied().unwrap_or(0);
+            out.insert(
+                c,
+                Share {
+                    held,
+                    share: shares.get(&c).copied().unwrap_or(0),
+                    want,
+                    ceiling,
+                    records,
+                    limit,
+                },
+            );
+        }
         Ok(Budget {
-            shares: held
-                .into_iter()
-                .map(|(c, held)| {
-                    let share = shares.get(&c).copied().unwrap_or(0);
-                    (c, Share { held, share })
-                })
-                .collect(),
+            shares: out,
             left: quota.saturating_sub(total),
+            quota,
         })
     }
 
@@ -343,9 +417,65 @@ impl Core {
                 "the disk is under its floor: copies kept for communities let go"
             );
         }
+        let mut budget = self.community_budget(now)?;
+        if self.fit_former(&budget)? {
+            budget = self.community_budget(now)?;
+        }
+        freed.extend(self.fit_shares(&budget, now)?);
+        self.store.let_go(&freed).await;
         let budget = self.community_budget(now)?;
-        if budget.shares.values().map(|s| s.held).sum::<u64>() > self.community_room.quota() {
-            for (c, s) in &budget.shares {
+        self.refresh_record_rooms(&budget)?;
+        Ok(())
+    }
+
+    /// Former subscriptions' remains go first, the oldest first: past 100
+    /// of them, or while the subscriptions in `budget` want their room.
+    /// True if any went.
+    pub(crate) fn fit_former(&self, budget: &Budget) -> Result<bool> {
+        let quota = self.community_room.quota();
+        let wanted: u64 = budget.shares.values().map(|s| s.want.max(s.held)).sum();
+        let former = self.db.former_subscriptions()?;
+        let mut kept: u64 = former.iter().map(|(_, bytes)| bytes).sum();
+        let mut count = former.len();
+        let mut removed = false;
+        for (c, bytes) in former {
+            if count <= MAX_FORMER && kept + wanted <= quota {
+                break;
+            }
+            self.db.remove_former(&c)?;
+            kept = kept.saturating_sub(bytes);
+            count -= 1;
+            removed = true;
+        }
+        Ok(removed)
+    }
+
+    /// Each community within its share where it must be: with more held
+    /// than the budget, as after the owner lowered it, or more than the
+    /// owner's cap on it, files go at once, the scarcest last. Records go
+    /// at once too when they alone are past the share and the room is
+    /// wanted, by the budget or by a community short of its share; if even
+    /// the essential ones don't fit, the community is paused with nothing
+    /// over. Files past a share otherwise go by the staggered path.
+    /// Returns the files nothing holds now.
+    fn fit_shares(&self, budget: &Budget, now: i64) -> Result<Vec<BlobHash>> {
+        let mut freed = Vec::new();
+        let total: u64 = budget.shares.values().map(|s| s.held).sum();
+        let short: u64 = budget
+            .shares
+            .values()
+            .map(|s| s.share.saturating_sub(s.held))
+            .sum();
+        let wanted = short > budget.left;
+        for (c, s) in &budget.shares {
+            if s.held <= s.share {
+                continue;
+            }
+            let must = total > budget.quota || s.limit.is_some_and(|l| s.held > l);
+            if !must && !wanted {
+                continue;
+            }
+            if must {
                 let mut held = s.held;
                 for f in self.db.held_for(c, now)? {
                     if held <= s.share {
@@ -361,9 +491,35 @@ impl Core {
                     "over its share of a lowered budget: copies let go"
                 );
             }
+            if s.records.all <= s.share {
+                continue;
+            }
+            if s.records.essential > s.share {
+                // The founding record stays, with a tombstone for each
+                // delete, if they fit: what was deleted can't show again.
+                let keep = self
+                    .db
+                    .paused_remains_bytes(c)?
+                    .is_some_and(|b| b <= s.share);
+                self.db.pause_for_room(c, keep)?;
+                freed.extend(self.db.release_community(c)?);
+                info!(
+                    community = %c.fmt_short(),
+                    "its essential records don't fit its share: paused, and its records removed"
+                );
+            } else {
+                let gone = self
+                    .db
+                    .remove_ordinary_records(c, s.records.all - s.share)?;
+                freed.extend(self.db.release_unused_community_files(c)?);
+                info!(
+                    community = %c.fmt_short(),
+                    bytes = gone,
+                    "its records were past its share: the oldest removed"
+                );
+            }
         }
-        self.store.let_go(&freed).await;
-        Ok(())
+        Ok(freed)
     }
 
     /// Asks up to 3 of `community`'s reachable peers, each at most once an
@@ -685,10 +841,12 @@ mod tests {
                 Share {
                     held: 0,
                     share: free_mb << 20,
+                    ..Share::default()
                 },
             )]
             .into(),
             left: free_mb << 20,
+            ..Budget::default()
         }
     }
 
@@ -737,10 +895,12 @@ mod tests {
                 Share {
                     held: 700,
                     share: 500,
+                    ..Share::default()
                 },
             )]
             .into(),
             left: 0,
+            ..Budget::default()
         };
         let p = plan(&c(1), Vec::new(), &mut budget, 0);
         assert_eq!(p.need, 200);
@@ -757,12 +917,21 @@ mod tests {
                     Share {
                         held: 0,
                         share: 100,
+                        ..Share::default()
                     },
                 ),
-                (c(2), Share { held: 0, share: 50 }),
+                (
+                    c(2),
+                    Share {
+                        held: 0,
+                        share: 50,
+                        ..Share::default()
+                    },
+                ),
             ]
             .into(),
             left: 120,
+            ..Budget::default()
         };
         assert!(budget.take(&c(1), 80));
         assert!(!budget.take(&c(1), 30));

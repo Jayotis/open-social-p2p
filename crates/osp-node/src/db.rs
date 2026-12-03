@@ -25,6 +25,7 @@ mod activity;
 mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
+pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_holds;
 pub(crate) mod community_peers;
@@ -1216,6 +1217,56 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, peer)
     );
     ALTER TABLE community_peers ADD COLUMN have_ms INTEGER;",
+    // One budget (ADR 0047 §4.5, `db::community_budget`): each record's size
+    // in bytes, as the budget counts it; `community_deps` what each record
+    // depends on beyond its founding record, so none is removed while a
+    // kept one needs it; a subscription's own cap (`limit_mb`), whether it
+    // was paused because its essential records didn't fit (`room_paused`),
+    // and whether ordinary records were passed over for room (`behind`),
+    // so its cursors start again once room comes; the scopes a community
+    // must read from a peer to its end before it shows anything again
+    // (`community_catch_up`), and whether that's because an essential
+    // record didn't fit (`out_of_date`); former subscriptions, whose
+    // founding record and the owner's own declarations stay within the
+    // budget; and tombstones, the target and author of each delete removed
+    // for room, so what it deleted never shows again. Records waiting for
+    // one they depend on count too, by size and whether they're essential.
+    // Communities with records and no subscription are former ones.
+    "ALTER TABLE community_records ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+    UPDATE community_records SET bytes = length(CAST(signed AS BLOB));
+    ALTER TABLE community_pending ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE community_pending ADD COLUMN essential INTEGER NOT NULL DEFAULT 0;
+    UPDATE community_pending SET bytes = length(CAST(signed AS BLOB));
+    CREATE TABLE community_tombstones (
+        community TEXT NOT NULL,
+        target    TEXT NOT NULL,
+        actor     TEXT NOT NULL,
+        PRIMARY KEY (community, target)
+    );
+    CREATE INDEX community_records_by_age ON community_records(community, published_ms, seq);
+    CREATE TABLE community_deps (
+        record TEXT NOT NULL,
+        needs  TEXT NOT NULL,
+        PRIMARY KEY (needs, record)
+    );
+    CREATE INDEX community_deps_by_record ON community_deps(record);
+    ALTER TABLE community_subscriptions ADD COLUMN limit_mb INTEGER;
+    ALTER TABLE community_subscriptions ADD COLUMN room_paused INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE community_subscriptions ADD COLUMN behind INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE community_subscriptions ADD COLUMN out_of_date INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE community_catch_up (
+        community TEXT NOT NULL,
+        scope     TEXT NOT NULL,
+        PRIMARY KEY (community, scope)
+    );
+    CREATE TABLE community_former (
+        community TEXT PRIMARY KEY,
+        ended_ms  INTEGER NOT NULL
+    );
+    INSERT INTO community_former (community, ended_ms)
+        SELECT DISTINCT community, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+        FROM community_records
+        WHERE community NOT IN (SELECT community FROM community_subscriptions);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8662,6 +8713,8 @@ pub(crate) mod tests {
                      DROP TABLE community_referred; DROP TABLE community_tries;
                      DROP TABLE community_copies; DROP TABLE community_checks;
                      DROP TABLE community_releases; DROP TABLE community_doubted;
+                     DROP TABLE community_deps; DROP TABLE community_catch_up;
+                     DROP TABLE community_former; DROP TABLE community_tombstones;
                      DROP TABLE community_founding; DROP TABLE community_members;
                      DROP TABLE community_live; DROP TABLE community_media;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;

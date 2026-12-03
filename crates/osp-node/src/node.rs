@@ -829,6 +829,9 @@ impl Node {
         });
 
         core.community_room.set_floor(core.sim.community_disk_floor);
+        // Each community's room for records, before any record comes in
+        // (ADR 0047 §4.5).
+        core.refresh_rooms_now()?;
         core.start_uploads()?;
         let (blobs, serving_rules) = core
             .store

@@ -1,0 +1,882 @@
+//! One budget on the simulated network (ADR 0047 §4.5): a community's
+//! records take their room with its files; ordinary records stop when they
+//! fill it, essential ones still come within the reserve; removal, pausing
+//! and catching up; former subscriptions' remains; the owner's cap on one
+//! community.
+
+use std::path::{Path, PathBuf};
+
+use iroh::EndpointId;
+use osp_node::{
+    Config, Node, SimSettings,
+    community::Received,
+    simnet::{Link, SimNet},
+};
+use osp_proto::{
+    BlobHash, CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, SecretKey,
+    SignedObject,
+    community::{CommunityDelete, CommunityMedia, FixtureFounding, FixtureNote},
+    rpc::{CatchUp, ClientRequest, ClientResponse, CommunitySubscription, SubscriptionState},
+};
+
+const MB: u64 = 1 << 20;
+
+fn home(root: &Path, name: &str) -> PathBuf {
+    root.join(name.to_lowercase())
+}
+
+/// A node aiming for 5 confirmed copies elsewhere.
+async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
+    let mut config = Config::local_test(name);
+    config.endpoints.enabled = true;
+    Node::init(&home(root, name), &config).unwrap();
+    let sim = SimSettings {
+        network: Some(net.link(Link::default())),
+        community_copies: 5,
+        ..SimSettings::default()
+    };
+    Node::spawn_sim(&home(root, name), sim).await.unwrap()
+}
+
+async fn media(node: &Node) -> EndpointId {
+    node.media_addr().await.unwrap().id
+}
+
+fn sign(by: &SecretKey, community: Option<CommunityId>, body: CommunityBody) -> SignedObject {
+    let published = osp_proto::rfc3339_from_ms(osp_proto::clock::now_ms() as u64);
+    let payload = Payload::Community(CommunityRecord {
+        actor: by.public(),
+        published,
+        community,
+        body,
+    });
+    SignedObject::sign(by, &payload).unwrap()
+}
+
+fn note(
+    by: &SecretKey,
+    community: CommunityId,
+    text: &str,
+    media: &[CommunityMedia],
+) -> SignedObject {
+    let body = CommunityBody::FixtureNote(FixtureNote {
+        content: text.into(),
+        media: media.to_vec(),
+    });
+    sign(by, Some(community), body)
+}
+
+fn delete(by: &SecretKey, community: CommunityId, target: &SignedObject) -> SignedObject {
+    let body = CommunityBody::Delete(CommunityDelete {
+        object: target.id(),
+    });
+    sign(by, Some(community), body)
+}
+
+fn write(node: &Node, obj: &SignedObject) {
+    assert!(matches!(
+        node.receive_community(obj, None).unwrap(),
+        Received::Stored { .. }
+    ));
+}
+
+/// `mb` megabytes no other file shares.
+fn some_file(dir: &Path, name: &str, mb: u64) -> PathBuf {
+    let path = dir.join(name);
+    let mut bytes = vec![0; (mb as usize) << 20];
+    blake3::Hasher::new()
+        .update(name.as_bytes())
+        .finalize_xof()
+        .fill(&mut bytes);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+async fn ok(node: &Node, req: ClientRequest) {
+    let answer = node.handle(req).await;
+    assert!(matches!(answer, ClientResponse::Ok), "{answer:?}");
+}
+
+fn subscription(node: &Node, community: &CommunityId) -> CommunitySubscription {
+    node.community_subscriptions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.community == *community)
+        .expect("not subscribed")
+}
+
+async fn problems(node: &Node) -> Vec<String> {
+    match node.handle(ClientRequest::Status).await {
+        ClientResponse::Status(status) => status.problems,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `community`'s live records on `node` but its own declarations, which
+/// are never served: what it shows.
+fn content(node: &Node, community: &CommunityId) -> Vec<ObjectId> {
+    node.community_live(community)
+        .unwrap()
+        .into_iter()
+        .filter(|id| {
+            let obj = node.community_record(id).unwrap().unwrap();
+            let Ok(Payload::Community(r)) = obj.stored_payload() else {
+                return false;
+            };
+            !matches!(
+                r.body,
+                CommunityBody::Participation(_) | CommunityBody::Withdrawal(_)
+            )
+        })
+        .collect()
+}
+
+fn sorted(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
+    ids.sort();
+    ids
+}
+
+async fn holds(node: &Node, blob: &BlobHash) -> Vec<CommunityId> {
+    node.community_file(blob).await.unwrap().1
+}
+
+/// Founds a community named `name` by `alice` on `node`, which subscribes
+/// to it.
+async fn found_on(node: &Node, alice: &SecretKey, name: &str) -> CommunityId {
+    let founded = sign(
+        alice,
+        None,
+        CommunityBody::FixtureFounding(FixtureFounding {
+            name: name.into(),
+            members: vec![alice.public()],
+            rules: String::new(),
+        }),
+    );
+    let id = CommunityId::of_founding(founded.id());
+    write(node, &founded);
+    node.subscribe_community(&id, None).await.unwrap();
+    id
+}
+
+/// A community founded by `alice` on her node, which subscribes to it.
+struct Community {
+    alice: SecretKey,
+    node: Node,
+    id: CommunityId,
+}
+
+impl Community {
+    async fn found(node: Node, alice: SecretKey, name: &str) -> Self {
+        let id = found_on(&node, &alice, name).await;
+        Self { alice, node, id }
+    }
+
+    fn post(&self, text: &str) -> SignedObject {
+        let n = note(&self.alice, self.id, text, &[]);
+        write(&self.node, &n);
+        n
+    }
+
+    fn take_back(&self, target: &SignedObject) -> SignedObject {
+        let d = delete(&self.alice, self.id, target);
+        write(&self.node, &d);
+        d
+    }
+
+    async fn file(&self, root: &Path, name: &str, mb: u64) -> CommunityMedia {
+        self.node
+            .import_community_file(&self.id, &some_file(root, name, mb))
+            .await
+            .unwrap()
+    }
+
+    fn live(&self) -> Vec<ObjectId> {
+        content(&self.node, &self.id)
+    }
+}
+
+/// Kim's records fill her 60 KB share: ordinary records stop coming and
+/// her records stay within it. Deletes still come, taking room from
+/// ordinary records within the reserve, a fifth of the share. Once the
+/// reserve is all essential records, nothing more comes, she's told, and
+/// nothing goes over.
+#[tokio::test(flavor = "multi_thread")]
+async fn records_filling_a_share_leave_room_only_for_essential_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(81);
+    let gardeners = Community::found(
+        start(dir.path(), &net, "Alice").await,
+        SecretKey::generate(),
+        "Gardeners",
+    )
+    .await;
+    let notes: Vec<SignedObject> = (0..300)
+        .map(|i| gardeners.post(&format!("Note {i}")))
+        .collect();
+    let kim = start(dir.path(), &net, "Kim").await;
+    let quota = 60_000;
+    kim.set_community_quota(quota).await.unwrap();
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    kim.pull_communities().await.unwrap();
+    let (all, _) = kim.community_record_bytes(&gardeners.id).unwrap();
+    assert!(all <= quota, "{all} bytes of records past {quota}");
+    let held: Vec<&SignedObject> = notes
+        .iter()
+        .filter(|n| kim.community_stored(&n.id()).unwrap())
+        .collect();
+    assert!(held.len() > 20 && held.len() < 300, "{}", held.len());
+
+    // Ten deletes, half of notes Kim holds: all come.
+    let lacked: Vec<&SignedObject> = notes
+        .iter()
+        .filter(|n| !kim.community_stored(&n.id()).unwrap())
+        .collect();
+    let deletes: Vec<SignedObject> = held[..5]
+        .iter()
+        .chain(&lacked[..5])
+        .map(|n| gardeners.take_back(n))
+        .collect();
+    kim.pull_communities().await.unwrap();
+    for d in &deletes {
+        assert!(
+            kim.community_stored(&d.id()).unwrap(),
+            "a delete didn't come"
+        );
+    }
+    let live = kim.community_live(&gardeners.id).unwrap();
+    for n in &held[..5] {
+        assert!(!live.contains(&n.id()));
+    }
+    let (all, _) = kim.community_record_bytes(&gardeners.id).unwrap();
+    assert!(all <= quota, "{all}");
+
+    // Thirty more fill the reserve: some don't come, and Kim is told.
+    let more: Vec<SignedObject> = lacked[5..35]
+        .iter()
+        .map(|n| gardeners.take_back(n))
+        .collect();
+    kim.pull_communities().await.unwrap();
+    kim.pull_communities().await.unwrap();
+    let (all, essential) = kim.community_record_bytes(&gardeners.id).unwrap();
+    assert!(all <= quota, "{all}");
+    assert!(essential <= quota / 5 + 2_000, "{essential}");
+    assert!(
+        more.iter().any(|d| !kim.community_stored(&d.id()).unwrap()),
+        "every delete came past the reserve"
+    );
+    let shown = subscription(&kim, &gardeners.id);
+    assert!(
+        shown
+            .problems
+            .iter()
+            .any(|p| p.contains("needs more room than its share to stay up to date")),
+        "{shown:?}"
+    );
+    let told = problems(&kim).await;
+    assert!(
+        told.iter().any(|p| p.contains("to stay up to date")),
+        "{told:?}"
+    );
+    // Out of date: nothing shows, as nothing is known to be current.
+    assert_eq!(shown.catch_up, Some(CatchUp::OutOfDate));
+    assert!(kim.community_live(&gardeners.id).unwrap().is_empty());
+
+    // With room, the deletes that didn't fit come, and it's current again.
+    kim.set_community_quota(10 * MB).await.unwrap();
+    kim.pull_communities().await.unwrap();
+    kim.pull_communities().await.unwrap();
+    for d in &more {
+        assert!(
+            kim.community_stored(&d.id()).unwrap(),
+            "a delete didn't come"
+        );
+    }
+    let shown = subscription(&kim, &gardeners.id);
+    assert_eq!(shown.catch_up, None, "{shown:?}");
+    assert!(shown.problems.is_empty(), "{shown:?}");
+    assert_eq!(
+        sorted(content(&kim, &gardeners.id)),
+        sorted(gardeners.live())
+    );
+}
+
+/// Kim lowers her budget: her deleted targets go first, then her oldest
+/// notes, with a new epoch, the deletes kept. Raised again, her pulls bring
+/// back exactly the notes that went.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lowered_budget_removes_records_and_a_raised_one_brings_them_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(82);
+    let gardeners = Community::found(
+        start(dir.path(), &net, "Alice").await,
+        SecretKey::generate(),
+        "Gardeners",
+    )
+    .await;
+    let notes: Vec<SignedObject> = (0..40)
+        .map(|i| gardeners.post(&format!("Note {i}")))
+        .collect();
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    let deletes: Vec<SignedObject> = notes[30..35]
+        .iter()
+        .map(|n| gardeners.take_back(n))
+        .collect();
+    kim.pull_communities().await.unwrap();
+    let live = content(&kim, &gardeners.id);
+    assert_eq!(live, gardeners.live());
+    let (all, _) = kim.community_record_bytes(&gardeners.id).unwrap();
+
+    // Just under: one deleted target goes, nothing shown changes.
+    let epoch = kim.community_epoch().unwrap();
+    kim.set_community_quota(all - 1).await.unwrap();
+    assert_ne!(kim.community_epoch().unwrap(), epoch);
+    assert_eq!(content(&kim, &gardeners.id), live);
+    let targets = notes[30..35]
+        .iter()
+        .filter(|n| kim.community_stored(&n.id()).unwrap())
+        .count();
+    assert_eq!(targets, 4);
+
+    // Half: the targets, then the oldest notes.
+    kim.set_community_quota(all / 2).await.unwrap();
+    let (now, _) = kim.community_record_bytes(&gardeners.id).unwrap();
+    assert!(now <= all / 2, "{now}");
+    let kept: Vec<bool> = notes
+        .iter()
+        .map(|n| kim.community_stored(&n.id()).unwrap())
+        .collect();
+    let first = kept.iter().position(|k| *k).expect("every note went");
+    assert!(first > 0, "the oldest note stayed");
+    assert!(kept[first..30].iter().all(|k| *k), "{kept:?}");
+    assert!(kept[30..35].iter().all(|k| !*k), "a deleted target stayed");
+    for d in &deletes {
+        assert!(kim.community_stored(&d.id()).unwrap(), "a delete went");
+    }
+
+    // Back in Kim's own order of arrival, the notes that went last.
+    kim.set_community_quota(100 * MB).await.unwrap();
+    let pulled = kim.pull_communities().await.unwrap();
+    assert_eq!(pulled.stored, first, "{pulled:?}");
+    assert_eq!(
+        sorted(content(&kim, &gardeners.id)),
+        sorted(gardeners.live())
+    );
+}
+
+/// Kim's budget falls below her essential records: Gardeners is paused,
+/// all but its founding record removed, and she's told. Below even that,
+/// the founding record goes too. With room again and resumed, it shows
+/// nothing until it has caught up, then all of Alice's, and nothing she
+/// deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn essential_records_that_dont_fit_pause_the_community_until_it_catches_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(83);
+    let gardeners = Community::found(
+        start(dir.path(), &net, "Alice").await,
+        SecretKey::generate(),
+        "Gardeners",
+    )
+    .await;
+    let notes: Vec<SignedObject> = (0..10)
+        .map(|i| gardeners.post(&format!("Note {i}")))
+        .collect();
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    for n in &notes[..3] {
+        gardeners.take_back(n);
+    }
+    kim.pull_communities().await.unwrap();
+    let (_, essential) = kim.community_record_bytes(&gardeners.id).unwrap();
+
+    kim.set_community_quota(essential - 1).await.unwrap();
+    let shown = subscription(&kim, &gardeners.id);
+    assert_eq!(shown.state, SubscriptionState::Paused);
+    assert!(
+        shown
+            .problems
+            .iter()
+            .any(|p| p.contains("paused: its records need more room than its share")),
+        "{shown:?}"
+    );
+    let (all, _) = kim.community_record_bytes(&gardeners.id).unwrap();
+    assert!(all < essential && all > 0, "{all}");
+    assert!(
+        kim.community_record(&gardeners.id.founding())
+            .unwrap()
+            .is_some()
+    );
+
+    // Resumed with room: nothing shows until it has caught up.
+    kim.set_community_quota(100 * MB).await.unwrap();
+    ok(
+        &kim,
+        ClientRequest::CommunityResume {
+            community: gardeners.id,
+        },
+    )
+    .await;
+    let shown = subscription(&kim, &gardeners.id);
+    assert_eq!(shown.state, SubscriptionState::Active);
+    assert_eq!(shown.catch_up, Some(CatchUp::Synchronizing));
+    assert!(kim.community_live(&gardeners.id).unwrap().is_empty());
+    kim.pull_communities().await.unwrap();
+    assert_eq!(subscription(&kim, &gardeners.id).catch_up, None);
+    assert_eq!(content(&kim, &gardeners.id), gardeners.live());
+
+    // Below the founding record: it goes too, and comes back on resuming.
+    let (all, _) = kim.community_record_bytes(&gardeners.id).unwrap();
+    kim.set_community_quota(all.min(100) / 2).await.unwrap();
+    assert_eq!(kim.community_record_bytes(&gardeners.id).unwrap().0, 0);
+    kim.set_community_quota(100 * MB).await.unwrap();
+    ok(
+        &kim,
+        ClientRequest::CommunityResume {
+            community: gardeners.id,
+        },
+    )
+    .await;
+    assert_eq!(
+        subscription(&kim, &gardeners.id).state,
+        SubscriptionState::Checking
+    );
+    kim.pull_communities().await.unwrap();
+    let shown = subscription(&kim, &gardeners.id);
+    assert_eq!(
+        (shown.state, shown.catch_up),
+        (SubscriptionState::Active, None)
+    );
+    let live = content(&kim, &gardeners.id);
+    assert_eq!(live, gardeners.live());
+    for n in &notes[..3] {
+        assert!(!live.contains(&n.id()));
+    }
+}
+
+/// Kim subscribes again to a community whose remains she kept: it catches
+/// up from Bob's node with Alice's offline, and shows as unavailable while
+/// neither answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn catching_up_needs_one_peer_and_says_when_none_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(84);
+    let gardeners = Community::found(
+        start(dir.path(), &net, "Alice").await,
+        SecretKey::generate(),
+        "Gardeners",
+    )
+    .await;
+    for i in 0..5 {
+        gardeners.post(&format!("Note {i}"));
+    }
+    let alices = media(&gardeners.node).await;
+    let bob = start(dir.path(), &net, "Bob").await;
+    bob.subscribe_community(&gardeners.id, Some(alices))
+        .await
+        .unwrap();
+    bob.pull_communities().await.unwrap();
+    let bobs = media(&bob).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.subscribe_community(&gardeners.id, Some(alices))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    let unsubscribe = || ClientRequest::CommunityUnsubscribe {
+        community: gardeners.id,
+    };
+    ok(&kim, unsubscribe()).await;
+    assert_eq!(kim.former_communities().unwrap(), [gardeners.id]);
+
+    // Alice's node offline; Bob's is enough.
+    net.set_online(alices, false);
+    kim.subscribe_community(&gardeners.id, Some(alices))
+        .await
+        .unwrap();
+    assert_eq!(
+        subscription(&kim, &gardeners.id).catch_up,
+        Some(CatchUp::Synchronizing)
+    );
+    ok(
+        &kim,
+        ClientRequest::CommunityContact {
+            community: gardeners.id,
+            endpoint: bobs,
+        },
+    )
+    .await;
+    kim.pull_communities().await.unwrap();
+    assert_eq!(subscription(&kim, &gardeners.id).catch_up, None);
+    assert_eq!(content(&kim, &gardeners.id), gardeners.live());
+
+    // No peer at all, though her remains are here: unavailable, never
+    // caught up by default.
+    ok(&kim, unsubscribe()).await;
+    kim.subscribe_community(&gardeners.id, None).await.unwrap();
+    kim.pull_communities().await.unwrap();
+    assert_eq!(
+        subscription(&kim, &gardeners.id).catch_up,
+        Some(CatchUp::Unavailable)
+    );
+    assert!(kim.community_live(&gardeners.id).unwrap().is_empty());
+
+    // Both offline: unavailable, and caught up once Bob's is back.
+    ok(&kim, unsubscribe()).await;
+    net.set_online(bobs, false);
+    kim.subscribe_community(&gardeners.id, Some(bobs))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    assert_eq!(
+        subscription(&kim, &gardeners.id).catch_up,
+        Some(CatchUp::Unavailable)
+    );
+    assert!(kim.community_live(&gardeners.id).unwrap().is_empty());
+    // Bob's node is back, and Kim names it again, as its first try failed.
+    net.set_online(bobs, true);
+    ok(
+        &kim,
+        ClientRequest::CommunityContact {
+            community: gardeners.id,
+            endpoint: bobs,
+        },
+    )
+    .await;
+    kim.pull_communities().await.unwrap();
+    assert_eq!(subscription(&kim, &gardeners.id).catch_up, None);
+    assert_eq!(content(&kim, &gardeners.id), gardeners.live());
+}
+
+/// Birds wants little, Gardeners more than the budget: Birds gets all it
+/// wants. File F is in both, on disk once and counted in each share. Kim's
+/// cap of 1 MB on Gardeners lets its hold on F go at once; Birds keeps F.
+#[tokio::test(flavor = "multi_thread")]
+async fn shares_by_need_count_holds_and_a_cap_on_one_community_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(85);
+    let alice = SecretKey::generate();
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let gardeners = Community::found(alices_node, alice.clone(), "Gardeners").await;
+    let f = gardeners.file(dir.path(), "f", 1).await;
+    let g = gardeners.file(dir.path(), "g", 3).await;
+    write(&gardeners.node, &note(&alice, gardeners.id, "F", &[f]));
+    write(&gardeners.node, &note(&alice, gardeners.id, "G", &[g]));
+    let birds = found_on(&gardeners.node, &alice, "Birds").await;
+    write(&gardeners.node, &note(&alice, birds, "F too", &[f]));
+
+    let alices = media(&gardeners.node).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.set_community_quota(3 * MB).await.unwrap();
+    for c in [gardeners.id, birds] {
+        kim.subscribe_community(&c, Some(alices)).await.unwrap();
+    }
+    kim.pull_communities().await.unwrap();
+    kim.pull_communities().await.unwrap();
+    let mut on = holds(&kim, &f.blob).await;
+    on.sort();
+    let mut both = vec![gardeners.id, birds];
+    both.sort();
+    assert_eq!(on, both, "F isn't held for both");
+    assert!(holds(&kim, &g.blob).await.is_empty());
+    let b = subscription(&kim, &birds);
+    let gs = subscription(&kim, &gardeners.id);
+    assert_eq!((b.held_bytes, gs.held_bytes), (MB, MB));
+    assert!(b.share_bytes >= b.records_bytes + MB, "{b:?}");
+    assert!(gs.share_bytes + b.share_bytes <= 3 * MB, "{gs:?} {b:?}");
+    assert!(
+        gs.problems
+            .iter()
+            .any(|p| p.contains("wants more room than its share")),
+        "{gs:?}"
+    );
+
+    kim.set_community_limit(&gardeners.id, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(holds(&kim, &f.blob).await, [birds]);
+    let gs = subscription(&kim, &gardeners.id);
+    assert_eq!(gs.state, SubscriptionState::Active);
+    assert_eq!(gs.limit_mb, Some(1));
+    assert!(gs.share_bytes <= MB && gs.held_bytes == 0, "{gs:?}");
+}
+
+/// Twenty communities, each with a file: their fetches take turns, at
+/// most 2 community files at once on the node, and all come.
+#[tokio::test(flavor = "multi_thread")]
+async fn twenty_communities_fetch_at_most_two_files_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(86);
+    let alice = SecretKey::generate();
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let mut communities = Vec::new();
+    let mut files = Vec::new();
+    for i in 0..20 {
+        let id = found_on(&alices_node, &alice, &format!("Club {i}")).await;
+        let file = alices_node
+            .import_community_file(&id, &some_file(dir.path(), &format!("f{i}"), 1))
+            .await
+            .unwrap();
+        write(&alices_node, &note(&alice, id, "a file", &[file]));
+        communities.push(id);
+        files.push(file);
+    }
+    let alices = media(&alices_node).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    for c in &communities {
+        kim.subscribe_community(c, Some(alices)).await.unwrap();
+    }
+    for _ in 0..3 {
+        kim.pull_communities().await.unwrap();
+    }
+    for f in &files {
+        assert!(!holds(&kim, &f.blob).await.is_empty(), "a file didn't come");
+    }
+    let most = kim.most_community_fetches();
+    assert!((1..=2).contains(&most), "{most} at once");
+}
+
+/// 1,000 subscriptions made and ended on Kim's node leave the remains of
+/// at most 100, the newest, within her budget; ending one community again
+/// and again leaves nothing that builds up; and none of it subscribes her.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thousand_subscriptions_leave_bounded_remains() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(87);
+    let kim = start(dir.path(), &net, "Kim").await;
+    let quota = 64 * 1024;
+    kim.set_community_quota(quota).await.unwrap();
+    let mut made = Vec::new();
+    for i in 0..1_000 {
+        let ClientResponse::Community { id } = kim
+            .handle(ClientRequest::CommunityFixture {
+                name: format!("Club {i}"),
+                members: vec![kim.identity()],
+            })
+            .await
+        else {
+            panic!("no community made");
+        };
+        ok(&kim, ClientRequest::CommunityUnsubscribe { community: id }).await;
+        made.push(id);
+    }
+    let former = kim.former_communities().unwrap();
+    assert!(
+        !former.is_empty() && former.len() <= 100,
+        "{}",
+        former.len()
+    );
+    assert_eq!(former, made[made.len() - former.len()..]);
+    let kept: u64 = former
+        .iter()
+        .map(|c| kim.community_record_bytes(c).unwrap().0)
+        .sum();
+    assert!(kept <= quota, "{kept}");
+    assert_eq!(kim.community_record_bytes(&made[0]).unwrap().0, 0);
+    assert!(kim.community_subscriptions().unwrap().is_empty());
+
+    let last = *made.last().unwrap();
+    let before = kim.community_record_bytes(&last).unwrap().0;
+    for _ in 0..50 {
+        kim.subscribe_community(&last, None).await.unwrap();
+        ok(
+            &kim,
+            ClientRequest::CommunityUnsubscribe { community: last },
+        )
+        .await;
+    }
+    let after = kim.community_record_bytes(&last).unwrap().0;
+    assert!(after <= before + 64, "{before} then {after}");
+    assert!(kim.community_subscriptions().unwrap().is_empty());
+}
+
+/// A delete removed for room leaves a tombstone. Bob's node paused before
+/// Alice deleted note 0, so it still has it. Kim's node, paused for room
+/// with its founding record kept, catches up from Bob's alone: note 0 comes
+/// and never shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_removed_for_room_keeps_its_target_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(88);
+    let gardeners = Community::found(
+        start(dir.path(), &net, "Alice").await,
+        SecretKey::generate(),
+        "Gardeners",
+    )
+    .await;
+    let notes: Vec<SignedObject> = (0..5)
+        .map(|i| gardeners.post(&format!("Note {i}")))
+        .collect();
+    let alices = media(&gardeners.node).await;
+    let bob = start(dir.path(), &net, "Bob").await;
+    bob.subscribe_community(&gardeners.id, Some(alices))
+        .await
+        .unwrap();
+    bob.pull_communities().await.unwrap();
+    let pause = ClientRequest::CommunityPause {
+        community: gardeners.id,
+    };
+    ok(&bob, pause).await;
+    let gone = gardeners.take_back(&notes[0]);
+
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.subscribe_community(&gardeners.id, Some(alices))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    assert!(kim.community_stored(&gone.id()).unwrap());
+    let (_, essential) = kim.community_record_bytes(&gardeners.id).unwrap();
+    kim.set_community_quota(essential - 1).await.unwrap();
+    assert_eq!(
+        subscription(&kim, &gardeners.id).state,
+        SubscriptionState::Paused
+    );
+    assert!(!kim.community_stored(&gone.id()).unwrap());
+
+    let resume = |c| ClientRequest::CommunityResume { community: c };
+    ok(&bob, resume(gardeners.id)).await;
+    net.set_online(alices, false);
+    kim.set_community_quota(10 * MB).await.unwrap();
+    ok(&kim, resume(gardeners.id)).await;
+    ok(
+        &kim,
+        ClientRequest::CommunityContact {
+            community: gardeners.id,
+            endpoint: media(&bob).await,
+        },
+    )
+    .await;
+    kim.pull_communities().await.unwrap();
+    assert_eq!(subscription(&kim, &gardeners.id).catch_up, None);
+    assert!(
+        kim.community_stored(&notes[0].id()).unwrap(),
+        "Bob's didn't come"
+    );
+    let shown = content(&kim, &gardeners.id);
+    assert!(
+        !shown.contains(&notes[0].id()),
+        "a deleted note shows again"
+    );
+    assert_eq!(shown, gardeners.live());
+}
+
+/// Kim's budget is 0: she subscribes to three communities and none is made,
+/// with nothing kept. With 20 KB, the first fills it; the second and third
+/// each still get their share, taken from the first's records once each
+/// founding record has checked out, and her records never go past 20 KB. A
+/// record no community has room for isn't kept, even her own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zero_or_full_budget_keeps_nothing_over_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(89);
+    let alice = SecretKey::generate();
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let mut communities = Vec::new();
+    for name in ["Gardeners", "Birds", "Fish"] {
+        let id = found_on(&alices_node, &alice, name).await;
+        for i in 0..60 {
+            write(&alices_node, &note(&alice, id, &format!("{name} {i}"), &[]));
+        }
+        communities.push(id);
+    }
+    let alices = media(&alices_node).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let total = |kim: &Node| -> u64 {
+        communities
+            .iter()
+            .map(|c| kim.community_record_bytes(c).unwrap().0)
+            .sum()
+    };
+
+    kim.set_community_quota(0).await.unwrap();
+    for c in &communities {
+        assert!(kim.subscribe_community(c, Some(alices)).await.is_err());
+    }
+    assert!(kim.community_subscriptions().unwrap().is_empty());
+    assert_eq!(total(&kim), 0);
+
+    let quota = 20_000;
+    kim.set_community_quota(quota).await.unwrap();
+    for (i, c) in communities.iter().enumerate() {
+        kim.subscribe_community(c, Some(alices)).await.unwrap();
+        assert!(total(&kim) <= quota, "{} after subscribing", total(&kim));
+        kim.pull_communities().await.unwrap();
+        kim.pull_communities().await.unwrap();
+        assert!(total(&kim) <= quota, "{} after pulling", total(&kim));
+        assert_eq!(kim.community_subscriptions().unwrap().len(), i + 1);
+    }
+    for c in &communities {
+        let shown = subscription(&kim, c);
+        assert_eq!(shown.state, SubscriptionState::Active, "{shown:?}");
+        assert!(content(&kim, c).len() > 1, "{shown:?}");
+    }
+
+    // Her own: a test community of hers finds no room.
+    let made = kim
+        .handle(ClientRequest::CommunityFixture {
+            name: "Kim's".into(),
+            members: vec![kim.identity()],
+        })
+        .await;
+    assert!(matches!(made, ClientResponse::Error { .. }), "{made:?}");
+    assert!(total(&kim) <= quota);
+}
+
+/// Kim's records fill her share. A delete of one of her notes signed by
+/// someone other than its author makes no room: it's refused, and nothing
+/// of hers is removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_delete_removes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(90);
+    let mallory = SecretKey::generate();
+    let alice = SecretKey::generate();
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let founded = sign(
+        &alice,
+        None,
+        CommunityBody::FixtureFounding(FixtureFounding {
+            name: "Gardeners".into(),
+            members: vec![alice.public(), mallory.public()],
+            rules: String::new(),
+        }),
+    );
+    let id = CommunityId::of_founding(founded.id());
+    write(&alices_node, &founded);
+    alices_node.subscribe_community(&id, None).await.unwrap();
+    let notes: Vec<SignedObject> = (0..100)
+        .map(|i| {
+            let n = note(&alice, id, &format!("Note {i}"), &[]);
+            write(&alices_node, &n);
+            n
+        })
+        .collect();
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.set_community_quota(20_000).await.unwrap();
+    kim.subscribe_community(&id, Some(media(&alices_node).await))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    let held: Vec<&SignedObject> = notes
+        .iter()
+        .filter(|n| kim.community_stored(&n.id()).unwrap())
+        .collect();
+    let before = kim.community_record_bytes(&id).unwrap();
+    let epoch = kim.community_epoch().unwrap();
+    let forged = delete(&mallory, id, held[0]);
+    let peer = media(&alices_node).await;
+    assert!(kim.receive_community(&forged, Some(peer)).is_err());
+    assert_eq!(kim.community_record_bytes(&id).unwrap(), before);
+    assert_eq!(kim.community_epoch().unwrap(), epoch);
+    for n in &held {
+        assert!(kim.community_stored(&n.id()).unwrap());
+    }
+}

@@ -959,6 +959,24 @@ impl ContentStore {
             if let Err(e) = marked {
                 debug!("marking a partner that sent bad data: {e:#}");
             }
+            // And in each community using the file (ADR 0047 §4.4): no
+            // partner of it for 30 days, its claims not taken for 7. Only
+            // bytes shown wrong count; a failed connection costs nothing.
+            let marked = self
+                .db
+                .communities_using(&to_blob_hash(hash))
+                .and_then(|communities| {
+                    let now = now_ms();
+                    for c in communities {
+                        self.db
+                            .bad_partner(&c, &source.node, &source.endpoint, now)?;
+                        self.db.doubt_claims(&c, &source.endpoint, now)?;
+                    }
+                    Ok(())
+                });
+            if let Err(e) = marked {
+                debug!("marking a community partner that sent bad data: {e:#}");
+            }
         }
     }
 
@@ -1147,8 +1165,8 @@ impl ContentStore {
                     Vec::new()
                 }
                 BlobClass::Own => Vec::new(),
-                // The community budget comes in ADR 0047 §4.5; until then
-                // only the disk floor above bounds it.
+                // The community budget is kept by each fetch's plan (ADR
+                // 0047 §4.5), which never fetches past a share.
                 BlobClass::Community => Vec::new(),
                 // Its own quota comes with Help Distribute (ADR 0026 step 2).
                 BlobClass::Distribute => bail!("helping distribute isn't built yet"),
@@ -3738,6 +3756,77 @@ mod tests {
         assert!(counts.received_bytes >= 0.999 * other.len() as f64);
         assert_eq!(counts.tries.round(), 1.0, "{counts:?}");
         assert_eq!(f.record(busy.id()).tries.round(), 1.0);
+    }
+
+    /// ADR 0047 §4.4 for a community's file: bytes that don't match cost
+    /// the sender its partner standing in the community and its claims
+    /// there; a node out of reach loses nothing.
+    #[cfg(feature = "community-fixtures")]
+    #[tokio::test]
+    async fn bad_data_of_a_community_file_marks_its_sender_in_the_community() {
+        use osp_proto::{
+            CommunityBody, CommunityRecord, Payload, SignedObject,
+            community::{CommunityId, CommunityMedia, FixtureFounding, FixtureNote},
+        };
+        let f = Fixture::new().await;
+        let store = f.open_with_quotas(64).await;
+        let data = noise(1);
+        let size = data.len() as u64;
+        let (honest, hash) = f.provider(&data, None).await;
+        let blob = to_blob_hash(hash);
+        let alice = SecretKey::generate();
+        let sign = |community, body| {
+            let record = CommunityRecord {
+                actor: alice.public(),
+                published: osp_proto::rfc3339_from_ms(now_ms() as u64),
+                community,
+                body,
+            };
+            SignedObject::sign(&alice, &Payload::Community(record)).unwrap()
+        };
+        let founded = sign(
+            None,
+            CommunityBody::FixtureFounding(FixtureFounding {
+                name: "Gardeners".into(),
+                members: vec![alice.public()],
+                rules: String::new(),
+            }),
+        );
+        let c = CommunityId::of_founding(founded.id());
+        let uses = sign(
+            Some(c),
+            CommunityBody::FixtureNote(FixtureNote {
+                content: "a file".into(),
+                media: vec![CommunityMedia { blob, size }],
+            }),
+        );
+        for obj in [&founded, &uses] {
+            f.db.receive_community(obj, None, now_ms(), |o| o.verify())
+                .unwrap();
+        }
+        let liar = f.serve(Fake::liar()).await;
+        let nowhere = SecretKey::generate().public();
+        let now = now_ms();
+        for peer in [liar.id(), nowhere, honest.id()] {
+            f.db.credit_partner(&c, &peer, &peer, Way::ServedMe, 1_000, now)
+                .unwrap();
+        }
+        let sources = plain_sources(Vec::new(), vec![liar.id(), nowhere, honest.id()]);
+        store
+            .download(&blob, sources, BlobHold::community(&c), size)
+            .await
+            .unwrap();
+        let now = now_ms();
+        let partners: Vec<EndpointId> =
+            f.db.partners(&c, now)
+                .unwrap()
+                .into_iter()
+                .map(|(node, _)| node)
+                .collect();
+        assert!(!partners.contains(&liar.id()), "{partners:?}");
+        assert!(partners.contains(&nowhere));
+        assert!(f.db.claims_doubted(&c, &liar.id(), now).unwrap());
+        assert!(!f.db.claims_doubted(&c, &nowhere, now).unwrap());
     }
 
     #[tokio::test]

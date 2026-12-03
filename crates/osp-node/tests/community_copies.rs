@@ -339,9 +339,10 @@ async fn a_claim_is_judged_by_its_check() {
         .unwrap();
     kim.pull_communities().await.unwrap();
     assert!(held(&kim, &one.blob).await && held(&kim, &two.blob).await);
-    // A subscriber with no room holds none of the files.
+    // A subscriber with no room for files holds none of them.
     let liars_node = start(dir.path(), &net, "Liar", 2).await;
-    liars_node.set_community_quota(0).await.unwrap();
+    // Room for records, none for a 1 MB file.
+    liars_node.set_community_quota(64 * 1024).await.unwrap();
     liars_node
         .subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
         .await

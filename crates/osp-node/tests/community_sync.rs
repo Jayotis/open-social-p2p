@@ -359,9 +359,11 @@ async fn a_subscription_goes_through_every_state() {
     let sub = subscribe(&kim, &gardeners, Some(media(&alices_node).await)).await;
     assert_eq!(sub.state, SubscriptionState::Active);
     assert_eq!(pull(&kim).await.stored, 1);
-    assert_eq!(subscriptions(&kim).await, std::slice::from_ref(&sub));
+    let row = |s: &CommunitySubscription| (s.community, s.state, s.since_ms);
+    let rows: Vec<_> = subscriptions(&kim).await.iter().map(row).collect();
+    assert_eq!(rows, [row(&sub)]);
     // Subscribing twice changes nothing: no second declaration.
-    assert_eq!(subscribe(&kim, &gardeners, None).await, sub);
+    assert_eq!(row(&subscribe(&kim, &gardeners, None).await), row(&sub));
     assert_eq!(declarations(&kim, &gardeners), ["participation"]);
     subscribe(&jimmys_node, &gardeners, Some(media(&kim).await)).await;
     assert_eq!(pull(&jimmys_node).await.stored, 1);

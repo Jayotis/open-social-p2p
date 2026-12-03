@@ -65,10 +65,25 @@ impl Db {
         Ok(self.conn().query_row(
             "SELECT EXISTS (SELECT 1 FROM holds h
                             JOIN community_subscriptions s ON s.community = h.post
-                            WHERE h.hash = ?1 AND h.kind = 'community' AND s.state = 'active')",
+                            WHERE h.hash = ?1 AND h.kind = 'community' AND s.state = 'active'
+                              AND s.community NOT IN (SELECT community FROM community_catch_up))",
             params![blob.to_string()],
             |r| r.get(0),
         )?)
+    }
+
+    /// The communities whose live records use `blob`, or that hold it.
+    pub(crate) fn communities_using(&self, blob: &BlobHash) -> Result<Vec<CommunityId>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT community FROM community_media WHERE blob = ?1
+             UNION
+             SELECT post FROM holds WHERE kind = 'community' AND hash = ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![blob.to_string()], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(|c| c.parse()).collect()
     }
 
     /// The communities `blob` is held for, for tests.

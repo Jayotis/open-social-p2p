@@ -40,7 +40,7 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
-    db::{BlobHold, now_ms, partners::Way, subscriptions::Subscription},
+    db::{BlobHold, now_ms, partners::Way},
     node::{Core, Node},
     store::{Source, Sources},
 };
@@ -58,6 +58,10 @@ pub enum Received {
     /// Would have waited, but too many records wait already. It isn't lost:
     /// it's offered again on the next sync.
     Dropped,
+    /// Not taken: its community has no room for it (ADR 0047 §4.5). An
+    /// ordinary record is passed over until room comes; nothing more comes
+    /// in after an essential one until then.
+    NoRoom { essential: bool },
 }
 
 /// What one round of pulling did, over every community and peer.
@@ -203,9 +207,19 @@ impl Core {
         obj: &SignedObject,
         from: Option<EndpointId>,
     ) -> Result<Received> {
-        let received = self
-            .db
-            .receive_community(obj, from, now_ms(), |o| self.verify_received(o))?;
+        // Every record, the owner's own too, comes in only within its
+        // community's room (§4.5), taken before it's checked; anything
+        // removed for it goes only once it has passed its checks.
+        let gate = self.gate(obj, from.is_none())?;
+        let admitted = self.db.receive_admitted(
+            obj,
+            from,
+            now_ms(),
+            |o| self.verify_received(o),
+            gate.admission().as_ref(),
+        );
+        self.settle(&gate, &admitted)?;
+        let received = admitted?.received;
         // A delete, or records woken by one, may leave a file no live
         // record of the community uses: its hold goes at once (§4.3).
         if let Received::Stored { woke } = received
@@ -382,47 +396,56 @@ impl Core {
             .collect();
         let potential = self.db.potential_due(community, now)?;
         let mut used = HashSet::new();
-        for kind in [partners, unworked, potential.clone()] {
-            let mut candidates = shuffled(kind);
-            candidates.retain(|p| !used.contains(p));
-            if candidates.is_empty() {
-                candidates = shuffled(reachable.clone());
+        let mut answered = false;
+        let result = async {
+            for kind in [partners, unworked, potential.clone()] {
+                let mut candidates = shuffled(kind);
                 candidates.retain(|p| !used.contains(p));
-            }
-            for peer in candidates.into_iter().take(MAX_ATTEMPTS) {
-                if !self.db.subscription_active(community)? {
-                    return Ok(());
+                if candidates.is_empty() {
+                    candidates = shuffled(reachable.clone());
+                    candidates.retain(|p| !used.contains(p));
                 }
-                used.insert(peer);
-                let is_try = potential.contains(&peer);
-                if is_try && !self.db.note_try(community, &peer, now_ms())? {
-                    debug!("the node's tries for today are used up");
-                    break;
-                }
-                match self.pull_community(community, peer, pulled).await {
-                    Ok(served) => {
-                        if is_try && !served {
-                            self.db.note_try_failed(community, &peer, now_ms())?;
-                        }
+                for peer in candidates.into_iter().take(MAX_ATTEMPTS) {
+                    if !self.db.subscription_active(community)? {
+                        return Ok(());
+                    }
+                    used.insert(peer);
+                    let is_try = potential.contains(&peer);
+                    if is_try && !self.db.note_try(community, &peer, now_ms())? {
+                        debug!("the node's tries for today are used up");
                         break;
                     }
-                    Err(e) => {
-                        pulled.failed += 1;
-                        if is_try {
-                            self.db.note_try_failed(community, &peer, now_ms())?;
-                        } else {
-                            self.db.note_unanswered(community, &peer, now_ms())?;
+                    match self.pull_community(community, peer, pulled).await {
+                        Ok(served) => {
+                            answered = true;
+                            if is_try && !served {
+                                self.db.note_try_failed(community, &peer, now_ms())?;
+                            }
+                            break;
                         }
-                        debug!(
-                            "pulling community {} from {} stopped: {e:#}",
-                            community.fmt_short(),
-                            peer.fmt_short()
-                        );
+                        Err(e) => {
+                            pulled.failed += 1;
+                            if is_try {
+                                self.db.note_try_failed(community, &peer, now_ms())?;
+                            } else {
+                                self.db.note_unanswered(community, &peer, now_ms())?;
+                            }
+                            debug!(
+                                "pulling community {} from {} stopped: {e:#}",
+                                community.fmt_short(),
+                                peer.fmt_short()
+                            );
+                        }
                     }
                 }
             }
+            anyhow::Ok(())
         }
-        Ok(())
+        .await;
+        // A community catching up shows as unavailable while none of its
+        // peers answers (§4.5).
+        crate::community_copies::mark(&self.community_room.unanswered, community, !answered);
+        result
     }
 
     /// Fetches files live records of `community` use that this node doesn't
@@ -454,6 +477,7 @@ impl Core {
             }
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
             fetches.push(async move {
+                let _fetching = Fetching::start(&self.community_room);
                 let fetched = self.store.download(&blob, sources, hold, size);
                 tokio::select! {
                     fetched = fetched => match fetched {
@@ -579,6 +603,9 @@ impl Core {
             Some(SubscriptionState::Active) => {}
             Some(SubscriptionState::Paused) => self.resume_subscription(community)?,
             None | Some(SubscriptionState::Checking) => {
+                // A former subscription's remains: it catches up before it
+                // shows anything (§4.5).
+                self.db.subscribe_again(community)?;
                 if self.db.community_founded(community)? {
                     self.activate_subscription(community)?;
                 } else {
@@ -598,11 +625,12 @@ impl Core {
                 self.check_founding(community, contact).await?;
             }
         }
-        let sub = self
-            .db
-            .subscription(community)?
-            .context("its founding record didn't check out: not subscribed")?;
-        Ok(shown(sub))
+        let sub = self.db.subscription(community)?.context(
+            "its founding record didn't check out, or found no room in the community \
+                 budget: not subscribed",
+        )?;
+        let budget = self.community_budget(now_ms())?;
+        self.show_subscription(sub, &budget)
     }
 
     /// Asks `peer` for a checking subscription's founding record and runs
@@ -627,7 +655,10 @@ impl Core {
             .and_then(|obj| Ok((self.store_founding(community, &obj, peer)?, obj)));
         match checked {
             Ok((new, obj)) => {
-                self.activate_subscription(community)?;
+                if let Err(e) = self.activate_subscription(community) {
+                    info!("community {}: {e:#}", community.fmt_short());
+                    return Ok(());
+                }
                 self.db.note_served(community, &peer, now_ms())?;
                 // Kim lacked it and it passed: work for the partner record.
                 if new {
@@ -741,8 +772,18 @@ impl Core {
         if !self.db.activate_subscription(community, now_ms())? {
             return Ok(());
         }
-        let declared =
-            self.sign_community(community, CommunityBody::Participation(Participation {}))?;
+        // Its room first: the declaration counts in it (§4.5). With no room
+        // for it, the subscription isn't made.
+        let declared = self.refresh_rooms_now().and_then(|()| {
+            self.sign_community(community, CommunityBody::Participation(Participation {}))
+        });
+        let declared = match declared {
+            Ok(declared) => declared,
+            Err(e) => {
+                self.db.end_subscription(community)?;
+                bail!("no room in the community budget to subscribe: {e:#}");
+            }
+        };
         self.db.set_declaration(community, &declared)?;
         info!(%community, "subscribed");
         Ok(())
@@ -795,11 +836,51 @@ impl Core {
         match self.subscription_state(community)? {
             Some(SubscriptionState::Active | SubscriptionState::Checking) => Ok(()),
             Some(SubscriptionState::Paused) => {
+                let room_paused = self
+                    .db
+                    .subscription(community)?
+                    .is_some_and(|s| s.room_paused);
+                if !room_paused {
+                    self.db.move_subscription(
+                        community,
+                        SubscriptionState::Paused,
+                        SubscriptionState::Active,
+                    )?;
+                    return Ok(());
+                }
+                // Paused for room (§4.5): its founding record is checked
+                // again, pulled if it went, and it catches up before it
+                // shows anything. If it still doesn't fit, it's paused
+                // again.
+                self.db.clear_room_pause(community)?;
+                if !self.db.community_founded(community)? {
+                    self.db.move_subscription(
+                        community,
+                        SubscriptionState::Paused,
+                        SubscriptionState::Checking,
+                    )?;
+                    return Ok(());
+                }
                 self.db.move_subscription(
                     community,
                     SubscriptionState::Paused,
                     SubscriptionState::Active,
                 )?;
+                self.refresh_rooms_now()?;
+                let declared = self
+                    .db
+                    .subscription(community)?
+                    .and_then(|s| s.declaration)
+                    .map(|d| self.db.community_stored(&d))
+                    .transpose()?
+                    .unwrap_or(false);
+                if !declared {
+                    let declared = self.sign_community(
+                        community,
+                        CommunityBody::Participation(Participation {}),
+                    )?;
+                    self.db.set_declaration(community, &declared)?;
+                }
                 Ok(())
             }
             None => bail!("not subscribed to that community"),
@@ -808,8 +889,9 @@ impl Core {
 
     /// Ends the subscription at once: no more pulling or serving, its peers
     /// and cursors forgotten, before anything else. Then signs the
-    /// withdrawal of its declaration, kept on this node only. Records stay
-    /// until 4.5 removes them; partners fade as they do.
+    /// withdrawal of its declaration, kept on this node only, and removes
+    /// its records but for its founding record and the owner's own
+    /// declarations (§4.5); partners fade as they do.
     pub(crate) async fn unsubscribe(&self, community: &CommunityId) -> Result<()> {
         let freed = {
             let _held = self
@@ -823,21 +905,31 @@ impl Core {
             // Its holds go at once; a file nothing else keeps is refused
             // from now and its bytes go (§4.3).
             let freed = self.db.release_community(community)?;
-            if let Some(declaration) = ended.declaration {
-                self.sign_community(
+            // A declaration removed for room has nothing to withdraw.
+            let declaration = match ended.declaration {
+                Some(d) if self.db.community_stored(&d)? => Some(d),
+                _ => None,
+            };
+            self.db
+                .leave_remains(community, declaration.as_ref(), now_ms())?;
+            // Remains stay within the budget at once, the oldest going.
+            self.fit_former(&self.community_budget(now_ms())?)?;
+            self.refresh_rooms_now()?;
+            // Kept within the room left, like any record: without it, there's
+            // nothing to say on this node alone that wasn't said by ending it.
+            if let Some(declaration) = declaration
+                && let Err(e) = self.sign_community(
                     community,
                     CommunityBody::Withdrawal(Withdrawal { declaration }),
-                )?;
+                )
+            {
+                info!(%community, "the withdrawal wasn't kept: {e:#}");
             }
             freed
         };
         self.store.let_go(&freed).await;
         info!(%community, "unsubscribed");
         Ok(())
-    }
-
-    pub(crate) fn community_subscriptions(&self) -> Result<Vec<CommunitySubscription>> {
-        Ok(self.db.subscriptions()?.into_iter().map(shown).collect())
     }
 
     /// One community from one peer's media endpoint, through a viewing
@@ -982,7 +1074,15 @@ impl Pull<'_> {
                 if let Some(e) = fetch_error {
                     return Err(e);
                 }
-                if !more || cursor != last {
+                if cursor != last {
+                    break;
+                }
+                // This peer's list read to its end: one is enough to
+                // catch up in this scope (§4.5).
+                if !more {
+                    if db.scope_read(self.community, scope)? {
+                        info!(community = %self.community.fmt_short(), "caught up");
+                    }
                     break;
                 }
             }
@@ -1001,11 +1101,25 @@ impl Pull<'_> {
         pulled: &mut Pulled,
     ) -> Result<(HashSet<ObjectId>, Option<anyhow::Error>)> {
         let db = &self.core.db;
+        // With no room for another ordinary record, only essential ones
+        // are fetched; the rest are passed over until room comes (§4.5).
+        let full = self.core.ordinary_full(self.community);
         let mut lacking = Vec::new();
+        let mut passed_over = false;
         for r in listed {
-            if !db.community_has(&r.id)? {
-                lacking.push(r);
+            if db.community_has(&r.id)? {
+                continue;
             }
+            if full
+                && !crate::community_budget::essential_on_arrival(self.community, &r.id, &r.kind)
+            {
+                passed_over = true;
+                continue;
+            }
+            lacking.push(r);
+        }
+        if passed_over {
+            db.set_behind(self.community, true)?;
         }
         // Stable: oldest first within each.
         lacking.sort_by_key(|r| r.kind != "delete");
@@ -1086,6 +1200,12 @@ impl Pull<'_> {
                     Ok(Received::Dropped) => {
                         held_back.insert(*id);
                     }
+                    // Nothing after it comes in until there's room.
+                    Ok(Received::NoRoom { essential: true }) => {
+                        held_back.insert(*id);
+                    }
+                    // Passed over; its community is behind.
+                    Ok(Received::NoRoom { essential: false }) => {}
                     Err(e) => {
                         refused = true;
                         debug!("a community record from a peer was refused: {e:#}")
@@ -1134,12 +1254,23 @@ async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityRespo
     }
 }
 
-/// A subscription as the owner's requests show it.
-fn shown(sub: Subscription) -> CommunitySubscription {
-    CommunitySubscription {
-        community: sub.community,
-        state: sub.state,
-        since_ms: sub.since_ms,
+/// One community file being fetched, counted while it lasts.
+struct Fetching<'a>(&'a crate::community_copies::Room);
+
+impl<'a> Fetching<'a> {
+    fn start(room: &'a crate::community_copies::Room) -> Self {
+        use std::sync::atomic::Ordering;
+        let now = room.fetching.fetch_add(1, Ordering::Relaxed) + 1;
+        room.most_fetching.fetch_max(now, Ordering::Relaxed);
+        Self(room)
+    }
+}
+
+impl Drop for Fetching<'_> {
+    fn drop(&mut self) {
+        self.0
+            .fetching
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1266,6 +1397,54 @@ impl Node {
     /// as the owner lowering or raising it does: copies over it go at once.
     pub async fn set_community_quota(&self, bytes: u64) -> Result<()> {
         self.core.set_community_quota(bytes).await
+    }
+
+    /// The owner's cap on one community, as `CommunityLimit` sets it.
+    pub async fn set_community_limit(
+        &self,
+        community: &CommunityId,
+        mb: Option<u64>,
+    ) -> Result<()> {
+        self.core.set_community_limit(community, mb).await
+    }
+
+    /// Every subscription, as `CommunitySubscriptions` shows it.
+    pub fn community_subscriptions(&self) -> Result<Vec<CommunitySubscription>> {
+        self.core.community_subscriptions()
+    }
+
+    /// Bytes of the records this node keeps for `community`, and of the
+    /// essential ones among them. For tests and `osp-sim`.
+    pub fn community_record_bytes(&self, community: &CommunityId) -> Result<(u64, u64)> {
+        let b = self.core.db.community_record_bytes(community)?;
+        Ok((b.all, b.essential))
+    }
+
+    /// This node's community epoch. For tests.
+    pub fn community_epoch(&self) -> Result<String> {
+        self.core.db.community_epoch()
+    }
+
+    /// Whether `community`'s record `id` is stored, live or not. For tests.
+    pub fn community_stored(&self, id: &ObjectId) -> Result<bool> {
+        self.core.db.community_stored(id)
+    }
+
+    /// Former subscriptions whose remains this node keeps, the oldest
+    /// first. For tests.
+    pub fn former_communities(&self) -> Result<Vec<CommunityId>> {
+        Ok(self
+            .core
+            .db
+            .former_subscriptions()?
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect())
+    }
+
+    /// The most community files fetched at once since the node started.
+    pub fn most_community_fetches(&self) -> usize {
+        self.core.most_community_fetches()
     }
 
     /// Copies of `blob` confirmed elsewhere for `community`, as this node
