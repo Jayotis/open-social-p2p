@@ -187,6 +187,10 @@ const MAX_SMALL_TRANSFERS: usize = 8;
 /// the serving rules can refuse it, with news of its transfer, which says how
 /// much was sent to each node (ADR 0011); pushes (writes into our store) are
 /// off. `protocol` turns on throttling when there is an upload cap.
+/// How often a transfer of a file served only for a community checks that
+/// its subscription is still active.
+const COMMUNITY_SERVE_CHECK: Duration = Duration::from_secs(1);
+
 const EVENT_MASK: EventMask = EventMask {
     connected: ConnectMode::Intercept,
     get: RequestMode::InterceptLog,
@@ -361,6 +365,18 @@ impl ContentStore {
         Ok(self.store.has(to_hash(hash)).await?)
     }
 
+    /// Adds `hold` to a blob stored completely, as when a community's
+    /// record uses a file this node has for another reason (ADR 0047 §4.3).
+    /// False if it isn't here whole.
+    pub(crate) async fn hold_if_complete(&self, hash: &BlobHash, hold: BlobHold) -> Result<bool> {
+        let h = to_hash(hash);
+        let Some(size) = self.size(h).await? else {
+            return Ok(false);
+        };
+        self.keep(h, hold, size).await?;
+        Ok(true)
+    }
+
     /// The blob's size if it is stored completely.
     pub async fn stored_size(&self, hash: &BlobHash) -> Result<Option<u64>> {
         self.size(to_hash(hash)).await
@@ -457,6 +473,18 @@ impl ContentStore {
         {
             debug!("noting a fetch: {e:#}");
         }
+        // A community's file, checked whole: work for its partner record
+        // (ADR 0047 §4.2), from everyone who sent part of it.
+        if via.is_none()
+            && class == BlobClass::Community
+            && let Some(founding) = hold.post
+            && let Err(e) = self.note_community_partners(
+                &osp_proto::CommunityId::from_bytes(*founding.as_bytes()),
+                &tally,
+            )
+        {
+            debug!("noting community partners: {e:#}");
+        }
         // A file fetched ahead of time for a followed author, with no one
         // waiting, is the swarm's work (ADR 0023).
         if via.is_none()
@@ -490,6 +518,26 @@ impl ContentStore {
                 .map_or(*node, |(_, e)| *e);
             self.db
                 .credit_partner(&author, node, &endpoint, Way::ServedMe, *bytes, now)?;
+        }
+        Ok(())
+    }
+
+    /// Credits the nodes that sent part of a community's file, now complete
+    /// and checked, as partners for the community's swarm.
+    fn note_community_partners(
+        &self,
+        community: &osp_proto::CommunityId,
+        tally: &Tally,
+    ) -> Result<()> {
+        let now = now_ms();
+        for (node, bytes) in &tally.sent {
+            let endpoint = tally
+                .reached_at
+                .iter()
+                .find(|(n, _)| n == node)
+                .map_or(*node, |(_, e)| *e);
+            self.db
+                .credit_partner(community, node, &endpoint, Way::ServedMe, *bytes, now)?;
         }
         Ok(())
     }
@@ -1088,6 +1136,9 @@ impl ContentStore {
                     Vec::new()
                 }
                 BlobClass::Own => Vec::new(),
+                // The community budget comes in ADR 0047 §4.5; until then
+                // only the disk floor above bounds it.
+                BlobClass::Community => Vec::new(),
                 // Its own quota comes with Help Distribute (ADR 0026 step 2).
                 BlobClass::Distribute => bail!("helping distribute isn't built yet"),
             };
@@ -1949,6 +2000,7 @@ async fn enforce_serving_rules(
 ) {
     let mut peers: HashMap<u64, Option<EndpointId>> = HashMap::new();
     while let Some(msg) = rx.recv().await {
+        let mut community_only = false;
         // Requests for data: who asked, whether the rules allow it, whether
         // it is small, the large blob it is for and whether it asks for
         // only part of it, and the channels for the answer and for news of
@@ -1958,11 +2010,13 @@ async fn enforce_serving_rules(
             ProviderMessage::GetRequestReceived(msg) => {
                 let peer = peers.get(&msg.inner.connection_id).copied().flatten();
                 let request = &msg.inner.request;
-                let size = request
+                let serving = request
                     .ranges
                     .is_blob()
-                    .then(|| rules.may_serve(&db, request.hash, peer))
+                    .then(|| rules.serving(&db, request.hash, peer))
                     .flatten();
+                community_only = serving.is_some_and(|(_, c)| c);
+                let size = serving.map(|(size, _)| size);
                 let whole = matches!(request.ranges.as_single(), Some((0, r)) if r.is_all());
                 let ranges = request
                     .ranges
@@ -2054,7 +2108,34 @@ async fn enforce_serving_rules(
                 let mut updates = updates;
                 let mut sent = None;
                 let mut completed = false;
-                while let Ok(Some(update)) = updates.recv().await {
+                // A file served only for a community stops when its
+                // subscription does (ADR 0047 §4.1): dropping the updates
+                // makes the provider's next progress report fail, which
+                // ends the transfer.
+                let stopped = async {
+                    match (community_only, served) {
+                        (true, Some(hash)) => loop {
+                            tokio::time::sleep(COMMUNITY_SERVE_CHECK).await;
+                            if !db
+                                .community_file_served(&to_blob_hash(hash))
+                                .unwrap_or(false)
+                            {
+                                break;
+                            }
+                        },
+                        _ => std::future::pending::<()>().await,
+                    }
+                };
+                tokio::pin!(stopped);
+                loop {
+                    let update = tokio::select! {
+                        update = updates.recv() => update,
+                        () = &mut stopped => {
+                            debug!("a community's file stopped being served mid-transfer");
+                            break;
+                        }
+                    };
+                    let Ok(Some(update)) = update else { break };
                     match update {
                         RequestUpdate::Completed(done) => {
                             completed = true;
@@ -2064,6 +2145,7 @@ async fn enforce_serving_rules(
                         _ => {}
                     }
                 }
+                drop(updates);
                 if let (Some(hash), Some(bytes)) = (served, sent)
                     && bytes > 0
                     && let Err(e) = db.count_shared_served(&to_blob_hash(hash), bytes)
@@ -2471,6 +2553,13 @@ impl Rules {
     /// The blob's size, if `peer` may download it. A refusal is the same
     /// whether the blob is held or not.
     fn may_serve(&self, db: &Db, hash: Hash, peer: Option<EndpointId>) -> Option<u64> {
+        self.serving(db, hash, peer).map(|(size, _)| size)
+    }
+
+    /// As `may_serve`, and whether it's served only because a community
+    /// this node actively subscribes to holds it (ADR 0047 §4.3), so the
+    /// transfer stops if the subscription is paused or ended meanwhile.
+    fn serving(&self, db: &Db, hash: Hash, peer: Option<EndpointId>) -> Option<(u64, bool)> {
         // A blocked file is let go, but one still in the store isn't served.
         let blob = to_blob_hash(hash);
         if db
@@ -2495,14 +2584,20 @@ impl Rules {
         };
         // My own devices get anything held, through the public list's
         // endpoints; the hosting key serves its list and nothing else.
-        let allowed = self.list.serves(&held, self.share_prefetched)
+        let listed = self.list.serves(&held, self.share_prefetched)
             || (self.list == ServingList::Public
                 && !held.is_empty()
                 && peer.is_some_and(|p| db.is_device(&p).unwrap_or(false)));
-        if !allowed {
+        // A community's file, while its subscription is active.
+        let for_community = !listed
+            && self.list == ServingList::Public
+            && held.contains(&BlobClass::Community)
+            && db.community_file_served(&blob).unwrap_or(false);
+        if !listed && !for_community {
             debug!(hash = %hash.fmt_short(), ?peer, ?held, list = ?self.list, "refused blob request");
+            return None;
         }
-        allowed.then_some(size)
+        Some((size, for_community))
     }
 }
 

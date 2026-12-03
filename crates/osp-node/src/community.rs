@@ -39,8 +39,9 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
-    db::{now_ms, partners::Way, subscriptions::Subscription},
+    db::{BlobHold, now_ms, partners::Way, subscriptions::Subscription},
     node::{Core, Node},
+    store::{Source, Sources},
 };
 
 /// What became of a community record that passed its checks so far.
@@ -89,6 +90,10 @@ const MAX_ANSWER_FRAME: u32 = 2 * MAX_GET_PAGE_BYTES as u32;
 /// Most `ids` pages in one pull of a community from one peer, so a busy one
 /// can't take all of the node's sync time (§2.4).
 const MAX_PAGES: usize = 10;
+/// Community files fetched at once, on the whole node (ADR 0047 §4.5).
+const MAX_FILES_AT_ONCE: usize = 2;
+/// How often a community's fetch checks that its subscription is active.
+const INACTIVE_CHECK: Duration = Duration::from_secs(1);
 /// Candidates one place of a round tries before it's given up (ADR 0047
 /// §4.2: a busy or absent node gives its place to the next).
 const MAX_ATTEMPTS: usize = 3;
@@ -197,8 +202,24 @@ impl Core {
         obj: &SignedObject,
         from: Option<EndpointId>,
     ) -> Result<Received> {
-        self.db
-            .receive_community(obj, from, now_ms(), |o| self.verify_received(o))
+        let received = self
+            .db
+            .receive_community(obj, from, now_ms(), |o| self.verify_received(o))?;
+        // A delete, or records woken by one, may leave a file no live
+        // record of the community uses: its hold goes at once (§4.3).
+        if let Received::Stored { woke } = received
+            && let Ok(Payload::Community(record)) = obj.stored_payload()
+            && (record.deletes().is_some() || woke > 0)
+        {
+            let freed = self
+                .db
+                .release_unused_community_files(&record.community_of(obj.id()))?;
+            self.letting_go
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(freed);
+        }
+        Ok(received)
     }
 
     /// One answer on `osp/community/0`. Asking is never a relationship:
@@ -283,6 +304,13 @@ impl Core {
                 self.check_founding(&community, peer).await?;
             }
         }
+        let freed = std::mem::take(
+            &mut *self
+                .letting_go
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        self.store.let_go(&freed).await;
         let forgotten = self.db.forget_quiet_peers(now_ms())?;
         if forgotten > 0 {
             debug!("{forgotten} community peers served nothing checked for 14 days");
@@ -304,6 +332,7 @@ impl Core {
         }
         for community in active {
             self.pull_places(&community, &mut pulled).await?;
+            self.fetch_community_files(&community).await?;
         }
         Ok(pulled)
     }
@@ -375,6 +404,59 @@ impl Core {
             }
         }
         Ok(())
+    }
+
+    /// Fetches files live records of `community` use that this node doesn't
+    /// hold for it (ADR 0047 §4.3), at most `MAX_FILES_AT_ONCE` at once for
+    /// the whole node, as rounds take the communities in turn. One already
+    /// here for another reason is only held for the community too. Each
+    /// comes from the community's reachable peers, one at a time, and is
+    /// checked against its hash; if the subscription is paused or ended
+    /// meanwhile, the fetch is cancelled. Which files first, and how many
+    /// fit the community's share, are 4.4's and 4.5's.
+    async fn fetch_community_files(&self, community: &CommunityId) -> Result<()> {
+        if !self.db.subscription_active(community)? {
+            return Ok(());
+        }
+        let hold = BlobHold::community(community);
+        let mut fetches = Vec::new();
+        for (blob, size) in self
+            .db
+            .community_files_wanted(community, MAX_FILES_AT_ONCE)?
+        {
+            if self.store.hold_if_complete(&blob, hold).await? {
+                continue;
+            }
+            let peers = shuffled(self.db.reachable_ready(community, now_ms())?);
+            if peers.is_empty() {
+                break;
+            }
+            let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
+            fetches.push(async move {
+                let fetched = self.store.download(&blob, sources, hold, size);
+                tokio::select! {
+                    fetched = fetched => match fetched {
+                        Ok(_) => debug!(blob = %blob.fmt_short(), "fetched a community's file"),
+                        Err(e) => debug!(blob = %blob.fmt_short(), "a community's file didn't come: {e:#}"),
+                    },
+                    () = self.until_inactive(community) => {
+                        debug!(blob = %blob.fmt_short(), "a community's fetch stopped with its subscription");
+                    }
+                }
+            });
+        }
+        n0_future::join_all(fetches).await;
+        Ok(())
+    }
+
+    /// Returns once `community` isn't actively subscribed to.
+    async fn until_inactive(&self, community: &CommunityId) {
+        loop {
+            tokio::time::sleep(INACTIVE_CHECK).await;
+            if !self.db.subscription_active(community).unwrap_or(false) {
+                return;
+            }
+        }
     }
 
     /// Introduces this node to the reachable peer `peer` and asks it for
@@ -683,21 +765,28 @@ impl Core {
     /// and cursors forgotten, before anything else. Then signs the
     /// withdrawal of its declaration, kept on this node only. Records stay
     /// until 4.5 removes them; partners fade as they do.
-    pub(crate) fn unsubscribe(&self, community: &CommunityId) -> Result<()> {
-        let _held = self
-            .subscribing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let ended = self
-            .db
-            .end_subscription(community)?
-            .context("not subscribed to that community")?;
-        if let Some(declaration) = ended.declaration {
-            self.sign_community(
-                community,
-                CommunityBody::Withdrawal(Withdrawal { declaration }),
-            )?;
-        }
+    pub(crate) async fn unsubscribe(&self, community: &CommunityId) -> Result<()> {
+        let freed = {
+            let _held = self
+                .subscribing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let ended = self
+                .db
+                .end_subscription(community)?
+                .context("not subscribed to that community")?;
+            // Its holds go at once; a file nothing else keeps is refused
+            // from now and its bytes go (§4.3).
+            let freed = self.db.release_community(community)?;
+            if let Some(declaration) = ended.declaration {
+                self.sign_community(
+                    community,
+                    CommunityBody::Withdrawal(Withdrawal { declaration }),
+                )?;
+            }
+            freed
+        };
+        self.store.let_go(&freed).await;
         info!(%community, "unsubscribed");
         Ok(())
     }
@@ -1106,6 +1195,35 @@ impl Node {
     /// trying again the founding records of those checking.
     pub async fn pull_communities(&self) -> Result<Pulled> {
         self.core.pull_communities().await
+    }
+
+    /// Copies a local file into the store, held for `community` as its
+    /// author's node holds the files of a community post (ADR 0047 §4.3),
+    /// and returns the reference a `fixture_note` names it by.
+    #[cfg(feature = "community-fixtures")]
+    pub async fn import_community_file(
+        &self,
+        community: &CommunityId,
+        path: &std::path::Path,
+    ) -> Result<osp_proto::community::CommunityMedia> {
+        let (blob, size) = self
+            .core
+            .store
+            .import(path, BlobHold::community(community))
+            .await?;
+        Ok(osp_proto::community::CommunityMedia { blob, size })
+    }
+
+    /// Whether this node holds `blob` whole, and for which communities. For
+    /// tests.
+    pub async fn community_file(
+        &self,
+        blob: &osp_proto::BlobHash,
+    ) -> Result<(bool, Vec<CommunityId>)> {
+        Ok((
+            self.core.store.stored_size(blob).await?.is_some(),
+            self.core.db.community_holds_of(blob)?,
+        ))
     }
 
     /// Picks a new community epoch, as trimming the records will.

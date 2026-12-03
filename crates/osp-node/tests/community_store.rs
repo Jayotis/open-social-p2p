@@ -38,6 +38,7 @@ fn record(by: &SecretKey, community: Option<CommunityId>, body: CommunityBody) -
 fn note(by: &SecretKey, community: CommunityId, text: &str) -> Payload {
     let body = CommunityBody::FixtureNote(FixtureNote {
         content: text.into(),
+        media: Vec::new(),
     });
     record(by, Some(community), body)
 }

@@ -73,6 +73,7 @@ fn founding(by: &SecretKey, name: &str, members: &[&SecretKey]) -> (SignedObject
 fn note(by: &SecretKey, community: CommunityId, text: &str) -> SignedObject {
     let body = CommunityBody::FixtureNote(FixtureNote {
         content: text.into(),
+        media: Vec::new(),
     });
     sign(by, Some(community), body)
 }
