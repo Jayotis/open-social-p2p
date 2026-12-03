@@ -28,7 +28,7 @@ use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, SignedObject,
     community::{
         COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, HeldRecord, MAX_GET_IDS,
-        MAX_GET_PAGE_BYTES, MAX_IDS_PAGE, Participation, Scope, Withdrawal,
+        MAX_GET_PAGE_BYTES, MAX_IDS_PAGE, MAX_REFERRALS, Participation, Scope, Withdrawal,
     },
     framing::{read_frame_max, write_frame},
     rfc3339_from_ms,
@@ -39,7 +39,7 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
-    db::{now_ms, subscriptions::Subscription},
+    db::{now_ms, partners::Way, subscriptions::Subscription},
     node::{Core, Node},
 };
 
@@ -89,6 +89,9 @@ const MAX_ANSWER_FRAME: u32 = 2 * MAX_GET_PAGE_BYTES as u32;
 /// Most `ids` pages in one pull of a community from one peer, so a busy one
 /// can't take all of the node's sync time (§2.4).
 const MAX_PAGES: usize = 10;
+/// Candidates one place of a round tries before it's given up (ADR 0047
+/// §4.2: a busy or absent node gives its place to the next).
+const MAX_ATTEMPTS: usize = 3;
 /// How often subscribed communities are pulled. Stage 4 measures the
 /// cadence.
 const PULL_EVERY: Duration = Duration::from_secs(3 * 60);
@@ -129,11 +132,12 @@ impl ProtocolHandler for CommunityProtocol {
                     Ok(_) => {
                         let req: CommunityRequest =
                             read_frame_max(&mut recv, MAX_REQUEST_LEN).await?;
-                        self.core.answer_community(&req).unwrap_or_else(|e| {
-                            CommunityResponse::Error {
+                        let asker = conn.remote_id();
+                        self.core
+                            .answer_community(&req, &asker)
+                            .unwrap_or_else(|e| CommunityResponse::Error {
                                 message: format!("{e:#}"),
-                            }
-                        })
+                            })
                     }
                     Err(_) => CommunityResponse::Error {
                         message: crate::social::BUSY.to_string(),
@@ -197,9 +201,23 @@ impl Core {
             .receive_community(obj, from, now_ms(), |o| self.verify_received(o))
     }
 
-    /// One answer on `osp/community/0`.
-    fn answer_community(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
+    /// One answer on `osp/community/0`. Asking is never a relationship:
+    /// only an introduction notes `asker`, and only as a potential peer
+    /// (ADR 0047 §4.2).
+    fn answer_community(
+        &self,
+        req: &CommunityRequest,
+        asker: &EndpointId,
+    ) -> Result<CommunityResponse> {
         match req {
+            CommunityRequest::Peers { community } => Ok(CommunityResponse::Peers {
+                peers: self.db.referrals_for(community, asker, now_ms())?,
+            }),
+            CommunityRequest::Introduce { community } => {
+                let taken = self.db.add_introduction(community, asker, now_ms())?;
+                debug!(?taken, "an introduction for {}", community.fmt_short());
+                Ok(CommunityResponse::Introduced)
+            }
             CommunityRequest::Ids {
                 community,
                 scope,
@@ -265,18 +283,180 @@ impl Core {
                 self.check_founding(&community, peer).await?;
             }
         }
+        let forgotten = self.db.forget_quiet_peers(now_ms())?;
+        if forgotten > 0 {
+            debug!("{forgotten} community peers served nothing checked for 14 days");
+        }
         let mut pulled = Pulled::default();
-        for (community, peer) in self.db.subscription_peers(SubscriptionState::Active)? {
-            if let Err(e) = self.pull_community(&community, peer, &mut pulled).await {
-                pulled.failed += 1;
-                debug!(
-                    "pulling community {} from {} stopped: {e:#}",
-                    community.fmt_short(),
-                    peer.fmt_short()
-                );
-            }
+        let mut active: Vec<CommunityId> = self
+            .db
+            .subscriptions()?
+            .into_iter()
+            .filter(|s| s.state == SubscriptionState::Active)
+            .map(|s| s.community)
+            .collect();
+        // A different community first each round, so the node's tries for
+        // the day are shared among them in turn.
+        if !active.is_empty() {
+            let round = (now_ms() / PULL_EVERY.as_millis() as i64).max(0) as usize;
+            let first = round % active.len();
+            active.rotate_left(first);
+        }
+        for community in active {
+            self.pull_places(&community, &mut pulled).await?;
         }
         Ok(pulled)
+    }
+
+    /// One round of `community` (ADR 0047 §4.2): 3 places, one for a
+    /// partner, one for a reachable peer not worked with, one for a
+    /// potential peer due a try, each at random among its kind. A place
+    /// with no one of its kind goes to a reachable peer, and a busy or
+    /// absent node gives its place to the next of its kind at once, up to
+    /// `MAX_ATTEMPTS` a place.
+    async fn pull_places(&self, community: &CommunityId, pulled: &mut Pulled) -> Result<()> {
+        let now = now_ms();
+        // Partners and other reachable peers, less any that didn't answer
+        // in the last hour: a failed attempt waits as a potential peer's
+        // tries do.
+        let reachable = self.db.reachable_ready(community, now)?;
+        let partners: Vec<EndpointId> = self
+            .db
+            .partners(community, now)?
+            .into_iter()
+            .map(|(node, _)| node)
+            .filter(|node| reachable.contains(node))
+            .collect();
+        let unworked: Vec<EndpointId> = reachable
+            .iter()
+            .filter(|p| !partners.contains(p))
+            .copied()
+            .collect();
+        let potential = self.db.potential_due(community, now)?;
+        let mut used = HashSet::new();
+        for kind in [partners, unworked, potential.clone()] {
+            let mut candidates = shuffled(kind);
+            candidates.retain(|p| !used.contains(p));
+            if candidates.is_empty() {
+                candidates = shuffled(reachable.clone());
+                candidates.retain(|p| !used.contains(p));
+            }
+            for peer in candidates.into_iter().take(MAX_ATTEMPTS) {
+                if !self.db.subscription_active(community)? {
+                    return Ok(());
+                }
+                used.insert(peer);
+                let is_try = potential.contains(&peer);
+                if is_try && !self.db.note_try(community, &peer, now_ms())? {
+                    debug!("the node's tries for today are used up");
+                    break;
+                }
+                match self.pull_community(community, peer, pulled).await {
+                    Ok(served) => {
+                        if is_try && !served {
+                            self.db.note_try_failed(community, &peer, now_ms())?;
+                        }
+                        break;
+                    }
+                    Err(e) => {
+                        pulled.failed += 1;
+                        if is_try {
+                            self.db.note_try_failed(community, &peer, now_ms())?;
+                        } else {
+                            self.db.note_unanswered(community, &peer, now_ms())?;
+                        }
+                        debug!(
+                            "pulling community {} from {} stopped: {e:#}",
+                            community.fmt_short(),
+                            peer.fmt_short()
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Introduces this node to the reachable peer `peer` and asks it for
+    /// referrals, from this node's stable, relay-only media endpoint, once a
+    /// day, and takes them as potential peers within their bounds. The
+    /// introduction is how two new subscribers with one contact in common
+    /// come to know each other: `peer` may try this node, and once this
+    /// node has served it checked records it refers this node, and others
+    /// to it. Pulls go on from throwaway viewing endpoints, and neither
+    /// shows this node's address or machine.
+    async fn ask_referrals(&self, community: &CommunityId, peer: EndpointId) -> Result<()> {
+        let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
+            return Ok(());
+        };
+        if !self.db.take_referral_turn(community, &peer, now_ms())? {
+            return Ok(());
+        }
+        let conn = tokio::time::timeout(
+            PULL_WAIT,
+            media
+                .endpoint
+                .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let introduced = ask(
+            &conn,
+            &CommunityRequest::Introduce {
+                community: *community,
+            },
+        )
+        .await;
+        let asked = match introduced {
+            Ok(_) => {
+                ask(
+                    &conn,
+                    &CommunityRequest::Peers {
+                        community: *community,
+                    },
+                )
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        conn.close(0u32.into(), b"done");
+        let CommunityResponse::Peers { peers } = asked? else {
+            bail!("it answered `peers` with something else");
+        };
+        let me = media.endpoint.id();
+        for referred in peers.into_iter().take(MAX_REFERRALS) {
+            if referred == me || referred == peer {
+                continue;
+            }
+            let taken = self
+                .db
+                .add_referral(community, &referred, &peer, now_ms())?;
+            debug!(?taken, "a referral for {}", community.fmt_short());
+        }
+        Ok(())
+    }
+
+    /// The owner adds a contact for a community subscribed to (ADR 0047
+    /// §4.2), taken whatever a referral said of it.
+    pub(crate) fn add_community_contact(
+        &self,
+        community: &CommunityId,
+        endpoint: EndpointId,
+    ) -> Result<()> {
+        ensure!(
+            self.db.subscription(community)?.is_some(),
+            "not subscribed to that community"
+        );
+        let own = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .map(|m| m.endpoint.id());
+        ensure!(
+            own != Some(endpoint),
+            "that's this node's own media endpoint"
+        );
+        self.db.add_contact(community, &endpoint, now_ms())
     }
 
     fn subscription_state(&self, community: &CommunityId) -> Result<Option<SubscriptionState>> {
@@ -341,9 +521,25 @@ impl Core {
         };
         let checked = answer
             .context("its node doesn't have the community")
-            .and_then(|obj| self.store_founding(community, &obj, peer));
+            .and_then(|obj| Ok((self.store_founding(community, &obj, peer)?, obj)));
         match checked {
-            Ok(()) => self.activate_subscription(community),
+            Ok((new, obj)) => {
+                self.activate_subscription(community)?;
+                self.db.note_served(community, &peer, now_ms())?;
+                // Kim lacked it and it passed: work for the partner record.
+                if new {
+                    let bytes = serde_json::to_vec(&obj)?.len() as u64;
+                    self.db.credit_partner(
+                        community,
+                        &peer,
+                        &peer,
+                        Way::ServedMe,
+                        bytes,
+                        now_ms(),
+                    )?;
+                }
+                Ok(())
+            }
             Err(e) => {
                 if self.db.drop_checking(community)? {
                     info!(
@@ -374,31 +570,21 @@ impl Core {
         )
         .await
         .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
-        let asked = ask(
-            &conn,
-            &CommunityRequest::Get {
-                community: *community,
-                ids: vec![community.founding()],
-            },
-        )
-        .await;
+        let found = founding_over(&conn, community).await;
         conn.close(0u32.into(), b"done");
-        let CommunityResponse::Records { records } = asked? else {
-            bail!("it answered `get` with something else");
-        };
-        Ok(records
-            .into_iter()
-            .find(|obj| obj.id() == community.founding()))
+        found
     }
 
-    /// A founding record a contact sent, checked as founding `community`
-    /// before it's stored through the checking path.
+    /// A founding record a peer sent, checked as founding `community`
+    /// before it's stored through the checking path. True if this node
+    /// lacked it. Serving one this node already holds keeps a peer
+    /// reachable and is never partner work.
     fn store_founding(
         &self,
         community: &CommunityId,
         obj: &SignedObject,
         peer: EndpointId,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Payload::Community(record) = self.verify_received(obj)? else {
             bail!("what it sent isn't a community record");
         };
@@ -406,15 +592,16 @@ impl Core {
             record.body.is_founding() && CommunityId::of_founding(obj.id()) == *community,
             "what it sent doesn't found the community"
         );
-        match self.receive_community(obj, Some(peer))? {
-            Received::Stored { .. } | Received::Had => {}
+        let new = match self.receive_community(obj, Some(peer))? {
+            Received::Stored { .. } => true,
+            Received::Had => false,
             other => bail!("the founding record wasn't stored: {other:?}"),
-        }
+        };
         ensure!(
             self.db.community_founded(community)?,
             "the founding record wasn't stored"
         );
-        Ok(())
+        Ok(new)
     }
 
     /// Makes a new or checking subscription active and signs its
@@ -520,13 +707,17 @@ impl Core {
     }
 
     /// One community from one peer's media endpoint, through a viewing
-    /// endpoint.
+    /// endpoint. First, for a potential peer, or a reachable one that has
+    /// served nothing checked for a day, its founding record is asked for
+    /// and checked, so a quiet community's peers stay reachable. True if
+    /// the peer served a record that passed the checking path, which makes
+    /// it reachable; then it's asked for referrals, once a day.
     async fn pull_community(
         &self,
         community: &CommunityId,
         peer: EndpointId,
         pulled: &mut Pulled,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let lease = self.viewing.lease(peer, || self.viewing_endpoint()).await?;
         let conn = tokio::time::timeout(
             PULL_WAIT,
@@ -537,16 +728,64 @@ impl Core {
         )
         .await
         .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let mut served = false;
+        if self.db.needs_check(community, &peer, now_ms())? {
+            match founding_over(&conn, community).await {
+                Ok(Some(obj)) => served = self.store_founding(community, &obj, peer).is_ok(),
+                Ok(None) => {}
+                Err(e) => {
+                    conn.close(0u32.into(), b"done");
+                    return Err(e);
+                }
+            }
+        }
         let pull = Pull {
             core: self,
             conn: &conn,
             community,
             peer,
         };
+        let before = pulled.stored;
         let done = pull.run(pulled).await;
         conn.close(0u32.into(), b"done");
-        done
+        served |= pulled.stored > before;
+        if served {
+            self.db.note_served(community, &peer, now_ms())?;
+            if let Err(e) = self.ask_referrals(community, peer).await {
+                debug!("no referrals from {}: {e:#}", peer.fmt_short());
+            }
+        }
+        done.map(|()| served)
     }
+}
+
+/// A peer's answer to `get` the founding record of `community`, if it sent
+/// it.
+async fn founding_over(conn: &Connection, community: &CommunityId) -> Result<Option<SignedObject>> {
+    let asked = ask(
+        conn,
+        &CommunityRequest::Get {
+            community: *community,
+            ids: vec![community.founding()],
+        },
+    )
+    .await?;
+    let CommunityResponse::Records { records } = asked else {
+        bail!("it answered `get` with something else");
+    };
+    Ok(records
+        .into_iter()
+        .find(|obj| obj.id() == community.founding()))
+}
+
+/// `v` in a random order.
+fn shuffled(mut v: Vec<EndpointId>) -> Vec<EndpointId> {
+    v.sort_by_cached_key(|_| {
+        let mut bytes = [0; 8];
+        let _ = getrandom::fill(&mut bytes);
+        u64::from_le_bytes(bytes)
+    });
+    v
 }
 
 /// One community being pulled from one peer, over one connection.
@@ -706,17 +945,37 @@ impl Pull<'_> {
                     .rposition(|id| came.contains_key(id))
                     .unwrap_or(0);
             }
+            // Records Kim lacked that passed the checking path are work
+            // for the partner record (ADR 0047 §4.2), as their size; an
+            // answer with any that failed counts for nothing.
+            let (mut new_bytes, mut refused) = (0u64, false);
             for id in &asked[..settled] {
                 let Some(obj) = came.get(id) else { continue };
                 match self.core.receive_community(obj, Some(self.peer)) {
-                    Ok(Received::Stored { woke }) => pulled.stored += 1 + woke,
+                    Ok(Received::Stored { woke }) => {
+                        pulled.stored += 1 + woke;
+                        new_bytes += serde_json::to_vec(obj)?.len() as u64;
+                    }
                     Ok(Received::Had) => {}
                     Ok(Received::Waiting { missing: m }) => missing.extend(m),
                     Ok(Received::Dropped) => {
                         held_back.insert(*id);
                     }
-                    Err(e) => debug!("a community record from a peer was refused: {e:#}"),
+                    Err(e) => {
+                        refused = true;
+                        debug!("a community record from a peer was refused: {e:#}")
+                    }
                 }
+            }
+            if !refused && new_bytes > 0 {
+                self.core.db.credit_partner(
+                    self.community,
+                    &self.peer,
+                    &self.peer,
+                    Way::ServedMe,
+                    new_bytes,
+                    now_ms(),
+                )?;
             }
             left = &left[settled..];
         }
@@ -822,6 +1081,25 @@ impl Node {
         contact: Option<EndpointId>,
     ) -> Result<CommunitySubscription> {
         self.core.subscribe_community(community, contact).await
+    }
+
+    /// `community`'s peers: reachable, then potential (ADR 0047 §4.2). For
+    /// tests and `osp-sim`.
+    pub fn community_peers(
+        &self,
+        community: &CommunityId,
+    ) -> Result<(Vec<EndpointId>, Vec<EndpointId>)> {
+        Ok((
+            self.core.db.reachable_peers(community)?,
+            self.core.db.potential_peers(community)?,
+        ))
+    }
+
+    /// This node's partners for `community`'s swarm, the most work first.
+    /// For tests and `osp-sim`.
+    pub fn community_partners(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
+        let partners = self.core.db.partners(community, now_ms())?;
+        Ok(partners.into_iter().map(|(node, _)| node).collect())
     }
 
     /// Pulls every active subscription from its peers once, now, after

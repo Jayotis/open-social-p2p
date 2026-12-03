@@ -537,6 +537,12 @@ enum CommunityCommand {
     Resume { community: osp_proto::CommunityId },
     /// Unsubscribe from a community, at once
     Unsubscribe { community: osp_proto::CommunityId },
+    /// Add a node to reach a subscribed community through, by its media
+    /// endpoint: tried whatever a referral said of it
+    Contact {
+        community: osp_proto::CommunityId,
+        endpoint: EndpointId,
+    },
     /// Your subscriptions
     List,
 }
@@ -970,6 +976,14 @@ async fn main() -> Result<()> {
         Command::Community(CommunityCommand::Unsubscribe { community }) => {
             ClientRequest::CommunityUnsubscribe { community }
         }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Contact {
+            community,
+            endpoint,
+        }) => ClientRequest::CommunityContact {
+            community,
+            endpoint,
+        },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::List) => ClientRequest::CommunitySubscriptions,
         Command::Hops { answer } => {

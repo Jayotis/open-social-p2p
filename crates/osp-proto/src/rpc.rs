@@ -73,6 +73,12 @@ pub enum ClientRequest {
     },
     /// Every subscription. Answered with `Subscriptions`.
     CommunitySubscriptions,
+    /// Adds a node to reach a subscribed community through (ADR 0047
+    /// §4.2), by its media endpoint: tried whatever a referral said of it.
+    CommunityContact {
+        community: crate::community::CommunityId,
+        endpoint: EndpointId,
+    },
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
