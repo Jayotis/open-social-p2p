@@ -18,8 +18,8 @@ use osp_proto::{
     framing::{UPDATE_YOUR_NODE, is_unknown_message, read_frame, write_frame},
     rpc::{
         AttachmentInfo, BlockTarget, ClientRequest, ClientResponse, DirectoryStatus,
-        DismissedGroup, EmergingGroup, FeedItem, FetchedFile, FollowerInfo, IconChange,
-        MAX_EMERGING_GROUPS, MAX_GROUP_PEOPLE, MAX_GROUP_POSTS, PeerRecord, PersonInfo,
+        DismissedGroup, EmergingGroup, FeedItem, FetchedFile, FollowerInfo, GROUPS_PER_TAG,
+        IconChange, MAX_EMERGING_GROUPS, MAX_GROUP_PEOPLE, MAX_GROUP_POSTS, PeerRecord, PersonInfo,
         ReplierChoice, ResharedBy, SharedStatus, SideInfo, StatusInfo, VoucherInfo,
     },
     social::SocialRequest,
@@ -179,7 +179,9 @@ impl Core {
             ClientRequest::RegionItems { region, limit } => {
                 self.region_items(&region, limit.min(200)).await?
             }
-            ClientRequest::EmergingGroups { dismissed } => self.emerging_groups(dismissed).await?,
+            ClientRequest::EmergingGroups { dismissed, page } => {
+                self.emerging_groups(dismissed, page as usize).await?
+            }
             ClientRequest::AnswerGroup { handle, answer } => {
                 let handle = i64::try_from(handle).context("no such group")?;
                 ensure!(
@@ -1165,19 +1167,17 @@ impl Core {
         Ok(ClientResponse::Found { people, posts })
     }
 
-    /// Discover's emerging groups, or with `dismissed` those answered No
-    /// (ADR 0046 §3.5), from what the node holds now: anyone blocked since
+    /// One page of Discover's emerging groups, or with `dismissed` of those
+    /// answered No (ADR 0046 §3.5), from what the node holds now: anyone blocked since
     /// the last pass is left out, and only posts still held are shown.
-    async fn emerging_groups(&self, dismissed: bool) -> Result<ClientResponse> {
+    async fn emerging_groups(&self, dismissed: bool, page: usize) -> Result<ClientResponse> {
         let followed: HashSet<_> = self.db.follows()?.iter().map(|f| f.actor).collect();
         if dismissed {
+            let all = self.db.dismissed_tag_groups()?;
+            let skip = page.saturating_mul(MAX_EMERGING_GROUPS);
+            let more = all.len() > skip.saturating_add(MAX_EMERGING_GROUPS);
             let mut out = Vec::new();
-            for d in self
-                .db
-                .dismissed_tag_groups()?
-                .into_iter()
-                .take(MAX_EMERGING_GROUPS)
-            {
+            for d in all.into_iter().skip(skip).take(MAX_EMERGING_GROUPS) {
                 let people = self.unblocked(&d.members)?;
                 out.push(DismissedGroup {
                     record: d.id as u64,
@@ -1192,6 +1192,7 @@ impl Core {
             return Ok(ClientResponse::EmergingGroups {
                 groups: Vec::new(),
                 dismissed: out,
+                more,
             });
         }
         let mut shown = self.db.shown_tag_groups()?;
@@ -1201,8 +1202,20 @@ impl Core {
                 .then(y.first_ms.cmp(&x.first_ms))
                 .then(x.handle.cmp(&y.handle))
         });
+        let mut pages = crate::groups::discover_pages(
+            shown,
+            |g| g.tag.as_str(),
+            MAX_EMERGING_GROUPS,
+            GROUPS_PER_TAG,
+        );
+        let more = pages.len() > page.saturating_add(1);
+        let shown = if page < pages.len() {
+            pages.swap_remove(page)
+        } else {
+            Vec::new()
+        };
         let mut groups = Vec::new();
-        for g in shown.into_iter().take(MAX_EMERGING_GROUPS) {
+        for g in shown {
             let people = self.unblocked(&g.members)?;
             let (founders, others): (Vec<_>, Vec<_>) = people
                 .iter()
@@ -1234,6 +1247,7 @@ impl Core {
         Ok(ClientResponse::EmergingGroups {
             groups,
             dismissed: Vec::new(),
+            more,
         })
     }
 

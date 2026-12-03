@@ -527,7 +527,10 @@ pub async fn run(settings: &Settings) -> Result<String> {
             let observed = o.observed.as_ref().expect("running");
             let ClientResponse::EmergingGroups { groups, .. } = call(
                 o.node.as_ref().expect("running"),
-                ClientRequest::EmergingGroups { dismissed: false },
+                ClientRequest::EmergingGroups {
+                    dismissed: false,
+                    page: 0,
+                },
             )
             .await?
             else {

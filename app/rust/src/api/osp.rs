@@ -19,7 +19,7 @@ use osp_client::{
         lists::{project_key, Listed, SignedList},
         rpc::{
             ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest,
-            ClientResponse, FeedItem, LikeInfo, ProfileInfo, ProfileItemKind, Reached,
+            ClientResponse, FeedItem, GroupAnswer, LikeInfo, ProfileInfo, ProfileItemKind, Reached,
             ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo,
             SentStatus, TrustInfo,
         },
@@ -648,6 +648,55 @@ pub enum EventKind {
     Machine,
 }
 
+/// The owner's answer to an emerging group (ADR 0046 §3.3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GroupChoice {
+    /// Marked only, until communities can be founded from it.
+    Interested,
+    /// Hidden for 7 days.
+    Later,
+    /// Hidden until taken back.
+    No,
+}
+
+/// One page of Discover: groups, or the dismissed ones, and whether
+/// there's a next page.
+pub struct DiscoverPage {
+    pub groups: Vec<DiscoverGroup>,
+    pub dismissed: Vec<DismissedGroup>,
+    pub more: bool,
+}
+
+/// An emerging group under an `@-` tag, as this node sees it. A local
+/// observation: it names no community and nobody a member.
+pub struct DiscoverGroup {
+    /// Local to this node, for `answer_group`.
+    pub handle: u64,
+    /// The tag as most of its posts spell it, without `@-`.
+    pub tag: String,
+    /// How many people this node sees in it.
+    pub people: u32,
+    /// Those who could found it, people the owner follows first.
+    pub founders: Vec<FoundPerson>,
+    /// A few of its other people.
+    pub members: Vec<FoundPerson>,
+    /// Its newest posts under the tag.
+    pub posts: Vec<Post>,
+    /// Different days with activity in it, in the last 30.
+    pub days: u32,
+    pub answer: Option<GroupChoice>,
+}
+
+/// A group answered No, for taking it back.
+pub struct DismissedGroup {
+    pub record: u64,
+    pub tag: String,
+    pub people: u32,
+    pub members: Vec<FoundPerson>,
+    /// When it was answered No (RFC 3339).
+    pub at: String,
+}
+
 /// What lights up on the map (ADR 0035 §1). People alone is none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UniverseLayer {
@@ -987,6 +1036,59 @@ impl OspApp {
     pub async fn people(&self, limit: u32) -> Result<Vec<FoundPerson>> {
         let people = self.client.people(limit).await?;
         Ok(people.into_iter().map(found_person).collect())
+    }
+
+    /// One page of Discover's emerging groups (ADR 0046 §3.5), counted
+    /// from 0, or with `dismissed` of the groups answered No. Built on the
+    /// node from what it holds: asking sends nothing to any other node.
+    pub async fn emerging_groups(&self, dismissed: bool, page: u32) -> Result<DiscoverPage> {
+        let (groups, dismissed, more) = self.client.emerging_groups(dismissed, page).await?;
+        Ok(DiscoverPage {
+            groups: groups
+                .into_iter()
+                .map(|g| DiscoverGroup {
+                    handle: g.handle,
+                    tag: g.tag,
+                    people: g.people,
+                    founders: g.founders.into_iter().map(found_person).collect(),
+                    members: g.members.into_iter().map(found_person).collect(),
+                    posts: self.shown(g.posts),
+                    days: g.days,
+                    answer: g.answer.map(|a| match a {
+                        GroupAnswer::Interested => GroupChoice::Interested,
+                        GroupAnswer::Later => GroupChoice::Later,
+                        GroupAnswer::No => GroupChoice::No,
+                    }),
+                })
+                .collect(),
+            dismissed: dismissed
+                .into_iter()
+                .map(|d| DismissedGroup {
+                    record: d.record,
+                    tag: d.tag,
+                    people: d.people,
+                    members: d.members.into_iter().map(found_person).collect(),
+                    at: d.at,
+                })
+                .collect(),
+            more,
+        })
+    }
+
+    /// The owner's answer to the emerging group `handle`, or none to take
+    /// it back. Kept on the node; it sends nothing.
+    pub async fn answer_group(&self, handle: u64, answer: Option<GroupChoice>) -> Result<()> {
+        let answer = answer.map(|a| match a {
+            GroupChoice::Interested => GroupAnswer::Interested,
+            GroupChoice::Later => GroupAnswer::Later,
+            GroupChoice::No => GroupAnswer::No,
+        });
+        self.client.answer_group(handle, answer).await
+    }
+
+    /// Takes back a No by its record, for a group that may be gone.
+    pub async fn take_back_group(&self, record: u64) -> Result<()> {
+        self.client.take_back_group(record).await
     }
 
     /// What the Universe may show (ADR 0033), built on the node from what

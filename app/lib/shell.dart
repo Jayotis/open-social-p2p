@@ -6,6 +6,7 @@ import 'osp_codes.dart';
 import 'screens/activity_screen.dart';
 import 'screens/compose_screen.dart';
 import 'screens/first_run_screen.dart';
+import 'screens/front_page_tab.dart';
 import 'screens/home_tab.dart';
 import 'screens/node_summary_screen.dart';
 import 'screens/search_screen.dart';
@@ -15,8 +16,9 @@ import 'src/rust/api/osp.dart';
 import 'widgets/node_mark.dart';
 import 'widgets/sky_bar.dart';
 
-/// The app's three places (ADR 0031 §1).
-enum Place { home, universe, you }
+/// The app's places (ADR 0031 §1, and its 2026-11-29 revision): the Front
+/// Page only while its switch in Advanced is on.
+enum Place { home, frontPage, universe, you }
 
 /// Home, the Universe and You, with Post and Activity reachable from each.
 class AppShell extends StatefulWidget {
@@ -93,6 +95,14 @@ class _AppShellState extends State<AppShell> {
     }
     final online = node.reachability == Reachability.online;
     final waiting = node.status?.activityUnread ?? 0;
+    // The Front Page turned off while it was open.
+    if (_place == Place.frontPage && !node.frontPage) _place = Place.home;
+    final places = [
+      Place.home,
+      if (node.frontPage) Place.frontPage,
+      Place.universe,
+      Place.you,
+    ];
     final onSky = _place == Place.universe;
     // The Universe is night in both themes: its bars, cards and buttons
     // take the dark theme, so a light phone doesn't get a pale frame
@@ -101,11 +111,12 @@ class _AppShellState extends State<AppShell> {
       appBar: SkyBar(
         // On You, the stars of your own sky, which the bar joins.
         seed: _place == Place.you ? node.paired?.identity ?? 'sky' : 'sky',
-        joinsSky: _place != Place.home,
+        joinsSky: _place == Place.universe || _place == Place.you,
         light: Theme.of(context).brightness == Brightness.light,
         AppBar(
           title: Text(switch (_place) {
             Place.home => 'Home',
+            Place.frontPage => 'Front Page',
             Place.universe => 'Universe',
             Place.you => 'You',
           }),
@@ -156,6 +167,9 @@ class _AppShellState extends State<AppShell> {
             open: _open,
             onExplore: () => _go(Place.universe),
           ),
+          node.frontPage
+              ? FrontPageTab(node: node, open: _open)
+              : const SizedBox.shrink(),
           UniverseTab(node: node, open: _open),
           YouTab(node: node, open: _open),
         ],
@@ -168,20 +182,26 @@ class _AppShellState extends State<AppShell> {
         label: const Text('Post'),
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _place.index,
-        onDestinationSelected: (i) => _go(Place.values[i]),
-        destinations: const [
-          NavigationDestination(
+        selectedIndex: places.indexOf(_place),
+        onDestinationSelected: (i) => _go(places[i]),
+        destinations: [
+          const NavigationDestination(
             icon: Icon(Icons.home_outlined),
             selectedIcon: Icon(Icons.home),
             label: 'Home',
           ),
-          NavigationDestination(
+          if (node.frontPage)
+            const NavigationDestination(
+              icon: Icon(Icons.explore_outlined),
+              selectedIcon: Icon(Icons.explore),
+              label: 'Front Page',
+            ),
+          const NavigationDestination(
             icon: Icon(Icons.auto_awesome_outlined),
             selectedIcon: Icon(Icons.auto_awesome),
             label: 'Universe',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.person_outline),
             selectedIcon: Icon(Icons.person),
             label: 'You',

@@ -67,7 +67,7 @@ async fn sync(node: &Node) {
 }
 
 async fn groups(node: &Node, dismissed: bool) -> ClientResponse {
-    call(node, ClientRequest::EmergingGroups { dismissed }).await
+    call(node, ClientRequest::EmergingGroups { dismissed, page: 0 }).await
 }
 
 async fn shown(node: &Node) -> Vec<EmergingGroup> {
@@ -155,6 +155,31 @@ async fn kim_is_shown_the_group_her_friends_make() {
     assert_eq!(group.answer, None);
     let handle = group.handle;
     assert!(handle < 1 << 53);
+
+    // One group is one page: no next page, and page 1 is empty.
+    let ClientResponse::EmergingGroups {
+        groups: first,
+        more,
+        ..
+    } = groups(&kim, false).await
+    else {
+        panic!("no groups")
+    };
+    assert_eq!((first.len(), more), (1, false));
+    let ClientResponse::EmergingGroups {
+        groups: next, more, ..
+    } = call(
+        &kim,
+        ClientRequest::EmergingGroups {
+            dismissed: false,
+            page: 1,
+        },
+    )
+    .await
+    else {
+        panic!("no groups")
+    };
+    assert!(next.is_empty() && !more);
 
     // Later and No hide it; taking either back shows it again.
     answer(&kim, handle, Some(GroupAnswer::Later)).await;

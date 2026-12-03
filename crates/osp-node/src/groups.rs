@@ -588,10 +588,117 @@ pub(crate) async fn pass_loop(core: Arc<Core>) {
     }
 }
 
+/// Discover's pages (ADR 0046 §3.5): `items`, newest activity first, cut
+/// into pages of at most `size` with at most `per_tag` of one tag on a
+/// page. A group over its tag's share waits for a later page, where it
+/// keeps its place ahead of newer ones. A page that still has room once
+/// every other tag's groups are on it takes the waiting ones, so the share
+/// never leaves a page short. Each page keeps the order `items` came in.
+pub fn discover_pages<T>(
+    items: Vec<T>,
+    tag: impl Fn(&T) -> &str,
+    size: usize,
+    per_tag: usize,
+) -> Vec<Vec<T>> {
+    let size = size.max(1);
+    let mut left: Vec<usize> = (0..items.len()).collect();
+    let mut pages: Vec<Vec<usize>> = Vec::new();
+    while !left.is_empty() {
+        let mut page = Vec::new();
+        let mut over = Vec::new();
+        let mut on_page: HashMap<&str, usize> = HashMap::new();
+        for &i in &left {
+            let n = on_page.entry(tag(&items[i])).or_default();
+            if page.len() < size && *n < per_tag {
+                *n += 1;
+                page.push(i);
+            } else {
+                over.push(i);
+            }
+        }
+        let room = size - page.len();
+        let filled = over.len().min(room);
+        page.extend(over.drain(..filled));
+        page.sort_unstable();
+        pages.push(page);
+        left = over;
+    }
+    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    pages
+        .into_iter()
+        .map(|p| p.into_iter().filter_map(|i| slots[i].take()).collect())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::{DAY_MS, tags::links_from_acts};
+
+    /// Pages of `(tag, n)` items, as their numbers.
+    fn paged(items: &[(&str, u32)], size: usize, per_tag: usize) -> Vec<Vec<u32>> {
+        discover_pages(items.to_vec(), |x| x.0, size, per_tag)
+            .into_iter()
+            .map(|p| p.into_iter().map(|x| x.1).collect())
+            .collect()
+    }
+
+    /// Kim's node suggests five `@-gold` groups, all busier than the rest:
+    /// the first page holds three of them and the other tags' groups, and
+    /// the two left over lead the next page.
+    #[test]
+    fn discover_pages_hold_few_of_one_tag() {
+        let items = [
+            ("gold", 1),
+            ("gold", 2),
+            ("gold", 3),
+            ("gold", 4),
+            ("gold", 5),
+            ("opal", 6),
+            ("jade", 7),
+            ("ruby", 8),
+            ("ruby", 9),
+            ("onyx", 10),
+        ];
+        assert_eq!(
+            paged(&items, 6, 3),
+            vec![vec![1, 2, 3, 6, 7, 8], vec![4, 5, 9, 10]]
+        );
+    }
+
+    /// With no other tag left, the share doesn't leave a page short: one
+    /// tag's ten groups are one page, and a page of five is full.
+    #[test]
+    fn discover_pages_fill_when_one_tag_is_left() {
+        let gold: Vec<_> = (1..=10).map(|n| ("gold", n)).collect();
+        assert_eq!(paged(&gold, 50, 3), vec![(1..=10).collect::<Vec<_>>()]);
+        assert_eq!(
+            paged(&gold, 5, 3),
+            vec![vec![1, 2, 3, 4, 5], vec![6, 7, 8, 9, 10]]
+        );
+        let mut items = gold.clone();
+        items.push(("opal", 11));
+        assert_eq!(
+            paged(&items, 50, 3),
+            vec![(1..=11).collect::<Vec<_>>()],
+            "the waiting groups fill the page once opal's is on it"
+        );
+    }
+
+    /// Every group is on exactly one page, and no page is over its size.
+    #[test]
+    fn discover_pages_cover_every_group_once() {
+        let tags = ["gold", "opal", "jade"];
+        let items: Vec<_> = (0..200u32)
+            .map(|n| (tags[(n % 7 % 3) as usize], n))
+            .collect();
+        let pages = paged(&items, 50, 3);
+        assert!(pages.iter().all(|p| !p.is_empty() && p.len() <= 50));
+        let mut all: Vec<u32> = pages.concat();
+        all.sort_unstable();
+        assert_eq!(all, (0..200).collect::<Vec<_>>());
+        assert!(paged(&[], 50, 3).is_empty());
+    }
 
     const TODAY: i64 = 20_000;
 

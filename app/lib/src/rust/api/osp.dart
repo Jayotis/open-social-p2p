@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -44,6 +44,10 @@ abstract class OspApp implements RustOpaqueInterface {
     required List<String> keys,
     PlatformInt64? through,
   });
+
+  /// The owner's answer to the emerging group `handle`, or none to take
+  /// it back. Kept on the node; it sends nothing.
+  Future<void> answerGroup({required BigInt handle, GroupChoice? answer});
 
   /// Answers a waiting reply: `publish`, `publish_and_allow`, `decline` or
   /// `block`. The replier isn't told which.
@@ -87,6 +91,14 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// Closes the connection while the app is in the background.
   Future<void> disconnect();
+
+  /// One page of Discover's emerging groups (ADR 0046 §3.5), counted
+  /// from 0, or with `dismissed` of the groups answered No. Built on the
+  /// node from what it holds: asking sends nothing to any other node.
+  Future<DiscoverPage> emergingGroups({
+    required bool dismissed,
+    required int page,
+  });
 
   Future<List<Post>> feed({required int limit});
 
@@ -286,6 +298,9 @@ abstract class OspApp implements RustOpaqueInterface {
   /// Asks the node to sync everyone it follows now. Returns how many new
   /// objects arrived.
   Future<int> sync_();
+
+  /// Takes back a No by its record, for a group that may be gone.
+  Future<void> takeBackGroup({required BigInt record});
 
   /// One page of a post's replies, after `after` (0 for the first). For the
   /// owner's own posts, all of them, hidden ones too, and the policy.
@@ -785,6 +800,132 @@ class ConnectionPath {
           hops == other.hops;
 }
 
+/// An emerging group under an `@-` tag, as this node sees it. A local
+/// observation: it names no community and nobody a member.
+class DiscoverGroup {
+  /// Local to this node, for `answer_group`.
+  final BigInt handle;
+
+  /// The tag as most of its posts spell it, without `@-`.
+  final String tag;
+
+  /// How many people this node sees in it.
+  final int people;
+
+  /// Those who could found it, people the owner follows first.
+  final List<FoundPerson> founders;
+
+  /// A few of its other people.
+  final List<FoundPerson> members;
+
+  /// Its newest posts under the tag.
+  final List<Post> posts;
+
+  /// Different days with activity in it, in the last 30.
+  final int days;
+  final GroupChoice? answer;
+
+  const DiscoverGroup({
+    required this.handle,
+    required this.tag,
+    required this.people,
+    required this.founders,
+    required this.members,
+    required this.posts,
+    required this.days,
+    this.answer,
+  });
+
+  @override
+  int get hashCode =>
+      handle.hashCode ^
+      tag.hashCode ^
+      people.hashCode ^
+      founders.hashCode ^
+      members.hashCode ^
+      posts.hashCode ^
+      days.hashCode ^
+      answer.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DiscoverGroup &&
+          runtimeType == other.runtimeType &&
+          handle == other.handle &&
+          tag == other.tag &&
+          people == other.people &&
+          founders == other.founders &&
+          members == other.members &&
+          posts == other.posts &&
+          days == other.days &&
+          answer == other.answer;
+}
+
+/// One page of Discover: groups, or the dismissed ones, and whether
+/// there's a next page.
+class DiscoverPage {
+  final List<DiscoverGroup> groups;
+  final List<DismissedGroup> dismissed;
+  final bool more;
+
+  const DiscoverPage({
+    required this.groups,
+    required this.dismissed,
+    required this.more,
+  });
+
+  @override
+  int get hashCode => groups.hashCode ^ dismissed.hashCode ^ more.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DiscoverPage &&
+          runtimeType == other.runtimeType &&
+          groups == other.groups &&
+          dismissed == other.dismissed &&
+          more == other.more;
+}
+
+/// A group answered No, for taking it back.
+class DismissedGroup {
+  final BigInt record;
+  final String tag;
+  final int people;
+  final List<FoundPerson> members;
+
+  /// When it was answered No (RFC 3339).
+  final String at;
+
+  const DismissedGroup({
+    required this.record,
+    required this.tag,
+    required this.people,
+    required this.members,
+    required this.at,
+  });
+
+  @override
+  int get hashCode =>
+      record.hashCode ^
+      tag.hashCode ^
+      people.hashCode ^
+      members.hashCode ^
+      at.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DismissedGroup &&
+          runtimeType == other.runtimeType &&
+          record == other.record &&
+          tag == other.tag &&
+          people == other.people &&
+          members == other.members &&
+          at == other.at;
+}
+
 enum EventKind { found, reshared, fetched, served, machine }
 
 /// Someone the node follows.
@@ -892,6 +1033,18 @@ class FoundPerson {
           newest == other.newest &&
           regions == other.regions &&
           picture == other.picture;
+}
+
+/// The owner's answer to an emerging group (ADR 0046 §3.3).
+enum GroupChoice {
+  /// Marked only, until communities can be founded from it.
+  interested,
+
+  /// Hidden for 7 days.
+  later,
+
+  /// Hidden until taken back.
+  no,
 }
 
 class HideExceptionPerson {
