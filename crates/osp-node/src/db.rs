@@ -1049,6 +1049,57 @@ const MIGRATIONS: &[&str] = &[
         WHERE (NOT EXISTS (SELECT 1 FROM tag_acts WHERE reshare = tag_act_copies.id)
            AND NOT EXISTS (SELECT 1 FROM tag_acts WHERE post = tag_act_copies.id))
            OR EXISTS (SELECT 1 FROM objects WHERE id = tag_act_copies.id);",
+    // Kept evidence's marks (ADR 0046 §3.2a, amended 2026-12-02): a pair
+    // under a tag with acts on 3 days within the window is marked, and stays
+    // marked while it keeps any act, so the trim keeps treating it as an
+    // established relationship after dropping its older days. A mark isn't
+    // evidence: links, seeds and groups come from acts alone. `today` is
+    // the day the last trim ran, for the window (30 days, `TAG_WINDOW_DAYS`),
+    // since a trigger can't read the clock. The marks count against the
+    // byte budget (`marks`).
+    "ALTER TABLE tag_act_totals ADD COLUMN marks INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE tag_act_totals ADD COLUMN today INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE tag_pairs_marked (
+        tag TEXT NOT NULL,
+        a   TEXT NOT NULL,
+        b   TEXT NOT NULL,
+        PRIMARY KEY (tag, a, b)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER tag_pairs_count AFTER INSERT ON tag_pairs_marked
+    BEGIN
+        UPDATE tag_act_totals SET marks = marks + 1;
+    END;
+    CREATE TRIGGER tag_pairs_uncount AFTER DELETE ON tag_pairs_marked
+    BEGIN
+        UPDATE tag_act_totals SET marks = marks - 1;
+    END;
+    INSERT INTO tag_pairs_marked
+        SELECT tag, MIN(resharer, author), MAX(resharer, author) FROM tag_acts
+        GROUP BY tag, MIN(resharer, author), MAX(resharer, author)
+        HAVING COUNT(DISTINCT day) >= 3;
+    CREATE TRIGGER tag_pairs_mark AFTER INSERT ON tag_acts
+    WHEN (SELECT COUNT(*) FROM (
+            SELECT day FROM tag_acts
+            WHERE tag = new.tag AND resharer = new.resharer AND author = new.author
+              AND day > (SELECT today FROM tag_act_totals) - 30
+            UNION
+            SELECT day FROM tag_acts
+            WHERE tag = new.tag AND resharer = new.author AND author = new.resharer
+              AND day > (SELECT today FROM tag_act_totals) - 30)) >= 3
+    BEGIN
+        INSERT OR IGNORE INTO tag_pairs_marked
+            VALUES (new.tag, MIN(new.resharer, new.author), MAX(new.resharer, new.author));
+    END;
+    CREATE TRIGGER tag_pairs_unmark AFTER DELETE ON tag_acts
+    WHEN NOT EXISTS (SELECT 1 FROM tag_acts
+                     WHERE tag = old.tag AND resharer = old.resharer AND author = old.author)
+     AND NOT EXISTS (SELECT 1 FROM tag_acts
+                     WHERE tag = old.tag AND resharer = old.author AND author = old.resharer)
+    BEGIN
+        DELETE FROM tag_pairs_marked
+            WHERE tag = old.tag AND a = MIN(old.resharer, old.author)
+              AND b = MAX(old.resharer, old.author);
+    END;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8477,6 +8528,7 @@ pub(crate) mod tests {
                      DROP TABLE tag_act_totals; DROP TABLE tag_act_resharers;
                      DROP TABLE tag_act_counts;
                      DROP TRIGGER tag_act_copies_held_again;
+                     DROP TABLE tag_pairs_marked;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
@@ -9249,10 +9301,11 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    /// A full store is shared out by tag, then by resharer: a prolific
-    /// resharer under `@-gold` gives up acts first, three prospectors keep
-    /// theirs, and `@-tin` keeps its share. Past a resharer's cap their
-    /// oldest go, and acts outside the window go whatever the budget.
+    /// A full store is shared out by tag, then by relationship: Mallory's
+    /// 18 pairs of 29 days each under `@-gold` give up their days past the
+    /// third first, then depth, while three prospectors keep three days each
+    /// with their author, and `@-tin` keeps its share. Past a resharer's cap
+    /// their oldest go, and acts outside the window go whatever the budget.
     #[test]
     fn a_full_store_is_shared_out_fairly() {
         use evidence::EvidenceLimits;
@@ -9271,20 +9324,31 @@ pub(crate) mod tests {
         let trimmed = db.trim_evidence(&limits).unwrap();
         assert_eq!(trimmed.for_budget, 480);
         assert_eq!(kept(&db, "tin", "tom"), 50);
+        let today = day_of(now_ms());
         for p in ["pat", "pia", "pim"] {
-            assert_eq!(kept(&db, "gold", p), 10);
+            let days: Vec<i64> = db
+                .conn()
+                .prepare("SELECT day FROM tag_acts WHERE resharer = ?1 ORDER BY day DESC")
+                .unwrap()
+                .query_map(params![p], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(days, [today, today - 1, today - 2]);
         }
-        assert_eq!(kept(&db, "gold", "mallory"), 20);
-        // Mallory's newest are the ones kept.
-        let oldest: i64 = db
+        assert_eq!(kept(&db, "gold", "mallory"), 41);
+        // Each of Mallory's pairs keeps at least its newest day but the one
+        // with author0, who has links to the prospectors besides: both
+        // keep other links, so that link goes before anyone's last.
+        let pairs: i64 = db
             .conn()
             .query_row(
-                "SELECT MIN(day) FROM tag_acts WHERE resharer = 'mallory'",
+                "SELECT COUNT(DISTINCT author) FROM tag_acts WHERE resharer = 'mallory'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(day_of(now_ms()) - oldest < 29);
+        assert_eq!(pairs, 17);
         assert!(db.tags_due().unwrap().iter().any(|(t, _)| t == "gold"));
 
         // A resharer's cap, across tags.
@@ -9304,8 +9368,14 @@ pub(crate) mod tests {
         };
         db.trim_evidence(&bytes).unwrap();
         let (acts_left, _, used) = db.evidence_size().unwrap();
+        let marks = db.evidence_marks().unwrap();
         assert!(used <= 40 * evidence::ACT_BYTES);
-        assert_eq!(acts_left, 40);
+        // The marks count too.
+        assert!(marks > 0);
+        assert_eq!(
+            used,
+            acts_left as u64 * evidence::ACT_BYTES + marks as u64 * evidence::MARK_BYTES
+        );
 
         // An act from before the window goes.
         let today = day_of(now_ms());
@@ -9344,9 +9414,22 @@ pub(crate) mod tests {
             (acts as i64, copies as i64, off),
             (real_acts, real_copies, 0)
         );
+        let marks: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM (SELECT tag, MIN(resharer, author) a, MAX(resharer, author) b
+                 FROM tag_acts GROUP BY tag, a, b) p
+                 JOIN tag_pairs_marked m USING (tag, a, b)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        // Every mark is of a pair with an act.
+        assert_eq!(marks as usize, db.evidence_marks().unwrap());
         assert_eq!(
             bytes,
             acts as u64 * evidence::ACT_BYTES
+                + marks as u64 * evidence::MARK_BYTES
                 + copies as u64 * evidence::COPY_BYTES
                 + signed as u64
         );
@@ -9424,9 +9507,10 @@ pub(crate) mod tests {
         assert_eq!(gold_days(&db), 0);
         totals_match(&db);
         // Tom's acts stay; none of Alice's copies do.
+        // Tom's 10 pairs keep their marks.
         assert_eq!(
             db.evidence_size().unwrap(),
-            (10, 0, 10 * evidence::ACT_BYTES)
+            (10, 0, 10 * evidence::ACT_BYTES + 10 * evidence::MARK_BYTES)
         );
     }
 }

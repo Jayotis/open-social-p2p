@@ -72,6 +72,14 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The tags with kept acts, for the measured run (`groups::probe`).
+    pub fn tags_with_acts(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT DISTINCT tag FROM tag_acts ORDER BY tag")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Marks every tag with kept acts due, for measuring a pass with all of
     /// them (`groups::probe`).
     pub fn mark_every_tag_due(&self) -> Result<()> {

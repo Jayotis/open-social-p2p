@@ -100,6 +100,87 @@ pub fn queue(db_path: &Path) -> Result<Queue> {
     })
 }
 
+/// Every group the finder suggests from what the database keeps, under
+/// every tag, as (tag, sorted identities): what's detected before the
+/// limits on groups kept ([`crate::db::groups::MAX_SUGGESTED`]) and shown
+/// ([`osp_proto::rpc::MAX_EMERGING_GROUPS`]) apply.
+pub fn detected(db_path: &Path) -> Result<Vec<(String, Vec<String>)>> {
+    let db = Db::open(db_path)?;
+    let mut out = Vec::new();
+    for tag in db.tags_with_acts()? {
+        for c in super::find(db.tag_links(&tag)?) {
+            if c.suggested {
+                out.push((tag.clone(), c.members));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A copy of a node's database fed listings directly, as a directory reader
+/// keeps them (`Db::keep_found_with`), with passes only when the caller runs
+/// them. Two copies of one database fed the same listings in the same
+/// order, with passes at the same points, end the same, but for what only
+/// one was fed: how a burst's effect on other tags is measured, with no
+/// network timing between the two. The checks a reader makes that the
+/// harness's listings never meet (a followed person, a withdrawal, a
+/// tombstone) are left out; signatures are checked.
+pub struct Replay {
+    db: Db,
+    runner: Runner,
+    directory: iroh::EndpointId,
+}
+
+impl Replay {
+    /// Opens the copy at `db_path`, as read from `directory` (its machine).
+    pub fn open(db_path: &Path, directory: iroh::EndpointId) -> Result<Self> {
+        Ok(Self {
+            db: Db::open(db_path)?,
+            runner: Runner::default(),
+            directory,
+        })
+    }
+
+    /// Keeps one listed person at `now`.
+    pub fn keep(&self, item: &osp_proto::machine::ListingItem, now: i64) -> Result<()> {
+        use osp_proto::{Payload, machine::ListingItem};
+        let ListingItem::Person {
+            profile,
+            posts,
+            reshares,
+        } = item
+        else {
+            return Ok(());
+        };
+        let Payload::Person(person) = profile.verify()? else {
+            anyhow::bail!("not a profile");
+        };
+        let mut checked = Vec::new();
+        for post in posts {
+            checked.push((post.clone(), post.verify()?));
+        }
+        let mut found = Vec::new();
+        for r in reshares {
+            found.push(crate::db::FoundReshare {
+                announce: r.announce.clone(),
+                announce_payload: r.announce.verify()?,
+                post: r.post.clone(),
+                post_payload: r.post.verify()?,
+                hosting: false,
+            });
+        }
+        self.db
+            .keep_found_with(&self.directory, &person, profile, &checked, &found, now)?;
+        Ok(())
+    }
+
+    /// One pass with no time limit: the trim, then every due tag.
+    pub fn pass(&mut self) -> Result<()> {
+        self.runner.pass(&self.db, &mut || false)?;
+        Ok(())
+    }
+}
+
 /// The Universe's Louvain (`cluster.rs`) over one tag's links, at
 /// resolution 1 with no tree: its groups as sorted identities, largest
 /// first.

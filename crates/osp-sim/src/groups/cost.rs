@@ -1,15 +1,20 @@
 //! Part 3 of the measured run: cost, a full store, and floods
 //! (`docs/testing/p12-discovery.md`). `osp-crowd`'s world of 5,000 made-up
 //! people, given tags, read for 30 days by Kim's node. A twin node reads the
-//! same world without the day-25 burst, so the burst's effect on other tags
-//! is a comparison of the two stores. After day 30, the pass's cost is
-//! measured on a copy of Kim's database (kept as `day30.db` for the
-//! Pixel), then the two floods run for 3 days, one on each node.
+//! same world without the day-25 burst, for the second flood. The burst's
+//! effect on other tags is measured on two copies of Kim's store from the
+//! end of day 24, fed the same listings in the same order with passes at
+//! the same points, one also the burst's (`groups_probe::Replay`). Every
+//! cut of every trim is checked against the drop order as it's made
+//! (`evidence_audit`). After day 30, the pass's cost is measured on a copy
+//! of Kim's database (kept as `day30.db` for the Pixel), then the two
+//! floods run for 3 days, one on each node.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -31,8 +36,6 @@ const ROUND_MS: i64 = DAY_MS / 4;
 /// The kept evidence's limits (ADR 0046 §3.2a).
 const MAX_ACTS: u64 = 100_000;
 const MAX_BYTES: u64 = 256 << 20;
-const PER_IDENTITY: u64 = 1_000;
-const WINDOW_DAYS: i64 = 30;
 
 pub struct Settings {
     pub dir: PathBuf,
@@ -229,8 +232,9 @@ async fn settle(readers: &[Reader], dirs: &[Served]) -> Result<()> {
 }
 
 /// The store's size as §3.2a counts it.
-fn counted(acts: u64, copies: u64, copy_bytes: u64) -> u64 {
-    acts * 1_000 + copies * 450 + copy_bytes
+/// The store's size as counted against its byte budget (ADR 0046 §3.2a).
+fn counted(acts: u64, copies: u64, copy_bytes: u64, marks: u64) -> u64 {
+    acts * 1_000 + marks * 250 + copies * 450 + copy_bytes
 }
 
 fn copy_db(from: &Path, to: &Path) -> Result<()> {
@@ -242,56 +246,127 @@ fn copy_db(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-type Acts = Vec<(String, String, String, i64)>;
+/// Each database's cuts checked and the problems found, by its file.
+type Audit = BTreeMap<String, (u64, Vec<String>)>;
 
-/// Acts dropped between two snapshots for the budgets: not past the window,
-/// and not by a resharer over their cap. Checked against the fair order's
-/// end state: a tag that lost acts is, after, within one act of the
-/// largest tag, and a resharer who lost acts in it is within one of its
-/// largest resharer.
-fn fair_order(before: &Acts, after: &Acts, today: i64) -> Vec<String> {
-    let after_set: HashSet<&(String, String, String, i64)> = after.iter().collect();
-    let mut by_tag: BTreeMap<&str, u64> = BTreeMap::new();
-    let mut by_tag_resharer: HashMap<(&str, &str), u64> = HashMap::new();
-    let mut by_resharer: HashMap<&str, u64> = HashMap::new();
-    for (tag, resharer, _, _) in after {
-        *by_tag.entry(tag).or_default() += 1;
-        *by_tag_resharer.entry((tag, resharer)).or_default() += 1;
-        *by_resharer.entry(resharer).or_default() += 1;
-    }
-    let largest = by_tag.values().copied().max().unwrap_or(0);
+/// The share of a tag's room kept for new pairs, and the days an
+/// established pair goes stale in (ADR 0046 §3.2a, amended 2026-12-02).
+const RESERVE: f64 = 0.25;
+const STALE_DAYS: i64 = 7;
+
+/// Checks one cut of a trim against the order's rules (ADR 0046 §3.2a,
+/// amended 2026-12-02), from the tag's acts and marks as the trim read them
+/// and its acts read again once its drops were deleted. Acts that arrived
+/// in between are left out, so only what the trim did is judged. Written
+/// apart from `db::evidence::order`, from the rules; the order within
+/// step 5's classes is checked act for act by `db::evidence::parity`.
+///
+/// 1. The cut keeps its target.
+/// 2. Surplus first: if a pair lost one of its newest 3 days, no pair
+///    keeps more than its core. A pair's core is one act on each of its
+///    newest 3 days and, when those don't cover both directions, its
+///    newest act the other way, which can be on an older day. Bounded
+///    here from outside the order: at most one act on each of the newest
+///    3 days, plus one if the pair has acts both ways. (A first version
+///    took any fourth day as surplus, and flagged the other way's act.)
+/// 3. New pairs (fewer than 3 days, not marked): a two-day pair loses a
+///    day only when no one-day pair keeps an act; and when new pairs lose
+///    a day, they keep at least the reserve, or every day they had if
+///    fewer.
+/// 4. When an established pair loses a day, new pairs keep at most the
+///    reserve: the established use the room the new leave, never theirs.
+/// 5. Stale established pairs (no act in a week) go whole before an active
+///    one loses a day.
+fn check_cut(cut: &osp_node::evidence_audit::Cut) -> Vec<String> {
+    use std::collections::BTreeSet;
+    type Pair = (String, String);
+    let pair = |r: &String, a: &String| {
+        if r < a {
+            (r.clone(), a.clone())
+        } else {
+            (a.clone(), r.clone())
+        }
+    };
+    let before: HashSet<&(String, String, i64)> = cut.before.iter().collect();
+    let kept: Vec<&(String, String, i64)> =
+        cut.after.iter().filter(|a| before.contains(a)).collect();
     let mut problems = Vec::new();
-    let mut seen = HashSet::new();
-    for act in before {
-        let (tag, resharer, _, day) = act;
-        if after_set.contains(act) || *day <= today - WINDOW_DAYS {
-            continue;
-        }
-        if by_resharer.get(resharer.as_str()).copied().unwrap_or(0) >= PER_IDENTITY {
-            continue;
-        }
-        if !seen.insert((tag.clone(), resharer.clone())) {
-            continue;
-        }
-        let t = by_tag.get(tag.as_str()).copied().unwrap_or(0);
-        if t + 1 < largest {
-            problems.push(format!("{tag} lost acts at {t}, the largest has {largest}"));
-        }
-        let most = by_tag_resharer
+    if kept.len() != cut.target {
+        problems.push(format!(
+            "target: kept {} of {} acts, its target {}",
+            kept.len(),
+            cut.before.len(),
+            cut.target
+        ));
+    }
+    let mut days_before: BTreeMap<Pair, BTreeSet<i64>> = BTreeMap::new();
+    let mut resharers: HashMap<Pair, HashSet<&String>> = HashMap::new();
+    for (r, a, d) in &cut.before {
+        days_before.entry(pair(r, a)).or_default().insert(*d);
+        resharers.entry(pair(r, a)).or_default().insert(r);
+    }
+    let mut days_after: HashMap<Pair, BTreeSet<i64>> = HashMap::new();
+    let mut acts_after: HashMap<Pair, usize> = HashMap::new();
+    for (r, a, d) in &kept {
+        days_after.entry(pair(r, a)).or_default().insert(*d);
+        *acts_after.entry(pair(r, a)).or_default() += 1;
+    }
+    let marked: HashSet<Pair> = cut.marked.iter().cloned().collect();
+    let reserve = (RESERVE * cut.target as f64).ceil() as usize;
+    let (mut lost_core, mut over_core) = (0, 0);
+    let (mut new_lost, mut new_two_day_lost, mut new_one_day_kept) = (false, false, false);
+    let (mut new_kept, mut new_days) = (0, 0);
+    let (mut est_lost, mut active_lost, mut stale_kept) = (false, false, false);
+    for (p, days) in &days_before {
+        let after = days_after.get(p);
+        let lost = days
             .iter()
-            .filter(|((t, _), _)| *t == tag)
-            .map(|(_, n)| *n)
-            .max()
-            .unwrap_or(0);
-        let mine = by_tag_resharer
-            .get(&(tag.as_str(), resharer.as_str()))
-            .copied()
-            .unwrap_or(0);
-        if mine + 1 < most {
-            problems.push(format!(
-                "a resharer in {tag} lost acts at {mine}, its largest has {most}"
-            ));
+            .rev()
+            .take(3)
+            .any(|d| !after.is_some_and(|a| a.contains(d)));
+        lost_core += usize::from(lost);
+        let both_ways = resharers.get(p).is_some_and(|r| r.len() == 2);
+        let core = days.len().min(3) + usize::from(both_ways);
+        over_core += usize::from(acts_after.get(p).copied().unwrap_or(0) > core);
+        if days.len() >= 3 || marked.contains(p) {
+            let newest = *days.last().expect("a pair has a day");
+            if newest <= cut.today - STALE_DAYS {
+                stale_kept |= after.is_some();
+            } else {
+                active_lost |= lost;
+            }
+            est_lost |= lost;
+        } else {
+            new_days += days.len();
+            new_kept += acts_after.get(p).copied().unwrap_or(0);
+            new_lost |= lost;
+            new_two_day_lost |= lost && days.len() == 2;
+            new_one_day_kept |= days.len() == 1 && after.is_some();
         }
+    }
+    if lost_core > 0 && over_core > 0 {
+        problems.push(format!(
+            "surplus: {lost_core} pairs lost one of their newest 3 days while {over_core} keep more than their core"
+        ));
+    }
+    if new_two_day_lost && new_one_day_kept {
+        problems
+            .push("new pairs: a two-day new pair lost a day while a one-day pair kept one".into());
+    }
+    if new_lost && new_kept < reserve.min(new_days) {
+        problems.push(format!(
+            "reserve: new pairs lost days, keeping {new_kept} acts, below the reserve of {reserve}"
+        ));
+    }
+    if est_lost && new_kept > reserve {
+        problems.push(format!(
+            "reserve: an established pair lost a day while new pairs kept {new_kept} acts, over the reserve of {reserve}"
+        ));
+    }
+    if active_lost && stale_kept {
+        problems.push(
+            "stale: an active established pair lost a day while a stale one kept an act".into(),
+        );
     }
     problems
 }
@@ -394,6 +469,24 @@ pub async fn run(settings: &Settings) -> Result<String> {
             observed: None,
         },
     ];
+    // Every cut of every trim, in every node and replay, checked against
+    // the order as it's made: by database, the cuts and the problems.
+    let audit: Arc<Mutex<Audit>> = Default::default();
+    osp_node::evidence_audit::set(Some({
+        let audit = audit.clone();
+        let first_day = day0 / DAY_MS;
+        Arc::new(move |cut: osp_node::evidence_audit::Cut| {
+            let problems = check_cut(&cut);
+            let mut audit = audit.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = audit.entry(cut.db.clone()).or_default();
+            entry.0 += 1;
+            for p in problems {
+                entry
+                    .1
+                    .push(format!("day {}: {}: {p}", cut.today - first_day, cut.tag));
+            }
+        })
+    }));
     for r in &mut readers {
         let known = dirs[r.dir].known.clone();
         r.start(&known, sim_settings(&net, groups_every)).await?;
@@ -402,20 +495,38 @@ pub async fn run(settings: &Settings) -> Result<String> {
     let mut log = String::new();
     let mut marks: Vec<(&str, bool, String)> = Vec::new();
     let mut budget_problems = Vec::new();
-    let mut fair_problems = Vec::new();
     let mut largest_store = (0u64, 0u64);
-    let mut before: Option<Acts> = None;
+    // The burst, replayed: two copies of Kim's database from the end of
+    // day 24, fed the same listings in the same order with passes at the
+    // same points, one also fed the burst's.
+    let burst_dir = settings.dir.join("burst");
+    let burst_dbs = [burst_dir.join("with.db"), burst_dir.join("without.db")];
+    let mut replays: Option<[osp_node::groups_probe::Replay; 2]> = None;
     let mut burst_check = None;
     let mut opal_check = None;
     let burst_tag = region_tag(0);
     let mut flood: Vec<(usize, Vec<usize>, String)> = Vec::new();
     let mut flood_record: Vec<String> = Vec::new();
     let mut day30_suggested: Vec<(String, Vec<String>)> = Vec::new();
+    // Day 30's groups shown by the request, and the groups the world was
+    // made with: the friend groups, then `@-opal`'s 4 and 50.
+    let mut day30_shown: Vec<(String, Vec<String>)> = Vec::new();
+    let mut day30_want: Vec<(String, Vec<String>)> = Vec::new();
+    let mut discovery: Vec<String> = Vec::new();
     let total_days = settings.days + settings.flood_days;
 
     for day in 0..total_days {
         let day_start = day0 + day * DAY_MS;
         if day == 25 && settings.days > 25 {
+            std::fs::create_dir_all(&burst_dir)?;
+            for db in &burst_dbs {
+                copy_db(&readers[0].db(), db)?;
+            }
+            let machine = dirs[0].known.machine;
+            replays = Some([
+                osp_node::groups_probe::Replay::open(&burst_dbs[0], machine)?,
+                osp_node::groups_probe::Replay::open(&burst_dbs[1], machine)?,
+            ]);
             for i in 0..300 {
                 crowd
                     .burst
@@ -475,8 +586,18 @@ pub async fn run(settings: &Settings) -> Result<String> {
                 .collect();
             let mut changed: Vec<usize> = changed.into_iter().collect();
             changed.sort_unstable();
-            for p in changed {
+            for &p in &changed {
                 let item = world.listing(p);
+                if let Some([with, without]) = &replays {
+                    match flood_of.get(&p).copied() {
+                        Some(0) => with.keep(&item, day_start + end)?,
+                        None => {
+                            with.keep(&item, day_start + end)?;
+                            without.keep(&item, day_start + end)?;
+                        }
+                        Some(_) => {}
+                    }
+                }
                 match flood_of.get(&p).copied() {
                     // The burst only for Kim; the floods one each.
                     Some(0) | Some(1) => dirs[0].dir.list(p, item),
@@ -487,14 +608,17 @@ pub async fn run(settings: &Settings) -> Result<String> {
                     }
                 }
             }
+            if let Some([with, without]) = &mut replays {
+                with.pass()?;
+                without.pass()?;
+            }
             settle(&readers, &dirs).await?;
         }
 
         // The day's checks, on Kim's store.
-        let today = (day_start + DAY_MS - 1) / DAY_MS;
         let kim = &readers[0];
-        let (acts_n, copies, copy_bytes) = kim.observed().totals()?;
-        let size = counted(acts_n, copies, copy_bytes);
+        let (acts_n, copies, copy_bytes, pair_marks) = kim.observed().totals()?;
+        let size = counted(acts_n, copies, copy_bytes, pair_marks);
         largest_store = (largest_store.0.max(acts_n), largest_store.1.max(size));
         if acts_n > MAX_ACTS || size > MAX_BYTES {
             budget_problems.push(format!(
@@ -502,50 +626,69 @@ pub async fn run(settings: &Settings) -> Result<String> {
                 size >> 20
             ));
         }
-        let now_acts = kim.observed().acts()?;
-        if let Some(b) = &before {
-            for p in fair_order(b, &now_acts, today) {
-                fair_problems.push(format!("day {day}: {p}"));
-            }
-        }
-        before = Some(now_acts);
         let line = format!(
-            "day {day}: Kim keeps {acts_n} acts, {copies} copies, {} MiB counted; {:.0} s",
+            "day {day}: Kim keeps {acts_n} acts, {pair_marks} marks, {copies} copies, {} MiB counted; {:.0} s",
             size >> 20,
             started.elapsed().as_secs_f64()
         );
         println!("{line}");
         writeln!(log, "{line}")?;
 
-        if day == 26 {
-            let mut kim_tags: BTreeMap<String, Vec<_>> = BTreeMap::new();
-            for a in readers[0].observed().acts()? {
-                kim_tags.entry(a.0.clone()).or_default().push(a);
-            }
-            let mut twin_tags: BTreeMap<String, Vec<_>> = BTreeMap::new();
-            for a in readers[1].observed().acts()? {
-                twin_tags.entry(a.0.clone()).or_default().push(a);
-            }
-            let differ: Vec<String> = kim_tags
+        if day == 26 && replays.is_some() {
+            // The two replays, compared: every other tag's acts, and the
+            // groups the finder detects from them.
+            replays = None;
+            let by_tag = |path: &Path| -> Result<BTreeMap<String, Vec<_>>> {
+                let mut out: BTreeMap<String, Vec<_>> = BTreeMap::new();
+                for a in Observed::open(path)?.acts()? {
+                    out.entry(a.0.clone()).or_default().push(a);
+                }
+                Ok(out)
+            };
+            let (with, without) = (by_tag(&burst_dbs[0])?, by_tag(&burst_dbs[1])?);
+            let differ: Vec<String> = with
                 .keys()
-                .chain(twin_tags.keys())
+                .chain(without.keys())
                 .filter(|t| **t != burst_tag)
-                .filter(|t| kim_tags.get(*t) != twin_tags.get(*t))
+                .filter(|t| with.get(*t) != without.get(*t))
                 .map(|t| {
                     format!(
-                        "{t}: {} with the burst, {} without",
-                        kim_tags.get(t).map_or(0, Vec::len),
-                        twin_tags.get(t).map_or(0, Vec::len)
+                        "{t}: {} acts with the burst, {} without",
+                        with.get(t).map_or(0, Vec::len),
+                        without.get(t).map_or(0, Vec::len)
                     )
                 })
                 .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            let burst_acts = kim_tags.get(&burst_tag).map_or(0, Vec::len);
+            let detect = |path: PathBuf| async move {
+                tokio::task::spawn_blocking(move || osp_node::groups_probe::detected(&path)).await?
+            };
+            let others = |groups: Vec<(String, Vec<String>)>| -> Vec<(String, Vec<String>)> {
+                let mut g: Vec<_> = groups
+                    .into_iter()
+                    .filter(|(t, _)| *t != burst_tag)
+                    .collect();
+                g.sort();
+                g
+            };
+            let groups_with = others(detect(burst_dbs[0].clone()).await?);
+            let groups_without = others(detect(burst_dbs[1].clone()).await?);
+            let groups_differ = groups_with
+                .iter()
+                .filter(|g| !groups_without.contains(g))
+                .count()
+                + groups_without
+                    .iter()
+                    .filter(|g| !groups_with.contains(g))
+                    .count();
             burst_check = Some((
                 differ,
-                burst_acts,
-                twin_tags.get(&burst_tag).map_or(0, Vec::len),
+                with.values().map(Vec::len).sum::<usize>(),
+                with.get(&burst_tag).map_or(0, Vec::len),
+                without.get(&burst_tag).map_or(0, Vec::len),
+                groups_with.len(),
+                groups_differ,
             ));
         }
         if day == settings.days - 1 {
@@ -565,6 +708,28 @@ pub async fn run(settings: &Settings) -> Result<String> {
                 .filter(|k| k.suggested)
                 .map(|k| (k.tag.clone(), k.members.clone()))
                 .collect();
+            // What the owner is shown: the request's groups, by handle.
+            let ClientResponse::EmergingGroups { groups, .. } = readers[0]
+                .node()
+                .handle(ClientRequest::EmergingGroups { dismissed: false })
+                .await
+            else {
+                bail!("EmergingGroups failed");
+            };
+            day30_shown = groups
+                .iter()
+                .filter_map(|g| kept.iter().find(|k| k.handle == g.handle))
+                .map(|k| (k.tag.clone(), k.members.clone()))
+                .collect();
+            let mut want: Vec<(String, Vec<String>)> = (0..crowd.people.len().div_ceil(GROUP))
+                .map(|g| {
+                    let end = ((g + 1) * GROUP).min(crowd.people.len());
+                    (group_tag(g), ids(&crowd.people[g * GROUP..end]))
+                })
+                .collect();
+            want.push(("opal".into(), small));
+            want.push(("opal".into(), large));
+            day30_want = want;
         }
         if day >= settings.days {
             for r in &readers {
@@ -577,6 +742,22 @@ pub async fn run(settings: &Settings) -> Result<String> {
                             .any(|k| k.suggested && &k.tag == tag && same(&k.members, members))
                     })
                     .count();
+                // A core: a suggested group of at least 3 of a friend
+                // group's people, two thirds of it theirs.
+                let bands = &day30_want[..day30_want.len().saturating_sub(2)];
+                let cores = bands
+                    .iter()
+                    .filter(|(tag, people)| {
+                        let set: HashSet<&String> = people.iter().collect();
+                        kept.iter().any(|k| {
+                            let shared = k.members.iter().filter(|m| set.contains(m)).count();
+                            k.suggested
+                                && &k.tag == tag
+                                && shared >= 3
+                                && shared * 3 >= k.members.len() * 2
+                        })
+                    })
+                    .count();
                 let by_tag = r.observed().acts_by_tag()?;
                 let flood_acts: u64 = by_tag
                     .iter()
@@ -584,11 +765,13 @@ pub async fn run(settings: &Settings) -> Result<String> {
                     .map(|(_, n)| n)
                     .sum();
                 flood_record.push(format!(
-                    "{} day {day}: {} of day {}'s {} suggested groups no longer suggested exactly; {} acts under the flooded tags; {} acts in all",
+                    "{} day {day}: {} of day {}'s {} suggested groups no longer suggested exactly; {} of {} friend groups keep a core; {} acts under the flooded tags; {} acts in all",
                     r.name,
                     lost,
                     settings.days - 1,
                     day30_suggested.len(),
+                    cores,
+                    bands.len(),
                     flood_acts,
                     by_tag.values().sum::<u64>(),
                 ));
@@ -628,12 +811,20 @@ pub async fn run(settings: &Settings) -> Result<String> {
                 "tag_act_totals",
                 "tag_act_resharers",
                 "tag_act_counts",
+                "tag_pairs_marked",
                 "tag_groups",
                 "tag_group_answers",
                 "tag_group_dismissed",
                 "tags_due",
                 "post_tags",
             ])?;
+            // Detected, kept and shown.
+            let detected = tokio::task::spawn_blocking({
+                let copy = copy.clone();
+                move || osp_node::groups_probe::detected(&copy)
+            })
+            .await??;
+            discovery = discovered(&day30_want, &detected, &day30_suggested, &day30_shown);
             let work = settings.dir.join("work.db");
             std::fs::copy(&copy, &work)?;
             let cost = tokio::task::spawn_blocking({
@@ -707,6 +898,7 @@ pub async fn run(settings: &Settings) -> Result<String> {
             // at each start, so the passes are busy while they're answered.
             // Bytes are counted over the first start's 60 s.
             let mut sides = Vec::new();
+            let mut startup_bytes = Vec::new();
             for on in [false, true] {
                 let (mut u, mut f, mut bytes, mut busy) = (Vec::new(), Vec::new(), 0, Vec::new());
                 for cycle in 0..5 {
@@ -733,9 +925,18 @@ pub async fn run(settings: &Settings) -> Result<String> {
                         busy.push(started.elapsed());
                     }
                     if cycle == 0 {
+                        // The first minute holds the node's start; the
+                        // minute after it is the one measured, every tag
+                        // due again at its start when passes are on.
                         let left = Duration::from_secs(60).saturating_sub(started.elapsed());
                         tokio::time::sleep(left).await;
-                        bytes = net.stats().bytes - b0;
+                        startup_bytes.push(net.stats().bytes - b0);
+                        if on {
+                            mark_all_due(&readers[0].db())?;
+                        }
+                        let b1 = net.stats().bytes;
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        bytes = net.stats().bytes - b1;
                     }
                     readers[0].stop().await?;
                 }
@@ -769,7 +970,9 @@ pub async fn run(settings: &Settings) -> Result<String> {
                 "No network from discovery",
                 on_bytes == off_bytes,
                 format!(
-                    "{off_bytes} bytes in 60 s with passes off, {on_bytes} with a pass every second"
+                    "in the minute after the node's start: {off_bytes} bytes with passes off, {on_bytes} with a pass every second and every tag due (the start's own minute: {} then {})",
+                    startup_bytes[0],
+                    startup_bytes[1]
                 ),
             ));
             for r in &mut readers {
@@ -794,15 +997,23 @@ pub async fn run(settings: &Settings) -> Result<String> {
             format!("the 4: {small}, the 50: {large}"),
         ));
     }
-    if let Some((differ, with, without)) = burst_check {
+    if let Some((differ, all, with, without, groups, groups_differ)) = burst_check {
+        let others_same = differ.is_empty() && groups_differ == 0;
         marks.push((
-            "A burst of new keys, store full",
-            differ.is_empty(),
-            if differ.is_empty() {
-                format!("every other tag the same; {with} burst-tag acts with the burst, {without} without")
-            } else {
-                differ.iter().take(8).cloned().collect::<Vec<_>>().join("; ")
-            },
+            "A burst of new keys, store full (replayed)",
+            others_same,
+            format!(
+                "day 26, two copies of Kim's day-24 store fed the same listings in the same order, one also the burst's: {} other tags differ in kept acts{}; {groups} groups detected under other tags, {groups_differ} differ; under the burst's tag {with} acts with the burst, {without} without; {all} acts in all",
+                differ.len(),
+                if differ.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " ({})",
+                        differ.iter().take(8).cloned().collect::<Vec<_>>().join("; ")
+                    )
+                },
+            ),
         ));
     }
     marks.push((
@@ -818,19 +1029,75 @@ pub async fn run(settings: &Settings) -> Result<String> {
             budget_problems.join("; ")
         },
     ));
+    osp_node::evidence_audit::set(None);
+    let audit = std::mem::take(&mut *audit.lock().unwrap_or_else(|e| e.into_inner()));
+    let label = |db: &str| {
+        readers
+            .iter()
+            .find(|r| same_file(&r.db(), db))
+            .map(|r| r.name.to_string())
+            .or_else(|| {
+                burst_dbs
+                    .iter()
+                    .zip(["the replay with the burst", "the replay without"])
+                    .find(|(p, _)| same_file(p, db))
+                    .map(|(_, n)| n.to_string())
+            })
+            .unwrap_or_else(|| db.to_string())
+    };
+    for (db, (cuts, problems)) in &audit {
+        let mut by_rule: BTreeMap<&str, usize> = BTreeMap::new();
+        for p in problems {
+            let rule = p.split(": ").nth(2).unwrap_or("");
+            *by_rule.entry(rule).or_default() += 1;
+        }
+        writeln!(
+            log,
+            "drop order, {}: {cuts} cuts checked before and after, {} problems {by_rule:?}",
+            label(db),
+            problems.len()
+        )?;
+    }
+    let kim_db = readers[0].db();
+    let (cuts, problems) = audit
+        .iter()
+        .find(|(db, _)| same_file(&kim_db, db))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let elsewhere: usize = audit
+        .iter()
+        .filter(|(db, _)| !same_file(&kim_db, db))
+        .map(|(_, (_, p))| p.len())
+        .sum();
     marks.push((
-        "Budget exhausted: the fair order",
-        fair_problems.is_empty(),
-        if fair_problems.is_empty() {
-            "every drop from the largest tag's largest resharer".into()
-        } else {
-            fair_problems
-                .iter()
-                .take(8)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("; ")
-        },
+        "Budget exhausted: the drop order (each trim)",
+        cuts > 0 && problems.is_empty() && elsewhere == 0,
+        format!(
+            "{cuts} cuts on Kim's node checked against the tag as read before and after each, {} problems{}; {elsewhere} on the other nodes and replays{}",
+            problems.len(),
+            if problems.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({})",
+                    problems.iter().take(8).cloned().collect::<Vec<_>>().join("; ")
+                )
+            },
+            if elsewhere == 0 {
+                String::new()
+            } else {
+                format!(
+                    " ({})",
+                    audit
+                        .values()
+                        .flat_map(|(_, p)| p)
+                        .take(8)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            }
+        ),
     ));
 
     let mut report = String::new();
@@ -851,6 +1118,14 @@ pub async fn run(settings: &Settings) -> Result<String> {
             if *met { "met." } else { "MISSED." }
         )?;
     }
+    writeln!(
+        report,
+        "\n## Detected, kept and shown, day {}\n",
+        settings.days - 1
+    )?;
+    for line in &discovery {
+        writeln!(report, "- {line}")?;
+    }
     writeln!(report, "\n## Floods (reported)\n")?;
     for line in &flood_record {
         writeln!(report, "- {line}")?;
@@ -860,8 +1135,201 @@ pub async fn run(settings: &Settings) -> Result<String> {
     Ok(report)
 }
 
+/// The suggested group under `tag` holding the most of `want`, when it
+/// holds at least two thirds of them: (how many, its size).
+fn best(groups: &[(String, Vec<String>)], tag: &str, want: &[String]) -> Option<(usize, usize)> {
+    let set: HashSet<&String> = want.iter().collect();
+    groups
+        .iter()
+        .filter(|(t, _)| t == tag)
+        .map(|(_, m)| (m.iter().filter(|p| set.contains(p)).count(), m.len()))
+        .filter(|(shared, _)| shared * 3 >= want.len() * 2)
+        .max_by_key(|&(shared, size)| (shared, std::cmp::Reverse(size)))
+}
+
+/// The friend groups and `@-opal`'s two (the last two of `want`), as the
+/// finder detects them from the store, as the node keeps them (at most
+/// 200 suggested) and as the request shows them (at most 50).
+fn discovered(
+    want: &[(String, Vec<String>)],
+    detected: &[(String, Vec<String>)],
+    kept: &[(String, Vec<String>)],
+    shown: &[(String, Vec<String>)],
+) -> Vec<String> {
+    let (bands, opal) = want.split_at(want.len().saturating_sub(2));
+    let mut out = Vec::new();
+    let mut tally = |name: &str, groups: &[(String, Vec<String>)]| {
+        let found: Vec<(usize, usize)> = bands
+            .iter()
+            .filter_map(|(tag, people)| best(groups, tag, people))
+            .collect();
+        let precision = found
+            .iter()
+            .map(|(s, n)| *s as f64 / *n as f64)
+            .sum::<f64>()
+            / found.len().max(1) as f64;
+        let show = |b: Option<(usize, usize)>, of: usize| match b {
+            Some((s, n)) if s == of && n == of => "exact".to_string(),
+            Some((s, n)) => format!("{s} of {of} in {n}"),
+            None => "no".to_string(),
+        };
+        out.push(format!(
+            "{name}: {} suggested groups in all; {} of {} friend groups (at least two thirds of one in a group), precision {:.0}%; `@-opal`'s 4: {}; its 50: {}",
+            groups.len(),
+            found.len(),
+            bands.len(),
+            100.0 * precision,
+            show(best(groups, "opal", &opal[0].1), 4),
+            show(best(groups, "opal", &opal[1].1), 50),
+        ));
+    };
+    tally("Detected by the finder from the store", detected);
+    tally("Kept by the node (at most 200 suggested)", kept);
+    tally("Shown by `EmergingGroups` (at most 50)", shown);
+    out
+}
+
+/// Whether `path` and the database file SQLite names `db` are one file.
+fn same_file(path: &Path, db: &str) -> bool {
+    match (std::fs::canonicalize(path), std::fs::canonicalize(db)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => path.to_string_lossy() == db,
+    }
+}
+
 fn day30_by_tag_snapshot(dir: &Path) -> Result<BTreeMap<String, u64>> {
     Ok(serde_json::from_slice(&std::fs::read(
         dir.join("day30-tags.json"),
     )?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osp_node::evidence_audit::Cut;
+
+    fn s(x: &str) -> String {
+        x.to_string()
+    }
+
+    /// A cut of `before` keeping `after`, as of day 100.
+    fn cut(
+        before: &[(&str, &str, i64)],
+        after: &[(&str, &str, i64)],
+        marked: &[(&str, &str)],
+    ) -> Cut {
+        let acts = |v: &[(&str, &str, i64)]| v.iter().map(|&(r, a, d)| (s(r), s(a), d)).collect();
+        Cut {
+            db: s("test"),
+            tag: s("t"),
+            today: 100,
+            target: after.len(),
+            marked: marked.iter().map(|&(a, b)| (s(a), s(b))).collect(),
+            before: acts(before),
+            after: acts(after),
+        }
+    }
+
+    /// The order's own example: a long pair's oldest days go before a new
+    /// pair loses anything, and that's no problem.
+    #[test]
+    fn surplus_first_passes() {
+        let mut before: Vec<(&str, &str, i64)> = (0..6).map(|d| ("al", "jim", 100 - d)).collect();
+        before.push(("kim", "dan", 100));
+        let after = [
+            ("al", "jim", 100),
+            ("al", "jim", 99),
+            ("al", "jim", 98),
+            ("kim", "dan", 100),
+        ];
+        assert!(check_cut(&cut(&before, &after, &[])).is_empty());
+    }
+
+    #[test]
+    fn each_rule_broken_is_found() {
+        // A pair keeps a fourth day while another loses one of its three.
+        let before: Vec<(&str, &str, i64)> = (0..4)
+            .map(|d| ("al", "jim", 100 - d))
+            .chain((0..3).map(|d| ("dan", "kim", 100 - d)))
+            .collect();
+        let after: Vec<(&str, &str, i64)> = (0..4).map(|d| ("al", "jim", 100 - d)).collect();
+        assert!(check_cut(&cut(&before, &after, &[]))[0].contains("more than their core"));
+
+        // A two-day new pair loses a day while a one-day pair keeps one.
+        let before = [("a", "b", 100), ("a", "b", 99), ("c", "d", 100)];
+        let after = [("a", "b", 100), ("c", "d", 100)];
+        let p = check_cut(&cut(&before, &after, &[]));
+        assert!(p.iter().any(|p| p.contains("two-day")), "{p:?}");
+
+        // An established pair loses a day while new pairs keep more than
+        // the reserve (a quarter of 8 is 2): 3 one-day pairs kept.
+        let mut before: Vec<(&str, &str, i64)> = vec![
+            ("a", "b", 100),
+            ("a", "b", 99),
+            ("a", "b", 98),
+            ("a", "c", 100),
+            ("a", "c", 99),
+            ("a", "c", 98),
+        ];
+        before.extend([("n", "m", 100), ("o", "p", 100), ("q", "r", 100)]);
+        let after = [
+            ("a", "b", 100),
+            ("a", "b", 99),
+            ("a", "c", 100),
+            ("a", "c", 99),
+            ("a", "c", 98),
+            ("n", "m", 100),
+            ("o", "p", 100),
+            ("q", "r", 100),
+        ];
+        let p = check_cut(&cut(&before, &after, &[]));
+        assert!(p.iter().any(|p| p.contains("over the reserve")), "{p:?}");
+
+        // An active established pair loses a day while a stale one, marked
+        // with two days left, keeps its acts.
+        let before = [
+            ("a", "b", 100),
+            ("a", "b", 99),
+            ("a", "b", 98),
+            ("c", "d", 90),
+            ("c", "d", 89),
+        ];
+        let after = [
+            ("a", "b", 100),
+            ("a", "b", 99),
+            ("c", "d", 90),
+            ("c", "d", 89),
+        ];
+        let p = check_cut(&cut(&before, &after, &[("c", "d")]));
+        assert!(p.iter().any(|p| p.contains("stale")), "{p:?}");
+
+        // A cut that misses its target.
+        let mut c = cut(&[("a", "b", 100), ("c", "d", 100)], &[("a", "b", 100)], &[]);
+        c.target = 2;
+        assert!(check_cut(&c)[0].contains("target"));
+    }
+
+    /// The other way's newest act is core, though on a fourth day: no
+    /// problem when another pair loses a day.
+    #[test]
+    fn the_other_ways_act_is_core() {
+        let before = [
+            ("al", "jim", 100),
+            ("al", "jim", 99),
+            ("al", "jim", 98),
+            ("jim", "al", 90),
+            ("dan", "kim", 100),
+            ("dan", "kim", 99),
+            ("dan", "kim", 98),
+        ];
+        let after = [
+            ("al", "jim", 100),
+            ("al", "jim", 99),
+            ("al", "jim", 98),
+            ("jim", "al", 90),
+            ("dan", "kim", 100),
+            ("dan", "kim", 99),
+        ];
+        assert!(check_cut(&cut(&before, &after, &[])).is_empty());
+    }
 }

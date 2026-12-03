@@ -246,3 +246,197 @@ Acceptance for the revised policy, set before it's run:
 | Inactive relationships | Expire |
 | Churn at a full store | No unacceptable lock delays |
 | Network | Measured again after startup has settled |
+
+## Exploring the drop order (2026-12-02)
+
+Before amending ADR 0046, the drop order was explored as plain code: `groups::drop_order`, an ignored test (`cargo test -p osp-node --lib --release groups::drop_order -- --ignored --nocapture`, `OSP_SEED`, 5 s). It rebuilds part 3's world in memory as acts:
+
+- 248 friend groups of 20, each under its own tag (the last group has 6)
+- regions and the three noise tags
+- `@-opal`'s 4 and 50
+
+It adds four cases:
+
+- a new group of 5 under `@-opal` from day 20
+- a group of 8 under `@-opal` that stops on day 10
+- someone resharing every post of band 2's, every day
+- the burst of 300 keys under band 0's tag on day 25
+
+Each day the store is kept to 100,000 acts as the node keeps it: the window, the cap per identity, the fair split between tags. Only the order within a tag changes. Every tag's groups are then found by `groups::find`, as the pass finds them. A friend group counts as found when one suggested group holds at least two thirds of it.
+
+**The model reproduces the measured run.** Under today's order, the resharer with the most acts first, 1 friend group of 248 is found on day 30. `@-opal`'s 4 is suggested and its 50 isn't, as on the nodes.
+
+**Keeping everything isn't the ceiling.** With no budget, every friend group is found, but at 17% precision on day 30. Each found group is about 120 people, its whole region: anyone who reshared two members' posts once joins, since all of their weight under that tag goes to the group. Dropping isolated acts first is what keeps groups exact.
+
+**The orders compared.** In every relationship order, a pair's core is one act on each of its latest 3 days, with an act in each direction if it has one. Everything else is surplus and goes first, oldest first. Established pairs (3 days) and new ones (1 or 2) then share the tag's room. New pairs are guaranteed the reserve; one-day pairs go first, then the oldest. A pair that has had 3 days stays established while it keeps any act. Established pairs with no act in a week go first, oldest first. The rules differ in what goes next:
+
+| Rule | What goes next |
+| --- | --- |
+| Oldest | The pair whose last act is oldest, whole |
+| Balance | The pair whose two people both keep the most pairs, whole, so everyone keeps a few |
+| Shed | The person keeping the most pairs gives one up, whole, to their partner ranked highest in a fixed random order. A dense core remains |
+| Depth | A pair has a link (its newest day) and depth (its two older days). Only seeds need 3 days; a member needs only links. In classes: depth where both people keep another seed, then links where both keep another link, then someone's last seed, then someone's last link. Shed within each class |
+
+Day 30, seed 46, a 25% reserve unless named:
+
+| Order | Friend groups found | Precision | `@-opal` 4 | `@-opal` 50 | New 5 (from day 20) | Stopped 8 (day 10) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Unlimited | 248 | 17% | exact | exact | exact | kept, 171 acts |
+| Today's | 1 | 9% | exact | no | exact | kept, 48 acts |
+| Oldest | 248 | 96% | no | no | exact | gone, 15 acts |
+| Balance | 248 | 96% | exact | no | exact | gone, 15 acts |
+| Shed | 248 | 95% | exact | no | exact | gone, 12 acts |
+| **Depth** | **248** | **95%** | **exact** | **47 of 50** | **exact, day 23** | **gone, 2 acts** |
+| Depth, no reserve | 248 | 100% | exact | 43 of 50 | never | gone |
+| Depth, 50% reserve | 248 | 62% | exact | 40 of 50 | exact | gone, 10 acts |
+
+Seeds 7 and 1234 give the same: depth finds all 248 friend groups, and 48 and 46 of the 50. With no reserve, the new group of 5 never emerges. With 50%, the reserve fills with outsiders' one-day pairs and precision falls.
+
+Floods, 3 days from the day-30 store, depth with a 25% reserve:
+
+| Flood | Friend groups found | A core of each found | `@-opal` 4 and 50 |
+| --- | --- | --- | --- |
+| 5,000 keys under region 0's tag | 248 | 247 | exact, 46 of 50 |
+| 5,000 keys under band 1's tag | 248, band 1 exact | 247 | exact, 46 of 50 |
+| 5,000 tags of 3 | 137 | 246 | both lost |
+
+In each flood within one tag, the fair split keeps every other tag whole (0 acts lost), and the tag's one-day pairs take the flood. The 5,000 tags of 3 halve every tag's share, and further in this model than on the nodes: 79 acts per real tag, against 184 measured, since here every flood act is seen at once. A core of each group stays: at least 3 of its people suggested as a group, two thirds of it theirs. Today's order finds none.
+
+**Against the acceptance table:**
+
+| Case | In this model |
+| --- | --- |
+| 250 friend groups in a full store | 248 of 248, 95% precision |
+| A small group beside a large one | `@-opal`'s 4 exact, its 50 at 47 of 50 |
+| Established groups holding the store | A new group of 5 under `@-opal` suggested on its third day |
+| Many isolated acts | The burst left band 0 found. Floods under one tag left every group found |
+| One prolific pair | A pair keeps at most 4 acts. Someone resharing all 20 of band 2's posts daily keeps 40 of its 362 acts, and band 2 is found |
+| Floods | Above |
+| Inactive relationships | The group that stopped on day 10 keeps 2 acts by day 20 and isn't suggested |
+| Churn at a full store | Not in this model: measured when built |
+| Network | Not in this model: measured when built |
+
+**For the amendment:** depth with a 25% reserve and a week to go stale. It needs one thing the store doesn't have: a mark on each pair that has reached 3 days, kept while the pair has any act. The mark only orders drops; links and groups come from acts alone, so a delete, block or withdrawal still removes what it removes.
+
+## Rerun on the relationship order (2026-12-02)
+
+Parts 1 and 3 ran again on 7df2926, the build of the amended order (ADR 0046 §3.2a). A power failure stopped the first try on day 27 of part 3; it was started again from the beginning.
+
+### Part 1: the case world
+
+Every mark met again, in 16 minutes. Precision 100% on every day sampled, and recall 100% except 98% on days 20 and 30, for the same reason as before (Late never had fifty to find). Every group first suggested on day 2. Late found the weeks-old group on day 15.
+
+### Part 3, as the harness first measured it
+
+30 days and 3 of floods, 57 minutes. The store reached 100,000 acts on day 5 and stayed there, at 159–241 MiB counted.
+
+| Mark | Result |
+| --- | --- |
+| A pass with every tag due | **Met.** 277 tags: 0.315 s of CPU on x86_64 (the Pixel below) |
+| The queue | **Met.** One pass took every due tag |
+| Response times | **Met.** Universe 627 ms, then 600 ms; feed 0.1 ms, then 0.8 ms |
+| No network from discovery | **Missed as written.** 19,014 bytes in 60 s with passes off, 18,988 with them on. The window still began as the node started |
+| Disk | **Met.** 202 MiB counted on day 29. `tag_act_copies` 91 MiB, `tag_acts` 72 MiB, `post_tags` 10 MiB, `tag_pairs_marked` 3.3 MiB |
+| Small beside large, store full | **Missed.** The 4 exact; the 50 as a group of 36 of them |
+| A burst of new keys, store full | **Missed as written.** Every other tag held the same number of acts with and without the burst (361 each), but not the same acts |
+| Budget exhausted: within the budgets | **Met.** At most 100,000 acts and 241 MiB counted |
+| Budget exhausted: the drop order | **Missed as written.** From day 6, between two days' snapshots, a tag showed a pair held below 3 days while 1 to 9 of its pairs kept a fourth |
+
+**Detected, kept and shown, day 29:**
+
+| | Friend groups (of 248) | Precision | `@-opal`'s 4 | Its 50 |
+| --- | --- | --- | --- | --- |
+| Detected by the finder from the store | 248 | 95% | exact | 36 of 50, in a group of 36 |
+| Kept by the node (at most 200 suggested) | 169 | 95% | exact | the same |
+| Shown by `EmergingGroups` (at most 50) | 44 | 94% | exact | the same |
+
+The old order found 1 friend group; this one detects all 248, as the exploration did.
+
+**Floods (reported).** 5,000 new identities under one region's tag: no real tag lost a kept act. 5,000 new tags of 3: every real tag lost 181 acts, about half its share, and by day 32 none of day 29's 200 suggested groups was suggested exactly. Whether a core of each stayed, as in the exploration, wasn't measured.
+
+### Why the harness was corrected (maintainer, 2026-12-02)
+
+Three of the misses were the measurement's, not the node's, and the fourth needed explaining before anything changed. No change to the order until the results are understood.
+
+- **The burst.** Kim and the twin were two nodes reading from day 0, each at its own pace. The new order depends on when a trim runs, so the two kept different acts in equal numbers. Equal counts don't show that useful evidence was protected. Corrected: two copies of Kim's store from the end of day 24 are fed the same listings in the same order, with passes at the same points; one also gets the burst's. Their other tags' acts and detected groups are compared on day 26.
+- **The drop order.** Daily snapshots can't tell whether a rule was broken: an act that arrived after a trim looks like one the trim kept. Corrected: each cut of each trim is checked against the tag as the trim read it and as it was right after, on every node and replay. The check is written from the rules, apart from the node's code (`check_cut` in `osp-groups`, with its own tests): each cut keeps its target, surplus goes before any pair loses one of its newest 3 days, new pairs go one-day first and keep the reserve, the established use only what new pairs leave, and stale pairs go before active ones. The order within step 5's classes stays with `db::evidence::parity`.
+- **The network.** Counted again over the minute after the node's start, every tag due at its start when passes are on.
+- **`@-opal`'s 50.** Investigated first, below. The mark stays: both groups exact.
+
+The floods now also count the friend groups that keep a core: a suggested group of at least 3 of their people, two thirds of it theirs.
+
+### `@-opal`'s 50: the model and the nodes
+
+`groups::drop_order::explore_arrival` runs the node's order, unchanged, with acts reaching the store more and more as `osp-groups` brings them to a node. Day 30, seed 46:
+
+| Arrival | `@-opal`'s 50 |
+| --- | --- |
+| As explored (with the exploration's extra cases under `@-opal`) | 48 of 50 |
+| The harness's world, whole days at once | exact |
+| A listing carries 5 reshares a day | 35 of 50 |
+| Trimmed 10 times while a day arrives | 49 of 50 |
+| Trimmed 100 times while a day arrives | 48 of 50 |
+| 5 a day, trimmed 100 times | 39 of 50 |
+
+Seeds 7 and 1234: at 5 a day the 50 aren't found at all (fewer than two thirds in one group), and 39 and 40 of 50 with 100 trims a day. All 248 friend groups are found in every row.
+
+**What explains it is the listing, not when trims run.** Each of the 50 reshares 10 others a day. A directory's listing carries a person's 5 newest reshares, and the node reads it once a round, after that day's reshares, so it holds at most 5 of each person's 10. The exploration fed all 10. At 5 a day, the 50's 250 acts a day spread over 1,225 possible pairs, so few pairs come back on three days within the tag's 361 acts; trims during arrival make little difference. Real directories carry 5 too, so this is what a node would see of a group of 50 whose members each reshare 10 a day. The mark isn't changed and stays missed.
+
+### On the Pixel 3 XL (the SBC's stand-in)
+
+The relationship order, measured by hand with the cross-built ignored tests (runbook, "Phone probe"):
+
+| Measure | Old order (2026-12-01) | Relationship order |
+| --- | --- | --- |
+| A pass with every tag due, the run's day-30 store (277 tags) | 0.13 s of CPU | 0.37–0.40 s of CPU, three times over; mark 2 s |
+| Peak memory, before and after the pass | 7 → 8 MiB | 7–8 → 8 MiB |
+| Trim, nothing to drop | under 1 ms | 1.1–1.2 ms |
+| Trim, 100 acts over | 80 ms | 297 ms, a reader waited at most 76 ms; one tag of 100,000 acts: 475 ms, at most 120 ms |
+| Trim, a tenth over (10,000 acts) | 15–20 s in 100 batches, others wait at most 0.36 s, 8 MiB WAL | 11–17 s in 95–120 batches, others wait at most 0.40 s (one tag: 0.43 s), 7 MiB WAL |
+| A flooder of 5,000 to the cap | — | 1.5–3.5 s, others wait at most 0.17 s |
+
+The pass costs about three times what it did, because the store now holds the relationships groups grow from; it's a fifth of the mark. A trim now reads the tag it cuts and chooses with no lock held, so a small trim takes longer, but what holds others up is still the batches' commits: the longest wait stays under half a second.
+
+### Part 3 with the corrected measurements
+
+Ran on e95b0d9, 60 minutes. A first corrected run on 5988ea0 gave the same results but for the drop order: its check took a pair's newest act the other way, which the order keeps as part of the pair's core even on an older day, for surplus, and flagged a third of all cuts. One such cut, reproduced on the day-30 store, followed the order exactly. The check was corrected (a pair's core: its newest 3 days, plus one act when it has acts both ways) and the run repeated.
+
+| Mark | Result |
+| --- | --- |
+| A pass with every tag due | **Met.** 0.283 s of CPU on x86_64; 0.37–0.40 s on the Pixel (above) |
+| The queue | **Met.** One pass took every due tag |
+| Response times | **Met.** Universe 627 ms, then 627 ms; feed 0.1 ms, then 0.8 ms |
+| No network from discovery | **Met.** In the minute after the node's start, 0 bytes with passes off and 0 with a pass every second and every tag due. The start's own minute carries about 19 KB either way |
+| Disk | **Met.** 202 MiB counted on day 29 |
+| Small beside large, store full | **Missed.** The 4 exact; 37 of the 50 as a group of 37. Explained above: what a listing carries |
+| A burst of new keys, store full (replayed) | **Met.** On day 26, no other tag differs in kept acts between the two copies, and none of the 347 groups detected under other tags differs. The burst's tag kept 361 acts either way |
+| Budget exhausted: within the budgets | **Met.** At most 100,000 acts and 241 MiB counted |
+| Budget exhausted: the drop order, each trim | **Missed by one cut.** 249,604 cuts on Kim's node, 263,845 on Twin's and 554 on each replay were checked: one problem, on day 32 during the flood under one region's tag, `region13` kept 362 acts against a target of 361. No rule of the order was broken anywhere. A cut can't keep more than its target unless an act it dropped was recorded again between its delete and the re-read, as listings kept arriving; that's the likely cause, not confirmed |
+
+**Detected, kept and shown, day 29:**
+
+| | Friend groups (of 248) | Precision | `@-opal`'s 4 | Its 50 |
+| --- | --- | --- | --- | --- |
+| Detected | 248 | 95% | exact | 37 of 50, in a group of 37 |
+| Kept (at most 200 suggested) | 164 | 95% | exact | the same |
+| Shown (at most 50) | 35 | 93% | exact | the same |
+
+**Floods (reported).**
+
+| Day | 5,000 keys under one region's tag: friend groups keeping a core | 5,000 tags of 3: friend groups keeping a core |
+| --- | --- | --- |
+| 30 | 162 of 248 | 183 of 248 |
+| 31 | 156 | 191 |
+| 32 | 155 | 0 |
+
+Under one region's tag, no real tag lost a kept act; the cores that go are groups the kept 200 no longer hold exactly as the flood's day changes the weights. Under 5,000 new tags, every real tag lost 181 acts, half its share, and by the third day no friend group kept a core, where the exploration's model kept 246. The model sees a flood's acts all at once; on the node they arrive over the days at the tags' expense, and three days of half shares leave no pair three days. As §3.2a says, fairness between tags doesn't defend against floods of tags; this is the measure of it.
+
+## Acceptance (2026-12-02)
+
+The maintainer accepted 3.4 with three exceptions, recorded here as they stand. None holds up the next stage.
+
+- **`@-opal`'s 50: missed, accepted as a limitation.** The mark stays as written and stays missed. A node can't find relationships it never received evidence of. A directory carries a person's 5 newest reshares at the time it's read, not 5 a day: the harness reads once after each day's reshares, so it sees at most 5 a day, while a real node reading through the day could see more of someone who reshares 10. No change to directory limits or to discovery now.
+- **The 5,000-tags flood: to investigate, not to defend against.** Stage 3 doesn't defend against coordinated tag floods (§3.2a). The node and the model aren't yet measured alike: the model scores every group the finder detects, while the node's core count above is over the 200 groups it keeps. Next: count cores among the groups detected from the store, apart from the kept and shown limits; then look at arrival timing and at recovery after the flood ends.
+- **One cut over its target: unresolved.** One cut in 514,557 kept one act over its target, during a flood; the store stayed within its budgets. It's recorded as an unresolved finding, not a confirmed race. A targeted concurrency test can look at it later.
+
+**Carried into 3.5b (Front Page and Discover):** on day 29 the finder detects all 248 friend groups, the node keeps 164 and a request returns 35. Fair presentation and paging are part of building Discover.

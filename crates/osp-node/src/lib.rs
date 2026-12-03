@@ -72,6 +72,9 @@ pub use config::{
     SeedCarrier,
 };
 pub use db::BlobClass;
+/// Each cut a trim of the kept evidence makes, for the measured run.
+#[cfg(feature = "sim")]
+pub use db::evidence::audit as evidence_audit;
 pub use endpoints::PeerEndpoints;
 /// Measures of the emerging groups pass, for the measured run (ADR 0046 §3.4).
 #[cfg(feature = "sim")]

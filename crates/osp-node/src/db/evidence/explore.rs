@@ -36,7 +36,7 @@ fn env<T: std::str::FromStr>(name: &str, default: T) -> T {
         .unwrap_or(default)
 }
 
-const STORE: [&str; 14] = [
+const STORE: [&str; 15] = [
     "tag_acts",
     "sqlite_autoindex_tag_acts_1",
     "tag_acts_by_reshare",
@@ -51,6 +51,7 @@ const STORE: [&str; 14] = [
     "tag_act_copies",
     "sqlite_autoindex_tag_act_copies_1",
     "tag_act_copies_by_actor",
+    "tag_pairs_marked",
 ];
 
 /// Bytes on disk of each of the store's tables and indexes, by `dbstat`.

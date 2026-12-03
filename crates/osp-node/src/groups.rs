@@ -33,6 +33,8 @@ use crate::{
     node::Core,
 };
 
+#[cfg(test)]
+mod drop_order;
 #[cfg(any(test, feature = "sim"))]
 pub mod probe;
 
@@ -476,7 +478,7 @@ fn candidate(graph: &Graph, group: &[u32]) -> Candidate {
 }
 
 /// The groups in `links`, expanded in one go.
-#[cfg(test)]
+#[cfg(any(test, feature = "sim"))]
 pub fn find(links: Vec<TagLink>) -> Vec<Candidate> {
     let graph = Graph::new(links);
     let mut expansion = Expansion::default();
