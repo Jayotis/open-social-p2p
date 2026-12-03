@@ -1,0 +1,240 @@
+# ADR 0047: Community subscriptions and hosting
+
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each.
+
+## Context
+
+Stage 2 lets records travel between nodes that carry a community, but "carry" is a table that tests and a development command fill in. Stage 4 turns it into what an owner chooses: Kim subscribes to a community, and her node pulls its records, keeps a share of its media and serves it to the others, while her phone is in her pocket or off. Four things come with that. Her node finds other subscribers without depending on the founders. It keeps the copies that are scarce, not the popular ones. It lets a copy go without many nodes letting the same one go at once. And it does all this within one storage budget Kim sets, however many communities she joins.
+
+### What stage 4 must establish
+
+Stage 3's kept evidence followed its rules exactly and still lost every recurring relationship at a full store, until the drop order was rebuilt around what it was for ([3.4's results](../testing/p12-discovery.md)). Stage 4's rules are judged the same way: by whether they serve these five aims, not only by whether they run as written. The measured run (4.6) tests each one directly.
+
+1. **Communities survive without their founders.** Content stays reachable from subscribers while the author and founders are offline, and nothing goes through them once a subscriber has other peers.
+2. **Scarce content gets replication first.** Files with the fewest confirmed copies are fetched first and let go last, and widespread files don't crowd them out.
+3. **Small communities get fair resources.** A busy community can't take a small one's share of storage, sync turns or fetch places, or delay ordinary OSP work.
+4. **Subscribers keep control of their hardware.** The owner's budget is a limit, not a target. Pause, unsubscribe and a lower budget take effect whatever the community needs.
+5. **Useful work never grants authority by itself.** Partners and checked work are kept on the node as a record of work. They make no one a member, a Reader or a moderator, and give no vote. Standing is stage 5's, from vouches.
+
+What the code has today, checked on main at fc2577e:
+
+- **Carrying** (`db/community.rs`, `community.rs`): `community_carried` lists each community with the peers to pull from. Every 3 minutes the node pulls each community from each listed peer, scopes in a fixed order, at most 10 pages a peer. `osp community carry <id> --from <endpoint>` fills it, behind `community-fixtures`.
+- **Records with media:** none. `fixture_note` is text. Community posts with media come with stage 6's placements.
+- **Partners** (`db/partners.rs`, ADR 0023): per swarm, keyed by the media's author. At most 4 partners and 16 nodes on record a swarm. Each direction's faded bytes and its days in the last 30 are kept apart. A fetch gives partners 1 of its 3 places (`PARTNER_PLACES` in `sync.rs`, after the gate run of 2026-11-29); the other 2 go to nodes not worked with.
+- **Holds** (`holds` table, ADR 0026 step 1): one row per reason a file is kept: hash, kind and an ID (`post`). The kinds are own, replica, distribute, prefetch and cache. A file's bytes go with its last hold. Endpoints serve from lists: the media endpoint the public list (own, replica, prefetch when shared), the hosting key the distribute list, the owner's devices anything held.
+- **Quotas** (`storage` in `config.toml`): `replica_quota_mb` (10 GiB) and `cache_quota_mb` (5 GiB). Each counts the files held under it, so a file held twice counts in both and is on disk once. Own media has no quota.
+- **Piece checks** (`store.rs`, ADR 0025): a random 1 KiB chunk from a node that says it holds a file, checked against the file's hash. A node without that chunk can't pass.
+- **Disk:** `health.rs` reads the free space and reports a problem under 2 GiB.
+- **Node profiles** ([Doc 18](../18-node-capability-profiles.md)): not built. There's no profile storage limit to take a budget from, which Doc 42's leaning for choice 1 assumed.
+
+## Decision
+
+### 4.1 Subscriptions
+
+**A subscription is a row on Kim's node,** in a new table `community_subscriptions`: the community, its state, when it began, and the budget limit she set for it, if any. It replaces `community_carried`. The fixture command `osp community carry` becomes `osp community subscribe` and goes on making only test communities until stage 9.
+
+| State | Pulls records | Fetches media | Serves records and media | Keeps its holds |
+| --- | --- | --- | --- | --- |
+| Checking | the founding record only | no | no | none yet |
+| Active | yes | yes | yes | yes |
+| Paused | no | no | no | yes |
+| (none: unsubscribed) | no | no | no | released |
+
+- **Subscribing** is a request from Kim's app or `osp`, naming the community and at least one node to reach it through: where she found it. Her node pulls the founding record from that node and checks it through ADR 0045's checking path. Until stage 9 the check is the test-only one: a `fixture_founding` in a build with `community-fixtures`. If it passes, the subscription is active. If it fails, or no contact answers within 10 minutes, the row is removed and nothing else is left: no holds, no peers, no declaration (Doc 23's gate).
+- **Subscribing twice does nothing new.** An active subscription stays as it is. Subscribing to a paused one resumes it.
+- **Pausing** stops all of the community's network work at once, serving included, and keeps its holds and records. Transfers in progress for the community stop: a fetch of a file wanted only by the community is cancelled, and a serve of a file the node holds only for the community is cut off. Transfers for anything else go on, including a file the community shares with a reshare or a followed author's post. Other nodes asking a paused node get the answer for something it doesn't have.
+- **Unsubscribing** takes effect at once, before anything is sent. The node stops pulling, fetching and serving the community, releases its community holds (bytes go if no other hold keeps them), forgets its peers and cursors for it, and signs a withdrawal (below). It doesn't wait for anyone. Records are removed as 4.5 says, so subscribing and unsubscribing again and again leaves nothing that builds up. Partner records stay and fade as they do now, so work Kim did isn't wiped if she comes back within their 30 days. Nothing is restored automatically if she does.
+- **Viewing, opening or discovering a community never subscribes,** and never adds the viewer to anyone's peers (4.2). Only the subscribe request subscribes, and it's never sent as a side effect.
+- **The phone isn't needed.** All of it runs on the node.
+
+**The participation declaration** (Doc 36, decision 35). On subscribing, the node signs a `participation` record with Kim's identity: the community, nothing else, and the usual `actor` and `published`. On unsubscribing, it signs a `withdrawal` naming the declaration. Both are in the membership scope, which stays closed: in stage 4 they're kept on Kim's node and served to nobody. Stage 6 decides who sees them, when Subscribers can reply. Building them now means a subscription has its declaration from the first day, and stage 6 doesn't have to reach back to subscriptions made before it. A declaration is a low-cost statement, not Sybil resistance (decision 35), and grants nothing.
+
+### 4.2 Community peers and partners
+
+Kim's node keeps three kinds of relationship with the nodes of a community, each established by something different:
+
+| Relationship | What establishes it | What it's used for |
+| --- | --- | --- |
+| **Potential peer** | A contact: where Kim subscribed, a founder listed in the descriptor (stage 9), or a referral | Tried, in a bounded newcomer place, until it answers or its tries run out |
+| **Reachable peer** | Kim's node reached it and it served at least one record of the community that passed the checking path, in the last 14 days | Pulled from and fetched from; the only peers Kim refers to others |
+| **Working partner** | Independently checked useful work, ADR 0023's record | Tried first, in 1 place of 3 |
+
+**Asking isn't any of these.** A node that sends Kim's node `ids`, `get` or `have` gets its answer and nothing else: it isn't added to any table, isn't referred and isn't counted. So a private viewer, or anyone reading the community's open records, never becomes a peer anyone can be pointed to by asking.
+
+**Potential peers.** At most 32 a community. Each gets at most 3 tries, at least a day apart. One that answers with a checked record becomes reachable. One that doesn't answer in its 3 tries is dropped and not taken again from a referral for 30 days. When the table is full, a new referral is dropped, not an old one waiting for its tries, so a stream of referrals can't push out the ones still waiting. At most 8 potential peers come from any one referrer a day.
+
+**Node-wide,** at most 1,024 potential peers and 256 tries a day, shared among the communities in turn, so subscribing to many communities doesn't multiply the work without end. A full node-wide table drops new referrals as a full community table does.
+
+**The owner can always add a contact,** with `CommunityContact { community, endpoint }` (in `osp` and the app's advanced settings). It becomes a potential peer whatever a referral's 30-day exclusion says, and lifts it. If the tables are full it takes the place of the newest referral still waiting. A failed referral never stops Kim reaching a node she chose herself.
+
+**Reachable peers.** At most 64 a community and 4,096 on the node. One that hasn't served a checked record for 14 days is forgotten. When the table is full, the one with the oldest checked answer goes.
+
+**Referrals:** a `peers { community }` request on `osp/community/0`. Bob answers with up to 8 of his **reachable** peers, chosen at random each day and the same 8 all day to anyone asking, so asking again learns nothing new. He answers only nodes that are reachable peers of his own, so a node has to have served Bob checked records of the community before he refers anyone to it. Never potential peers, and never nodes that only asked. A referral is a lead: never evidence of work, never a partner, never permission for a direct link (ADR 0018). Every peer is reached through its media endpoint, which is relay-only (ADR 0045 choice 5), so no address is given out.
+
+**What referrals don't stop.** An operator running many identities, each subscribed and serving real records so it's reachable to many subscribers, collects 8 referrals a day per identity and per subscriber it's reachable to. Over time that can list a good part of a community's subscribers, by media endpoint. The bounds slow it and make it cost real serving; they don't prevent it. Subscribers are told that other subscribers can see their node carries the community (4.7). How far this matters is part of the P15 review of Sybil resistance in community discovery ([roadmap](../06-roadmap.md)). Stage 4 adds no reputation system for it: it uses only the bounded newcomer places, independently checked work and earned relationships OSP already has.
+
+**Partners.** ADR 0023's tables, with the community as the swarm: the swarm key is `community:` and the community ID, so it can never be mistaken for an author's key. Two kinds of work make a partner:
+
+- **Media:** a complete download of a community file, every chunk checked, either way, as now.
+- **Records:** a `get` answer whose records all passed the checking path and that Kim lacked. Records she already had, or that failed, count for nothing. Each record counts as its size in bytes.
+
+The rest is ADR 0023's: at most 4 partners and 16 on record per community, each direction and its days kept apart, fading with ADR 0011's record. Stage 5 reads "served me, on which days" from this record for vouching; stage 4 only keeps it. A partner is a record of work and nothing more (aim 5).
+
+**Who Kim pulls from and fetches from:** in each round, 3 places: 1 for a partner, 1 for a reachable peer she hasn't worked with, and 1 for a potential peer due a try, at random among each kind. A place with no one of its kind goes to a reachable peer. A busy or absent node gives its place to the next at once, as in ADR 0023. The same rule picks sources for a file. So a newly referred node gets its first chance within a day or so of being referred, without waiting to be seen answering first.
+
+**Nothing about Kim's partners or peers is sent anywhere** but the 8 referrals above, which name peers and say nothing about work.
+
+### 4.3 Community holds
+
+- **A new hold kind, `community`,** whose ID is the community ID. One hold per file and community: a file used by three records in one community is one hold. A file used by two communities has two holds and is on disk once.
+- **A file is held for a community only while a live record of that community uses it.** When an author's delete takes the last such record, the hold goes, at once and without the stagger (4.4). A hold for another community, or another kind, stays.
+- **Serving:** the media endpoint's public list gains files under a community hold of an active subscription. Community content is public (ADR 0045's rights table), so anyone may fetch such a file by its hash, as with a hosting reshare. A paused or ended subscription's files leave the list at once. A file on disk only for another reason isn't served because a community also uses it.
+- **For stage 4's tests and run,** `fixture_note` gains an optional list of media references, behind `community-fixtures` like the rest of it. Stage 6's placements use the same hold code.
+
+### 4.4 Scarcity first
+
+**What Kim's node counts.** For each file a live record of an active community uses, the peers *confirmed* to hold it: those that served her a complete, checked download of it, or passed a 1 KiB piece check of it, in the last 7 days. A peer saying it holds a file is a claim, not a copy. Kim counts herself apart: "copies elsewhere" never includes her own.
+
+**This is a local estimate of availability, not redundancy.** A piece check shows that an endpoint could hand over one random chunk when asked. It doesn't show the endpoint holds the whole file, that it will keep it, or that it's independent of the others. Five endpoints could be one operator's, or serve from one disk. Nothing in stage 4 claims more than "copies confirmed lately, as Kim's node sees them". The exploratory run measures how wrong the estimate can be (4.6).
+
+- **`have { community, blobs }`**, a new request on `osp/community/0`: up to 256 hashes, answered with which of them the node holds under that community's hold. It gives claims. It answers as for anything else a node doesn't have for files held only under other holds, or under a paused subscription.
+- **Piece checks have two budgets, kept apart** so estimating never uses up what releasing needs:
+  - **Estimating,** to rank what to fetch: at most 2 checks per file a day, and 600 a day for the node.
+  - **Releasing** (below): up to the target plus 2 checks for the file being released, at the moment it's checked, and at most 8 releases being checked at once on the node. With a target of 5, that's 7 checks a release and at most 56 at once.
+- A failed check is a mark against that peer, as in ADR 0025.
+
+**What to fetch.** Files a community wants and Kim doesn't hold, fewest confirmed copies elsewhere first, at random among equals so subscribers don't all fetch the same one. A file with no claim at all and a file with no confirmed copy are both scarce. Old or unpopular files aren't ranked lower for being old or unpopular. Fetching stops at the community's share of the budget (4.5) or when every wanted file has at least the target number of confirmed copies elsewhere (choice 2).
+
+**Letting a copy go.** There are three ways, kept apart:
+
+| Why | What the node does |
+| --- | --- |
+| **The node's own optimizing:** a community's share is full and a scarcer file wants the room | Waits, checks again, keeps scarce copies (below) |
+| **The owner lowers the budget or a community's limit** | Releases at once to fit the new limit, choosing by scarcity: the most confirmed copies elsewhere first, the scarcest last. Scarcity decides the order, never whether the owner's limit holds |
+| **Disk under the 2 GiB floor, an author's delete, or unsubscribing** | Releases at once, as below and in 4.1 and 4.3 |
+
+**The node's own optimizing** (Doc 34, decision 16):
+
+1. Pick the held file with the most confirmed copies elsewhere, if that's at least the target.
+2. Wait a random delay, uniform over 0 to 24 hours (choice 2).
+3. Check again, fresh: a new `have` to its peers, then piece checks of the claims, within the release budget above. Confirmations from before the delay don't count.
+4. Let it go only if at least the target number of other endpoints pass a check now. If fewer do, for any reason (peers offline, too few claims, checks failed, the budget ran out), the release is cancelled, the copy is kept, and the file isn't picked again for 7 days. The node never assumes a copy confirmed earlier is still there.
+
+At most 8 files of one community waiting at once, so the checks after the delay stay bounded. If no file can be released this way, the share stays full and the scarcer file isn't fetched; status says the community wants more room than its share.
+
+**Disk under the floor.** The node lets go of community copies with the most confirmed copies elsewhere first, without the delay or the check, until it's back over the floor, and says so in its status. Community holds never push out own posts, replicas or distributions. They come below them, above prefetched copies and the cache.
+
+This mitigates many nodes letting the same file go together; it doesn't guarantee any number of copies.
+
+### 4.5 One budget
+
+- **One setting, `storage.community_quota_mb`** (choice 1), counting every file under a community hold and every community record the node keeps. It's a limit: the node keeps what it holds for communities within it at all times except while it's releasing after the owner lowered it. Like the other quotas, it counts holds: a file held by two communities counts in each of their shares, and once on disk.
+- **Shared out by need, the same way tags share the evidence store** (ADR 0046 §3.2a): each community wants the bytes of its records plus the files it would fetch or keep under the target, and the budget is cut level from the top, so a community wanting less than an even share keeps all of it and the rest is shared among the larger ones. A busy community can't take a small one's room. Kim never has to divide it herself.
+- **A limit per community,** optional, in megabytes, set from the app's advanced settings. It caps what that community wants. It never raises a share past the budget or past the disk.
+
+**Records within the limit, until stage 12.** Stage 12 brings record retention: which old records a node may drop and keep proof of. Until then stage 4 can't trim a community's records by age or use, so it bounds what comes in:
+
+- **Essential records** are those other records are checked against: the founding record, certified governance (stage 7), deletes, and records another kept record depends on.
+- **The essential reserve is a fifth of the community's share, inside it,** never storage on top. A share under 1 MiB has a reserve of a fifth of that, and a share of 0 has none: a community can get nothing. Ordinary records may use the reserve while essential records don't need it. When an essential record needs the room, ordinary records are removed from it in the order below.
+- **When a community's records fill its share,** the node stops taking its ordinary records: its cursors stop, and new ordinary records aren't fetched. Essential records still come in while the reserve has room, or can be given room by removing ordinary records. Media is let go first to make room for records, by the rules above, since records are what a community is checked by.
+- **When the reserve is all essential records,** the node takes nothing more for that community, and its status says so: "this community needs more room than its share to stay up to date". It doesn't go over.
+
+**Removing records,** when the owner lowers the budget, a share shrinks as others grow, or the reserve is reclaimed:
+
+1. **Only records nothing kept depends on,** so a record that checks something still kept is never removed before it. Deleted records' targets first, as they're never shown anyway, then the oldest. This repeats, so a reply goes before its parent.
+2. **Deletes and other essential records stay** while any of the community's records stay. A delete isn't forgotten while the content it removed could still be held or come back.
+3. **If essential records alone don't fit,** the subscription is paused and all the community's records are removed, the founding record last. If even the founding record doesn't fit, it goes too. Pausing never lets a community keep more than its share: the owner's limit comes first. Status says why, and resuming needs more room.
+4. **Each removal picks a new epoch** (ADR 0045 §2.4), once for the batch: records removed together in one transaction advance the epoch once, not once a record. Peers pulling from Kim then start over against what she now has. Each removal also resets Kim's own cursors for that community to 0, so when she has room again her pulls fetch, by the have/want comparison, only what she removed.
+
+**A community whose records were removed shows nothing until it has caught up.** After step 3, or a resubscription, the node checks the founding record again (the Checking state of 4.1) and shows and serves none of the community's content until it has caught up: for each scope Kim may read, the list of at least one reachable peer read to its end. Scopes she may not read, and closed kinds, aren't waited for, and one peer is enough, so an unavailable peer or a scope out of her reach never keeps the community from recovering. Until then the app shows it as synchronizing, or as unavailable while no peer answers, and the node goes on trying in its ordinary pull rounds. So a delete removed with everything else comes back before the content it removes can be shown again.
+
+**After unsubscribing,** a community's records are removed but for its founding record and Kim's own declaration and withdrawal, and the node picks a new epoch. Those remains count against the budget like any record. The node keeps them for at most 100 former subscriptions and within the budget: when either limit is reached, the oldest former subscription's remains go first. Removing them is only removing records. Whether Kim is subscribed lives in `community_subscriptions`, which an unsubscription empties and only her own subscribe request fills, so removing them doesn't undo a withdrawal, restore any role or authority, or subscribe her again.
+
+**No community gets its own worker.** Pulls stay in the one 3-minute loop, one community after another, at most 10 pages each per peer, so twenty communities catching up at once take turns, and a small community's turn comes as often as a large one's. Ordinary follower sync has its own loop and isn't behind them. Media fetches go through the store's background fetches, at most 2 community files at once for the whole node, taken from the communities in turn. They count within `serving.max_upload_mbps` and the existing download limits like any other transfer, behind followed authors' media and anything an owner opened.
+
+### 4.6 The measured run
+
+In `osp-sim` on the simulated network, with real nodes. The marks go in `docs/testing/p12-hosting.md` before it runs, written against the five aims above, not only the rules.
+
+**First an exploratory run, labeled as such,** to fix the target and the delay (choice 2) and to see how the estimate behaves when it's wrong. It tries targets of 3, 5 and 8 copies and delays of up to 6, 24 and 72 hours, with:
+
+- **Partial-file hosts:** nodes holding part of a file. A piece check of a random chunk passes as often as the share they hold, so they're sometimes counted as copies.
+- **Stale confirmations:** nodes that pass a check and then drop the file or go offline.
+- **One operator, many endpoints:** several endpoints serving from one store, counted as several copies, and then all going at once.
+
+It records how often a file was counted as having the target and then had no reachable copy.
+
+**Then the measured run.** Scenarios, from Doc 42 and Doc 23's table:
+
+- One community growing from 20 to 1,000 subscribers: the founder's upload, peers and traffic per node as it grows, and whether newcomers and newly referred peers get work.
+- One node in 20 communities of different sizes and media, all catching up at once: each one's share, the small ones' sync turns and fetches, and ordinary feeds' response times beside them.
+- The author and the founders offline: what's still reachable.
+- Many nodes letting copies go at once, with and without the stagger, and under disk pressure: files left with no confirmed copy.
+- Subscribers telling lies: claims with no copy, and failed piece checks. They mustn't keep a real copy from being fetched.
+- Owners lowering their budgets, records filling a share, and one node subscribing and unsubscribing over and over.
+- One node unsubscribing under normal and disk pressure, and one coming back.
+
+Each reports availability (a file has a reachable confirmed copy) and reachability (a fetch of it succeeds), and the node's CPU, memory, disk and traffic.
+
+### 4.7 The app
+
+Behind the Front Page switch in Advanced, as stage 3's screens.
+
+- **The subscribe sheet** says plainly what Kim's node will do before she says yes: it keeps part of this community's posts and media, up to her community budget, and sends them to other subscribers, using her upload; other subscribers can see that her node carries this community and which of its files it holds; it doesn't tell anyone what she reads, doesn't reshare anything under her name and doesn't make her a member. It names the budget, with a link to change it.
+- **Each subscription** shows its state and a Pause, Resume and Unsubscribe button, what it holds, and any message from 4.4 and 4.5 ("wants more room than its share", "needs more room to stay up to date", "paused: its records need more room than its share").
+- **The community budget** sits under You → Home node, with the space used, each community's share, and the advanced limits. Lowering it says that copies will be released, the scarcest last.
+
+Requests: `CommunitySubscribe { community, contact }`, `CommunityPause`, `CommunityResume`, `CommunityUnsubscribe`, `CommunityContact { community, endpoint }`, `CommunitySubscriptions` (each with state, held bytes, records' bytes, files, files under the target, problems) and `CommunityLimit { community, mb }`. The quota goes through the existing config request.
+
+## Tests
+
+- **4.1:** subscribe, pause, resume, unsubscribe through every state; subscribing twice changes nothing; a founding record that fails its check, or no answer for 10 minutes of test clock, leaves no row, hold, peer or declaration; unsubscribing releases only that community's holds and stops serving at once, before the withdrawal is signed; pausing during a transfer stops the community's fetches and serves and leaves an unrelated transfer, and one of a file also held for a reshare, running.
+- **4.2:** a node that only asks (`ids`, `get`, `have`, `peers`), as a private viewer would, is in no table, is never referred and makes no partner; a contact becomes reachable only by serving a checked record; a potential peer gets its tries, at most 3, a day apart, in the third place; a full potential table drops the new referral; at most 8 from one referrer a day; referrals go only to reachable peers and name only reachable peers, 8 at most, the same all day; the tables stay within 32, 64, 4,096 and 1,024 potential node-wide, with at most 256 tries a day; an owner's contact is taken despite a failed referral's exclusion and a full table; partners are made by checked records and checked media and not by records already held; a busy partner's place goes to the next; a community swarm key never matches an author's.
+- **4.3:** a file in two communities and a reshare is on disk once with three holds; releasing one leaves the others and their serving; an author's delete releases the community hold and not a replica of the same file; the media endpoint doesn't serve a file under a paused subscription or held only in the cache.
+- **4.4:** fetch order by confirmed copies, unknown first; a claim without a passed piece check isn't a copy; the two check budgets are separate and a release can use up to the target plus 2; a release whose fresh checks find fewer than the target is cancelled, with earlier confirmations ignored; a lowered budget is met at once, scarcest last, with no file having the target; disk pressure, deletes and unsubscribing skip the wait; the 8-file bound.
+- **4.5:** the level cut gives a small community all it wants; a per-community limit holds; quotas count holds, disk counts files once; the reserve is inside the share, a fifth of it, and 0 for a share of 0; ordinary records use free reserve and are removed when an essential record needs it; records filling a share stop ordinary intake and leave essential intake within the reserve; a reserve full of essential records stops intake with the status message and nothing over; removal never takes a record a kept one depends on, or a delete while records remain, takes deleted targets first, picks a new epoch and resets Kim's cursors, and a raised budget brings back exactly what was removed; a community whose essential records or founding record don't fit is paused with nothing over the limit, and after it's resumed shows nothing until caught up, so a target never shows before its delete comes back; 1,000 subscribe-and-unsubscribe cycles leave at most 100 former subscriptions' remains, within the budget, oldest first, and removing them leaves Kim unsubscribed with no role; a batch removed in one transaction advances the epoch once; catch-up completes with a scope Kim may not read and one peer offline, and shows synchronizing, then unavailable with every peer offline; with 20 communities, at most 2 community files fetched at once.
+- **On the simulated network, with real nodes:** Kim subscribes through Bob and ends up pulling from and fetching from peers other than Bob, with Bob and the founder offline; a newly referred node is tried within a day; a lying peer's claims don't stop a real copy being fetched; Kim unsubscribes and Alice's node, pulling from her, finds what it needs elsewhere; twenty communities catching up on one node leave the small ones' records arriving and the feed responsive.
+
+**Exit (from Doc 42):** the rows of Doc 23's table (part G) that don't need standing or governance, judged against the five aims: a subscriber's phone disconnects and its node goes on; the author or founders offline; growth to 1,000 subscribers without a full mesh; 20 communities on one node; old unpopular and new scarce files under storage pressure; many nodes letting copies go at once; one file under several communities and other holds; unsubscribing under normal and urgent pressure; an author's delete; false hosts and stale claims; busy peers, concentrated partners and a small community; restarts and records out of order; and ordinary OSP unchanged. With the maintainer's rows: a private viewer becomes no peer; a newly referred peer gets its chance; hosts sharing one copy are measured, with no independence claimed; too few fresh confirmations cancel a release; a lowered budget is respected; records filling the room are bounded and reported; repeated subscribing leaves nothing that builds up; pausing stops only the community's transfers; twenty communities catching up leave small ones and ordinary OSP responsive. Returning with unexpired evidence, a founder's departure and restricted scopes wait for stages 5, 9 and 10.
+
+## Choices for the maintainer
+
+All five taken as leaned, 2026-12-02.
+
+1. **The default community budget.** Doc 42's leaning, the node profile's storage limit, has nothing to take: node profiles (Doc 18) aren't built. Leaning: **10 GiB**, the same as the replica quota, a size an SBC node with a 128 GB disk can give, shown on the subscribe sheet with a link to change it, and never past the 2 GiB disk floor. The other choices: 0 until the owner picks one at the first subscription, as ADR 0026 does for Help Distribute (an extra step before the first subscription does anything useful), or a share of the free disk (changes as the disk fills, so the share of each community moves on its own).
+2. **The copies to aim for, and the delay before letting one go.** Both explored first (4.6), as Doc 42 asks. Leaning: **start the exploration at 5 copies and a delay of up to 24 hours**, and fix both from it before the marks are written. Five is enough that a node letting one go still leaves four, and few enough that a 20-subscriber community can reach it. A day covers the nodes that let go when they all hit their budget the same evening.
+3. **Partner places.** Leaning: **1 in 3**, ADR 0023's tested value, as `PARTNER_PLACES` is now, for both pulling records and fetching media.
+4. **Pausing stops serving too.** Leaning: **yes**, as in 4.1: an owner pauses to get back her bandwidth. The other choice is pausing only fetching and pulling and going on serving what's held, which helps the community more but uses her upload while she has said pause.
+5. **Records count against the budget.** Leaning: **yes**. Until stage 12 they aren't trimmed by age; instead intake is bounded (4.5). The other choice was leaving records out of the budget until stage 12, which would let a busy community's records grow past what the owner set.
+
+### The maintainer's review (2026-12-02)
+
+Changes asked for with the leanings, all made above:
+
+- **Peers in three kinds** (4.2): potential from a contact or referral, reachable once reached and verified, partners by checked work. A node that only asks for records is none of them, so a private viewer never becomes a referable peer. One newcomer place in three goes to potential peers due a try, so a newly referred node gets its chance. Referrals name only reachable peers, to reachable peers. What referrals don't stop is said plainly, and no reputation system is added.
+- **A piece check is an availability estimate, not a replica** (4.4): it doesn't show a whole copy or independence. Releasing has its own check budget, up to the target plus 2, so a target of 5 can be checked. Too few fresh confirmations cancel a discretionary release; earlier ones never stand in.
+- **The exploration includes** partial-file hosts, stale confirmations and one operator behind several endpoints (4.6).
+- **Records bounded before stage 12** (4.5): ordinary intake stops when a share fills, a fifth stays for essential records, and nothing goes over. Records left after unsubscribing are bounded, so repeated subscribing can't pile them up outside the budget. The budget is a limit, not a target.
+
+Second round, the same day, all made above:
+
+- **The essential reserve is inside the share** (4.5): a fifth of it, 0 for a share of 0, used by ordinary records while free and reclaimed when needed.
+- **Potential peers:** 3 tries a day apart and the 30-day exclusion kept, with a node-wide limit of 1,024 and 256 tries a day (4.2). The owner can always add a contact, whatever a failed referral says.
+- **Removing records depends on what depends on them** (4.5): nothing a kept record needs, deletes kept while records remain, deleted targets first, then oldest. Each removal picks a new epoch and resets the node's own cursors, so a raised budget fetches back what went. If even the founding record doesn't fit, the owner's limit wins, and a paused community holds nothing over it. A community shows nothing after removal until it has caught up, so a removed delete can't let old content back in.
+- **Former subscriptions' remains** are kept within both 100 communities and the budget, oldest first, and removing them can't undo a withdrawal, restore authority or subscribe the owner again.
+
+Accepted with two details for building, the same day, both made above (4.5):
+
+- **Catch-up waits only for the scopes Kim may read,** from one reachable peer each. An inaccessible scope or an unavailable peer never stops recovery; until enough checked records arrive, the community shows as synchronizing or unavailable.
+- **One new epoch per batch:** records removed together in one transaction advance the epoch once.
+- **The owner's lower budget is respected** (4.4, 4.5): released at once, scarcity choosing the order and never whether the limit holds. Optimizing, the owner's reduction, and urgent pressure, deletes and unsubscribing are three different cases.
+- **The tests and exit gain the maintainer's rows**, and the run is judged against the five aims of [What stage 4 must establish](#what-stage-4-must-establish), so a rule that works as written but defeats its purpose is caught, as stage 3's first drop order was.
+
+## Consequences
+
+- An owner has one decision to make, subscribing, and one setting, the budget. Everything else is automatic and shown, and the budget holds.
+- A community needs no server and no founder online: any subscriber's node serves what it holds, and the scarce files are the ones nodes keep.
+- Other subscribers can tell that Kim's node carries a community and which of its files it holds. That's what serving them means, and the subscribe sheet says so. Nobody learns what she reads, and partners and work stay on her node.
+- Until stage 12, a busy community can fall behind on a node with a small share: its newest ordinary records stop arriving there, and the owner is told. That's the owner's limit working, not a fault.
+- `community_carried` and `osp community carry` go; tests move to the subscription.
+- New things an attacker could try: filling Kim's potential peers (bounded, new referrals dropped, 8 a referrer a day); lying about copies to make others let theirs go (a claim isn't a copy until a piece check passes, and a release checks again, fresh); one operator posing as several copies (not prevented, measured, and nothing claims independence); collecting referrals with many identities (bounded and costly, not prevented). Sybil resistance in community discovery is reviewed before the public release, in P15 ([roadmap](../06-roadmap.md)).
