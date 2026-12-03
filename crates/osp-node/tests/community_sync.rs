@@ -1,6 +1,7 @@
 //! Community records pulled between nodes over `osp/community/0` (ADR 0045
-//! §2.4), on the simulated network. Alice writes on her node; Bob carries
-//! the community, pulling from Alice's; Kim carries it, pulling from Bob's.
+//! §2.4), on the simulated network. Alice writes on her node; Bob subscribes
+//! to the community through Alice's; Kim subscribes through Bob's (ADR 0047
+//! §4.1).
 //!
 //! Each pull goes from a viewing endpoint to a media endpoint, as for any
 //! found post's media. Which records Bob may serve, and Kim's cursor, are
@@ -17,7 +18,7 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
     community::{CommunityDelete, FixtureFounding, FixtureNote},
-    rpc::{ClientRequest, ClientResponse},
+    rpc::{ClientRequest, ClientResponse, CommunitySubscription, SubscriptionState},
 };
 
 fn home(root: &Path, name: &str) -> PathBuf {
@@ -91,11 +92,56 @@ fn write(node: &Node, obj: &SignedObject) {
     ));
 }
 
+/// The kind of a record a node holds.
+fn kind(node: &Node, id: &ObjectId) -> String {
+    let obj = node.community_record(id).unwrap().unwrap();
+    let Payload::Community(record) = obj.verify().unwrap() else {
+        panic!("not a community record");
+    };
+    record.body.kind().to_string()
+}
+
 /// A node's live records, sorted: each node stores them in its own order.
+/// Not its owner's declarations, which are its own and never travel.
 fn live(node: &Node, community: &CommunityId) -> Vec<ObjectId> {
     let mut ids = node.community_live(community).unwrap();
+    ids.retain(|id| !["participation", "withdrawal"].contains(&kind(node, id).as_str()));
     ids.sort();
     ids
+}
+
+/// The kinds of a node's own declarations in `community`, in order.
+fn declarations(node: &Node, community: &CommunityId) -> Vec<String> {
+    let mut kinds: Vec<String> = node
+        .community_live(community)
+        .unwrap()
+        .iter()
+        .map(|id| kind(node, id))
+        .collect();
+    kinds.retain(|k| k == "participation" || k == "withdrawal");
+    kinds
+}
+
+async fn subscribe(
+    node: &Node,
+    community: &CommunityId,
+    contact: Option<EndpointId>,
+) -> CommunitySubscription {
+    node.subscribe_community(community, contact).await.unwrap()
+}
+
+async fn subscriptions(node: &Node) -> Vec<CommunitySubscription> {
+    let ClientResponse::Subscriptions { subscriptions } =
+        node.handle(ClientRequest::CommunitySubscriptions).await
+    else {
+        panic!("no subscriptions");
+    };
+    subscriptions
+}
+
+async fn ok(node: &Node, req: ClientRequest) {
+    let resp = node.handle(req).await;
+    assert!(matches!(resp, ClientResponse::Ok), "{resp:?}");
 }
 
 async fn pull(node: &Node) -> Pulled {
@@ -135,10 +181,13 @@ async fn a_record_from_alice_reaches_kim_through_bob() {
         }
     );
 
-    bob.carry_community(&gardeners, Some(media(&alices_node).await))
-        .unwrap();
+    // Alice's node founded it, so subscribes without a contact.
+    subscribe(&alices_node, &gardeners, None).await;
+    // Bob's subscription pulls and checks the founding record, then the rest.
+    let sub = subscribe(&bob, &gardeners, Some(media(&alices_node).await)).await;
+    assert_eq!(sub.state, SubscriptionState::Active);
     let pulled = pull(&bob).await;
-    assert_eq!(pulled.stored, 4, "{pulled:?}");
+    assert_eq!(pulled.stored, 3, "{pulled:?}");
     assert_eq!(live(&bob, &gardeners), live(&alices_node, &gardeners));
 
     // Both restart before Kim pulls; the media endpoint keeps its ID.
@@ -154,7 +203,9 @@ async fn a_record_from_alice_reaches_kim_through_bob() {
     );
     write(&kim, &taken_back);
 
-    kim.carry_community(&gardeners, Some(bobs_media)).unwrap();
+    // The founding record is here already: active at once, through Bob.
+    let sub = subscribe(&kim, &gardeners, Some(bobs_media)).await;
+    assert_eq!(sub.state, SubscriptionState::Active);
     let pulled = pull(&kim).await;
     // Bob lists the founding record and both notes. Duplicated: what Kim
     // had already isn't fetched again. Not Alice's delete: it reached Bob
@@ -194,10 +245,10 @@ async fn a_record_from_alice_reaches_kim_through_bob() {
     assert_eq!((pulled.new_epochs, pulled.listed), (0, 0), "{pulled:?}");
 }
 
-/// ADR 0045 §2.5, as `osp community fixture` and `osp community carry` do
-/// it: Alice's node makes a test community signed by her identity, Kim's
-/// carries it from Alice's, and Jimmy's note in it comes through with the
-/// founding record. Both nodes say in their status that they're built for
+/// ADR 0045 §2.5, as `osp community fixture` and `osp community subscribe`
+/// do it: Alice's node makes a test community signed by her identity and
+/// subscribes to it, Kim's subscribes through Alice's, and Jimmy's note in
+/// it comes through after the founding record. Both nodes say in their status that they're built for
 /// testing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fixture_community_syncs_between_nodes() {
@@ -224,16 +275,28 @@ async fn a_fixture_community_syncs_between_nodes() {
     let beans = note(&jimmy, gardeners, "Beans are in");
     write(&alices_node, &beans);
 
-    let carried = kim
-        .handle(ClientRequest::CarryCommunity {
+    let subscribed = kim
+        .handle(ClientRequest::CommunitySubscribe {
             community: gardeners,
-            peer: Some(media(&alices_node).await),
+            contact: Some(media(&alices_node).await),
         })
         .await;
-    assert!(matches!(carried, ClientResponse::Ok), "{carried:?}");
+    let ClientResponse::Subscription(sub) = subscribed else {
+        panic!("not subscribed: {subscribed:?}");
+    };
+    assert_eq!(sub.state, SubscriptionState::Active);
+    assert!(
+        kim.community_record(&gardeners.founding())
+            .unwrap()
+            .is_some()
+    );
     let pulled = pull(&kim).await;
-    assert_eq!(pulled.stored, 2, "{pulled:?}");
+    assert_eq!(pulled.stored, 1, "{pulled:?}");
     assert_eq!(live(&kim, &gardeners), live(&alices_node, &gardeners));
+    // Each signed its own participation, kept on its own node.
+    for node in [&alices_node, &kim] {
+        assert_eq!(declarations(node, &gardeners), ["participation"]);
+    }
 
     for node in [&alices_node, &kim] {
         let ClientResponse::Status(status) = node.handle(ClientRequest::Status).await else {
@@ -259,15 +322,173 @@ async fn a_community_bigger_than_a_page_comes_whole() {
         write(&alices_node, &note(&alice, gardeners, &format!("Note {i}")));
     }
 
-    bob.carry_community(&gardeners, Some(media(&alices_node).await))
-        .unwrap();
+    subscribe(&alices_node, &gardeners, None).await;
+    subscribe(&bob, &gardeners, Some(media(&alices_node).await)).await;
     let pulled = pull(&bob).await;
+    // The founding record came with the subscription.
     assert_eq!(
         (pulled.listed, pulled.fetched, pulled.stored),
-        (1_051, 1_051, 1_051),
+        (1_051, 1_050, 1_050),
         "{pulled:?}"
     );
     assert_eq!(live(&bob, &gardeners), live(&alices_node, &gardeners));
     let pulled = pull(&bob).await;
     assert_eq!(pulled.listed, 0, "{pulled:?}");
+}
+
+/// ADR 0047 §4.1, through every state: Kim subscribes through Alice's node
+/// and pulls; subscribing again changes nothing; paused, her node neither
+/// pulls nor serves Jimmy's node, which pulls from hers, and resumed it does
+/// both; unsubscribed, at once neither, with her withdrawal signed and
+/// nothing to pull from.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_goes_through_every_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(47);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    let jimmys_node = start(dir.path(), &net, "Jimmy").await;
+
+    let alice = SecretKey::generate();
+    let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+    write(&alices_node, &founded);
+    write(&alices_node, &note(&alice, gardeners, "Tomatoes are in"));
+    subscribe(&alices_node, &gardeners, None).await;
+
+    let sub = subscribe(&kim, &gardeners, Some(media(&alices_node).await)).await;
+    assert_eq!(sub.state, SubscriptionState::Active);
+    assert_eq!(pull(&kim).await.stored, 1);
+    assert_eq!(subscriptions(&kim).await, std::slice::from_ref(&sub));
+    // Subscribing twice changes nothing: no second declaration.
+    assert_eq!(subscribe(&kim, &gardeners, None).await, sub);
+    assert_eq!(declarations(&kim, &gardeners), ["participation"]);
+    subscribe(&jimmys_node, &gardeners, Some(media(&kim).await)).await;
+    assert_eq!(pull(&jimmys_node).await.stored, 1);
+    assert_eq!(
+        live(&jimmys_node, &gardeners),
+        live(&alices_node, &gardeners)
+    );
+
+    // Paused: Kim's node pulls nothing new, and Jimmy's gets nothing from it.
+    ok(
+        &kim,
+        ClientRequest::CommunityPause {
+            community: gardeners,
+        },
+    )
+    .await;
+    assert_eq!(
+        subscriptions(&kim).await[0].state,
+        SubscriptionState::Paused
+    );
+    let beans = note(&alice, gardeners, "Beans next");
+    write(&alices_node, &beans);
+    assert_eq!(pull(&kim).await, Pulled::default());
+    assert!(kim.community_record(&beans.id()).unwrap().is_none());
+    let squash = note(&alice, gardeners, "Squash after");
+    write(&kim, &squash);
+    let pulled = pull(&jimmys_node).await;
+    assert_eq!((pulled.listed, pulled.stored), (0, 0), "{pulled:?}");
+
+    // Resumed, by request or by subscribing again: both again.
+    ok(
+        &kim,
+        ClientRequest::CommunityResume {
+            community: gardeners,
+        },
+    )
+    .await;
+    assert_eq!(pull(&kim).await.stored, 1);
+    ok(
+        &kim,
+        ClientRequest::CommunityPause {
+            community: gardeners,
+        },
+    )
+    .await;
+    assert_eq!(
+        subscribe(&kim, &gardeners, None).await.state,
+        SubscriptionState::Active
+    );
+    assert_eq!(pull(&jimmys_node).await.stored, 2);
+    assert_eq!(declarations(&kim, &gardeners), ["participation"]);
+
+    // Unsubscribed: no row, nothing pulled or served, the withdrawal signed.
+    ok(
+        &kim,
+        ClientRequest::CommunityUnsubscribe {
+            community: gardeners,
+        },
+    )
+    .await;
+    assert!(subscriptions(&kim).await.is_empty());
+    assert_eq!(
+        declarations(&kim, &gardeners),
+        ["participation", "withdrawal"]
+    );
+    write(&alices_node, &note(&alice, gardeners, "Peas too"));
+    assert_eq!(pull(&kim).await, Pulled::default());
+    write(&kim, &note(&alice, gardeners, "Onions"));
+    let pulled = pull(&jimmys_node).await;
+    assert_eq!((pulled.listed, pulled.stored), (0, 0), "{pulled:?}");
+    let again = kim
+        .handle(ClientRequest::CommunityPause {
+            community: gardeners,
+        })
+        .await;
+    assert!(matches!(again, ClientResponse::Error { .. }), "{again:?}");
+}
+
+/// Doc 23's gate: a subscription whose founding record doesn't come leaves
+/// nothing. Bob's node doesn't have the community, so it's refused at once;
+/// a contact out of reach leaves it checking, and when the contact comes
+/// back the next round checks it and pulls.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_founding_record_that_doesnt_come_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(48);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let bob = start(dir.path(), &net, "Bob").await;
+    let kim = start(dir.path(), &net, "Kim").await;
+
+    let alice = SecretKey::generate();
+    let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+    write(&alices_node, &founded);
+    let tomatoes = note(&alice, gardeners, "Tomatoes are in");
+    write(&alices_node, &tomatoes);
+    subscribe(&alices_node, &gardeners, None).await;
+
+    // Bob doesn't have it, or a paused one: refused, nothing left.
+    let refused = kim
+        .subscribe_community(&gardeners, Some(media(&bob).await))
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(subscriptions(&kim).await.is_empty());
+    assert!(kim.community_live(&gardeners).unwrap().is_empty());
+    // Nor with no contact at all.
+    assert!(kim.subscribe_community(&gardeners, None).await.is_err());
+
+    // Alice's node is away: checking, nothing signed.
+    let alices_media = media(&alices_node).await;
+    alices_node.shutdown().await.unwrap();
+    let sub = subscribe(&kim, &gardeners, Some(alices_media)).await;
+    assert_eq!(sub.state, SubscriptionState::Checking);
+    let pulled = kim.pull_communities().await.unwrap();
+    assert_eq!(pulled, Pulled::default());
+    assert_eq!(
+        subscriptions(&kim).await[0].state,
+        SubscriptionState::Checking
+    );
+    assert!(kim.community_live(&gardeners).unwrap().is_empty());
+
+    // Back: the next round checks the founding record and pulls the rest.
+    let alices_node = restart(dir.path(), &net, "Alice").await;
+    assert_eq!(media(&alices_node).await, alices_media);
+    assert_eq!(pull(&kim).await.stored, 1);
+    assert_eq!(
+        subscriptions(&kim).await[0].state,
+        SubscriptionState::Active
+    );
+    assert_eq!(live(&kim, &gardeners), live(&alices_node, &gardeners));
+    assert_eq!(declarations(&kim, &gardeners), ["participation"]);
 }

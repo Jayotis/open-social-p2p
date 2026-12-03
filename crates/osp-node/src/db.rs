@@ -35,6 +35,7 @@ mod profiles;
 mod replies;
 mod reply_backup;
 mod sent_replies;
+pub(crate) mod subscriptions;
 pub(crate) mod tags;
 mod universe;
 mod vouches;
@@ -818,7 +819,8 @@ const MIGRATIONS: &[&str] = &[
     // `seq`, so a delete can be given a new one when its scope is learned.
     // Records missing something they depend on wait in `community_pending`,
     // with what each waits for in `community_waits`. `community_cursors` and
-    // `community_carried` are for sync (§2.4). The views are derived, apart:
+    // `community_carried` are for sync (§2.4); subscriptions replaced the
+    // second (ADR 0047, below). The views are derived, apart:
     // `COMMUNITY_VIEWS_SCHEMA`.
     "CREATE TABLE community_state (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -1100,6 +1102,32 @@ const MIGRATIONS: &[&str] = &[
             WHERE tag = old.tag AND a = MIN(old.resharer, old.author)
               AND b = MAX(old.resharer, old.author);
     END;",
+    // Subscriptions (ADR 0047 §4.1, `db::subscriptions`), in place of
+    // `community_carried`: one row a community this node subscribes to, its
+    // state, when it began, and the participation record signed for it
+    // (none for one carried before subscriptions). `community_peers` holds
+    // the nodes it's pulled from, the contact given on subscribing among
+    // them; 4.2 adds what kind of peer each is. A carried community, which
+    // only test builds could make, becomes an active subscription.
+    "CREATE TABLE community_subscriptions (
+        community   TEXT PRIMARY KEY,
+        state       TEXT NOT NULL CHECK (state IN ('checking', 'active', 'paused')),
+        since_ms    INTEGER NOT NULL,
+        declaration TEXT
+    );
+    CREATE TABLE community_peers (
+        community TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        added_ms  INTEGER NOT NULL,
+        PRIMARY KEY (community, peer)
+    );
+    INSERT INTO community_subscriptions (community, state, since_ms)
+        SELECT DISTINCT community, 'active', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+        FROM community_carried;
+    INSERT INTO community_peers (community, peer, added_ms)
+        SELECT community, peer, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+        FROM community_carried WHERE peer != '';
+    DROP TABLE community_carried;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8516,7 +8544,8 @@ pub(crate) mod tests {
                      DROP TABLE holds;
                      DROP TABLE community_state; DROP TABLE community_records;
                      DROP TABLE community_pending; DROP TABLE community_waits;
-                     DROP TABLE community_cursors; DROP TABLE community_carried;
+                     DROP TABLE community_cursors; DROP TABLE community_subscriptions;
+                     DROP TABLE community_peers;
                      DROP TABLE community_founding; DROP TABLE community_members;
                      DROP TABLE community_live;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;

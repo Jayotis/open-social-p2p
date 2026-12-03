@@ -94,12 +94,24 @@ impl Core {
                     id: self.found_fixture(name, members)?,
                 }
             }
-            #[cfg(feature = "community-fixtures")]
-            ClientRequest::CarryCommunity { community, peer } => {
-                ensure!(local, "only the node's own `osp` sets what it carries");
-                self.db.carry_community(&community, peer.as_ref())?;
+            ClientRequest::CommunitySubscribe { community, contact } => {
+                ClientResponse::Subscription(self.subscribe_community(&community, contact).await?)
+            }
+            ClientRequest::CommunityPause { community } => {
+                self.pause_subscription(&community)?;
                 ClientResponse::Ok
             }
+            ClientRequest::CommunityResume { community } => {
+                self.resume_subscription(&community)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityUnsubscribe { community } => {
+                self.unsubscribe(&community)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunitySubscriptions => ClientResponse::Subscriptions {
+                subscriptions: self.community_subscriptions()?,
+            },
             ClientRequest::PhoneRelays => ClientResponse::PhoneRelays {
                 relays: self.phone_relays(),
             },

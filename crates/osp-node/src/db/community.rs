@@ -34,6 +34,9 @@ pub(crate) const MAX_PENDING_PER_COMMUNITY: i64 = 200;
 pub(crate) const PENDING_FOR_MS: i64 = 20 * 60 * 1000;
 
 const DELETE: &str = "delete";
+/// Kinds a node keeps only from its own owner and serves to nobody: the
+/// membership scope's declarations (ADR 0047 §4.1), closed until stage 6.
+const OWN_ONLY: [&str; 2] = ["participation", "withdrawal"];
 
 /// A stored record's place in its community, as step 4 checks against.
 struct Stored {
@@ -116,6 +119,11 @@ impl Db {
             .context("a community record's date can't be read")?
             .min(now);
         let community = record.community_of(id);
+        ensure!(
+            from.is_none() || !OWN_ONLY.contains(&record.body.kind()),
+            "a {} record is kept only from its node's owner",
+            record.body.kind()
+        );
 
         // Step 3: what it depends on.
         let mut missing = Vec::new();
@@ -453,9 +461,12 @@ impl Db {
         after: u64,
         epoch: &str,
     ) -> Result<()> {
+        // Only while subscribed: a pull that ends after an unsubscription
+        // leaves no cursor behind.
         self.conn().execute(
             "INSERT INTO community_cursors (peer, community, scope, after_seq, epoch)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?2)
              ON CONFLICT (peer, community, scope)
              DO UPDATE SET after_seq = excluded.after_seq, epoch = excluded.epoch",
             params![
@@ -468,48 +479,20 @@ impl Db {
         )?;
         Ok(())
     }
-
-    /// Carries `community`, pulling it from `peer`, or from no one yet.
-    /// Stage 4's subscriptions replace this (ADR 0045 §2.3).
-    pub(crate) fn carry_community(
-        &self,
-        community: &CommunityId,
-        peer: Option<&EndpointId>,
-    ) -> Result<()> {
-        self.conn().execute(
-            "INSERT OR IGNORE INTO community_carried (community, peer) VALUES (?1, ?2)",
-            params![
-                community.to_string(),
-                peer.map(|p| p.to_string()).unwrap_or_default()
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Each carried community with a peer it's pulled from.
-    pub(crate) fn community_pulls(&self) -> Result<Vec<(CommunityId, EndpointId)>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT community, peer FROM community_carried WHERE peer != ''
-             ORDER BY community, peer",
-        )?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
-            .map(|(community, peer)| Ok((community.parse()?, peer.parse()?)))
-            .collect()
-    }
 }
 
-/// Which of `community_records r` a node may serve: an open kind (ADR 0045
-/// §2.2, "who may read from a node"), and either live or one of its author's deletes, which have a scope only
-/// once their target is here (§2.3). A deleted record, an early delete and
-/// another's delete are kept but never served. Membership, moderation and
-/// the rest of administration stay closed until their stages; a delete is
-/// read as its target is, which is never a closed kind, as those are
-/// refused on intake.
+/// Which of `community_records r` a node may serve: one of a community it
+/// subscribes to, actively (ADR 0047 §4.1: paused or not subscribed, it
+/// answers as for a community it doesn't have); of an open kind (ADR 0045
+/// §2.2, "who may read from a node"); and either live or one of its author's
+/// deletes, which have a scope only once their target is here (§2.3). A
+/// deleted record, an early delete and another's delete are kept but never
+/// served. Membership, moderation and the rest of administration stay
+/// closed until their stages; a delete is read as its target is, which is
+/// never a closed kind: a declaration can't be deleted, and other closed
+/// kinds are refused on intake.
 const SERVABLE: &str = "r.kind IN ('delete', 'fixture_founding', 'fixture_note')
+    AND r.community IN (SELECT community FROM community_subscriptions WHERE state = 'active')
     AND (r.id IN (SELECT id FROM community_live)
          OR (r.kind = 'delete' AND r.scope IS NOT NULL))";
 
@@ -600,12 +583,27 @@ fn eligible(
                     target.actor == record.actor.to_string(),
                     "only a record's author can delete it"
                 );
-                // A founding record's community is its own ID.
+                // A founding record's community is its own ID. A
+                // subscription ends with a withdrawal, never a delete.
                 ensure!(
-                    target.kind != DELETE && target.community != d.object.to_string(),
-                    "a founding record or a delete can't be deleted"
+                    target.kind != DELETE
+                        && !OWN_ONLY.contains(&target.kind.as_str())
+                        && target.community != d.object.to_string(),
+                    "a founding record, a delete or a declaration can't be deleted"
                 );
             }
+        }
+        // Anyone may declare: it grants nothing (Doc 36, decision 35).
+        CommunityBody::Participation(_) => {}
+        // A withdrawal names its author's own declaration in the community.
+        CommunityBody::Withdrawal(w) => {
+            let declared = stored(tx, &w.declaration)?.context("unreachable: checked")?;
+            ensure!(
+                declared.kind == "participation"
+                    && declared.community == community.to_string()
+                    && declared.actor == record.actor.to_string(),
+                "a withdrawal names its author's participation in the community"
+            );
         }
         #[cfg(feature = "community-fixtures")]
         CommunityBody::FixtureFounding(_) => {}
@@ -841,7 +839,10 @@ impl Db {
 #[cfg(all(test, feature = "community-fixtures"))]
 mod tests {
     use iroh::SecretKey;
-    use osp_proto::community::{CommunityDelete, FixtureFounding, FixtureNote};
+    use osp_proto::{
+        community::{CommunityDelete, FixtureFounding, FixtureNote, Participation, Withdrawal},
+        rpc::SubscriptionState,
+    };
     use tempfile::TempDir;
 
     use super::*;
@@ -980,6 +981,137 @@ mod tests {
         for obj in [&forged, &undated] {
             assert!(!db.community_pending(&obj.id()).unwrap());
         }
+    }
+
+    /// ADR 0047 §4.1: a declaration and its withdrawal are kept only from
+    /// the node's own owner, never served, never deleted, and a withdrawal
+    /// names its author's own participation in the community.
+    #[test]
+    fn declarations_are_the_owners_own_and_served_to_nobody() {
+        let (_dir, db) = open();
+        let (alice, kim, mallory) = (key(1), key(2), key(3));
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        receive(&db, &founded, T0).unwrap();
+        assert!(db.activate_subscription(&gardeners, T0).unwrap());
+        let participation = CommunityBody::Participation(Participation {});
+        let joined = sign(&kim, Some(gardeners), participation.clone());
+        let withdrawal = |of: &SignedObject| {
+            CommunityBody::Withdrawal(Withdrawal {
+                declaration: of.id(),
+            })
+        };
+
+        // From a peer, refused, and not kept waiting.
+        let peer = SecretKey::from_bytes(&[9; 32]).public();
+        let err = db
+            .receive_community(&joined, Some(peer), T0, |o| o.verify())
+            .unwrap_err();
+        assert!(err.to_string().contains("owner"), "{err:#}");
+        assert!(!db.community_has(&joined.id()).unwrap());
+
+        assert_eq!(receive(&db, &joined, T0).unwrap(), stored(0));
+        let (_, scope) = db.community_seq_scope(&joined.id()).unwrap();
+        assert_eq!(scope.as_deref(), Some("membership"));
+        // Nobody else's withdrawal of it, nor one of something else.
+        let not_hers = sign(&mallory, Some(gardeners), withdrawal(&joined));
+        assert!(receive(&db, &not_hers, T0).is_err());
+        let of_founding = sign(&kim, Some(gardeners), withdrawal(&founded));
+        assert!(receive(&db, &of_founding, T0).is_err());
+        // Never deleted: a withdrawal ends it.
+        assert!(receive(&db, &delete(&kim, gardeners, &joined), T0).is_err());
+        let left = sign(&kim, Some(gardeners), withdrawal(&joined));
+        assert_eq!(receive(&db, &left, T0).unwrap(), stored(0));
+
+        // Never listed or served, though the subscription is active.
+        assert!(
+            db.community_ids(&gardeners, Scope::Membership, 0, 100)
+                .unwrap()
+                .is_empty()
+        );
+        for obj in [&joined, &left] {
+            assert!(
+                db.community_servable(&gardeners, &obj.id())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    /// A subscription checking for 10 minutes is removed with its peers;
+    /// one checked in time isn't, and ending one forgets its peers and
+    /// cursors, and nothing makes it again but a subscribe.
+    #[test]
+    fn subscriptions_checking_too_long_go_and_ending_one_forgets_its_peers() {
+        let (_dir, db) = open();
+        let bob = SecretKey::from_bytes(&[8; 32]).public();
+        let (gardeners, birds) = (
+            CommunityId::from_bytes([1; 32]),
+            CommunityId::from_bytes([2; 32]),
+        );
+        // No subscription, no peer.
+        db.add_contact(&gardeners, &bob, T0).unwrap();
+        assert!(
+            db.subscription_peers(SubscriptionState::Checking)
+                .unwrap()
+                .is_empty()
+        );
+        db.begin_subscription(&gardeners, T0).unwrap();
+        db.add_contact(&gardeners, &bob, T0).unwrap();
+        db.begin_subscription(&birds, T0 + 60_000).unwrap();
+        db.add_contact(&birds, &bob, T0 + 60_000).unwrap();
+        // Subscribing again while checking changes nothing.
+        db.begin_subscription(&gardeners, T0 + 120_000).unwrap();
+        db.add_contact(&gardeners, &bob, T0 + 120_000).unwrap();
+        assert_eq!(db.subscription(&gardeners).unwrap().unwrap().since_ms, T0);
+        assert_eq!(
+            db.subscription_peers(SubscriptionState::Checking).unwrap(),
+            vec![(gardeners, bob), (birds, bob)]
+        );
+
+        let ten = super::super::subscriptions::CHECKING_FOR_MS;
+        assert!(db.expire_checking(T0 + ten - 1).unwrap().is_empty());
+        assert_eq!(db.expire_checking(T0 + ten).unwrap(), vec![gardeners]);
+        assert!(db.subscription(&gardeners).unwrap().is_none());
+        assert_eq!(
+            db.subscription_peers(SubscriptionState::Checking).unwrap(),
+            vec![(birds, bob)]
+        );
+
+        // Birds checks out in time, and a late expiry leaves it.
+        assert!(db.activate_subscription(&birds, T0 + 120_000).unwrap());
+        assert!(!db.activate_subscription(&birds, T0 + 120_000).unwrap());
+        assert!(db.expire_checking(T0 + 2 * ten).unwrap().is_empty());
+        assert!(!db.drop_checking(&birds).unwrap());
+        db.set_community_cursor(&bob, &birds, Scope::Content, 5, "e")
+            .unwrap();
+        assert!(
+            db.community_cursor(&bob, &birds, Scope::Content)
+                .unwrap()
+                .is_some()
+        );
+
+        let ended = db.end_subscription(&birds).unwrap().unwrap();
+        assert_eq!(ended.state, SubscriptionState::Active);
+        assert!(db.subscriptions().unwrap().is_empty());
+        assert!(
+            db.subscription_peers(SubscriptionState::Active)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            db.community_cursor(&bob, &birds, Scope::Content)
+                .unwrap()
+                .is_none()
+        );
+        // A pull finishing after it leaves no cursor behind.
+        db.set_community_cursor(&bob, &birds, Scope::Content, 9, "e")
+            .unwrap();
+        assert!(
+            db.community_cursor(&bob, &birds, Scope::Content)
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.end_subscription(&birds).unwrap().is_none());
     }
 
     #[test]
@@ -1161,6 +1293,14 @@ mod tests {
             ))
             .unwrap();
 
+        // Served only while subscribed, actively (ADR 0047 §4.1).
+        assert!(
+            db.community_ids(&gardeners, Scope::Administration, 0, 100)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(db.activate_subscription(&gardeners, T0).unwrap());
+
         let listed = |scope, after| -> Vec<ObjectId> {
             let rows = db.community_ids(&gardeners, scope, after, 100).unwrap();
             assert!(rows.windows(2).all(|w| w[0].seq < w[1].seq));
@@ -1198,6 +1338,21 @@ mod tests {
         // Nor from another community.
         let (_, birds) = founding(&mallory, "Birders", &[&mallory]);
         assert!(db.community_servable(&birds, &kept.id()).unwrap().is_none());
+
+        // Paused, or not subscribed: as for a community it doesn't have.
+        assert!(
+            db.move_subscription(
+                &gardeners,
+                SubscriptionState::Active,
+                SubscriptionState::Paused
+            )
+            .unwrap()
+        );
+        assert!(listed(Scope::Administration, 0).is_empty());
+        assert!(!served(&kept));
+        db.end_subscription(&gardeners).unwrap().unwrap();
+        assert!(listed(Scope::Content, 0).is_empty());
+        assert!(!served(&founded));
     }
 
     #[test]
