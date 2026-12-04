@@ -18,6 +18,7 @@ pub mod object;
 pub mod rpc;
 pub mod share;
 pub mod social;
+pub mod standing;
 pub mod tags;
 pub mod ticket;
 pub mod types;

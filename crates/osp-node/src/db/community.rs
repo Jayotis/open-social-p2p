@@ -718,6 +718,11 @@ fn eligible(
         | CommunityBody::Revision(_) => {
             bail!("this node doesn't take governance records yet (ADR 0050, part 7.1b)")
         }
+        // Checked by walking its issuer basis, which the node does from
+        // part 5.2b (ADR 0048). Until then it refuses them.
+        CommunityBody::MembershipVoucher(_) => {
+            bail!("this node doesn't take membership vouchers yet (ADR 0048, part 5.2b)")
+        }
         // A withdrawal names its author's own declaration in the community.
         CommunityBody::Withdrawal(w) => {
             let declared = stored(tx, &w.declaration)?.context("unreachable: checked")?;
@@ -1097,6 +1102,28 @@ mod tests {
 
     fn stored(woke: usize) -> Received {
         Received::Stored { woke }
+    }
+
+    /// Until part 5.2b walks a voucher's issuer basis, a node can't check
+    /// one, so it refuses it rather than store or pass it on.
+    #[test]
+    fn a_membership_voucher_is_refused_until_the_node_can_check_it() {
+        let (_dir, db) = open();
+        let (alice, kim) = (key(1), key(2));
+        let (found, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        receive(&db, &found, T0).unwrap();
+        let voucher = sign(
+            &alice,
+            Some(gardeners),
+            CommunityBody::MembershipVoucher(osp_proto::standing::MembershipVoucher {
+                subject: kim.public(),
+                renews: None,
+                issuer_basis: osp_proto::standing::IssuerBasis::Founding,
+                policy: osp_proto::standing::POLICY,
+            }),
+        );
+        let err = receive(&db, &voucher, T0).unwrap_err();
+        assert!(err.to_string().contains("5.2b"), "{err:#}");
     }
 
     /// Alice founds Gardeners with herself and Jimmy as members; Kim's node
