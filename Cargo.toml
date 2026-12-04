@@ -29,7 +29,7 @@ icu_normalizer = { version = "2.3", default-features = false, features = ["compi
 icu_properties = "2.3"
 iroh = { version = "1.4", features = ["unstable-net-report"] } # NAT behaviour for `status`; outside semver, so a bump may need code changes
 iroh-base = { version = "1.4", features = ["key"] }
-iroh-blobs = "0.104.0" # minimum: earlier versions ignored EventMask modes (ADR 0002)
+iroh-blobs = "0.105.0" # minimum: earlier versions ignored EventMask modes (ADR 0002)
 iroh-relay = "1.4" # tests only: a relay server on loopback
 n0-future = "0.3"
 n0-watcher = "1" # iroh's custom transports need it: osp-tor, and osp-node's simulated network (`sim`)
@@ -37,7 +37,7 @@ noq-udp = { version = "1.4", default-features = false } # the same
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 qr2term = "0.3"
 ring = "0.17" # already used by iroh; encrypts backup files (ADR 0009)
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 rustix = { version = "1", features = ["fs"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] } # already used by iroh; the hide list over HTTPS through Tor (ADR 0042)
 serde = { version = "1", features = ["derive"] }
