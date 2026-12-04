@@ -14,6 +14,7 @@ mod cluster;
 pub mod community;
 mod community_budget;
 mod community_copies;
+mod community_traffic;
 pub mod config;
 mod connected;
 mod control;

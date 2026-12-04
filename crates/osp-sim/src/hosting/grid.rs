@@ -425,7 +425,7 @@ pub async fn run(s: &Settings) -> Result<Summary> {
     )?;
     std::fs::write(s.dir.join("report.md"), report(&[summary.clone()]))?;
     for p in peers {
-        p.node.shutdown().await.ok();
+        p.shutdown().await.ok();
     }
     Ok(summary)
 }

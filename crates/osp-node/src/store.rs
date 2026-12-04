@@ -224,6 +224,8 @@ pub(crate) struct ContentStore {
     /// With `SimSettings::serve_share`: the share of each file's chunks
     /// served, and the salt that picks which.
     serve_share: OnceLock<(f64, u64)>,
+    /// What's been sent for communities, by kind.
+    pub(crate) traffic: Arc<crate::community_traffic::Counters>,
 }
 
 impl ContentStore {
@@ -260,6 +262,7 @@ impl ContentStore {
             max_sources: max_sources.max(1),
             large_places: OnceLock::new(),
             serve_share: OnceLock::new(),
+            traffic: Arc::default(),
         };
         this.reconcile().await?;
         let over = this.db.evictable_bytes()?.saturating_sub(this.cache_quota);
@@ -308,7 +311,15 @@ impl ContentStore {
             share_prefetched: swarm.share_prefetched,
         };
         let part = self.serve_share.get().copied();
-        let rules = enforce_serving_rules(rx, self.db.clone(), pacer, places, rules, part);
+        let rules = enforce_serving_rules(
+            rx,
+            self.db.clone(),
+            pacer,
+            places,
+            rules,
+            part,
+            self.traffic.clone(),
+        );
         let task = tokio::spawn(async move {
             match measure {
                 Some(measure) => {
@@ -2092,6 +2103,7 @@ async fn enforce_serving_rules(
     mut places: Places,
     rules: Rules,
     part: Option<(f64, u64)>,
+    traffic: Arc<crate::community_traffic::Counters>,
 ) {
     let mut peers: HashMap<u64, Option<EndpointId>> = HashMap::new();
     // Transfers to stop, by connection and request: the next go-ahead each
@@ -2105,6 +2117,7 @@ async fn enforce_serving_rules(
         // only part of it, and the channels for the answer and for news of
         // the transfer; and the blob, if it asks for one, to count what's
         // sent of a shared post.
+        let mut check = false;
         let (peer, allowed, small, large, part, answer, updates, served) = match msg {
             ProviderMessage::GetRequestReceived(msg) => {
                 let peer = peers.get(&msg.inner.connection_id).copied().flatten();
@@ -2125,6 +2138,8 @@ async fn enforce_serving_rules(
                     s <= SMALL_BLOB || sent_between(&ranges, 0, u64::MAX) <= SMALL_REQUEST
                 });
                 let large = (!small).then_some(request.hash);
+                // One chunk of a larger file is what a piece check asks.
+                check = size.is_some_and(|s| s > 1024 && sent_between(&ranges, 0, s) <= 1024);
                 // A partial-file host in the simulator refuses any chunk it
                 // doesn't serve.
                 let partial_ok = match (part, size) {
@@ -2199,6 +2214,7 @@ async fn enforce_serving_rules(
         let keep = places.kept.clone();
         let db = db.clone();
         let stopping = stopping.clone();
+        let traffic = traffic.clone();
         tokio::spawn(async move {
             let held = match key {
                 // Places kept for the node's transfer of another part of
@@ -2270,6 +2286,25 @@ async fn enforce_serving_rules(
                 drop(updates);
                 if stop_asked && let Some(id) = request_id {
                     lock(&stopping).remove(&id);
+                }
+                if let Some(bytes) = sent
+                    && bytes > 0
+                {
+                    use crate::community_traffic::Sent;
+                    let community = served.is_some_and(|hash| {
+                        community_only
+                            || db
+                                .community_file_served(&to_blob_hash(hash))
+                                .unwrap_or(false)
+                    });
+                    let kind = match (check, community) {
+                        (true, _) => Sent::Check,
+                        (false, true) => Sent::Community {
+                            whole: completed && !part,
+                        },
+                        (false, false) => Sent::Other,
+                    };
+                    traffic.blob(kind, bytes);
                 }
                 if let (Some(hash), Some(bytes)) = (served, sent)
                     && bytes > 0

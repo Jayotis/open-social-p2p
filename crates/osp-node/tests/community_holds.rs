@@ -161,6 +161,20 @@ async fn a_communitys_files_stop_with_its_subscription_and_go_with_their_records
         kim.community_file(&b.blob).await.unwrap(),
         (true, both.clone())
     );
+    // Alice's node counts what it sent Kim's: the records, and both files
+    // whole. A transfer is counted as it ends, just after Kim has it.
+    let mut sent = alices_node.community_traffic();
+    for _ in 0..50 {
+        if sent.whole_files >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sent = alices_node.community_traffic();
+    }
+    assert!(sent.records >= 4 && sent.record_bytes > 0, "{sent:?}");
+    assert_eq!(sent.whole_files, 2, "{sent:?}");
+    assert!(sent.media_bytes >= (a.size + b.size), "{sent:?}");
+    assert_eq!(kim.community_traffic().whole_files, 0);
 
     // Jimmy fetches A and B from Kim; Kim pauses Gardeners meanwhile.
     jimmy

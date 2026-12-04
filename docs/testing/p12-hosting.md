@@ -211,7 +211,9 @@ Alice founds it and posts 20 files of 256 KiB a day. Subscribers join in waves, 
 | Copies spread | On days 4 to 6, every file posted at least a day earlier has at least 3 reachable copies at 95% of hours |
 | Shared fairly | The top 1% of subscribers by upload send at most 10% of the community's media bytes on day 5 |
 
-**Size first.** The exploratory cells took about 2.5 hours for 21 nodes and 10 days. 1,000 nodes is a different scale. Before the run, a trial at 1,000 nodes for 2 hours of test clock measures the cost. If the 6 days would take more than about 24 hours, the maintainer chooses a shorter run or fewer subscribers. That changes the run's length, never a mark.
+**Size first.** The exploratory cells took about 2.5 hours for 21 nodes and 10 days. 1,000 nodes is a different scale. Before the run, a trial at 1,000 nodes for 2 hours of test clock measures the cost. If the 6 days would take more than about 24 hours, the maintainer chooses a shorter run or fewer subscribers. That changes the run's length, never a mark. The trial ran on 2026-12-03: at its slowest hour, 0.31 s for each node online, so the 6 days would take at most about 8 hours. The run keeps its size and length.
+
+**Sampled fetches** (reachability, reported and not marked). Each hour a node outside the community, a new one each hour, fetches up to 10 files posted at least an hour before, picked at random. It tries up to 5 subscribers holding each file online, one at a time, never Alice, and waits up to 10 s for each. The report counts, by day, the fetches tried, fetched, with no subscriber copy online, and failed. A whole file a subscriber served only to this node isn't counted as work under "Newcomers get work".
 
 ### Part 2: one node in 20 communities, all catching up at once (aim 3)
 
