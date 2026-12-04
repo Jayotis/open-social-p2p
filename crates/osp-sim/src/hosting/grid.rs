@@ -640,7 +640,9 @@ fn analyze(s: &Settings, files: &[File], hours: &[Hour], logged: &[Logged]) -> S
                 }
             } else if retired_by_online {
                 sum.lost_after_retirement += 1;
-            } else if before == bit(ALICE) {
+            } else if p.holders[f] & !partial_mask() == bit(ALICE) {
+                // Alice's was the only copy anywhere: a subscriber's copy
+                // that's away makes it "all holders away", not this.
                 sum.lost_never_copied += 1;
             } else {
                 sum.lost_all_away += 1;
@@ -1013,14 +1015,52 @@ pub fn decide(cells: &[Summary]) -> String {
     out
 }
 
-/// Reads every `summary.json` under `dir`.
+/// Analyzes a finished cell again from the hours, decisions and files it
+/// saved, so a fix to the analysis reaches cells already run, and writes
+/// its `summary.json` again. Keeps `old`'s wall time.
+fn reanalyze(cell: &Path, old: Summary) -> Result<Summary> {
+    let read_lines = |name: &str| -> Result<Vec<String>> {
+        let text = std::fs::read_to_string(cell.join(name))
+            .with_context(|| cell.join(name).display().to_string())?;
+        Ok(text.lines().map(str::to_owned).collect())
+    };
+    let hours: Vec<Hour> = read_lines("hours.jsonl")?
+        .iter()
+        .map(|l| serde_json::from_str(l))
+        .collect::<Result<_, _>>()?;
+    let logged: Vec<Logged> = read_lines("decisions.jsonl")?
+        .iter()
+        .map(|l| serde_json::from_str(l))
+        .collect::<Result<_, _>>()?;
+    let files: Vec<File> =
+        serde_json::from_str(&std::fs::read_to_string(cell.join("files.json"))?)?;
+    let s = Settings {
+        dir: cell.to_path_buf(),
+        seed: old.seed,
+        target: old.target,
+        delay_hours: old.delay_hours,
+        days: 0,
+    };
+    let mut summary = analyze(&s, &files, &hours, &logged);
+    summary.wall_secs = old.wall_secs;
+    std::fs::write(
+        cell.join("summary.json"),
+        serde_json::to_string_pretty(&summary)?,
+    )?;
+    Ok(summary)
+}
+
+/// Reads every `summary.json` under `dir`, each analyzed again.
 pub fn summaries(dir: &Path) -> Result<Vec<Summary>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path().join("summary.json");
+        let cell = entry?.path();
+        let path = cell.join("summary.json");
         if path.exists() {
             let text = std::fs::read_to_string(&path)?;
-            out.push(serde_json::from_str(&text).with_context(|| path.display().to_string())?);
+            let old: Summary =
+                serde_json::from_str(&text).with_context(|| path.display().to_string())?;
+            out.push(reanalyze(&cell, old)?);
         }
     }
     out.sort_by_key(|c: &Summary| (c.seed, c.target, c.delay_hours));
