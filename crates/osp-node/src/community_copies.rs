@@ -607,7 +607,27 @@ impl Core {
             if s.records.all <= s.share {
                 continue;
             }
-            if s.records.essential > s.share {
+            // Over with its essential records alone: the oldest expired
+            // vouchers go first, chain links too, and the node is a partial
+            // history carrier from then (ADR 0048, "Keeping the chain").
+            let trimmed = if s.records.essential > s.share {
+                self.db
+                    .trim_voucher_chain(c, s.records.essential - s.share, now)?
+            } else {
+                None
+            };
+            if let Some(gone) = trimmed {
+                let rest = self
+                    .db
+                    .remove_ordinary_records(c, (s.records.all - gone).saturating_sub(s.share))?;
+                freed.extend(self.db.release_unused_community_files(c)?);
+                info!(
+                    community = %c.fmt_short(),
+                    bytes = gone + rest,
+                    "its records were past its share: other records and the oldest \
+                     membership vouchers removed; it keeps only recent membership history"
+                );
+            } else if s.records.essential > s.share {
                 // The founding record stays, with a tombstone for each
                 // delete, if they fit: what was deleted can't show again.
                 let keep = self

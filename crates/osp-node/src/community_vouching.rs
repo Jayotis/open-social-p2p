@@ -1,0 +1,62 @@
+//! The owner's membership vouchers (ADR 0048 §5.2, part 5.2c): once a day,
+//! at the node's hour, its node signs those due (`db::community_vouching`),
+//! with the owner's identity, as Doc 35's decision 22 says. No person
+//! approves each one; an owner can turn vouching off for a community.
+
+use anyhow::Result;
+use osp_proto::{
+    community::CommunityBody,
+    rpc::SubscriptionState,
+    standing::{MembershipVoucher, POLICY},
+};
+use tracing::{debug, info};
+
+use crate::node::Core;
+
+impl Core {
+    /// Signs the vouchers due, if the node's hour has come today and it
+    /// hasn't vouched yet. Returns how many it signed.
+    pub(crate) fn vouch_if_due(&self, now: i64) -> Result<usize> {
+        if !self.db.take_vouching_turn(now)? {
+            return Ok(0);
+        }
+        self.vouch(now)
+    }
+
+    /// Signs the vouchers due at `now` in each active subscription with
+    /// vouching on and caught up. Each goes through the checking path like
+    /// any record and is walked with the rest. Returns how many it signed.
+    pub(crate) fn vouch(&self, now: i64) -> Result<usize> {
+        let owner = self.signer.identity();
+        let mut signed = 0;
+        for sub in self.db.subscriptions()? {
+            let c = sub.community;
+            if sub.state != SubscriptionState::Active || !sub.vouching || self.db.catching_up(&c)? {
+                continue;
+            }
+            let Some(vouching) = self.db.vouchers_due(&c, &owner, now)? else {
+                continue;
+            };
+            for due in vouching.due {
+                let body = CommunityBody::MembershipVoucher(MembershipVoucher {
+                    subject: due.subject,
+                    renews: due.renews,
+                    issuer_basis: vouching.basis.clone(),
+                    policy: POLICY,
+                });
+                match self.sign_community(&c, body) {
+                    Ok(_) => signed += 1,
+                    Err(e) => debug!(
+                        community = %c.fmt_short(),
+                        subject = %due.subject.fmt_short(),
+                        "a voucher wasn't stored: {e:#}"
+                    ),
+                }
+            }
+        }
+        if signed > 0 {
+            info!(signed, "signed membership vouchers");
+        }
+        Ok(signed)
+    }
+}

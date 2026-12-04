@@ -175,6 +175,11 @@ impl Gate {
     }
 }
 
+/// What the owner is told of a community whose oldest membership vouchers
+/// went for room (ADR 0048, "Keeping the chain").
+const PARTIAL_HISTORY: &str = "keeps only recent membership history: \
+     raise the budget to keep all of it";
+
 /// Whether a listed record of `kind` is essential on arrival: a delete, or
 /// the community's founding record. Records others depend on come as what
 /// a waiting record needs, and are let in as essential too.
@@ -487,6 +492,9 @@ impl Core {
         if self.community_room.is_short(&c) {
             problems.push("wants more room than its share".to_string());
         }
+        if sub.history_from_ms.is_some() {
+            problems.push(PARTIAL_HISTORY.to_string());
+        }
         Ok(CommunitySubscription {
             community: c,
             state: sub.state,
@@ -525,6 +533,12 @@ impl Core {
             if sub.out_of_date {
                 problems.push(format!(
                     "community {} is out of date: it needs more room than its share to stay up to date",
+                    sub.community.fmt_short()
+                ));
+            }
+            if sub.history_from_ms.is_some() {
+                problems.push(format!(
+                    "community {}: this node {PARTIAL_HISTORY}",
                     sub.community.fmt_short()
                 ));
             }

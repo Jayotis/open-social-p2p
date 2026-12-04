@@ -170,6 +170,11 @@ impl Db {
         // record: the vouchers its basis names are walked after it's stored
         // (`community_walk`), so a long chain doesn't fill the pending table.
         let voucher = VoucherFacts::of(id, &record);
+        if let Some(v) = &voucher
+            && !community_walk::wanted(&tx, &community, v, now)?
+        {
+            return Ok((Received::Unneeded, Vec::new()));
+        }
         let mut missing = Vec::new();
         for dependency in record.dependencies() {
             if voucher.is_some() && dependency != community.founding() {

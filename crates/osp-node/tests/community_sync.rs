@@ -621,3 +621,85 @@ async fn asking_is_no_relationship_and_an_introduction_only_a_lead() {
     assert_eq!(kim.community_partners(&gardeners).unwrap(), [alices_media]);
     assert!(nowhere(&alices_node));
 }
+
+/// The vouchers in `community` a node holds, walked or not.
+fn vouchers(node: &Node, community: &CommunityId) -> Vec<ObjectId> {
+    let mut ids = node.community_live(community).unwrap();
+    ids.retain(|id| kind(node, id) == "membership_voucher");
+    ids
+}
+
+/// ADR 0048 §5.2 on real nodes. Alice founds Gardeners with herself and Bob
+/// as members. Kim's node served Alice's on two days: nothing is signed. On
+/// a third, Alice's node signs a voucher for Kim on her founding standing,
+/// walks it to valid and serves it; Bob's node pulls it, walks it, and
+/// serves it in turn to Jo's. With vouching turned off, nothing more is
+/// signed; turned on again, the voucher due is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_founding_members_node_vouches_after_three_days_of_work() {
+    const DAY: i64 = osp_proto::standing::DAY_MS;
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(71);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let bob = start(dir.path(), &net, "Bob").await;
+    let jo = start(dir.path(), &net, "Jo").await;
+    let (kim, sam) = (SecretKey::generate(), SecretKey::generate());
+    let ClientResponse::Community { id: gardeners } = alices_node
+        .handle(ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![alices_node.identity(), bob.identity()],
+        })
+        .await
+    else {
+        panic!("no community made");
+    };
+
+    let now = osp_proto::clock::now_ms();
+    for d in [2, 1] {
+        alices_node
+            .fixture_work(&gardeners, &kim.public(), now - d * DAY)
+            .unwrap();
+    }
+    assert_eq!(alices_node.community_vouch_now().unwrap(), 0);
+    alices_node
+        .fixture_work(&gardeners, &kim.public(), now)
+        .unwrap();
+    assert_eq!(alices_node.community_vouch_now().unwrap(), 1);
+    // Due once: it's held now.
+    assert_eq!(alices_node.community_vouch_now().unwrap(), 0);
+    let signed = vouchers(&alices_node, &gardeners);
+    assert_eq!(signed.len(), 1);
+    let obj = alices_node.community_record(&signed[0]).unwrap().unwrap();
+    assert_eq!(obj.signer(), alices_node.identity());
+    let Payload::Community(record) = obj.verify().unwrap() else {
+        panic!("not a community record");
+    };
+    let CommunityBody::MembershipVoucher(v) = record.body else {
+        panic!("not a voucher");
+    };
+    assert_eq!(v.subject, kim.public());
+    assert_eq!(v.renews, None);
+    assert_eq!(v.issuer_basis, osp_proto::standing::IssuerBasis::Founding);
+    alices_node.walk_community_vouchers(&gardeners).unwrap();
+
+    subscribe(&bob, &gardeners, Some(media(&alices_node).await)).await;
+    pull(&bob).await;
+    assert_eq!(vouchers(&bob, &gardeners), signed);
+    subscribe(&jo, &gardeners, Some(media(&bob).await)).await;
+    pull(&jo).await;
+    assert_eq!(vouchers(&jo, &gardeners), signed, "Bob's node serves it");
+
+    alices_node
+        .set_community_vouching(&gardeners, false)
+        .unwrap();
+    for d in [2, 1, 0] {
+        alices_node
+            .fixture_work(&gardeners, &sam.public(), now - d * DAY)
+            .unwrap();
+    }
+    assert_eq!(alices_node.community_vouch_now().unwrap(), 0);
+    alices_node
+        .set_community_vouching(&gardeners, true)
+        .unwrap();
+    assert_eq!(alices_node.community_vouch_now().unwrap(), 1);
+}

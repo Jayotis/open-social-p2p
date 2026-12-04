@@ -64,6 +64,10 @@ pub enum Received {
     /// ordinary record is passed over until room comes; nothing more comes
     /// in after an essential one until then.
     NoRoom { essential: bool },
+    /// Not kept, and not offered again by this peer's list: a membership
+    /// voucher past its 60 days that nothing here names, or one older
+    /// than this node keeps (ADR 0048, "Keeping the chain").
+    Unneeded,
 }
 
 /// What one round of pulling did, over every community and peer.
@@ -377,6 +381,9 @@ impl Core {
                 );
             }
         }
+        // Once a day, the owner's vouchers due, after the walks so its own
+        // standing is as known as it can be (ADR 0048 §5.2).
+        self.vouch_if_due(now_ms())?;
         // Shares by what each community wants now, with the copies just
         // counted; then each community's scarcest files in turn.
         let mut budget = self.community_budget(now_ms())?;
@@ -769,7 +776,7 @@ impl Core {
         );
         let new = match self.receive_community(obj, Some(peer))? {
             Received::Stored { .. } => true,
-            Received::Had => false,
+            Received::Had | Received::Unneeded => false,
             other => bail!("the founding record wasn't stored: {other:?}"),
         };
         ensure!(
@@ -808,7 +815,11 @@ impl Core {
 
     /// Signs a record in `community` with the node's identity and stores it
     /// through the checking path.
-    fn sign_community(&self, community: &CommunityId, body: CommunityBody) -> Result<ObjectId> {
+    pub(crate) fn sign_community(
+        &self,
+        community: &CommunityId,
+        body: CommunityBody,
+    ) -> Result<ObjectId> {
         let obj = self.signer.sign(&Payload::Community(CommunityRecord {
             actor: self.signer.identity(),
             published: rfc3339_from_ms(now_ms() as u64),
@@ -1212,7 +1223,7 @@ impl Pull<'_> {
                         pulled.stored += 1 + woke;
                         new_bytes += serde_json::to_vec(obj)?.len() as u64;
                     }
-                    Ok(Received::Had) => {}
+                    Ok(Received::Had | Received::Unneeded) => {}
                     Ok(Received::Waiting { missing: m }) => missing.extend(m),
                     Ok(Received::Dropped) => {
                         held_back.insert(*id);
@@ -1451,6 +1462,16 @@ impl Node {
         self.core.set_community_limit(community, mb).await
     }
 
+    /// Turns the owner's vouching in `community` on or off (ADR 0048
+    /// §5.2); it's on unless turned off.
+    pub fn set_community_vouching(&self, community: &CommunityId, on: bool) -> Result<()> {
+        ensure!(
+            self.core.db.set_vouching(community, on)?,
+            "not subscribed to that community"
+        );
+        Ok(())
+    }
+
     /// Every subscription, as `CommunitySubscriptions` shows it.
     pub fn community_subscriptions(&self) -> Result<Vec<CommunitySubscription>> {
         self.core.community_subscriptions()
@@ -1594,6 +1615,36 @@ impl Node {
     #[cfg(feature = "community-fixtures")]
     pub fn set_community_disk_floor(&self, bytes: u64) {
         self.core.community_room.set_floor(bytes);
+    }
+
+    /// Notes a qualifying day of `subject`'s node's work for this one in
+    /// `community`, on the UTC day of `at_ms`, as part 5.1's recording will
+    /// (ADR 0048, "Order of building").
+    #[cfg(feature = "community-fixtures")]
+    pub fn fixture_work(
+        &self,
+        community: &CommunityId,
+        subject: &iroh::PublicKey,
+        at_ms: i64,
+    ) -> Result<()> {
+        self.core.db.note_work_day(community, subject, at_ms)
+    }
+
+    /// Signs the owner's vouchers due now, whatever the node's hour, and
+    /// returns how many. For tests and `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_vouch_now(&self) -> Result<usize> {
+        self.core.vouch(now_ms())
+    }
+
+    /// Walks one batch of `community`'s undecided vouchers now, as a pull
+    /// round does. For tests and `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub fn walk_community_vouchers(&self, community: &CommunityId) -> Result<()> {
+        self.core
+            .db
+            .walk_vouchers(community, osp_proto::standing::WALK_BATCH, now_ms())?;
+        Ok(())
     }
 
     /// Picks a new community epoch, as trimming the records will.

@@ -38,10 +38,16 @@ pub(crate) struct Subscription {
     /// Ordinary records were passed over for room: it wants more than it
     /// holds.
     pub behind: bool,
+    /// The owner vouches for members whose nodes help this one (ADR 0048
+    /// §5.2); on unless turned off.
+    pub vouching: bool,
+    /// This node dropped membership vouchers dated before this for room:
+    /// it's a partial history carrier (ADR 0048, "Keeping the chain").
+    pub history_from_ms: Option<i64>,
 }
 
-const COLUMNS: &str =
-    "community, state, since_ms, declaration, limit_mb, room_paused, out_of_date, behind";
+const COLUMNS: &str = "community, state, since_ms, declaration, limit_mb, room_paused, \
+     out_of_date, behind, vouching, history_from_ms";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok((
@@ -53,6 +59,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         r.get(5)?,
         r.get(6)?,
         r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
     ))
 }
 
@@ -65,10 +73,23 @@ type Row = (
     bool,
     bool,
     bool,
+    bool,
+    Option<i64>,
 );
 
 fn parse(
-    (community, state, since_ms, declaration, limit_mb, room_paused, out_of_date, behind): Row,
+    (
+        community,
+        state,
+        since_ms,
+        declaration,
+        limit_mb,
+        room_paused,
+        out_of_date,
+        behind,
+        vouching,
+        history_from_ms,
+    ): Row,
 ) -> Result<Subscription> {
     Ok(Subscription {
         community: community.parse()?,
@@ -79,6 +100,8 @@ fn parse(
         room_paused,
         out_of_date,
         behind,
+        vouching,
+        history_from_ms,
     })
 }
 
