@@ -594,6 +594,17 @@ fn analyze(s: &Settings, files: &[File], hours: &[Hour], logged: &[Logged]) -> S
             .iter()
             .any(|row| row.get(f).is_some_and(|m| m.count_ones() as usize >= t))
     };
+    // Each count below is of files: a file lost on several days counts
+    // once under each cause it was lost to. The hours lost are per loss.
+    let mut lost: [std::collections::BTreeSet<usize>; 6] = Default::default();
+    let [
+        counted,
+        with_oscar,
+        oscar_retired,
+        after_retirement,
+        never_copied,
+        all_away,
+    ] = &mut lost;
     for f in 0..files.len() {
         let mut had = false;
         let mut i = 0;
@@ -625,7 +636,7 @@ fn analyze(s: &Settings, files: &[File], hours: &[Hour], logged: &[Logged]) -> S
             sum.lost_hours.push((end - i) as i64);
             let lo = i.saturating_sub(24);
             if hours[lo..i].iter().any(|h| counted_at(h, f)) {
-                sum.lost_counted_at_target += 1;
+                counted.insert(f);
             }
             let retired_by_online = went.iter().any(|l| {
                 l.file == Some(f)
@@ -634,22 +645,28 @@ fn analyze(s: &Settings, files: &[File], hours: &[Hour], logged: &[Logged]) -> S
                     && h.online & bit(l.node) != 0
             });
             if before & !oscar_mask() == 0 && before & oscar_mask() != 0 && h.hour >= oscar_hour {
-                sum.lost_with_oscar += 1;
+                with_oscar.insert(f);
                 if on_oscar_files.contains(&f) {
-                    sum.retired_on_oscar_lost += 1;
+                    oscar_retired.insert(f);
                 }
             } else if retired_by_online {
-                sum.lost_after_retirement += 1;
+                after_retirement.insert(f);
             } else if p.holders[f] & !partial_mask() == bit(ALICE) {
                 // Alice's was the only copy anywhere: a subscriber's copy
                 // that's away makes it "all holders away", not this.
-                sum.lost_never_copied += 1;
+                never_copied.insert(f);
             } else {
-                sum.lost_all_away += 1;
+                all_away.insert(f);
             }
             i = end;
         }
     }
+    sum.lost_counted_at_target = counted.len();
+    sum.lost_with_oscar = with_oscar.len();
+    sum.retired_on_oscar_lost = oscar_retired.len();
+    sum.lost_after_retirement = after_retirement.len();
+    sum.lost_never_copied = never_copied.len();
+    sum.lost_all_away = all_away.len();
 
     // Oscar's-only files when he went, and their recovery.
     if let Some(i) = hours.iter().position(|h| h.hour == oscar_hour - 1) {
@@ -963,7 +980,9 @@ pub fn report(cells: &[Summary]) -> String {
 
 /// Whether each cell qualifies by the plan's rule, and which is preferred:
 /// no loss after a retirement, some scarce file accommodated, and new files
-/// still scarce after a day within 5 points of the best cell's share.
+/// still scarce after a day within 5 points of the best share among the
+/// cells run on the same seed. The preferred cell is the smallest that
+/// qualifies on every seed it ran on.
 pub fn decide(cells: &[Summary]) -> String {
     let share = |c: &Summary| {
         if c.new_files == 0 {
@@ -972,44 +991,66 @@ pub fn decide(cells: &[Summary]) -> String {
             c.new_scarce_at_day as f64 / c.new_files as f64
         }
     };
-    let best = cells.iter().map(share).fold(f64::INFINITY, f64::min);
+    let best = |seed: u64| {
+        cells
+            .iter()
+            .filter(|c| c.seed == seed)
+            .map(share)
+            .fold(f64::INFINITY, f64::min)
+    };
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "| Cell | Seed | No loss after a retirement | Redistributes | New files scarce within 5 points of the best ({:.1}%) | Qualifies |",
-        100.0 * best
+        "| Cell | Seed | No loss after a retirement | Redistributes | New files scarce within 5 points of the seed's best | Qualifies |"
     );
     let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
-    let mut qualifying: Vec<&Summary> = Vec::new();
+    // (target, delay) -> (seeds run, seeds qualified).
+    let mut by_cell: std::collections::BTreeMap<(usize, u64), (usize, usize)> = Default::default();
     for c in cells {
         let safe = c.lost_after_retirement == 0;
         let redistributes = c.accommodated > 0 && c.retired > 0;
-        let close = share(c) <= best + 0.05;
+        let b = best(c.seed);
+        let close = share(c) <= b + 0.05;
         let ok = safe && redistributes && close;
-        if ok {
-            qualifying.push(c);
-        }
+        let e = by_cell.entry((c.target, c.delay_hours)).or_default();
+        e.0 += 1;
+        e.1 += usize::from(ok);
         let yes = |b: bool| if b { "yes" } else { "no" };
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} ({:.1}%) | {} |",
+            "| {} | {} | {} | {} | {} ({:.1}%, best {:.1}%) | {} |",
             c.cell(),
             c.seed,
             yes(safe),
             yes(redistributes),
             yes(close),
             100.0 * share(c),
+            100.0 * b,
             yes(ok)
         );
     }
-    qualifying.sort_by_key(|c| (c.target, c.delay_hours));
     let _ = writeln!(out);
-    match qualifying.first() {
-        Some(c) => {
-            let _ = writeln!(out, "Preferred: **{}**.", c.cell());
+    for (&(t, d), &(ran, passed)) in &by_cell {
+        if ran > 1 {
+            let _ = writeln!(
+                out,
+                "- {t} copies, {d} h: qualifies on {passed} of {ran} seeds"
+            );
+        }
+    }
+    match by_cell
+        .iter()
+        .find(|(_, (ran, passed))| passed == ran)
+        .map(|(k, _)| k)
+    {
+        Some((t, d)) => {
+            let _ = writeln!(out, "\nPreferred: **{t} copies, {d} h**.");
         }
         None => {
-            let _ = writeln!(out, "No cell qualifies.");
+            let _ = writeln!(
+                out,
+                "\nNo cell qualifies on every seed it ran on: the maintainer chooses from the tables."
+            );
         }
     }
     out
