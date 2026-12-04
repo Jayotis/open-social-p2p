@@ -1,11 +1,11 @@
 # P12 4.6: community hosting, measured
 
-**Status:** exploratory run done 2026-12-03, [results below](#results-of-the-exploratory-run-2026-12-03): the maintainer adopted 3 confirmed copies and a delay of up to 72 hours, with the Oscar losses kept as a known limitation. The plan for it was accepted by the maintainer on 2026-12-03 with changes, all made below: a cell qualifies only if it also redistributes storage; retirements that counted Oscar's endpoints as independent copies are reported apart; the finalists are repeated on two more seeds; part 1b tells scarcity apart from recoverability and shows files never checked again. The measured run's marks come after it, written against the five aims of [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#what-stage-4-must-establish).
+**Status:** exploratory run done 2026-12-03, [results below](#results-of-the-exploratory-run-2026-12-03): the maintainer adopted 3 confirmed copies and a delay of up to 72 hours, with the Oscar losses kept as a known limitation. The plan for it was accepted by the maintainer on 2026-12-03 with changes, all made below: a cell qualifies only if it also redistributes storage; retirements that counted Oscar's endpoints as independent copies are reported apart; the finalists are repeated on two more seeds; part 1b tells scarcity apart from recoverability and shows files never checked again. The measured run's [marks](#the-measured-run-marks-accepted-2026-12-03), written against the five aims of [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#what-stage-4-must-establish), were accepted with revisions on 2026-12-03; the run comes next.
 
 This is the measured run of ADR 0047 §4.6, stage 4 of the [P12 build plan](../42-p12-build-plan.md). It has two parts, in this order:
 
 1. **The exploratory run** (this plan), labeled as such. It fixes the target and the delay (choice 2), and measures how wrong the scarcity estimate gets with partial-file hosts, stale confirmations and one operator behind several endpoints, and whether it stays useful with thousands of files. Nothing in it is marked. What it finds goes into ADR 0047 as the chosen target and delay, and into the measured run's marks.
-2. **The measured run,** with marks written before it runs, from ADR 0047's scenarios (growth to 1,000 subscribers, 20 communities on one node, founders offline, many nodes letting go at once, lying subscribers, owners' limits, unsubscribing). [Marks drafted](#the-measured-run-marks-draft-for-the-maintainers-review) for the maintainer's review.
+2. **The measured run,** with marks written before it runs, from ADR 0047's scenarios (growth to 1,000 subscribers, 20 communities on one node, founders offline, many nodes letting go at once, lying subscribers, owners' limits, unsubscribing). [Marks accepted](#the-measured-run-marks-accepted-2026-12-03) on 2026-12-03, with the maintainer's revisions.
 
 ## Words used here
 
@@ -184,13 +184,15 @@ By the plan, the limits (600 checks a day, 2 a file) stay as they are, and wheth
 
 **The maintainer's decision (2026-12-03): the limits stay.** Stale estimates at this size are expected: with 3,000 files and 600 checks a day, checking each file against one source takes 5 days, and against three, 15. What matters is whether stale estimates lead to bad decisions, and a discretionary release already needs fresh checks, which guards against losing the last copies. The measured run reports what stale estimates cost in decisions (below). Before any raise, smarter use of the same budget is to be explored: a file with three aging confirmations needs a check more than one with fifteen recent ones, and a peer going offline, or saying it no longer holds files, could trigger checking its earlier confirmations again. The aim isn't a current inventory of the community, but information good enough for replication decisions within the node's resources.
 
-## The measured run: marks (draft for the maintainer's review)
+## The measured run: marks (accepted 2026-12-03)
 
-Written before the run, against [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#what-stage-4-must-establish)'s five aims, as Doc 42 asks. The numbers are proposals until the maintainer accepts them. After that they aren't tuned. A missed mark is reported as missed and explained, and any exception is named.
+Written before the run, against [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#what-stage-4-must-establish)'s five aims, as Doc 42 asks. The maintainer accepted them on 2026-12-03 with revisions, all made below. They aren't tuned now. A missed mark is reported as missed and explained, and any exception is named.
 
 ### Common to every part
 
-- **Settings:** the node's defaults: 3 confirmed copies, a delay of up to 72 hours, 600 estimating checks a day and 2 a file, 2 community fetches at once on the node, 3 places a round. Budgets are set small (in MiB), so that shares fill within the run. That's an owner's setting, not a change to the node.
+- **Settings, unchanged for the run** (the maintainer, 2026-12-03): 3 confirmed serving endpoints elsewhere, a delay of up to 72 hours, 600 estimating checks a node a day and 2 a file, 2 community downloads at once on the node, 3 peer places a round. Budgets are set small (in MiB), so that shares fill within the run. That's an owner's setting, not a change to the node.
+- **Time online counts.** A mark with a deadline applies to the nodes that were online for enough of it: at least the deadline's length in all, from the moment it starts. Nodes that weren't are reported apart, with their hours online, never left out.
+- **Unavailable isn't lost.** A file with no reachable copy may still be held by a node that's away. Wherever files without a copy are counted, the report gives both: files with no reachable copy, and files with no copy held anywhere.
 - **Real nodes on simnet,** with the harness's 1 s wait cap. Each report counts piece checks that timed out against a peer known to be online, as the exploratory run did.
 - **One operator behind several endpoints isn't in the marked parts.** It's a known limitation (choice 2, P15). Part 3 runs it once more, reported and not marked, so the limitation stays visible.
 - **Every part reports** availability (each hour, files with a reachable copy) and reachability (sampled fetches that succeed), and each node's CPU per round, peak memory, disk and traffic, split into records, media, `have` and piece checks, and relay bytes.
@@ -203,9 +205,9 @@ Alice founds it and posts 20 files of 256 KiB a day. Subscribers join in waves, 
 | Case | Mark |
 | --- | --- |
 | The founder isn't the source | From day 3, at most 10% of the records and file bytes subscribers receive each day come from Alice's node |
-| The founder's upload doesn't grow with the community | Alice's community upload on day 5 is at most 2× her upload on day 1, though subscribers grew 10× |
-| Newcomers find peers | Every subscriber has at least 3 reachable peers other than Alice within 24 hours of joining |
-| Newcomers get work | Every subscriber who joined by day 4 has served a checked record or a whole file to another subscriber by day 6 |
+| The founder's upload doesn't grow with the community | Alice's community upload on day 5 is at most 2× her upload on day 1, though subscribers grew 10×. Her upload in bytes each day is reported with the ratio |
+| Newcomers find peers | Every subscriber online for at least 24 hours of its first day has at least 3 reachable peers other than Alice within 24 hours of joining |
+| Newcomers get work | Every subscriber who joined by day 4 and was online for at least 24 hours by day 6 has served a checked record or a whole file to another subscriber by day 6 |
 | Copies spread | On days 4 to 6, every file posted at least a day earlier has at least 3 reachable copies at 95% of hours |
 | Shared fairly | The top 1% of subscribers by upload send at most 10% of the community's media bytes on day 5 |
 
@@ -217,8 +219,8 @@ Kim's node subscribes to 20 communities at once, each with 6 other subscribers w
 
 | Case | Mark |
 | --- | --- |
-| Small communities get what they ask | Every community wanting less than an even share holds all its records and every file it wants within 24 hours |
-| The share holds | In every round, no community holds more than its share plus one file, except while releasing after its share shrank |
+| Small communities get what they ask | Every community wanting less than an even share holds all its records within 24 hours, and every file it should fetch under the scarcity rule: each file it lacks with fewer than 3 confirmed copies elsewhere. A file with 3 already isn't wanted, and not fetching it is no miss |
+| The share holds | In every round, no community holds more than its share plus one file, except while releasing after its share shrank. The one file is never allowed past the owner's budget or a community's own limit: those hold at every round, with nothing over |
 | Turns | Every community is pulled at least once every 2 rounds (6 minutes of test clock), all day 0 included |
 | Fetch places | On day 0, every small community's first file starts fetching within 30 minutes |
 | Ordinary work isn't behind | A followed author's new post and its media reach Kim's node at a 95th percentile within 10% or one round of the same run with no communities |
@@ -230,12 +232,12 @@ One community, 50 subscribers, 200 files, with the exploratory run's churn: each
 
 | Case | Mark |
 | --- | --- |
-| Nothing lost for good | Every file with a subscriber's copy when the founders left has a reachable copy on day 10 |
+| Nothing lost for good | Every file with a subscriber's copy when the founders left is still held by some subscriber on day 10. Files with no reachable copy on day 10 (a holder away) are reported apart, with how many have no copy held anywhere |
 | Founders not needed | After day 3, every subscriber's round still pulls and fetches from someone: no round of a subscriber with a reachable peer online ends with nothing tried but founders. Attempts to reach a founder are reported |
 | New subscribers without founders | Day 5's subscribers hold every record and have caught up within 24 hours, and each holds its share of files within 48 hours |
 | Hours with no copy | Reported per file: the hours with no reachable copy, and why (all holders away, or after a retirement). Not marked: the exploratory run showed they come from all holders being away at once at target 3 |
 
-**Reported, not marked:** the same run with Oscar's 4 endpoints holding every file, going for good on day 7. Retirements that passed on his count, and the files lost after them.
+**Reported, not marked:** the same run with Oscar's 4 endpoints holding every file, going for good on day 7. Retirements that passed on his count, and the files lost after them. It's the known architectural limitation carried to P15, shown again so it stays visible.
 
 ### Part 4: many nodes letting go at once (aim 2)
 
@@ -244,7 +246,7 @@ The 50 subscribers of part 3, founders online, every budget full. On day 3, Alic
 | Case | Mark |
 | --- | --- |
 | No loss from the stagger | As built: no file is lost after retirements, on any day to day 10 |
-| The stagger matters | Files left with fewer than 3 reachable copies right after the releases: reported for as built and no delay. Mark: as built has at most half as many as no delay. If no delay has none either, the run says the scenario doesn't test the stagger |
+| The stagger matters | Files with fewer than 3 reachable copies, counted in both runs at the same hours: each hour from day 3 to day 10. Mark: as built has at most half as many as no delay, at the hour each run has the most. Reported for both: the files affected, how long each stayed under 3, and the bytes of room each run freed for new files. If neither run loses a file or leaves one under 3, the comparison is inconclusive, and the report says so: it isn't evidence that the stagger works |
 | New files get copies | As built: every one of the 60 has 3 reachable copies within 72 hours |
 | Disk pressure | Those nodes let go of community copies only (never own posts, replicas or distributions), most copied first, and fetch nothing until they're back over the floor. Files lost: reported, not marked, since releases under the floor have no check by design |
 
@@ -255,9 +257,9 @@ The 50 subscribers of part 3, founders online. 5 of them claim every file in `ha
 | Case | Mark |
 | --- | --- |
 | Lies don't stop a fetch | Each file's time to its third reachable copy is within 10% or 3 hours of the run without liars, whichever is larger, at the median and the 90th percentile |
-| A lie is never a copy | No piece check of a liar passes. No release passes on a liar's confirmation |
+| A lie is never a copy | No check passes on wrong bytes or on a copy that doesn't exist: no piece check of the 5 that hold nothing passes, and no check of a wrong piece from the 2 passes. Their right pieces pass, as they should. No release passes on a confirmation of a copy that doesn't exist |
 | What lies cost the liar | A liar's claims aren't taken for 7 days after its first failed check of a fresh claim. A bad-data peer isn't a partner of the community within one failed check, for 30 days |
-| Honest peers lose nothing | No honest subscriber loses its partner standing or its claims, including those away and those whose checks timed out |
+| No penalty without dishonesty | An honest subscriber may let a copy go or be out of reach: its confirmation and claim for that copy go, as they should. It never loses partner standing, and its claims are never refused, unless it served wrong bytes or couldn't back a claim it had just made |
 | Work grants nothing | No partner, peer or check result changes any role, membership or vote (aim 5): only `community_partners` and the copies tables change |
 
 ### Part 6: owners' limits (aim 4)
@@ -267,10 +269,10 @@ Kim's node in part 3's community, with 5 other communities.
 | Case | Mark |
 | --- | --- |
 | A lowered budget | When Kim halves her budget, by the end of that round her community bytes are within the new limit, and they stay within it at every round after |
-| A community's limit | A limit of 1 MiB on one community: within it by the end of that round, and at every round after. A limit of 0: it holds only its remains |
-| Records filling a share | A community posting 500 records an hour fills its share: Kim's node never holds more than its share, and its deletes still arrive |
+| A community's limit | A limit of 1 MiB on one community: within it by the end of that round, and at every round after. **A limit of 0 means 0:** by the end of that round, no records, tombstones or media are charged to that community. Only its subscription row is kept, paused, so the owner can raise the limit later |
+| Records filling a share | A community posting 500 records an hour fills its share: Kim's node never holds more than its share. Its deletes still arrive while the essential reserve has room. Once it's full of essential records, the community is marked out of date in that round and shows and serves nothing but its founding record |
 | Pause | From the round it's paused, the community gets no request answered and sends none, and its holds stay |
-| Over and over | Kim subscribes and unsubscribes 200 times, a minute apart. Afterwards her node's community tables and disk are no larger than after the first unsubscription, plus that community's remains. Other subscribers' peer tables have at most one entry for her node |
+| Over and over | Kim subscribes and unsubscribes 200 times, a minute apart. Measured after the first cycle and after the last: retained records, tombstones, records waiting, peer entries, and the database file's size. Mark: no community data accumulates, so every count after the last cycle equals the count after the first, apart from the remains of the latest unsubscription. The database file may grow only by SQLite's bounded overhead: at most 1 MiB past its size after the first cycle. Other subscribers' peer tables have at most one entry for her node |
 
 ### Part 7: unsubscribing, and coming back (aims 1 and 4)
 
@@ -279,7 +281,8 @@ From part 3's day 6: one subscriber unsubscribes normally, and one under the dis
 | Case | Mark |
 | --- | --- |
 | At once | From the next request after unsubscribing, its node answers no `have`, `get` or file request for the community, and has released its holds |
-| Nothing is lost | No file is lost because of the unsubscription: every file whose only copies were the leaver's is reported, and must be 0 at target 3 with 50 subscribers |
+| Other holds still serve | A file the leaver also holds for an ordinary reshare, and one it holds for another community it's subscribed to, are still served to a fetch after the unsubscription |
+| Nothing is lost here | The outcome wanted in this 50-subscriber scenario: no file loses its last copy because of the unsubscription. It isn't a guarantee: an owner may leave without waiting for others to copy her files. So each file whose only copies were the leaver's is reported with why: too few copies before she left (a replication shortfall, reported as that), or copies elsewhere that the unsubscription itself removed or stopped serving (a failure of the unsubscribe mechanism, marked as a miss) |
 | Coming back | Subscribing again, the node shows nothing of the community until it has caught up. A record deleted while it was away isn't shown at any point |
 
 ### Estimates and decisions (aim 2, across parts 1, 3 and 4)
@@ -289,10 +292,11 @@ At the maintainer's request, the run measures what stale estimates cost in decis
 | Measure | How |
 | --- | --- |
 | Scarce, counted as enough | For each file that becomes scarce (fewer than 3 reachable copies), the hours until each subscriber that counted it at target stops counting it so. Median, 90th percentile and maximum, with files where it never happened counted apart |
-| Stale estimates keeping a recoverable file from copies | Recoverable files (at least one reachable copy) left under target for a day or more while some node with room counted them at target on a confirmation over a day old. **Mark: 0 files left with no new copy for 72 hours this way** |
+| Stale estimates keeping a recoverable file from copies | Recoverable files (at least one reachable copy) left under target for a day or more while some node with room counted them at target on a confirmation over a day old. **Mark: no recoverable file goes 72 hours without a new copy solely because of stale estimates** |
 | Checks monopolized | The share of each day's estimating checks that go to the busiest 1% and 10% of files. Files that use their 2 checks a day every day |
-| Never checked | Files no `have` or piece check named during the run. **Mark: every file is named at least once every 7 days**, the life of a confirmation |
-| Cost | Per node and day: bytes and messages of `have` and piece checks, the CPU time of the survey, and relay bytes |
+| Never surveyed | Files no `have` or piece check named during the run. **Mark: every file is surveyed at least once in every 7 days of the node's time online**, the life of a confirmation |
+| Asking apart from checking | Everything above is reported twice, for `have` surveys and for verified piece checks: asking about a file isn't verifying it's there |
+| Cost | Per node and day: bytes and messages of `have` and piece checks, apart, the CPU time of the survey, and relay bytes |
 
 ### Not in this run
 
