@@ -470,7 +470,7 @@ pub async fn run(s: &Settings) -> Result<Summary> {
     )?;
     std::fs::write(s.dir.join("report.md"), report(&sum))?;
     for p in nodes {
-        p.node.shutdown().await.ok();
+        p.shutdown().await.ok();
     }
     Ok(sum)
 }

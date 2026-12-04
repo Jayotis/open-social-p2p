@@ -19,6 +19,7 @@ use std::{
 };
 
 pub use crate::community_copies::{CommunityDecision, FileEstimate};
+pub use crate::community_traffic::CommunityTraffic;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
@@ -243,6 +244,31 @@ impl Core {
     /// only an introduction notes `asker`, and only as a potential peer
     /// (ADR 0047 §4.2).
     fn answer_community(
+        &self,
+        req: &CommunityRequest,
+        asker: &EndpointId,
+    ) -> Result<CommunityResponse> {
+        let resp = self.answer_community_unmeasured(req, asker)?;
+        let traffic = &self.store.traffic;
+        let size = || serde_json::to_vec(&resp).map_or(0, |v| v.len());
+        match &resp {
+            CommunityResponse::Have { .. } => traffic.have(size()),
+            CommunityResponse::Records { records } => {
+                let bytes: usize = records
+                    .iter()
+                    .map(|r| serde_json::to_vec(r).map_or(0, |v| v.len()))
+                    .sum();
+                traffic.records(bytes, records.len());
+            }
+            CommunityResponse::Ids { .. } | CommunityResponse::Peers { .. } => {
+                traffic.records(size(), 0)
+            }
+            _ => {}
+        }
+        Ok(resp)
+    }
+
+    fn answer_community_unmeasured(
         &self,
         req: &CommunityRequest,
         asker: &EndpointId,
@@ -1365,6 +1391,12 @@ impl Node {
         contact: Option<EndpointId>,
     ) -> Result<CommunitySubscription> {
         self.core.subscribe_community(community, contact).await
+    }
+
+    /// What the node has sent for communities since it started, by kind
+    /// (ADR 0047 §4.6). For `osp-sim`.
+    pub fn community_traffic(&self) -> crate::community_traffic::CommunityTraffic {
+        self.core.store.traffic.now()
     }
 
     /// `community`'s peers: reachable, then potential (ADR 0047 §4.2). For

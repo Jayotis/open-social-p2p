@@ -1,0 +1,983 @@
+//! Part 1 of the measured run (`docs/testing/p12-hosting.md`, "The
+//! measured run: marks"): one community growing from 20 to 1,000
+//! subscribers, with the settings as built.
+//!
+//! Alice founds Gardeners and posts 20 files of 256 KiB a day, one an hour.
+//! Subscribers join in waves, each through a contact: the first 50th of
+//! them through Alice at the start, then each through an earlier subscriber
+//! picked at random, never Alice. A tenth have joined by day 1, three
+//! tenths by day 2 and all by day 3, each day's newcomers spread over its
+//! hours. Each subscriber's budget holds about 40 files. Each day, 5% of
+//! the subscribers go away for 6 to 48 hours. A node is started when it
+//! joins, and every node online runs a round each 3 minutes of test clock,
+//! each in its own task.
+//!
+//! The harness keeps, each hour, who's online and who holds each file
+//! (a node away keeps what it held), and each day what every node sent, by
+//! kind. A newcomer's reachable peers are read each hour of its first day.
+//! `analyze` turns that into the part's marks.
+//!
+//! A trial (`Settings::trial_hours`) sizes the run first: every subscriber
+//! joins in the first hour, Alice has posted three days of files, and the
+//! harness runs a few hours and says how long the whole run would take.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write as _,
+    io::Write as _,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use iroh::EndpointId;
+use osp_node::{
+    SimSettings,
+    community::{CommunityDecision, CommunityTraffic},
+    simnet::SimNet,
+};
+use osp_proto::BlobHash;
+use serde::{Deserialize, Serialize};
+use tracing::{debug, info, warn};
+
+use super::{
+    Bits, DAY_MS, Founded, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs, dir_bytes,
+    file_bytes, found, import, memory, pct, post, quantile, show,
+};
+use crate::month::rng::Rng;
+
+const ALICE: usize = 0;
+const FILE_BYTES: usize = 256 * 1024;
+const DAILY_FILES: i64 = 20;
+/// About 40 files, and room for the records.
+const QUOTA_MB: u64 = 11;
+const AWAY_SHARE: f64 = 0.05;
+const ROUNDS_AN_HOUR: i64 = HOUR_MS / ROUND_MS;
+/// Files Alice has posted before a trial: three days' worth.
+const TRIAL_FILES: i64 = 3 * DAILY_FILES;
+/// Reachable peers other than Alice a newcomer should have.
+const PEERS_WANTED: usize = 3;
+/// Copies of a file, elsewhere than its holder, the nodes aim for.
+const TARGET: usize = 3;
+/// Every this many subscribers, one node's home is measured on disk.
+const DISK_SAMPLE_EVERY: usize = 100;
+
+pub struct Settings {
+    pub dir: PathBuf,
+    pub seed: u64,
+    pub subscribers: usize,
+    pub days: i64,
+    /// A trial of this many hours instead of the run.
+    pub trial_hours: Option<i64>,
+}
+
+impl Settings {
+    /// Subscribers joined by the start of day `d`: a 50th at the start, a
+    /// tenth by day 1, three tenths by day 2, all by day 3.
+    fn by_day(&self, d: i64) -> usize {
+        let n = self.subscribers;
+        match d {
+            ..=0 => (n / 50).max(1),
+            1 => n / 10,
+            2 => 3 * n / 10,
+            _ => n,
+        }
+    }
+
+    /// Subscribers joined by the start of round `r` of hour `hour`: each
+    /// hour's newcomers spread over its rounds. A trial's all join in its
+    /// first hour.
+    fn joined_at(&self, hour: i64, r: i64) -> usize {
+        let first = self.by_day(0);
+        let rounds = ROUNDS_AN_HOUR as usize;
+        if self.trial_hours.is_some() {
+            return if hour == 0 {
+                first + (self.subscribers - first) * r as usize / (rounds - 1)
+            } else {
+                self.subscribers
+            };
+        }
+        let before = if hour == 0 {
+            first
+        } else {
+            self.joined_by(hour - 1)
+        };
+        before + (self.joined_by(hour) - before) * r as usize / (rounds - 1)
+    }
+
+    /// Subscribers joined by the end of hour `hour`.
+    fn joined_by(&self, hour: i64) -> usize {
+        if self.trial_hours.is_some() {
+            return self.subscribers;
+        }
+        let (d, hh) = (hour / 24, hour % 24);
+        let (from, to) = (self.by_day(d), self.by_day(d + 1));
+        if d >= 3 {
+            return self.subscribers;
+        }
+        from + (to - from) * (hh as usize + 1) / 24
+    }
+}
+
+fn name(n: usize) -> String {
+    if n == ALICE {
+        "Alice".into()
+    } else {
+        format!("Sub-{n:04}")
+    }
+}
+
+/// The end of one hour.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Hour {
+    pub hour: i64,
+    /// Nodes started so far: Alice and the subscribers joined.
+    pub started: usize,
+    pub online: Bits,
+    /// For each file posted so far, the nodes holding it whole, a node
+    /// away counted by what it held when it went.
+    pub holders: Vec<Bits>,
+    /// What every node sent this hour, together, and Alice's.
+    pub sent: CommunityTraffic,
+    pub alice_sent: CommunityTraffic,
+    /// Wall time of the hour, and the process's CPU time in it.
+    pub wall_secs: f64,
+    pub cpu_secs: f64,
+    pub rounds: usize,
+}
+
+/// One subscriber's first day, and its work.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Newcomer {
+    pub joined_hour: i64,
+    /// When it joined, on the test clock.
+    pub joined_ms: i64,
+    pub contact: usize,
+    /// Hours online in its first 24.
+    pub first_day_online_h: f64,
+    /// Hours after joining when it first had `PEERS_WANTED` reachable peers
+    /// other than Alice, online then; and the most it had in its first day.
+    pub peers_at_hour: Option<i64>,
+    pub most_peers: usize,
+    /// Hours online from joining to the run's end.
+    pub online_h: f64,
+    /// Other subscribers that name it a reachable peer or a partner, at
+    /// the end: it served them checked records or a file.
+    pub named_by: usize,
+}
+
+/// What the nodes decided and checked, by day.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Decisions {
+    pub haves: usize,
+    pub checks: usize,
+    pub checks_failed: usize,
+    pub checks_timed_out_online: usize,
+    pub fetches: usize,
+    pub picks: usize,
+    pub retired: usize,
+    pub at_once: usize,
+}
+
+/// One day's end: what each node sent that day, and the process.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Day {
+    pub day: i64,
+    pub sent: Vec<CommunityTraffic>,
+    pub decisions: Decisions,
+    pub peak_memory: u64,
+    pub memory: u64,
+    pub nodes: usize,
+    /// Homes measured on disk: their mean bytes.
+    pub disk_mean: u64,
+    pub relayed_bytes: u64,
+    pub net_bytes: u64,
+}
+
+/// A file Alice posted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct File {
+    pub blob: BlobHash,
+    pub posted_hour: i64,
+}
+
+/// Everything a run saves, to be analyzed again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Saved {
+    pub seed: u64,
+    pub subscribers: usize,
+    pub days: i64,
+    pub trial_hours: Option<i64>,
+    pub files: Vec<File>,
+    pub newcomers: BTreeMap<usize, Newcomer>,
+    pub days_seen: Vec<Day>,
+    pub wall_secs: u64,
+}
+
+pub async fn run(s: &Settings) -> Result<String> {
+    let started = Instant::now();
+    osp_proto::clock::reset();
+    osp_node::community::set_network_wait(NETWORK_WAIT);
+    let net = SimNet::new(s.seed);
+    let mut rng = Rng::new(s.seed);
+    let settings = SimSettings {
+        community_disk_floor: 0,
+        record_community_decisions: true,
+        own_community_rounds: false,
+        ..SimSettings::default()
+    };
+    let homes = s.dir.join("homes");
+    let mut peers: Vec<Peer> =
+        vec![Peer::start(&homes, &net, &name(ALICE), 1024, settings.clone()).await?];
+    let gardeners = found(&peers[ALICE].node, "Gardeners").await?;
+    let community = gardeners.id;
+    let scratch = s.dir.join("files");
+    std::fs::create_dir_all(&scratch)?;
+    let mut saved = Saved {
+        seed: s.seed,
+        subscribers: s.subscribers,
+        days: s.days,
+        trial_hours: s.trial_hours,
+        ..Saved::default()
+    };
+    let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
+    let mut index: HashMap<EndpointId, usize> = HashMap::new();
+    index.insert(peers[ALICE].media, ALICE);
+    if s.trial_hours.is_some() {
+        for _ in 0..TRIAL_FILES {
+            post_one(
+                &peers[ALICE],
+                &gardeners,
+                &scratch,
+                s.seed,
+                -1,
+                &mut saved,
+                &mut by_blob,
+            )
+            .await?;
+        }
+    }
+    let t0 = osp_proto::clock::now_ms();
+    let total_hours = s.trial_hours.unwrap_or(s.days * 24);
+
+    let mut hours_out = std::io::BufWriter::new(std::fs::File::create(s.dir.join("hours.jsonl"))?);
+    let mut held: Vec<Bits> = Vec::new();
+    let mut away_until: BTreeMap<usize, i64> = BTreeMap::new();
+    let mut traffic_day_start: Vec<CommunityTraffic> = vec![CommunityTraffic::default()];
+    let mut traffic_hour_start: Vec<CommunityTraffic> = vec![CommunityTraffic::default()];
+    let mut decisions = Decisions::default();
+    let mut last_hours: Vec<f64> = Vec::new();
+
+    for hour in 0..total_hours {
+        let (day, hh) = (hour / 24, hour % 24);
+        let hour_began = Instant::now();
+        let cpu_began = cpu_secs();
+        clock_to(t0 + hour * HOUR_MS);
+        // Who comes back.
+        for (&n, &until) in away_until.clone().iter() {
+            if until <= hour {
+                peers[n].set_online(true);
+                away_until.remove(&n);
+            }
+        }
+        // Alice's file for the hour.
+        if hh < DAILY_FILES {
+            post_one(
+                &peers[ALICE],
+                &gardeners,
+                &scratch,
+                s.seed,
+                hour,
+                &mut saved,
+                &mut by_blob,
+            )
+            .await?;
+        }
+
+        let mut rounds = 0;
+        for r in 0..ROUNDS_AN_HOUR {
+            // Newcomers join at the round's start, each through a contact:
+            // the first wave through Alice, the rest through a subscriber
+            // online that joined in an earlier round, so it has had a round
+            // to fetch the records.
+            clock_to(t0 + hour * HOUR_MS + r * ROUND_MS);
+            let now = osp_proto::clock::now_ms();
+            let earlier: Vec<usize> = saved
+                .newcomers
+                .iter()
+                .filter(|(n, c)| c.joined_ms < now && peers[**n].online())
+                .map(|(&n, _)| n)
+                .collect();
+            let first_wave = s.by_day(0);
+            let mut joined = 0;
+            while peers.len() < s.joined_at(hour, r) + 1 {
+                let n = peers.len();
+                let contact = if n <= first_wave || earlier.is_empty() {
+                    ALICE
+                } else {
+                    earlier[rng.below(earlier.len())]
+                };
+                let peer = Peer::start(&homes, &net, &name(n), QUOTA_MB, settings.clone())
+                    .await
+                    .with_context(|| format!("starting {}", name(n)))?;
+                index.insert(peer.media, n);
+                if let Err(e) = peer
+                    .node
+                    .subscribe_community(&community, Some(peers[contact].media))
+                    .await
+                {
+                    warn!("{} didn't subscribe: {e:#}", name(n));
+                }
+                peers.push(peer);
+                saved.newcomers.insert(
+                    n,
+                    Newcomer {
+                        joined_hour: hour,
+                        joined_ms: now,
+                        contact,
+                        ..Newcomer::default()
+                    },
+                );
+                joined += 1;
+            }
+            if joined > 0 {
+                debug!(
+                    hour,
+                    round = r,
+                    joined,
+                    subscribers = peers.len() - 1,
+                    "newcomers"
+                );
+            }
+            // The day's absences, after the round's newcomers.
+            if hh == 0 && r == 0 {
+                let mut free: Vec<usize> =
+                    (1..peers.len()).filter(|&n| peers[n].online()).collect();
+                rng.shuffle(&mut free);
+                let going = ((peers.len() - 1) as f64 * AWAY_SHARE).round() as usize;
+                for n in free.into_iter().take(going) {
+                    let back = hour + 6 + rng.below(43) as i64;
+                    peers[n].set_online(false);
+                    away_until.insert(n, back);
+                    debug!(node = name(n), back, "goes away");
+                }
+            }
+            clock_to(t0 + hour * HOUR_MS + (r + 1) * ROUND_MS);
+            let tasks: Vec<_> = peers
+                .iter()
+                .filter(|p| p.online())
+                .map(|p| {
+                    let node = p.node.clone();
+                    let who = p.name.clone();
+                    tokio::spawn(async move {
+                        let began = Instant::now();
+                        let done = node.pull_communities().await;
+                        (who, done, began.elapsed())
+                    })
+                })
+                .collect();
+            rounds += tasks.len();
+            for t in tasks {
+                let (who, done, took) = t.await?;
+                if let Err(e) = done {
+                    debug!("{who}'s round: {e:#}");
+                }
+                if took > Duration::from_secs(10) {
+                    warn!(hour, round = r, "{who}'s round took {took:?}");
+                }
+            }
+            for p in &peers {
+                for d in p.node.take_community_decisions() {
+                    tally(&mut decisions, d, &index, &peers);
+                }
+            }
+        }
+
+        // The end of the hour.
+        held.resize(peers.len(), Bits::default());
+        let mut online = Bits::default();
+        for (n, p) in peers.iter().enumerate() {
+            if p.online() {
+                online.insert(n);
+                held[n] = p
+                    .node
+                    .community_held(&community)?
+                    .iter()
+                    .filter_map(|b| by_blob.get(b).copied())
+                    .collect();
+            }
+        }
+        let holders: Vec<Bits> = (0..saved.files.len())
+            .map(|f| (0..peers.len()).filter(|&n| held[n].contains(f)).collect())
+            .collect();
+        // Newcomers in their first day: their reachable peers.
+        for (&n, c) in saved.newcomers.iter_mut() {
+            if hour - c.joined_hour >= 24 || !peers[n].online() {
+                continue;
+            }
+            let (reachable, _) = peers[n].node.community_peers(&community)?;
+            let count = reachable
+                .iter()
+                .filter_map(|e| index.get(e).copied())
+                .filter(|&m| m != ALICE && peers[m].online())
+                .count();
+            c.most_peers = c.most_peers.max(count);
+            if count >= PEERS_WANTED && c.peers_at_hour.is_none() {
+                c.peers_at_hour = Some(hour - c.joined_hour);
+            }
+        }
+        let now: Vec<CommunityTraffic> = peers.iter().map(|p| p.node.community_traffic()).collect();
+        traffic_hour_start.resize(now.len(), CommunityTraffic::default());
+        let mut sent = CommunityTraffic::default();
+        for (n, t) in now.iter().enumerate() {
+            sent = add(&sent, &t.since(&traffic_hour_start[n]));
+        }
+        let alice_sent = now[ALICE].since(&traffic_hour_start[ALICE]);
+        traffic_hour_start = now.clone();
+        let h = Hour {
+            hour,
+            started: peers.len(),
+            online,
+            holders,
+            sent,
+            alice_sent,
+            wall_secs: hour_began.elapsed().as_secs_f64(),
+            cpu_secs: cpu_secs() - cpu_began,
+            rounds,
+        };
+        serde_json::to_writer(&mut hours_out, &h)?;
+        hours_out.write_all(b"\n")?;
+        hours_out.flush()?;
+        last_hours.push(h.wall_secs);
+        info!(
+            hour,
+            nodes = peers.len(),
+            online = h.online.len(),
+            files = saved.files.len(),
+            rounds,
+            secs = format!("{:.1}", h.wall_secs),
+            cpu = format!("{:.1}", h.cpu_secs),
+            "hour done"
+        );
+
+        if hh == 23 || hour + 1 == total_hours {
+            traffic_day_start.resize(now.len(), CommunityTraffic::default());
+            let (peak, mem) = memory();
+            let sample: Vec<u64> = (0..peers.len())
+                .step_by(DISK_SAMPLE_EVERY)
+                .map(|n| dir_bytes(&peers[n].home))
+                .collect();
+            let stats = net.stats();
+            saved.days_seen.push(Day {
+                day,
+                sent: now
+                    .iter()
+                    .zip(&traffic_day_start)
+                    .map(|(a, b)| a.since(b))
+                    .collect(),
+                decisions: std::mem::take(&mut decisions),
+                peak_memory: peak,
+                memory: mem,
+                nodes: peers.len(),
+                disk_mean: sample.iter().sum::<u64>() / sample.len().max(1) as u64,
+                relayed_bytes: stats.relayed_bytes,
+                net_bytes: stats.bytes,
+            });
+            traffic_day_start = now;
+            info!(
+                day,
+                secs = started.elapsed().as_secs(),
+                peak_gib = format!("{:.2}", peak as f64 / (1u64 << 30) as f64),
+                "day done"
+            );
+        }
+    }
+    hours_out.flush()?;
+
+    // Each subscriber's time online, and who names it.
+    let end = t0 + total_hours * HOUR_MS;
+    let mut named: HashMap<usize, usize> = HashMap::new();
+    for (n, p) in peers.iter().enumerate().skip(1) {
+        let (reachable, _) = p.node.community_peers(&community)?;
+        let partners = p.node.community_partners(&community)?;
+        let mut theirs: Vec<usize> = reachable
+            .iter()
+            .chain(&partners)
+            .filter_map(|e| index.get(e).copied())
+            .filter(|&m| m != n && m != ALICE)
+            .collect();
+        theirs.sort_unstable();
+        theirs.dedup();
+        for m in theirs {
+            *named.entry(m).or_default() += 1;
+        }
+    }
+    for (&n, c) in saved.newcomers.iter_mut() {
+        let joined = c.joined_ms;
+        c.first_day_online_h = peers[n].online_between(joined, joined + DAY_MS) as f64 / 3.6e6;
+        c.online_h = peers[n].online_between(joined, end) as f64 / 3.6e6;
+        c.named_by = named.get(&n).copied().unwrap_or(0);
+    }
+    saved.wall_secs = started.elapsed().as_secs();
+    std::fs::write(s.dir.join("saved.json"), serde_json::to_string(&saved)?)?;
+    std::fs::remove_dir_all(&scratch).ok();
+    for p in peers {
+        p.shutdown().await.ok();
+    }
+    let hours = read_hours(&s.dir)?;
+    let text = report(&saved, &hours);
+    std::fs::write(s.dir.join("report.md"), &text)?;
+    Ok(text)
+}
+
+/// Alice's node posts one new file in a note, at `hour` (-1 before the
+/// run).
+async fn post_one(
+    alice: &Peer,
+    founded: &Founded,
+    scratch: &Path,
+    seed: u64,
+    hour: i64,
+    saved: &mut Saved,
+    by_blob: &mut HashMap<BlobHash, usize>,
+) -> Result<()> {
+    let i = saved.files.len();
+    let bytes = file_bytes(seed, i, FILE_BYTES);
+    let media = import(&alice.node, &founded.id, scratch, &format!("f{i}"), &bytes).await?;
+    post(&alice.node, founded, &format!("file {i}"), media)?;
+    by_blob.insert(media.blob, i);
+    saved.files.push(File {
+        blob: media.blob,
+        posted_hour: hour,
+    });
+    Ok(())
+}
+
+fn add(a: &CommunityTraffic, b: &CommunityTraffic) -> CommunityTraffic {
+    CommunityTraffic {
+        record_bytes: a.record_bytes + b.record_bytes,
+        records: a.records + b.records,
+        have_bytes: a.have_bytes + b.have_bytes,
+        haves: a.haves + b.haves,
+        media_bytes: a.media_bytes + b.media_bytes,
+        whole_files: a.whole_files + b.whole_files,
+        other_media_bytes: a.other_media_bytes + b.other_media_bytes,
+        check_bytes: a.check_bytes + b.check_bytes,
+        checks: a.checks + b.checks,
+    }
+}
+
+/// A node's community upload: everything it sent for the community.
+fn upload(t: &CommunityTraffic) -> u64 {
+    t.record_bytes + t.have_bytes + t.media_bytes + t.check_bytes
+}
+
+fn tally(
+    d: &mut Decisions,
+    decision: CommunityDecision,
+    index: &HashMap<EndpointId, usize>,
+    peers: &[Peer],
+) {
+    match decision {
+        CommunityDecision::Have { .. } => d.haves += 1,
+        CommunityDecision::Check { peer, failed, .. } => {
+            d.checks += 1;
+            if failed.is_some() {
+                d.checks_failed += 1;
+            }
+            let online = index.get(&peer).is_some_and(|&n| peers[n].online());
+            if online && failed.as_deref() == Some("Unreachable") {
+                d.checks_timed_out_online += 1;
+            }
+        }
+        CommunityDecision::Fetch { .. } => d.fetches += 1,
+        CommunityDecision::Pick { .. } => d.picks += 1,
+        CommunityDecision::Retire { went: true, .. } => d.retired += 1,
+        CommunityDecision::AtOnce { .. } => d.at_once += 1,
+        _ => {}
+    }
+}
+
+fn read_hours(dir: &Path) -> Result<Vec<Hour>> {
+    let text = std::fs::read_to_string(dir.join("hours.jsonl"))?;
+    text.lines()
+        .map(|l| serde_json::from_str(l).context("hours.jsonl"))
+        .collect()
+}
+
+/// The report of a run saved in `dir`, made again.
+pub fn table(dir: &Path) -> Result<String> {
+    let saved: Saved = serde_json::from_str(&std::fs::read_to_string(dir.join("saved.json"))?)?;
+    let hours = read_hours(dir)?;
+    let text = report(&saved, &hours);
+    std::fs::write(dir.join("report.md"), &text)?;
+    Ok(text)
+}
+
+/// Reachable copies of file `f` at `h` held by subscribers, and held
+/// anywhere (a node away counted by what it held).
+fn copies(h: &Hour, f: usize) -> (usize, usize) {
+    let Some(holders) = h.holders.get(f) else {
+        return (0, 0);
+    };
+    let mut held = holders.clone();
+    if held.contains(ALICE) {
+        held.0[0] &= !1;
+    }
+    (held.and(&h.online).len(), held.len())
+}
+
+fn mark(ok: bool) -> &'static str {
+    if ok { "**met**" } else { "**missed**" }
+}
+
+/// The part's marks and what's reported with them.
+pub fn report(saved: &Saved, hours: &[Hour]) -> String {
+    let mut out = String::new();
+    let trial = saved.trial_hours.is_some();
+    let _ = writeln!(
+        out,
+        "# Part 1: one community growing to {} subscribers{}\n",
+        saved.subscribers,
+        if trial { " (trial)" } else { "" }
+    );
+    let _ = writeln!(
+        out,
+        "Seed {}, {} hours of test clock, {} files, {} s of wall time.\n",
+        saved.seed,
+        hours.len(),
+        saved.files.len(),
+        saved.wall_secs
+    );
+    if trial {
+        trial_report(&mut out, saved, hours);
+    }
+
+    // The founder isn't the source; her upload doesn't grow.
+    let _ = writeln!(out, "## The founder's share\n");
+    let _ = writeln!(
+        out,
+        "| Day | Subscribers | Records from Alice | File bytes from Alice | Alice's upload (MiB) |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    let mut share_ok = true;
+    let mut alice_by_day = BTreeMap::new();
+    for d in &saved.days_seen {
+        let all = d
+            .sent
+            .iter()
+            .fold(CommunityTraffic::default(), |a, b| add(&a, b));
+        let alice = d.sent.first().copied().unwrap_or_default();
+        let records = alice.records as f64 / all.records.max(1) as f64;
+        let media = alice.media_bytes as f64 / all.media_bytes.max(1) as f64;
+        if d.day >= 3 && (records > 0.10 || media > 0.10) {
+            share_ok = false;
+        }
+        alice_by_day.insert(d.day, upload(&alice));
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {:.1} |",
+            d.day,
+            d.nodes - 1,
+            pct(alice.records as usize, all.records as usize),
+            pct(alice.media_bytes as usize, all.media_bytes as usize),
+            upload(&alice) as f64 / (1 << 20) as f64
+        );
+    }
+    let _ = writeln!(out);
+    if !trial {
+        let _ = writeln!(
+            out,
+            "- From day 3, at most 10% of records and of file bytes from Alice's node: {}",
+            mark(share_ok)
+        );
+        match (alice_by_day.get(&1), alice_by_day.get(&5)) {
+            (Some(&d1), Some(&d5)) => {
+                let ratio = d5 as f64 / d1.max(1) as f64;
+                let _ = writeln!(
+                    out,
+                    "- Alice's upload on day 5 at most 2× day 1's: {:.2}× ({})",
+                    ratio,
+                    mark(ratio <= 2.0)
+                );
+            }
+            _ => {
+                let _ = writeln!(out, "- Alice's upload on day 5: the run didn't reach day 5");
+            }
+        }
+    }
+
+    // Newcomers find peers, and get work.
+    let _ = writeln!(out, "\n## Newcomers\n");
+    let first_day: Vec<&Newcomer> = saved
+        .newcomers
+        .values()
+        .filter(|c| c.first_day_online_h >= 24.0 - 1e-6)
+        .collect();
+    let found = first_day
+        .iter()
+        .filter(|c| c.peers_at_hour.is_some())
+        .count();
+    let mut at: Vec<f64> = first_day
+        .iter()
+        .filter_map(|c| c.peers_at_hour.map(|h| h as f64))
+        .collect();
+    at.sort_by(f64::total_cmp);
+    let short: Vec<usize> = first_day
+        .iter()
+        .filter(|c| c.peers_at_hour.is_none())
+        .map(|c| c.most_peers)
+        .collect();
+    let _ = writeln!(
+        out,
+        "- Online all of their first day: {}; with {PEERS_WANTED} reachable peers other than Alice within 24 hours: {} ({}). Hours to get them: median {}, 90th {}, max {}. Those short had at most {:?} peers",
+        first_day.len(),
+        found,
+        mark(found == first_day.len()),
+        show(quantile(&at, 0.5)),
+        show(quantile(&at, 0.9)),
+        show(at.last().copied()),
+        short.iter().max()
+    );
+    let apart: Vec<f64> = saved
+        .newcomers
+        .values()
+        .filter(|c| c.first_day_online_h < 24.0 - 1e-6)
+        .map(|c| c.first_day_online_h)
+        .collect();
+    let _ = writeln!(
+        out,
+        "- Reported apart, away for part of their first day: {}, online {} hours of it at the median",
+        apart.len(),
+        show(quantile(
+            &{
+                let mut a = apart.clone();
+                a.sort_by(f64::total_cmp);
+                a
+            },
+            0.5
+        ))
+    );
+    let sent_total = |n: usize| -> CommunityTraffic {
+        saved
+            .days_seen
+            .iter()
+            .filter_map(|d| d.sent.get(n))
+            .fold(CommunityTraffic::default(), |a, b| add(&a, b))
+    };
+    let due: Vec<(usize, &Newcomer)> = saved
+        .newcomers
+        .iter()
+        .filter(|(_, c)| c.joined_hour < 5 * 24 && c.online_h >= 24.0)
+        .map(|(&n, c)| (n, c))
+        .collect();
+    let worked = due
+        .iter()
+        .filter(|(n, _)| {
+            let t = sent_total(*n);
+            t.records > 0 || t.whole_files > 0
+        })
+        .count();
+    let named = due.iter().filter(|(_, c)| c.named_by > 0).count();
+    let _ = writeln!(
+        out,
+        "- Joined by day 4 and online at least 24 hours: {}; served a record or a whole file: {} ({}); named a reachable peer or partner by another subscriber at the end: {}",
+        due.len(),
+        worked,
+        mark(worked == due.len()),
+        named
+    );
+
+    // Copies spread.
+    let _ = writeln!(out, "\n## Copies\n");
+    let mut per_file: Vec<(usize, usize)> = vec![(0, 0); saved.files.len()];
+    for h in hours.iter().filter(|h| (4 * 24..7 * 24).contains(&h.hour)) {
+        for (f, file) in saved.files.iter().enumerate() {
+            if file.posted_hour > h.hour - 24 {
+                continue;
+            }
+            per_file[f].1 += 1;
+            if copies(h, f).0 >= TARGET {
+                per_file[f].0 += 1;
+            }
+        }
+    }
+    let counted: Vec<f64> = per_file
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|&(ok, n)| ok as f64 / n as f64)
+        .collect();
+    let spread_ok = counted.iter().all(|&share| share >= 0.95);
+    let mut sorted = counted.clone();
+    sorted.sort_by(f64::total_cmp);
+    if counted.is_empty() {
+        let _ = writeln!(out, "- Days 4 to 6: the run didn't reach them");
+    } else {
+        let _ = writeln!(
+            out,
+            "- Days 4 to 6, files posted a day before: {}; with {TARGET} reachable copies at 95% of hours: {} ({}). The lowest file's share of hours: {:.1}%",
+            counted.len(),
+            counted.iter().filter(|&&s| s >= 0.95).count(),
+            mark(spread_ok),
+            100.0 * sorted[0]
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n| Day's end | Online | Files | With {TARGET} reachable | With none reachable | None held anywhere | Copies held (median) |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+    for h in hours
+        .iter()
+        .filter(|h| h.hour % 24 == 23 || h.hour + 1 == hours.len() as i64)
+    {
+        let c: Vec<(usize, usize)> = (0..h.holders.len()).map(|f| copies(h, f)).collect();
+        let mut held: Vec<f64> = c.iter().map(|&(_, all)| all as f64).collect();
+        held.sort_by(f64::total_cmp);
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} |",
+            h.hour / 24,
+            h.online.len(),
+            c.len(),
+            c.iter().filter(|&&(r, _)| r >= TARGET).count(),
+            c.iter().filter(|&&(r, _)| r == 0).count(),
+            c.iter().filter(|&&(_, a)| a == 0).count(),
+            show(quantile(&held, 0.5)),
+        );
+    }
+
+    // Shared fairly.
+    let _ = writeln!(out, "\n## Shared fairly\n");
+    for d in &saved.days_seen {
+        let all: u64 = d.sent.iter().map(|t| t.media_bytes).sum();
+        let mut subs: Vec<u64> = d.sent.iter().skip(1).map(|t| t.media_bytes).collect();
+        subs.sort_unstable_by(|a, b| b.cmp(a));
+        let top = (subs.len() as f64 / 100.0).ceil() as usize;
+        let top_bytes: u64 = subs.iter().take(top).sum();
+        let share = top_bytes as f64 / all.max(1) as f64;
+        let marked = d.day == 5 && !trial;
+        let _ = writeln!(
+            out,
+            "- Day {}: the top 1% of subscribers by upload ({top}) sent {} of the community's file bytes{}",
+            d.day,
+            pct(top_bytes as usize, all as usize),
+            if marked {
+                format!(" ({})", mark(share <= 0.10))
+            } else {
+                String::new()
+            }
+        );
+    }
+
+    // Cost.
+    let _ = writeln!(out, "\n## Cost\n");
+    let _ = writeln!(
+        out,
+        "| Day | Nodes | Records (MiB) | Files (MiB) | `have` (MiB, answers) | Piece checks (MiB, requests) | Relay (MiB) | Process peak memory (GiB) | Mean home on disk (MiB) |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let mib = |b: u64| b as f64 / (1 << 20) as f64;
+    let mut relayed_before = 0;
+    for d in &saved.days_seen {
+        let all = d
+            .sent
+            .iter()
+            .fold(CommunityTraffic::default(), |a, b| add(&a, b));
+        let _ = writeln!(
+            out,
+            "| {} | {} | {:.1} | {:.1} | {:.2}, {} | {:.2}, {} | {:.1} | {:.2} | {:.1} |",
+            d.day,
+            d.nodes,
+            mib(all.record_bytes),
+            mib(all.media_bytes),
+            mib(all.have_bytes),
+            all.haves,
+            mib(all.check_bytes),
+            all.checks,
+            mib(d.relayed_bytes - relayed_before),
+            d.peak_memory as f64 / (1u64 << 30) as f64,
+            mib(d.disk_mean),
+        );
+        relayed_before = d.relayed_bytes;
+    }
+    let _ = writeln!(out);
+    for d in &saved.days_seen {
+        let x = &d.decisions;
+        let _ = writeln!(
+            out,
+            "- Day {}: {} `have` questions, {} piece checks ({} failed, {} timed out against a peer online), {} fetches planned, {} picked to go, {} let go after a check, {} at once",
+            d.day,
+            x.haves,
+            x.checks,
+            x.checks_failed,
+            x.checks_timed_out_online,
+            x.fetches,
+            x.picks,
+            x.retired,
+            x.at_once
+        );
+    }
+    let rounds: usize = hours.iter().map(|h| h.rounds).sum();
+    let cpu: f64 = hours.iter().map(|h| h.cpu_secs).sum();
+    let _ = writeln!(
+        out,
+        "- CPU: {:.1} ms of the process a node's round, over {rounds} rounds",
+        1000.0 * cpu / rounds.max(1) as f64
+    );
+    out
+}
+
+/// How long the whole run would take, from the trial's hours.
+fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
+    let _ = writeln!(out, "## The trial\n");
+    let _ = writeln!(
+        out,
+        "| Hour | Nodes | Online | Rounds | Wall (s) | CPU (s) |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+    for h in hours {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {:.0} | {:.0} |",
+            h.hour,
+            h.started,
+            h.online.len(),
+            h.rounds,
+            h.wall_secs,
+            h.cpu_secs
+        );
+    }
+    if let Some(d) = saved.days_seen.last() {
+        let _ = writeln!(
+            out,
+            "\nPeak memory {:.2} GiB for {} nodes.",
+            d.peak_memory as f64 / (1u64 << 30) as f64,
+            d.nodes
+        );
+    }
+    // The slowest hour, per node online, for every hour of the run with
+    // the run's subscribers online then.
+    let slowest = hours
+        .iter()
+        .map(|h| h.wall_secs / h.online.len().max(1) as f64)
+        .fold(0.0, f64::max);
+    let s = Settings {
+        dir: PathBuf::new(),
+        seed: saved.seed,
+        subscribers: saved.subscribers,
+        days: 6,
+        trial_hours: None,
+    };
+    // Every node counted online: an upper bound.
+    let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
+    let est = slowest * node_hours / 3600.0;
+    let _ = writeln!(
+        out,
+        "\nAt the slowest trial hour's {:.3} s a node online, the 6-day run would take at most about **{:.1} hours** ({:.0} node-hours, every node counted online). The maintainer's limit is about 24 hours.\n",
+        slowest, est, node_hours
+    );
+}

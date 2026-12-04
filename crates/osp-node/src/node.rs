@@ -169,6 +169,9 @@ pub struct SimSettings {
     /// decisions, with the estimates they used, for `osp-sim`
     /// (`Node::take_community_decisions`).
     pub record_community_decisions: bool,
+    /// Run a community round every few minutes of real time. `osp-sim`
+    /// turns it off to run every round itself, on the test clock.
+    pub own_community_rounds: bool,
     /// The node sends and receives through this simulated network instead
     /// of IP sockets (`simnet`). Its config should have relays disabled.
     #[cfg(feature = "sim")]
@@ -219,6 +222,7 @@ impl Default for SimSettings {
             community_disk_floor: health::LOW_DISK_BYTES,
             serve_share: None,
             record_community_decisions: false,
+            own_community_rounds: true,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
             #[cfg(feature = "sim")]
             network: None,
@@ -953,7 +957,14 @@ impl Node {
         };
         let sweep_uploads = tokio::spawn(core.clone().sweep_uploads_loop());
         let reshares = tokio::spawn(sync::reshares_loop(core.clone()));
-        let communities = tokio::spawn(crate::community::pull_loop(core.clone()));
+        let communities = tokio::spawn({
+            let core = core.clone();
+            async move {
+                if core.sim.own_community_rounds {
+                    crate::community::pull_loop(core).await;
+                }
+            }
+        });
         let resharers = tokio::spawn(hosting::resharers_loop(core.clone()));
         let replies = tokio::spawn(replying::send_loop(core.clone()));
         let vouches = tokio::spawn(vouches::vouches_loop(core.clone()));
