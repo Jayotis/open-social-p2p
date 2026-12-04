@@ -29,6 +29,7 @@ pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_holds;
 pub(crate) mod community_peers;
+pub(crate) mod community_walk;
 pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;
@@ -1267,6 +1268,41 @@ const MIGRATIONS: &[&str] = &[
         SELECT DISTINCT community, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
         FROM community_records
         WHERE community NOT IN (SELECT community FROM community_subscriptions);",
+    // Membership vouchers (ADR 0048 §5.2, `db::community_walk`): each one
+    // taken in, with what the rules read of it and its walk's verdict:
+    // `todo` until walked, then `valid`, `waiting` (on the vouchers in
+    // `community_walk_waits`), `refused` or `displaced` (its period admits
+    // a lower ID). A refused or displaced voucher's record goes and its row
+    // stays, so a voucher naming it passes over it the same way on every
+    // node, and it isn't taken in again. Any other voucher's row goes with
+    // its record.
+    "CREATE TABLE community_walk (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        issuer       TEXT NOT NULL,
+        subject      TEXT NOT NULL,
+        period       INTEGER NOT NULL,
+        published_ms INTEGER NOT NULL,
+        basis        TEXT NOT NULL,
+        verdict      TEXT NOT NULL,
+        reason       TEXT
+    );
+    CREATE INDEX community_walk_by_period
+        ON community_walk(community, issuer, subject, period);
+    CREATE INDEX community_walk_by_verdict ON community_walk(community, verdict, published_ms);
+    CREATE TABLE community_walk_waits (
+        missing TEXT NOT NULL,
+        voucher TEXT NOT NULL,
+        PRIMARY KEY (missing, voucher)
+    );
+    CREATE INDEX community_walk_waits_by_voucher ON community_walk_waits(voucher);
+    CREATE TRIGGER community_walk_forget AFTER DELETE ON community_records
+    WHEN OLD.kind = 'membership_voucher'
+    BEGIN
+        DELETE FROM community_walk
+            WHERE id = OLD.id AND verdict NOT IN ('refused', 'displaced');
+        DELETE FROM community_walk_waits WHERE voucher = OLD.id;
+    END;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8717,6 +8753,7 @@ pub(crate) mod tests {
                      DROP TABLE community_former; DROP TABLE community_tombstones;
                      DROP TABLE community_founding; DROP TABLE community_members;
                      DROP TABLE community_live; DROP TABLE community_media;
+                     DROP TABLE community_walk; DROP TABLE community_walk_waits;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;

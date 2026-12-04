@@ -1,0 +1,882 @@
+//! Membership vouchers on the node (ADR 0048 §5.2, part 5.2b): taking them
+//! in, one a period, and walking each one's issuer basis back to founding,
+//! in paced batches whose progress survives a restart.
+//!
+//! A voucher is stored as soon as its founding record is here, without
+//! waiting for the vouchers its basis names: a long chain would overflow
+//! the pending table (ADR 0048, "Pending records"). It counts for nothing,
+//! and isn't served, until its walk finds it valid. Ordinary pulls bring
+//! the vouchers it names, since every peer lists the valid vouchers it
+//! holds.
+//!
+//! The walk takes undecided vouchers oldest first. A basis names only
+//! strictly earlier vouchers, so by the time a voucher is walked those it
+//! names are usually decided, and a step rarely goes further back. Each
+//! verdict is kept in `community_walk`, waiting ones with what they wait
+//! on, so nothing is walked twice and a restart loses nothing.
+
+use std::collections::{BTreeSet, HashMap};
+
+use anyhow::{Context, Result, bail};
+use iroh::PublicKey;
+use osp_proto::{
+    Payload, SignedObject,
+    community::CommunityId,
+    object::ObjectId,
+    standing::{self, Evidence, IssuerBasis, Verdict, VoucherFacts, Walked},
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use super::{Db, community_budget::remove_record};
+
+/// The voucher kind's name, as stored.
+pub(crate) const VOUCHER: &str = "membership_voucher";
+
+/// How long a refused or displaced voucher's row is kept once nothing
+/// names it: as long as an unneeded voucher is (ADR 0048, "Keeping the
+/// chain": valid for 30 days, then 30 more).
+const SETTLED_KEPT_MS: i64 = 2 * standing::VOUCHER_VALID_MS;
+/// Most rows of refused and displaced vouchers kept a community, the newest
+/// by `published`, beyond those a held voucher names. Fresh keys are free,
+/// so vouchers that will be refused are too; this keeps their rows to
+/// about 2 MB.
+const MAX_SETTLED: i64 = 10_000;
+
+/// Where one batch of walking got to.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct WalkStep {
+    /// Vouchers decided, waiting ones included.
+    pub decided: usize,
+    pub valid: usize,
+    pub refused: usize,
+    /// Undecided vouchers are left for the next batch.
+    pub more: bool,
+}
+
+/// Whether `id` is a voucher this node refused or displaced. It isn't
+/// taken in again: it would be refused again, or displaced again.
+pub(super) fn settled(conn: &Connection, id: &ObjectId) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM community_walk
+             WHERE id = ?1 AND verdict IN ('refused', 'displaced')",
+            params![id.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Step 4's admission for a voucher about to be stored (ADR 0048, "One
+/// voucher a period"): of an issuer's vouchers for one subject published in
+/// one 10-day period, the node keeps the lowest ID. One with a higher ID
+/// already here is displaced by it. False if one with a lower ID is here:
+/// then the caller keeps this one's row as displaced, as if it had come
+/// first and been displaced, and refuses it. Either way every node ends
+/// with the same rows, whatever order they came in.
+pub(super) fn admit(tx: &Transaction, community: &CommunityId, v: &VoucherFacts) -> Result<bool> {
+    let held: Option<String> = tx
+        .query_row(
+            "SELECT id FROM community_walk
+             WHERE community = ?1 AND issuer = ?2 AND subject = ?3 AND period = ?4",
+            params![
+                community.to_string(),
+                v.issuer.to_string(),
+                v.subject.to_string(),
+                standing::period(v.published_ms)
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(held) = held {
+        let held: ObjectId = held.parse()?;
+        if held < v.id {
+            return Ok(false);
+        }
+        displace(tx, community, &held)?;
+    }
+    Ok(true)
+}
+
+/// Keeps the row of `v`, refused at intake because its period admits a
+/// lower ID: the same row it would have had if it had come first.
+pub(super) fn keep_displaced(
+    tx: &Transaction,
+    community: &CommunityId,
+    v: &VoucherFacts,
+) -> Result<()> {
+    insert_row(
+        tx,
+        community,
+        v,
+        "displaced",
+        Some("its period admits a lower ID"),
+    )
+}
+
+fn insert_row(
+    tx: &Transaction,
+    community: &CommunityId,
+    v: &VoucherFacts,
+    verdict: &str,
+    reason: Option<&str>,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO community_walk
+         (id, community, issuer, subject, period, published_ms, basis, verdict, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            v.id.to_string(),
+            community.to_string(),
+            v.issuer.to_string(),
+            v.subject.to_string(),
+            standing::period(v.published_ms),
+            v.published_ms,
+            serde_json::to_string(&v.basis)?,
+            verdict,
+            reason
+        ],
+    )?;
+    Ok(())
+}
+
+/// `id` loses its period to a lower ID: its record goes, its row stays as
+/// displaced, and every voucher whose verdict read it is walked again.
+fn displace(tx: &Transaction, community: &CommunityId, id: &ObjectId) -> Result<()> {
+    tx.execute(
+        "UPDATE community_walk
+         SET verdict = 'displaced', reason = 'its period admits a lower ID'
+         WHERE id = ?1",
+        params![id.to_string()],
+    )?;
+    tx.execute(
+        "DELETE FROM community_walk_waits WHERE voucher = ?1",
+        params![id.to_string()],
+    )?;
+    walk_again_above(tx, id)?;
+    remove_record(tx, &community.to_string(), &id.to_string())
+}
+
+/// Every held voucher whose basis reaches `id`, directly or through others,
+/// goes back to undecided. A refused one stays refused: a voucher that
+/// wasn't shown valid with `id` counted isn't shown valid without it.
+fn walk_again_above(tx: &Transaction, id: &ObjectId) -> Result<()> {
+    let above: Vec<String> = tx
+        .prepare(
+            "WITH RECURSIVE above(id) AS (
+                 SELECT record FROM community_deps WHERE needs = ?1
+                 UNION
+                 SELECT d.record FROM community_deps d JOIN above a ON d.needs = a.id
+             )
+             SELECT w.id FROM community_walk w JOIN above a ON a.id = w.id
+             WHERE w.verdict IN ('valid', 'waiting')",
+        )?
+        .query_map(params![id.to_string()], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for v in above {
+        undecide(tx, &v)?;
+    }
+    Ok(())
+}
+
+fn undecide(tx: &Transaction, id: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE community_walk SET verdict = 'todo', reason = NULL WHERE id = ?1",
+        params![id],
+    )?;
+    tx.execute(
+        "DELETE FROM community_walk_waits WHERE voucher = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// A voucher just stored: undecided until walked. Any voucher waiting for
+/// it is walked again.
+pub(super) fn stored(tx: &Transaction, community: &CommunityId, v: &VoucherFacts) -> Result<()> {
+    insert_row(tx, community, v, "todo", None)?;
+    let waiting: Vec<String> = tx
+        .prepare("SELECT voucher FROM community_walk_waits WHERE missing = ?1")?
+        .query_map(params![v.id.to_string()], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for w in waiting {
+        undecide(tx, &w)?;
+    }
+    Ok(())
+}
+
+impl Db {
+    /// One batch of walking `community`'s undecided vouchers, oldest first,
+    /// looking at no more than `budget` (ADR 0048, choice 6: 256). Verdicts
+    /// are kept as they're reached; a voucher found refused is removed,
+    /// its row kept. Rows of refused and displaced vouchers that nothing
+    /// names go once they're 60 days old, or past the newest 10,000 a
+    /// community, and rows of communities no longer subscribed go.
+    pub(crate) fn walk_vouchers(
+        &self,
+        community: &CommunityId,
+        budget: usize,
+        now: i64,
+    ) -> Result<WalkStep> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM community_walk
+             WHERE (verdict IN ('refused', 'displaced') AND published_ms < ?1
+                    AND id NOT IN (SELECT needs FROM community_deps))
+                OR community NOT IN (SELECT community FROM community_subscriptions)",
+            params![now - SETTLED_KEPT_MS],
+        )?;
+        tx.execute(
+            "DELETE FROM community_walk WHERE id IN (
+                 SELECT id FROM community_walk
+                 WHERE community = ?1 AND verdict IN ('refused', 'displaced')
+                   AND id NOT IN (SELECT needs FROM community_deps)
+                 ORDER BY published_ms DESC, id DESC
+                 LIMIT -1 OFFSET ?2)",
+            params![community.to_string(), MAX_SETTLED],
+        )?;
+        tx.execute(
+            "DELETE FROM community_walk_waits
+             WHERE voucher NOT IN (SELECT id FROM community_walk)",
+            [],
+        )?;
+        let mut held = Held::load(&tx, community)?;
+        let todo: Vec<ObjectId> = tx
+            .prepare(
+                "SELECT id FROM community_walk
+                 WHERE community = ?1 AND verdict = 'todo'
+                 ORDER BY published_ms, id",
+            )?
+            .query_map(params![community.to_string()], |r| r.get::<_, String>(0))?
+            .map(|id| id?.parse())
+            .collect::<Result<_>>()?;
+        let mut step = WalkStep::default();
+        let mut looked = 0;
+        for root in todo {
+            if looked >= budget {
+                step.more = true;
+                break;
+            }
+            if held.kept(&root).is_some() {
+                // Decided on the way to an earlier one.
+                continue;
+            }
+            let (walked, reached) = standing::walk(&root, &held, budget - looked);
+            looked += reached.len().max(1);
+            for (id, verdict) in reached {
+                keep(&tx, community, &id, &verdict, &mut step)?;
+                held.decided.insert(id, verdict);
+            }
+            if let Walked::Paused { .. } = walked {
+                step.more = true;
+                break;
+            }
+        }
+        tx.commit()?;
+        Ok(step)
+    }
+
+    /// A voucher's verdict as this node keeps it: `None` if it hasn't taken
+    /// it in, `todo` if not yet walked.
+    #[cfg(test)]
+    pub(crate) fn voucher_verdict(&self, id: &ObjectId) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT verdict FROM community_walk WHERE id = ?1",
+                params![id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Whether any of `community`'s vouchers is left to walk.
+    #[cfg(test)]
+    pub(crate) fn vouchers_to_walk(&self, community: &CommunityId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM community_walk WHERE community = ?1 AND verdict = 'todo' LIMIT 1",
+                params![community.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+}
+
+/// Keeps one verdict a walk reached.
+fn keep(
+    tx: &Transaction,
+    community: &CommunityId,
+    id: &ObjectId,
+    verdict: &Verdict,
+    step: &mut WalkStep,
+) -> Result<()> {
+    let id_s = id.to_string();
+    step.decided += 1;
+    match verdict {
+        Verdict::Valid => {
+            step.valid += 1;
+            tx.execute(
+                "UPDATE community_walk SET verdict = 'valid' WHERE id = ?1",
+                params![id_s],
+            )?;
+        }
+        Verdict::Waiting { missing } => {
+            tx.execute(
+                "UPDATE community_walk SET verdict = 'waiting' WHERE id = ?1",
+                params![id_s],
+            )?;
+            for m in missing {
+                tx.execute(
+                    "INSERT OR IGNORE INTO community_walk_waits (missing, voucher)
+                     VALUES (?1, ?2)",
+                    params![m.to_string(), id_s],
+                )?;
+            }
+        }
+        Verdict::Refused(reason) => {
+            step.refused += 1;
+            // Set first, so the trigger keeps the row.
+            tx.execute(
+                "UPDATE community_walk SET verdict = 'refused', reason = ?2 WHERE id = ?1",
+                params![id_s, reason],
+            )?;
+            remove_record(tx, &community.to_string(), &id_s)?;
+        }
+    }
+    Ok(())
+}
+
+/// One community's vouchers as the walk reads them: every row, and the
+/// founding members' standing.
+struct Held {
+    community: CommunityId,
+    rows: HashMap<ObjectId, Row>,
+    /// Activation, from the founding record's own `published`, and the
+    /// founding members.
+    founding: Option<(i64, BTreeSet<PublicKey>)>,
+    /// Verdicts reached in this batch.
+    decided: HashMap<ObjectId, Verdict>,
+}
+
+struct Row {
+    facts: VoucherFacts,
+    verdict: String,
+    reason: Option<String>,
+    missing: Vec<ObjectId>,
+}
+
+impl Held {
+    fn load(tx: &Transaction, community: &CommunityId) -> Result<Self> {
+        let c = community.to_string();
+        let mut rows = HashMap::new();
+        let mut stmt = tx.prepare(
+            "SELECT id, issuer, subject, published_ms, basis, verdict, reason
+             FROM community_walk WHERE community = ?1",
+        )?;
+        let mut q = stmt.query(params![c])?;
+        while let Some(r) = q.next()? {
+            let id: ObjectId = r.get::<_, String>(0)?.parse()?;
+            let basis: IssuerBasis = serde_json::from_str(&r.get::<_, String>(4)?)?;
+            let facts = VoucherFacts {
+                id,
+                issuer: r.get::<_, String>(1)?.parse()?,
+                subject: r.get::<_, String>(2)?.parse()?,
+                published_ms: r.get(3)?,
+                basis,
+            };
+            rows.insert(
+                id,
+                Row {
+                    facts,
+                    verdict: r.get(5)?,
+                    reason: r.get(6)?,
+                    missing: Vec::new(),
+                },
+            );
+        }
+        let mut stmt = tx.prepare(
+            "SELECT x.voucher, x.missing FROM community_walk_waits x
+             JOIN community_walk w ON w.id = x.voucher WHERE w.community = ?1",
+        )?;
+        let mut q = stmt.query(params![c])?;
+        while let Some(r) = q.next()? {
+            let voucher: ObjectId = r.get::<_, String>(0)?.parse()?;
+            let missing: ObjectId = r.get::<_, String>(1)?.parse()?;
+            if let Some(row) = rows.get_mut(&voucher) {
+                row.missing.push(missing);
+            }
+        }
+        for row in rows.values_mut() {
+            row.missing.sort_unstable();
+        }
+        Ok(Self {
+            community: *community,
+            rows,
+            founding: founding(tx, community)?,
+            decided: HashMap::new(),
+        })
+    }
+}
+
+/// When `community` was activated, from its founding record's own date,
+/// and its founding members.
+fn founding(
+    tx: &Transaction,
+    community: &CommunityId,
+) -> Result<Option<(i64, BTreeSet<PublicKey>)>> {
+    let c = community.to_string();
+    let signed: Option<String> = tx
+        .query_row(
+            "SELECT signed FROM community_records WHERE id = ?1",
+            params![c],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(signed) = signed else {
+        return Ok(None);
+    };
+    let obj: SignedObject = serde_json::from_str(&signed).context("corrupt community record")?;
+    let Payload::Community(record) = obj.stored_payload()? else {
+        bail!("a stored community record isn't one");
+    };
+    let activation = osp_proto::parse_rfc3339_ms(&record.published)
+        .context("a founding record's date can't be read")?;
+    let members = tx
+        .prepare("SELECT member FROM community_members WHERE community = ?1")?
+        .query_map(params![c], |r| r.get::<_, String>(0))?
+        .map(|m| Ok(m?.parse()?))
+        .collect::<Result<_>>()?;
+    Ok(Some((activation, members)))
+}
+
+impl Evidence for Held {
+    fn voucher(&self, id: &ObjectId) -> Option<VoucherFacts> {
+        self.rows.get(id).map(|r| r.facts.clone())
+    }
+
+    fn admitted(&self, voucher: &VoucherFacts) -> bool {
+        self.rows
+            .get(&voucher.id)
+            .is_some_and(|r| r.verdict != "displaced")
+    }
+
+    fn founding(&self, identity: &PublicKey) -> Option<(i64, i64)> {
+        let (activation, members) = self.founding.as_ref()?;
+        members.contains(identity).then(|| {
+            (
+                *activation,
+                standing::founding_until(&self.community, identity, *activation),
+            )
+        })
+    }
+
+    fn kept(&self, id: &ObjectId) -> Option<Verdict> {
+        if let Some(v) = self.decided.get(id) {
+            return Some(v.clone());
+        }
+        let row = self.rows.get(id)?;
+        match row.verdict.as_str() {
+            "valid" => Some(Verdict::Valid),
+            "refused" | "displaced" => {
+                Some(Verdict::Refused(row.reason.clone().unwrap_or_default()))
+            }
+            "waiting" => Some(Verdict::Waiting {
+                missing: row.missing.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "community-fixtures"))]
+mod tests {
+    use iroh::SecretKey;
+    use osp_proto::{
+        community::{CommunityBody, CommunityDelete, CommunityRecord, FixtureFounding, Scope},
+        standing::{DAY_MS, MembershipVoucher, POLICY},
+    };
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::community::Received;
+
+    /// 2027-01-15, in Unix milliseconds.
+    const T0: i64 = 1_800_000_000_000;
+
+    fn key(byte: u8) -> SecretKey {
+        SecretKey::from_bytes(&[byte; 32])
+    }
+
+    fn sign_at(
+        by: &SecretKey,
+        community: Option<CommunityId>,
+        body: CommunityBody,
+        at: i64,
+    ) -> SignedObject {
+        let record = CommunityRecord {
+            actor: by.public(),
+            published: osp_proto::rfc3339_from_ms(at as u64),
+            community,
+            body,
+        };
+        SignedObject::sign(by, &Payload::Community(record)).unwrap()
+    }
+
+    /// Gardeners, founded at T0 by Alice with Alice and Bob as members.
+    fn gardeners(alice: &SecretKey, bob: &SecretKey) -> (SignedObject, CommunityId) {
+        let body = CommunityBody::FixtureFounding(FixtureFounding {
+            name: "Gardeners".into(),
+            members: vec![alice.public(), bob.public()],
+            rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
+        });
+        let obj = sign_at(alice, None, body, T0);
+        let id = CommunityId::of_founding(obj.id());
+        (obj, id)
+    }
+
+    fn voucher(
+        by: &SecretKey,
+        c: CommunityId,
+        subject: &SecretKey,
+        basis: &[&SignedObject],
+        day: i64,
+    ) -> SignedObject {
+        let issuer_basis = if basis.is_empty() {
+            IssuerBasis::Founding
+        } else {
+            IssuerBasis::Vouchers {
+                vouchers: basis.iter().map(|b| b.id()).collect(),
+            }
+        };
+        let body = CommunityBody::MembershipVoucher(MembershipVoucher {
+            subject: subject.public(),
+            renews: None,
+            issuer_basis,
+            policy: POLICY,
+        });
+        sign_at(by, Some(c), body, T0 + day * DAY_MS)
+    }
+
+    fn open() -> (TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        (dir, db)
+    }
+
+    /// Inside every test voucher's 60 days, so no row ages out.
+    const NOW: i64 = T0 + 40 * DAY_MS;
+
+    fn receive(db: &Db, obj: &SignedObject) -> Result<Received> {
+        db.receive_community(obj, None, NOW, |o| o.verify())
+    }
+
+    fn subscribed(db: &Db, found: &SignedObject, c: &CommunityId) {
+        receive(db, found).unwrap();
+        assert!(db.activate_subscription(c, T0).unwrap());
+    }
+
+    fn walk_all(db: &Db, c: &CommunityId) -> WalkStep {
+        db.walk_vouchers(c, standing::WALK_BATCH, NOW).unwrap()
+    }
+
+    fn verdict(db: &Db, v: &SignedObject) -> Option<String> {
+        db.voucher_verdict(&v.id()).unwrap()
+    }
+
+    fn served(db: &Db, c: &CommunityId, v: &SignedObject) -> bool {
+        db.community_servable(c, &v.id()).unwrap().is_some()
+    }
+
+    /// Alice and Bob, founding members, vouch for Kim; Kim, a member now,
+    /// vouches for Jimmy on her vouchers. Each is stored at once, counts
+    /// for nothing until walked, and is served and listed once valid.
+    #[test]
+    fn a_voucher_is_stored_then_walked_to_founding_then_served() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        for v in [&a, &b, &k] {
+            assert_eq!(receive(&db, v).unwrap(), Received::Stored { woke: 0 });
+            assert_eq!(verdict(&db, v).as_deref(), Some("todo"));
+            assert!(!served(&db, &c, v), "not served before it's walked");
+        }
+        assert!(db.vouchers_to_walk(&c).unwrap());
+        let step = walk_all(&db, &c);
+        assert_eq!((step.decided, step.valid, step.more), (3, 3, false));
+        for v in [&a, &b, &k] {
+            assert_eq!(verdict(&db, v).as_deref(), Some("valid"));
+            assert!(served(&db, &c, v));
+        }
+        let listed = db.community_ids(&c, Scope::Membership, 0, 100).unwrap();
+        assert_eq!(listed.len(), 3);
+        // Walked once, never again.
+        assert_eq!(walk_all(&db, &c), WalkStep::default());
+    }
+
+    /// Kim's voucher for Jimmy comes before those it rests on: it's
+    /// stored, waits without being refused, and is walked again once they
+    /// come. The pending table isn't used.
+    #[test]
+    fn a_voucher_waits_for_its_basis_and_is_walked_again_when_it_comes() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        assert_eq!(receive(&db, &k).unwrap(), Received::Stored { woke: 0 });
+        assert!(!db.community_pending(&k.id()).unwrap());
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("waiting"));
+        receive(&db, &a).unwrap();
+        // One of two isn't enough to decide: it waits on.
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("waiting"));
+        receive(&db, &b).unwrap();
+        assert_eq!(verdict(&db, &k).as_deref(), Some("todo"));
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+    }
+
+    /// Mallory and Nick aren't members. Mallory vouches for Nick on no
+    /// founding standing, and Nick for Mallory on that: refused once
+    /// walked, the records go, the verdicts stay, and the same vouchers
+    /// offered again are no news.
+    #[test]
+    fn newcomers_vouching_for_each_other_are_refused_and_not_taken_in_again() {
+        let (_dir, db) = open();
+        let (alice, bob, mallory, nick) = (key(1), key(2), key(5), key(6));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let m = voucher(&mallory, c, &nick, &[], 3);
+        let n1 = voucher(&nick, c, &mallory, &[], 4);
+        let n2 = voucher(&alice, c, &mallory, &[], 4);
+        let m2 = voucher(&mallory, c, &nick, &[&n1, &n2], 13);
+        for v in [&m, &n1, &n2, &m2] {
+            receive(&db, v).unwrap();
+        }
+        let step = walk_all(&db, &c);
+        assert_eq!((step.decided, step.valid, step.refused), (4, 1, 3));
+        for v in [&m, &n1, &m2] {
+            assert_eq!(verdict(&db, v).as_deref(), Some("refused"));
+            assert!(!db.community_has(&v.id()).unwrap());
+            assert_eq!(receive(&db, v).unwrap(), Received::Had);
+        }
+        // Alice's alone isn't two issuers.
+        assert_eq!(verdict(&db, &n2).as_deref(), Some("valid"));
+    }
+
+    /// Two vouchers of Alice's for Kim in one 10-day period, delivered in
+    /// both orders: each node keeps the lower ID, and a voucher that rested
+    /// on the higher one is walked again without it.
+    #[test]
+    fn a_period_keeps_the_lower_id_in_either_order() {
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        let x = voucher(&alice, c, &kim, &[], 3);
+        let y = voucher(&alice, c, &kim, &[], 5);
+        let (low, high) = if x.id() < y.id() { (x, y) } else { (y, x) };
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let on_high = voucher(&kim, c, &jimmy, &[&high, &b], 10);
+
+        let mut ends = Vec::new();
+        for low_first in [true, false] {
+            let (_dir, db) = open();
+            subscribed(&db, &found, &c);
+            receive(&db, &b).unwrap();
+            if low_first {
+                receive(&db, &low).unwrap();
+                let err = receive(&db, &high).unwrap_err();
+                assert!(err.to_string().contains("period"), "{err:#}");
+                assert_eq!(verdict(&db, &high).as_deref(), Some("displaced"));
+                assert_eq!(receive(&db, &high).unwrap(), Received::Had);
+                receive(&db, &on_high).unwrap();
+            } else {
+                receive(&db, &high).unwrap();
+                receive(&db, &on_high).unwrap();
+                walk_all(&db, &c);
+                assert_eq!(verdict(&db, &on_high).as_deref(), Some("valid"));
+                receive(&db, &low).unwrap();
+                assert_eq!(verdict(&db, &high).as_deref(), Some("displaced"));
+                assert_eq!(verdict(&db, &on_high).as_deref(), Some("todo"));
+                assert_eq!(receive(&db, &high).unwrap(), Received::Had);
+            }
+            walk_all(&db, &c);
+            assert!(db.community_has(&low.id()).unwrap());
+            assert!(!db.community_has(&high.id()).unwrap());
+            ends.push([&low, &b, &on_high].map(|v| verdict(&db, v)));
+        }
+        assert_eq!(ends[0], ends[1]);
+        // Without the higher one Kim had one issuer when she signed.
+        assert_eq!(ends[0][2].as_deref(), Some("refused"));
+    }
+
+    /// A voucher runs to its expiry: a delete of one is refused, and one
+    /// its issuer sent first counts for nothing.
+    #[test]
+    fn a_voucher_cannot_be_deleted() {
+        let (_dir, db) = open();
+        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let take_back = sign_at(
+            &alice,
+            Some(c),
+            CommunityBody::Delete(CommunityDelete { object: a.id() }),
+            T0 + 4 * DAY_MS,
+        );
+        // First, before the voucher: kept, as any early delete is.
+        receive(&db, &take_back).unwrap();
+        receive(&db, &a).unwrap();
+        walk_all(&db, &c);
+        assert!(served(&db, &c, &a));
+        // Rebuilt from scratch, the same.
+        let views = db.community_views().unwrap();
+        db.rebuild_community_views().unwrap();
+        assert_eq!(db.community_views().unwrap(), views);
+        // After it: refused.
+        let again = sign_at(
+            &alice,
+            Some(c),
+            CommunityBody::Delete(CommunityDelete { object: a.id() }),
+            T0 + 5 * DAY_MS,
+        );
+        let err = receive(&db, &again).unwrap_err();
+        assert!(err.to_string().contains("can't be deleted"), "{err:#}");
+    }
+
+    /// A chain of 12 generations, each member vouched for by the two
+    /// before, walked 2 records a batch: it pauses, resumes after the node
+    /// restarts, and ends with every voucher valid, in no more batches than
+    /// it needs.
+    #[test]
+    fn a_long_chain_is_walked_in_batches_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let keys: Vec<SecretKey> = (1..=14).map(key).collect();
+        let (found, c) = gardeners(&keys[0], &keys[1]);
+        // keys[n] is vouched for by keys[n-2] and keys[n-1], on day 3n.
+        let mut by_subject: Vec<Vec<SignedObject>> = vec![Vec::new(), Vec::new()];
+        for n in 2..keys.len() {
+            let day = 3 * n as i64;
+            let basis = |i: usize| -> Vec<&SignedObject> { by_subject[i].iter().collect() };
+            let x = voucher(&keys[n - 2], c, &keys[n], &basis(n - 2), day);
+            let y = voucher(&keys[n - 1], c, &keys[n], &basis(n - 1), day);
+            by_subject.push(vec![x, y]);
+        }
+        let all: Vec<&SignedObject> = by_subject.iter().flatten().collect();
+        {
+            let db = Db::open(&path).unwrap();
+            subscribed(&db, &found, &c);
+            // Newest first, the worst order.
+            for v in all.iter().rev() {
+                receive(&db, v).unwrap();
+            }
+            let step = db.walk_vouchers(&c, 2, T0).unwrap();
+            assert_eq!(step.decided, 2);
+            assert!(step.more);
+        }
+        let db = Db::open(&path).unwrap();
+        let mut batches = 1;
+        while db.walk_vouchers(&c, 2, T0).unwrap().more {
+            batches += 1;
+        }
+        assert!(batches <= all.len().div_ceil(2) + 1, "{batches} batches");
+        for v in &all {
+            assert_eq!(verdict(&db, v).as_deref(), Some("valid"));
+        }
+    }
+
+    /// The same vouchers, delivered in two orders, walked between
+    /// deliveries or not: the same verdicts.
+    #[test]
+    fn verdicts_dont_depend_on_the_order_vouchers_come_in() {
+        let (alice, bob, kim, jimmy, mallory) = (key(1), key(2), key(3), key(4), key(5));
+        let (found, c) = gardeners(&alice, &bob);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        let m = voucher(&mallory, c, &jimmy, &[], 11);
+        let j1 = voucher(&jimmy, c, &mallory, &[&k, &m], 15);
+        let j2 = voucher(&alice, c, &jimmy, &[], 12);
+        let j3 = voucher(&jimmy, c, &bob, &[&k, &j2], 16);
+        let all = [&a, &b, &k, &m, &j1, &j2, &j3];
+        let mut ends = Vec::new();
+        for (order, walk_between) in [
+            (vec![0, 1, 2, 3, 4, 5, 6], false),
+            (vec![6, 5, 4, 3, 2, 1, 0], true),
+            (vec![4, 0, 6, 2, 5, 1, 3], true),
+        ] {
+            let (_dir, db) = open();
+            subscribed(&db, &found, &c);
+            for i in order {
+                receive(&db, all[i]).unwrap();
+                if walk_between {
+                    walk_all(&db, &c);
+                }
+            }
+            walk_all(&db, &c);
+            ends.push(all.map(|v| verdict(&db, v)));
+        }
+        assert_eq!(ends[0], ends[1]);
+        assert_eq!(ends[0], ends[2]);
+        let got: Vec<_> = ends[0].iter().map(|v| v.as_deref().unwrap()).collect();
+        assert_eq!(
+            got,
+            [
+                "valid", "valid", "valid", "refused", "refused", "valid", "valid"
+            ]
+        );
+    }
+
+    /// Mallory's voucher for Nick is refused, and so is Nick's for Kim on
+    /// it. Kim's voucher for Jimmy names Alice's, Bob's and Nick's: valid
+    /// on the first two, so Nick's refused row stays while Kim's voucher is
+    /// held. Mallory's row, named by nothing held, goes once it's 60 days
+    /// old, and a copy of it after that is taken in afresh (the stated
+    /// limit).
+    #[test]
+    fn a_refused_row_goes_at_60_days_unless_a_held_voucher_names_it() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy, mallory, nick) =
+            (key(1), key(2), key(3), key(4), key(5), key(6));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let m = voucher(&mallory, c, &nick, &[], 3);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let n = voucher(&nick, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b, &n], 10);
+        for v in [&m, &a, &b, &n, &k] {
+            receive(&db, v).unwrap();
+        }
+        let step = walk_all(&db, &c);
+        assert_eq!((step.valid, step.refused), (3, 2));
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+
+        // Day 62: Mallory's and Nick's are under 60 days old.
+        db.walk_vouchers(&c, standing::WALK_BATCH, T0 + 62 * DAY_MS)
+            .unwrap();
+        assert_eq!(verdict(&db, &m).as_deref(), Some("refused"));
+        // Day 65: both are over; only Nick's is named by a held voucher.
+        db.walk_vouchers(&c, standing::WALK_BATCH, T0 + 65 * DAY_MS)
+            .unwrap();
+        assert_eq!(verdict(&db, &m), None);
+        assert_eq!(verdict(&db, &n).as_deref(), Some("refused"));
+        assert_eq!(receive(&db, &n).unwrap(), Received::Had);
+        assert_eq!(receive(&db, &m).unwrap(), Received::Stored { woke: 0 });
+        assert_eq!(verdict(&db, &m).as_deref(), Some("todo"));
+    }
+}

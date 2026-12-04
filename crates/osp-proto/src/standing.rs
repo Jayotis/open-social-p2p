@@ -403,7 +403,7 @@ pub fn valid_until(
 /// Whether an issuer's node should sign a voucher for a subject at `now`:
 /// enough qualifying days, and either no voucher of its own for the subject
 /// still valid, or one old enough to renew. Whether the owner is a member
-/// and the subject subscribed are the node's to check.
+/// and the subject isn't withdrawn are the node's to check.
 pub fn voucher_due(work_days: usize, own_latest_ms: Option<i64>, now: i64) -> bool {
     work_days >= MIN_WORK_DAYS
         && own_latest_ms.is_none_or(|p| !valid_at(p, now) || now - p >= RENEW_AFTER_MS)

@@ -64,9 +64,11 @@ pub(crate) struct Admitted {
 }
 
 /// The scopes a community catches up in: those with kinds a node may read
-/// from another (ADR 0045 §2.2). The others are closed until their stages,
-/// so no peer would list them, and they aren't waited for.
-pub(crate) const CATCH_UP_SCOPES: [Scope; 2] = [Scope::Administration, Scope::Content];
+/// from another (ADR 0045 §2.2), membership since vouchers (ADR 0048
+/// §5.2). The others are closed until their stages, so no peer would list
+/// them, and they aren't waited for.
+pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
+    [Scope::Administration, Scope::Membership, Scope::Content];
 
 /// Whether `community_records r` is essential: its community's founding
 /// record, a delete, one of the owner's declarations (kinds kept only from
@@ -579,7 +581,7 @@ pub(super) fn remove_ordinary_in(tx: &Transaction, community: &str, need: u64) -
 }
 
 /// Removes one record and what the views derived from it.
-fn remove_record(tx: &Transaction, community: &str, id: &str) -> Result<()> {
+pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Result<()> {
     tx.execute("DELETE FROM community_records WHERE id = ?1", params![id])?;
     tx.execute("DELETE FROM community_live WHERE id = ?1", params![id])?;
     tx.execute("DELETE FROM community_media WHERE record = ?1", params![id])?;
