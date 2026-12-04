@@ -363,6 +363,19 @@ impl Core {
         for community in &active {
             self.pull_places(community, &mut pulled).await?;
             self.survey_copies(community).await?;
+            // One batch of its vouchers' walks a round, so a long walk
+            // takes turns with sync and never crowds it out (ADR 0048,
+            // "Issuer basis").
+            let walked =
+                self.db
+                    .walk_vouchers(community, osp_proto::standing::WALK_BATCH, now_ms())?;
+            if walked.decided > 0 {
+                debug!(
+                    community = %community.fmt_short(),
+                    ?walked,
+                    "walked membership vouchers"
+                );
+            }
         }
         // Shares by what each community wants now, with the copies just
         // counted; then each community's scarcest files in turn.

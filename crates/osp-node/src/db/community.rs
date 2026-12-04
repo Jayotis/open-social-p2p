@@ -17,6 +17,7 @@ use iroh::EndpointId;
 use osp_proto::{
     ObjectId, Payload, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, HeldRecord, KindScope, Scope},
+    standing::VoucherFacts,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tracing::debug;
@@ -24,6 +25,7 @@ use tracing::debug;
 use super::{
     COMMUNITY_VIEWS_SCHEMA, Db,
     community_budget::{Admission, Admitted, next_epoch, remove_former_in, remove_ordinary_in},
+    community_walk,
 };
 pub use crate::community::Received;
 
@@ -148,7 +150,7 @@ impl Db {
         let no_room = Received::NoRoom { essential };
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        if has_record(&tx, &id)? || is_pending(&tx, &id)? {
+        if has_record(&tx, &id)? || is_pending(&tx, &id)? || community_walk::settled(&tx, &id)? {
             return Ok((Received::Had, Vec::new()));
         }
         // Step 2: the kind's fields, size and limits were checked with the
@@ -164,9 +166,15 @@ impl Db {
             record.body.kind()
         );
 
-        // Step 3: what it depends on.
+        // Step 3: what it depends on. A voucher waits only for its founding
+        // record: the vouchers its basis names are walked after it's stored
+        // (`community_walk`), so a long chain doesn't fill the pending table.
+        let voucher = VoucherFacts::of(id, &record);
         let mut missing = Vec::new();
         for dependency in record.dependencies() {
+            if voucher.is_some() && dependency != community.founding() {
+                continue;
+            }
             if !has_record(&tx, &dependency)? {
                 missing.push(dependency);
             }
@@ -230,6 +238,15 @@ impl Db {
             None => None,
         };
         eligible(&tx, &record, &community, target_row.as_ref())?;
+        if let Some(v) = &voucher
+            && !community_walk::admit(&tx, &community, v)?
+        {
+            // Kept as displaced, so a voucher naming it is judged as on a
+            // node that got it first.
+            community_walk::keep_displaced(&tx, &community, v)?;
+            tx.commit()?;
+            bail!("its period already admits a lower ID of its issuer's for its subject");
+        }
 
         // Checked: only now may it take room from ordinary records.
         let mut freed = Vec::new();
@@ -290,6 +307,9 @@ impl Db {
                     params![id.to_string(), needs.to_string()],
                 )?;
             }
+        }
+        if let Some(v) = &voucher {
+            community_walk::stored(&tx, &community, v)?;
         }
         // Its author's deletes that came before it now have a scope, and a
         // new `seq` in it, so a peer's cursor there doesn't pass them by.
@@ -594,19 +614,31 @@ impl Db {
 /// §2.2, "who may read from a node"); and either live or one of its author's
 /// deletes, which have a scope only once their target is here (§2.3). A
 /// deleted record, an early delete and another's delete are kept but never
-/// served. Membership, moderation and the rest of administration stay
-/// closed until their stages; a delete is read as its target is, which is
-/// never a closed kind: a declaration can't be deleted, and other closed
-/// kinds are refused on intake. While a community catches up after its
+/// served. A membership voucher is served once its walk found it valid
+/// (ADR 0048 §5.2); declarations, moderation and the rest of
+/// administration stay closed until their stages. A delete is read as its
+/// target is, which is never a closed kind: a declaration can't be deleted,
+/// and other closed kinds are refused on intake. While a community catches up after its
 /// records were removed (ADR 0047 §4.5), only its founding record is
 /// served, which others check theirs against and which lets nothing
 /// deleted back.
-const SERVABLE: &str = "r.kind IN ('delete', 'fixture_founding', 'fixture_note')
+const SERVABLE: &str =
+    "r.kind IN ('delete', 'fixture_founding', 'fixture_note', 'membership_voucher')
+    AND (r.kind != 'membership_voucher'
+         OR r.id IN (SELECT id FROM community_walk WHERE verdict = 'valid'))
     AND r.community IN (SELECT community FROM community_subscriptions WHERE state = 'active')
     AND (r.id = r.community
          OR (r.community NOT IN (SELECT community FROM community_catch_up)
              AND (r.id IN (SELECT id FROM community_live)
                   OR (r.kind = 'delete' AND r.scope IS NOT NULL))))";
+
+/// Whether a record of `kind` can be taken back by a delete. A declaration
+/// is ended by a withdrawal, and a voucher runs to its expiry (ADR 0048
+/// §5.2): a delete of one is refused, and one that came first counts for
+/// nothing.
+fn deletable(kind: &str) -> bool {
+    !OWN_ONLY.contains(&kind) && kind != community_walk::VOUCHER
+}
 
 /// A record let through from the pending table.
 struct Ready {
@@ -699,9 +731,9 @@ fn eligible(
                 // subscription ends with a withdrawal, never a delete.
                 ensure!(
                     target.kind != DELETE
-                        && !OWN_ONLY.contains(&target.kind.as_str())
+                        && deletable(&target.kind)
                         && target.community != d.object.to_string(),
-                    "a founding record, a delete or a declaration can't be deleted"
+                    "a founding record, a delete, a declaration or a voucher can't be deleted"
                 );
             }
         }
@@ -718,11 +750,11 @@ fn eligible(
         | CommunityBody::Revision(_) => {
             bail!("this node doesn't take governance records yet (ADR 0050, part 7.1b)")
         }
-        // Checked by walking its issuer basis, which the node does from
-        // part 5.2b (ADR 0048). Until then it refuses them.
-        CommunityBody::MembershipVoucher(_) => {
-            bail!("this node doesn't take membership vouchers yet (ADR 0048, part 5.2b)")
-        }
+        // Anyone may sign one; whether its issuer was a member when they
+        // did is walked after it's stored, and until it's found valid it
+        // counts for nothing and isn't served (ADR 0048 §5.2). Its period's
+        // admission is checked next.
+        CommunityBody::MembershipVoucher(_) => {}
         // A withdrawal names its author's own declaration in the community.
         CommunityBody::Withdrawal(w) => {
             let declared = stored(tx, &w.declaration)?.context("unreachable: checked")?;
@@ -802,23 +834,24 @@ fn update_views(
     add_founding(tx, id, record, published_ms)?;
     // A delete by its author that came first, or one removed for room
     // that left its tombstone: it's never live.
-    let deleted = tx
-        .query_row(
-            "SELECT 1 FROM community_records
+    let deleted = deletable(record.body.kind())
+        && tx
+            .query_row(
+                "SELECT 1 FROM community_records
              WHERE kind = ?1 AND target = ?2 AND actor = ?3 AND community = ?4
              UNION ALL
              SELECT 1 FROM community_tombstones
              WHERE target = ?2 AND actor = ?3 AND community = ?4",
-            params![
-                DELETE,
-                id.to_string(),
-                record.actor.to_string(),
-                community.to_string()
-            ],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
+                params![
+                    DELETE,
+                    id.to_string(),
+                    record.actor.to_string(),
+                    community.to_string()
+                ],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
     if !deleted {
         let scope = scope.context("a record other than a delete has a scope")?;
         tx.execute(
@@ -931,14 +964,14 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
         "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
          SELECT r.id, r.community, r.kind, r.scope, r.actor, r.published_ms, r.seq
          FROM community_records r
-         WHERE r.kind != ?1 AND NOT EXISTS (
+         WHERE r.kind != ?1 AND (r.kind = ?2 OR (NOT EXISTS (
              SELECT 1 FROM community_records d
              WHERE d.kind = ?1 AND d.target = r.id
                AND d.actor = r.actor AND d.community = r.community)
            AND NOT EXISTS (
              SELECT 1 FROM community_tombstones t
-             WHERE t.target = r.id AND t.actor = r.actor AND t.community = r.community)",
-        params![DELETE],
+             WHERE t.target = r.id AND t.actor = r.actor AND t.community = r.community)))",
+        params![DELETE, community_walk::VOUCHER],
     )?;
     let foundings: Vec<(String, String, i64)> = tx
         .prepare("SELECT id, signed, published_ms FROM community_records WHERE community = id")?
@@ -1102,28 +1135,6 @@ mod tests {
 
     fn stored(woke: usize) -> Received {
         Received::Stored { woke }
-    }
-
-    /// Until part 5.2b walks a voucher's issuer basis, a node can't check
-    /// one, so it refuses it rather than store or pass it on.
-    #[test]
-    fn a_membership_voucher_is_refused_until_the_node_can_check_it() {
-        let (_dir, db) = open();
-        let (alice, kim) = (key(1), key(2));
-        let (found, gardeners) = founding(&alice, "Gardeners", &[&alice]);
-        receive(&db, &found, T0).unwrap();
-        let voucher = sign(
-            &alice,
-            Some(gardeners),
-            CommunityBody::MembershipVoucher(osp_proto::standing::MembershipVoucher {
-                subject: kim.public(),
-                renews: None,
-                issuer_basis: osp_proto::standing::IssuerBasis::Founding,
-                policy: osp_proto::standing::POLICY,
-            }),
-        );
-        let err = receive(&db, &voucher, T0).unwrap_err();
-        assert!(err.to_string().contains("5.2b"), "{err:#}");
     }
 
     /// Alice founds Gardeners with herself and Jimmy as members; Kim's node
@@ -1933,6 +1944,7 @@ mod tests {
                 .is_some()
         );
         assert!(!db.scope_read(&gardeners, Scope::Administration).unwrap());
+        assert!(!db.scope_read(&gardeners, Scope::Membership).unwrap());
         assert!(db.scope_read(&gardeners, Scope::Content).unwrap());
         assert_eq!(
             db.community_live(&gardeners).unwrap(),
