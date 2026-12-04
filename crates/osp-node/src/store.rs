@@ -218,6 +218,9 @@ pub(crate) struct ContentStore {
     max_sources: usize,
     /// The places for serving large transfers, once `protocol` has set them up.
     large_places: OnceLock<LargePlaces>,
+    /// With `SimSettings::serve_share`: the share of each file's chunks
+    /// served, and the salt that picks which.
+    serve_share: OnceLock<(f64, u64)>,
 }
 
 impl ContentStore {
@@ -253,6 +256,7 @@ impl ContentStore {
             reserved: Mutex::new(BTreeMap::new()),
             max_sources: max_sources.max(1),
             large_places: OnceLock::new(),
+            serve_share: OnceLock::new(),
         };
         this.reconcile().await?;
         let over = this.db.evictable_bytes()?.saturating_sub(this.cache_quota);
@@ -310,7 +314,8 @@ impl ContentStore {
             list: ServingList::Public,
             share_prefetched: swarm.share_prefetched,
         };
-        let rules = enforce_serving_rules(rx, self.db.clone(), pacer, places, rules);
+        let part = self.serve_share.get().copied();
+        let rules = enforce_serving_rules(rx, self.db.clone(), pacer, places, rules, part);
         let task = tokio::spawn(async move {
             match measure {
                 Some(measure) => {
@@ -634,9 +639,16 @@ impl ContentStore {
             closing.next().await?;
             Ok(())
         };
-        tokio::time::timeout(HOSTING_CHECK_TIMEOUT, check)
+        tokio::time::timeout(crate::community::network_wait(HOSTING_CHECK_TIMEOUT), check)
             .await
             .context("it took too long")?
+    }
+
+    /// Serves only `share` of each file's chunks, a fixed random set, from
+    /// now on: a partial-file host for the simulator (ADR 0047 §4.6).
+    pub(crate) fn serve_only(&self, share: f64) {
+        let salt = (crate::sync::random_fraction() * u64::MAX as f64) as u64;
+        let _ = self.serve_share.set((share, salt));
     }
 
     /// Space free on the disk the blobs are on, if it can be read.
@@ -1953,7 +1965,7 @@ fn connect_outcome(e: &PoolConnectError) -> Outcome {
 
 pub(crate) fn new_pool(endpoint: &Endpoint) -> ConnectionPool {
     let mut options = connection_pool::Options::default();
-    options.connect_timeout = CONNECT_TIMEOUT;
+    options.connect_timeout = crate::community::network_wait(CONNECT_TIMEOUT);
     ConnectionPool::new(endpoint.clone(), iroh_blobs::ALPN, options)
 }
 
@@ -2082,6 +2094,7 @@ async fn enforce_serving_rules(
     mut pacer: Option<Pacer>,
     mut places: Places,
     rules: Rules,
+    part: Option<(f64, u64)>,
 ) {
     let mut peers: HashMap<u64, Option<EndpointId>> = HashMap::new();
     while let Some(msg) = rx.recv().await {
@@ -2111,7 +2124,15 @@ async fn enforce_serving_rules(
                     s <= SMALL_BLOB || sent_between(&ranges, 0, u64::MAX) <= SMALL_REQUEST
                 });
                 let large = (!small).then_some(request.hash);
-                let (ok, part) = (size.is_some(), !whole);
+                // A partial-file host in the simulator refuses any chunk it
+                // doesn't serve.
+                let partial_ok = match (part, size) {
+                    (Some((share, salt)), Some(size)) => {
+                        serves_all(&ranges, size, &request.hash, share, salt)
+                    }
+                    _ => true,
+                };
+                let (ok, part) = (size.is_some() && partial_ok, !whole);
                 let served = ok.then_some(request.hash);
                 (peer, ok, small, large, part, msg.tx, msg.rx, served)
             }
@@ -2509,6 +2530,28 @@ fn sent_between(ranges: &ChunkRanges, from: u64, to: u64) -> u64 {
             end.saturating_sub(start)
         })
         .sum()
+}
+
+/// Whether a partial-file host serving `share` of each file's chunks,
+/// picked by `salt`, serves every chunk of `ranges` of a `size`-byte blob.
+fn serves_all(ranges: &ChunkRanges, size: u64, hash: &Hash, share: f64, salt: u64) -> bool {
+    let chunks = size.div_ceil(1024).max(1);
+    ranges.boundaries().chunks(2).all(|range| {
+        let start = range[0].to_bytes() / 1024;
+        let end = range
+            .get(1)
+            .map_or(chunks, |end| end.to_bytes() / 1024)
+            .min(chunks);
+        (start..end).all(|chunk| {
+            let mut h = blake3::Hasher::new();
+            h.update(&salt.to_le_bytes())
+                .update(hash.as_bytes())
+                .update(&chunk.to_le_bytes());
+            let mut first = [0u8; 8];
+            first.copy_from_slice(&h.finalize().as_bytes()[..8]);
+            (u64::from_le_bytes(first) as f64) < share * u64::MAX as f64
+        })
+    })
 }
 
 /// Media transfers served at once for an upload of `mbps`.

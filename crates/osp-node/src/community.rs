@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+pub use crate::community_copies::{CommunityDecision, FileEstimate};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
@@ -36,6 +37,7 @@ use osp_proto::{
     rpc::{CommunitySubscription, SubscriptionState},
     social::MAX_REQUEST_LEN,
 };
+
 use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
@@ -520,7 +522,7 @@ impl Core {
             return Ok(());
         }
         let conn = tokio::time::timeout(
-            PULL_WAIT,
+            network_wait(PULL_WAIT),
             media
                 .endpoint
                 .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
@@ -722,7 +724,7 @@ impl Core {
     ) -> Result<(crate::viewing::Lease<'_>, Connection)> {
         let lease = self.viewing.lease(peer, || self.viewing_endpoint()).await?;
         let conn = tokio::time::timeout(
-            PULL_WAIT,
+            network_wait(PULL_WAIT),
             lease
                 .inner
                 .endpoint
@@ -1237,6 +1239,32 @@ impl Pull<'_> {
     }
 }
 
+/// With the `sim` feature, `osp-sim` may cap the waits for a peer that
+/// doesn't answer, for every node in the process (`set_network_wait`): on
+/// the simulated network a peer cut off drops everything, so each try
+/// waits out its timeout in real time while the test clock is meant to run
+/// days. A live peer there answers in milliseconds, so a shorter wait
+/// still tells the two apart. Zero: the real waits.
+static NETWORK_WAIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `wait`, or the cap `osp-sim` set if it's shorter.
+pub(crate) fn network_wait(wait: Duration) -> Duration {
+    match NETWORK_WAIT_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => wait,
+        ms => wait.min(Duration::from_millis(ms)),
+    }
+}
+
+/// Caps every node's waits for a peer that doesn't answer, in this process
+/// (`network_wait`). For `osp-sim` only.
+#[cfg(feature = "sim")]
+pub fn set_network_wait(wait: Duration) {
+    NETWORK_WAIT_MS.store(
+        wait.as_millis().max(1) as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 /// One request in its own stream, and its answer.
 async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityResponse> {
     let asked = async {
@@ -1245,7 +1273,7 @@ async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityRespo
         send.finish()?;
         read_frame_max(&mut recv, MAX_ANSWER_FRAME).await
     };
-    match tokio::time::timeout(PULL_WAIT, asked).await {
+    match tokio::time::timeout(network_wait(PULL_WAIT), asked).await {
         Ok(Ok(CommunityResponse::Error { message })) => {
             bail!("its node answered: {message}")
         }
@@ -1455,6 +1483,50 @@ impl Node {
         blob: &osp_proto::BlobHash,
     ) -> Result<usize> {
         self.core.db.copies_elsewhere(community, blob, now_ms())
+    }
+
+    /// Every file `community`'s live records use, with the peers whose
+    /// copies this node counts confirmed elsewhere, and when each was
+    /// confirmed. For `osp-sim` (ADR 0047 §4.6).
+    pub fn community_estimates(&self, community: &CommunityId) -> Result<Vec<FileEstimate>> {
+        self.core.db.community_estimates(community, now_ms())
+    }
+
+    /// The files this node holds whole for `community`. For `osp-sim`.
+    pub fn community_held(&self, community: &CommunityId) -> Result<Vec<osp_proto::BlobHash>> {
+        Ok(self
+            .core
+            .db
+            .held_for(community, now_ms())?
+            .into_iter()
+            .map(|f| f.blob)
+            .collect())
+    }
+
+    /// Lets go of this node's copy of `blob` for `community` at once, as
+    /// if its owner removed it by hand. For `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub async fn drop_community_file(
+        &self,
+        community: &CommunityId,
+        blob: &osp_proto::BlobHash,
+    ) -> Result<()> {
+        if let Some(gone) = self.core.db.release_community_file(community, blob)? {
+            self.core.store.let_go(&[gone]).await;
+        }
+        Ok(())
+    }
+
+    /// The community decisions recorded since the last call, with
+    /// `SimSettings::record_community_decisions`. For `osp-sim`.
+    pub fn take_community_decisions(&self) -> Vec<CommunityDecision> {
+        std::mem::take(
+            &mut *self
+                .core
+                .community_decisions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// Notes `peer` as a confirmed copy of `blob` for `community` now, as

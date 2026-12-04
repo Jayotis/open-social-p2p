@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 osp-proto.workspace = true
-osp-node = { workspace = true, features = ["sim"] }
+osp-node = { workspace = true, features = ["sim", "community-fixtures"] }
 anyhow.workspace = true
 humantime.workspace = true
 clap.workspace = true

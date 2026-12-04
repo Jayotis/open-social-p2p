@@ -249,6 +249,62 @@ impl Db {
         Ok(n.max(0) as usize)
     }
 
+    /// The newest confirmation of `blob` counted at `now`, if any.
+    pub(crate) fn newest_confirmation(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<Option<i64>> {
+        Ok(self.conn().query_row(
+            "SELECT MAX(confirmed_ms) FROM community_copies
+             WHERE community = ?1 AND blob = ?2 AND confirmed_ms >= ?3",
+            params![
+                community.to_string(),
+                blob.to_string(),
+                now - CONFIRMED_FOR_MS
+            ],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Every file `community`'s live records use, with the peers whose
+    /// copies are confirmed at `now` and when each was confirmed: the
+    /// node's estimate of each, for `osp-sim`.
+    pub(crate) fn community_estimates(
+        &self,
+        community: &CommunityId,
+        now: i64,
+    ) -> Result<Vec<crate::community_copies::FileEstimate>> {
+        let conn = self.conn();
+        let c = community.to_string();
+        let blobs: Vec<String> = conn
+            .prepare("SELECT DISTINCT blob FROM community_media WHERE community = ?1")?
+            .query_map(params![c], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let confirmed: Vec<(String, String, i64)> = conn
+            .prepare(
+                "SELECT blob, peer, confirmed_ms FROM community_copies
+                 WHERE community = ?1 AND confirmed_ms >= ?2",
+            )?
+            .query_map(params![c, now - CONFIRMED_FOR_MS], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut by_blob: std::collections::HashMap<String, Vec<(EndpointId, i64)>> =
+            std::collections::HashMap::new();
+        for (blob, peer, at) in confirmed {
+            by_blob.entry(blob).or_default().push((peer.parse()?, at));
+        }
+        blobs
+            .into_iter()
+            .map(|b| {
+                let peers = by_blob.remove(&b).unwrap_or_default();
+                Ok((b.parse()?, peers))
+            })
+            .collect()
+    }
+
     /// Up to `limit` of `community`'s files, those live records use or this
     /// node holds for it, at random: what to ask a peer `have` about.
     pub(crate) fn files_to_ask(

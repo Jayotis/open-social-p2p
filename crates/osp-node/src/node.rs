@@ -160,6 +160,15 @@ pub struct SimSettings {
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.
     pub community_disk_floor: u64,
+    /// A partial-file host for the exploratory run (ADR 0047 §4.6): the
+    /// node serves only this share of each file's chunks, a fixed random
+    /// set of its own, and refuses any request that asks for another. It
+    /// holds and claims the files as any node does.
+    pub serve_share: Option<f64>,
+    /// Keep a record of the node's community fetch, release and check
+    /// decisions, with the estimates they used, for `osp-sim`
+    /// (`Node::take_community_decisions`).
+    pub record_community_decisions: bool,
     /// The node sends and receives through this simulated network instead
     /// of IP sockets (`simnet`). Its config should have relays disabled.
     #[cfg(feature = "sim")]
@@ -208,6 +217,8 @@ impl Default for SimSettings {
             community_copies: crate::community_copies::TARGET_COPIES,
             community_release_delay: crate::community_copies::RELEASE_DELAY,
             community_disk_floor: health::LOW_DISK_BYTES,
+            serve_share: None,
+            record_community_decisions: false,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
             #[cfg(feature = "sim")]
             network: None,
@@ -414,6 +425,9 @@ pub(crate) struct Core {
     /// tests (ADR 0037).
     #[cfg(feature = "sim")]
     pub who_vouched_askers: Mutex<Vec<EndpointId>>,
+    /// With `SimSettings::record_community_decisions`, the community
+    /// decisions not yet taken by the simulator (ADR 0047 §4.6).
+    pub community_decisions: Mutex<Vec<crate::community_copies::CommunityDecision>>,
     /// The Universe's tree and places, kept between snapshots (ADR 0034).
     pub atlas: crate::world::Atlas,
 }
@@ -825,10 +839,14 @@ impl Node {
             meetings: Mutex::new(Vec::new()),
             #[cfg(feature = "sim")]
             who_vouched_askers: Mutex::new(Vec::new()),
+            community_decisions: Mutex::new(Vec::new()),
             atlas: Default::default(),
         });
 
         core.community_room.set_floor(core.sim.community_disk_floor);
+        if let Some(share) = core.sim.serve_share {
+            core.store.serve_only(share);
+        }
         // Each community's room for records, before any record comes in
         // (ADR 0047 §4.5).
         core.refresh_rooms_now()?;
