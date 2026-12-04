@@ -11,7 +11,7 @@
 //! next run.
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fmt,
     ops::Range,
     path::{Path, PathBuf},
@@ -197,7 +197,10 @@ const EVENT_MASK: EventMask = EventMask {
     get_many: RequestMode::InterceptLog,
     push: RequestMode::Disabled,
     observe: ObserveMode::Intercept,
-    throttle: ThrottleMode::None,
+    // Every 16 KiB sent waits for our go-ahead: the pacing for an upload
+    // cap, and the only way to stop a transfer under way (a community's
+    // file whose subscription stops).
+    throttle: ThrottleMode::Intercept,
 };
 
 pub(crate) struct ContentStore {
@@ -292,17 +295,7 @@ impl ContentStore {
         swarm: &SwarmConfig,
     ) -> (ServedBlobs, JoinHandle<()>) {
         let pacer = (serving.max_upload_mbps > 0).then(|| Pacer::new(serving.max_upload_mbps));
-        let mask = EventMask {
-            // Then every 16 KiB sent waits for our go-ahead, which costs a
-            // little, so only with a cap.
-            throttle: if pacer.is_some() {
-                ThrottleMode::Intercept
-            } else {
-                ThrottleMode::None
-            },
-            ..EVENT_MASK
-        };
-        let (events, rx) = EventSender::channel(64, mask);
+        let (events, rx) = EventSender::channel(64, EVENT_MASK);
         let places = Places::new(serving.max_upload_mbps);
         let _ = self.large_places.set(places.large.clone());
         let connections = Connections::default();
@@ -2085,6 +2078,10 @@ async fn measure_sent(connections: Connections, large: LargePlaces) {
     }
 }
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// kept for its next request for a blob it is fetching in parts
 /// (`KEEP_PLACES`). With an upload cap, `pacer` spaces out what is sent;
 /// with none, what is sent is measured, for the places (`measure_sent`).
@@ -2097,8 +2094,12 @@ async fn enforce_serving_rules(
     part: Option<(f64, u64)>,
 ) {
     let mut peers: HashMap<u64, Option<EndpointId>> = HashMap::new();
+    // Transfers to stop, by connection and request: the next go-ahead each
+    // asks for is refused, which ends it.
+    let stopping: Arc<Mutex<HashSet<(u64, u64)>>> = Arc::default();
     while let Some(msg) = rx.recv().await {
         let mut community_only = false;
+        let mut request_id = None;
         // Requests for data: who asked, whether the rules allow it, whether
         // it is small, the large blob it is for and whether it asks for
         // only part of it, and the channels for the answer and for news of
@@ -2134,6 +2135,7 @@ async fn enforce_serving_rules(
                 };
                 let (ok, part) = (size.is_some() && partial_ok, !whole);
                 let served = ok.then_some(request.hash);
+                request_id = Some((msg.inner.connection_id, msg.inner.request_id));
                 (peer, ok, small, large, part, msg.tx, msg.rx, served)
             }
             ProviderMessage::GetManyRequestReceived(msg) => {
@@ -2166,15 +2168,23 @@ async fn enforce_serving_rules(
                 continue;
             }
             ProviderMessage::Throttle(msg) => {
-                let wait = match pacer.as_mut() {
-                    Some(pacer) => pacer.wait_for(msg.inner.size),
-                    None => Duration::ZERO,
-                };
-                // Waiting here would hold up every other request.
-                tokio::spawn(async move {
-                    tokio::time::sleep(wait).await;
-                    msg.tx.send(Ok(())).await.ok();
-                });
+                let id = (msg.inner.connection_id, msg.inner.request_id);
+                if lock(&stopping).contains(&id) {
+                    msg.tx.send(Err(AbortReason::Permission)).await.ok();
+                    continue;
+                }
+                match pacer.as_mut().map(|p| p.wait_for(msg.inner.size)) {
+                    // Waiting here would hold up every other request.
+                    Some(wait) if !wait.is_zero() => {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(wait).await;
+                            msg.tx.send(Ok(())).await.ok();
+                        });
+                    }
+                    _ => {
+                        msg.tx.send(Ok(())).await.ok();
+                    }
+                }
                 continue;
             }
             // Notification-only variants; nothing to decide.
@@ -2188,6 +2198,7 @@ async fn enforce_serving_rules(
         let needed = places.needed(peer, small, &db);
         let keep = places.kept.clone();
         let db = db.clone();
+        let stopping = stopping.clone();
         tokio::spawn(async move {
             let held = match key {
                 // Places kept for the node's transfer of another part of
@@ -2215,9 +2226,9 @@ async fn enforce_serving_rules(
                 let mut sent = None;
                 let mut completed = false;
                 // A file served only for a community stops when its
-                // subscription does (ADR 0047 §4.1): dropping the updates
-                // makes the provider's next progress report fail, which
-                // ends the transfer.
+                // subscription does (ADR 0047 §4.1): the transfer is marked
+                // to stop, its next go-ahead is refused (within 16 KiB), and
+                // its updates end with what was sent.
                 let stopped = async {
                     match (community_only, served) {
                         (true, Some(hash)) => loop {
@@ -2233,12 +2244,17 @@ async fn enforce_serving_rules(
                     }
                 };
                 tokio::pin!(stopped);
+                let mut stop_asked = false;
                 loop {
                     let update = tokio::select! {
                         update = updates.recv() => update,
-                        () = &mut stopped => {
+                        () = &mut stopped, if !stop_asked => {
                             debug!("a community's file stopped being served mid-transfer");
-                            break;
+                            stop_asked = true;
+                            if let Some(id) = request_id {
+                                lock(&stopping).insert(id);
+                            }
+                            continue;
                         }
                     };
                     let Ok(Some(update)) = update else { break };
@@ -2252,6 +2268,9 @@ async fn enforce_serving_rules(
                     }
                 }
                 drop(updates);
+                if stop_asked && let Some(id) = request_id {
+                    lock(&stopping).remove(&id);
+                }
                 if let (Some(hash), Some(bytes)) = (served, sent)
                     && bytes > 0
                     && let Err(e) = db.count_shared_served(&to_blob_hash(hash), bytes)

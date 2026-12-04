@@ -15,7 +15,7 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 getrandom.workspace = true
 # Pinned and reviewed when building started (ADR 0043's design note): RFC 9180,
 # checked against its test vectors. One suite only.
-hpke = { version = "=0.15.1", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha"] }
+hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha"] }
 # Custom transports are outside iroh's semver guarantees, so an iroh update
 # may need changes here, as in `osp-tor`.
 iroh = { workspace = true, features = ["unstable-custom-transports"] }
