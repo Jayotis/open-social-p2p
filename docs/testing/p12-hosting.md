@@ -228,6 +228,17 @@ Kim's node subscribes to 20 communities at once, each with 6 other subscribers w
 | Ordinary work isn't behind | A followed author's new post and its media reach Kim's node at a 95th percentile within 10% or one round of the same run with no communities |
 | Response times | 50 feed requests while every community catches up: the 95th percentile is within 10% or 20 ms of the same with none, whichever is larger |
 
+**How the harness builds it** (`osp-hosting catchup`, choices the marks leave open):
+- **The world.** Every file is 64 KiB. The 4 medium communities have 400 records each, and the 15 small ones 20 to 50.
+- **The holders.** Each community's 6 holders have it written and imported whole, one of them its founder. They run no rounds: they serve, and nothing else changes, so the run measures Kim's node.
+- **Kim's contacts and budget.** Kim gets all 6 holders of each community as contacts, so discovery, which part 1 measures, stays out of it. Kim's budget is a quarter of what the 20 would take whole: what they want at the start, before Kim has confirmed any copies.
+- **"Wanting less than an even share"** is read at Kim's first round, against the budget divided by 20.
+- **"Releasing"** means the community has copies waiting to be let go.
+- **Followed posts.** Each followed post carries a 256×256 image. It counts from posting until the image is held on Kim's node, in wall time, as the node's own loops fetch it.
+- **"One round"** is the median wall time of Kim's rounds on day 0 with the communities. The maintainer chose it on 2026-12-04, as Kim's rounds run back to back rather than 3 minutes apart.
+- **Feed requests.** The 50 are sent one alongside each of Kim's first 50 rounds.
+- **Length.** The same world runs first with Kim subscribing to nothing, then with the 20, each for 48 hours of test clock.
+
 ### Part 3: the author and founders offline (aim 1)
 
 One community, 50 subscribers, 200 files, with the exploratory run's churn: each day, 5 subscribers away for 6 to 48 hours, and 2 with lowered budgets for a day. Alice and the 2 other founders go offline for good at the start of day 3. On day 5, 5 new subscribers join through subscribers' contacts. The run goes to day 10.
