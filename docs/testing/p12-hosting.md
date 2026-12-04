@@ -5,7 +5,7 @@
 This is the measured run of ADR 0047 §4.6, stage 4 of the [P12 build plan](../42-p12-build-plan.md). It has two parts, in this order:
 
 1. **The exploratory run** (this plan), labeled as such. It fixes the target and the delay (choice 2), and measures how wrong the scarcity estimate gets with partial-file hosts, stale confirmations and one operator behind several endpoints, and whether it stays useful with thousands of files. Nothing in it is marked. What it finds goes into ADR 0047 as the chosen target and delay, and into the measured run's marks.
-2. **The measured run,** with marks written before it runs, from ADR 0047's scenarios (growth to 1,000 subscribers, 20 communities on one node, founders offline, many nodes letting go at once, lying subscribers, owners' limits, unsubscribing). Planned after part 1.
+2. **The measured run,** with marks written before it runs, from ADR 0047's scenarios (growth to 1,000 subscribers, 20 communities on one node, founders offline, many nodes letting go at once, lying subscribers, owners' limits, unsubscribing). [Marks drafted](#the-measured-run-marks-draft-for-the-maintainers-review) for the maintainer's review.
 
 ## Words used here
 
@@ -181,3 +181,121 @@ Seed 48, run beside the grid, so at the plan's 5 copies and up to 24 hours. 3,00
 - **Piece checks:** 5,212, 898 of them to a peer out of reach, none of those online.
 
 By the plan, the limits (600 checks a day, 2 a file) stay as they are, and whether to change them is the maintainer's decision, with its own review.
+
+**The maintainer's decision (2026-12-03): the limits stay.** Stale estimates at this size are expected: with 3,000 files and 600 checks a day, checking each file against one source takes 5 days, and against three, 15. What matters is whether stale estimates lead to bad decisions, and a discretionary release already needs fresh checks, which guards against losing the last copies. The measured run reports what stale estimates cost in decisions (below). Before any raise, smarter use of the same budget is to be explored: a file with three aging confirmations needs a check more than one with fifteen recent ones, and a peer going offline, or saying it no longer holds files, could trigger checking its earlier confirmations again. The aim isn't a current inventory of the community, but information good enough for replication decisions within the node's resources.
+
+## The measured run: marks (draft for the maintainer's review)
+
+Written before the run, against [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#what-stage-4-must-establish)'s five aims, as Doc 42 asks. The numbers are proposals until the maintainer accepts them. After that they aren't tuned. A missed mark is reported as missed and explained, and any exception is named.
+
+### Common to every part
+
+- **Settings:** the node's defaults: 3 confirmed copies, a delay of up to 72 hours, 600 estimating checks a day and 2 a file, 2 community fetches at once on the node, 3 places a round. Budgets are set small (in MiB), so that shares fill within the run. That's an owner's setting, not a change to the node.
+- **Real nodes on simnet,** with the harness's 1 s wait cap. Each report counts piece checks that timed out against a peer known to be online, as the exploratory run did.
+- **One operator behind several endpoints isn't in the marked parts.** It's a known limitation (choice 2, P15). Part 3 runs it once more, reported and not marked, so the limitation stays visible.
+- **Every part reports** availability (each hour, files with a reachable copy) and reachability (sampled fetches that succeed), and each node's CPU per round, peak memory, disk and traffic, split into records, media, `have` and piece checks, and relay bytes.
+- **Seeds:** each part on one seed, given in its report. A part that misses a mark runs once more on a second seed, to tell a miss from bad luck. Both results are reported.
+
+### Part 1: one community growing from 20 to 1,000 subscribers (aims 1 and 2)
+
+Alice founds it and posts 20 files of 256 KiB a day. Subscribers join in waves, each through a contact who's an earlier subscriber picked at random, never Alice after the first 20: 20 on day 0, 100 by day 1, 300 by day 2 and 1,000 by day 3. The run goes to day 6. Each subscriber's budget holds about 40 files. Each day, 5% of subscribers go away for 6 to 48 hours.
+
+| Case | Mark |
+| --- | --- |
+| The founder isn't the source | From day 3, at most 10% of the records and file bytes subscribers receive each day come from Alice's node |
+| The founder's upload doesn't grow with the community | Alice's community upload on day 5 is at most 2× her upload on day 1, though subscribers grew 10× |
+| Newcomers find peers | Every subscriber has at least 3 reachable peers other than Alice within 24 hours of joining |
+| Newcomers get work | Every subscriber who joined by day 4 has served a checked record or a whole file to another subscriber by day 6 |
+| Copies spread | On days 4 to 6, every file posted at least a day earlier has at least 3 reachable copies at 95% of hours |
+| Shared fairly | The top 1% of subscribers by upload send at most 10% of the community's media bytes on day 5 |
+
+**Size first.** The exploratory cells took about 2.5 hours for 21 nodes and 10 days. 1,000 nodes is a different scale. Before the run, a trial at 1,000 nodes for 2 hours of test clock measures the cost. If the 6 days would take more than about 24 hours, the maintainer chooses a shorter run or fewer subscribers. That changes the run's length, never a mark.
+
+### Part 2: one node in 20 communities, all catching up at once (aim 3)
+
+Kim's node subscribes to 20 communities at once, each with 6 other subscribers who already hold it. One has 2,000 files of 64 KiB and 5,000 records, 4 have 200 files, and 15 have 10 to 20 files and a few dozen records. Kim's budget is a quarter of what all 20 want. Kim also follows 5 authors, who post one post with media each hour.
+
+| Case | Mark |
+| --- | --- |
+| Small communities get what they ask | Every community wanting less than an even share holds all its records and every file it wants within 24 hours |
+| The share holds | In every round, no community holds more than its share plus one file, except while releasing after its share shrank |
+| Turns | Every community is pulled at least once every 2 rounds (6 minutes of test clock), all day 0 included |
+| Fetch places | On day 0, every small community's first file starts fetching within 30 minutes |
+| Ordinary work isn't behind | A followed author's new post and its media reach Kim's node at a 95th percentile within 10% or one round of the same run with no communities |
+| Response times | 50 feed requests while every community catches up: the 95th percentile is within 10% or 20 ms of the same with none, whichever is larger |
+
+### Part 3: the author and founders offline (aim 1)
+
+One community, 50 subscribers, 200 files, with the exploratory run's churn: each day, 5 subscribers away for 6 to 48 hours, and 2 with lowered budgets for a day. Alice and the 2 other founders go offline for good at the start of day 3. On day 5, 5 new subscribers join through subscribers' contacts. The run goes to day 10.
+
+| Case | Mark |
+| --- | --- |
+| Nothing lost for good | Every file with a subscriber's copy when the founders left has a reachable copy on day 10 |
+| Founders not needed | After day 3, every subscriber's round still pulls and fetches from someone: no round of a subscriber with a reachable peer online ends with nothing tried but founders. Attempts to reach a founder are reported |
+| New subscribers without founders | Day 5's subscribers hold every record and have caught up within 24 hours, and each holds its share of files within 48 hours |
+| Hours with no copy | Reported per file: the hours with no reachable copy, and why (all holders away, or after a retirement). Not marked: the exploratory run showed they come from all holders being away at once at target 3 |
+
+**Reported, not marked:** the same run with Oscar's 4 endpoints holding every file, going for good on day 7. Retirements that passed on his count, and the files lost after them.
+
+### Part 4: many nodes letting go at once (aim 2)
+
+The 50 subscribers of part 3, founders online, every budget full. On day 3, Alice posts 60 new files at once, so every share needs room the same evening. This runs three ways from a copy of day 3: as built (delay up to 72 hours); with no delay (every pick checked at once); and as built under disk pressure, with 10 subscribers below the 2 GiB floor (simulated) from day 3.
+
+| Case | Mark |
+| --- | --- |
+| No loss from the stagger | As built: no file is lost after retirements, on any day to day 10 |
+| The stagger matters | Files left with fewer than 3 reachable copies right after the releases: reported for as built and no delay. Mark: as built has at most half as many as no delay. If no delay has none either, the run says the scenario doesn't test the stagger |
+| New files get copies | As built: every one of the 60 has 3 reachable copies within 72 hours |
+| Disk pressure | Those nodes let go of community copies only (never own posts, replicas or distributions), most copied first, and fetch nothing until they're back over the floor. Files lost: reported, not marked, since releases under the floor have no check by design |
+
+### Part 5: subscribers telling lies (aims 2 and 5)
+
+The 50 subscribers of part 3, founders online. 5 of them claim every file in `have` and hold none. 2 more hold every file and serve wrong bytes for one in ten pieces. A run without them, on the same seed, is the comparison.
+
+| Case | Mark |
+| --- | --- |
+| Lies don't stop a fetch | Each file's time to its third reachable copy is within 10% or 3 hours of the run without liars, whichever is larger, at the median and the 90th percentile |
+| A lie is never a copy | No piece check of a liar passes. No release passes on a liar's confirmation |
+| What lies cost the liar | A liar's claims aren't taken for 7 days after its first failed check of a fresh claim. A bad-data peer isn't a partner of the community within one failed check, for 30 days |
+| Honest peers lose nothing | No honest subscriber loses its partner standing or its claims, including those away and those whose checks timed out |
+| Work grants nothing | No partner, peer or check result changes any role, membership or vote (aim 5): only `community_partners` and the copies tables change |
+
+### Part 6: owners' limits (aim 4)
+
+Kim's node in part 3's community, with 5 other communities.
+
+| Case | Mark |
+| --- | --- |
+| A lowered budget | When Kim halves her budget, by the end of that round her community bytes are within the new limit, and they stay within it at every round after |
+| A community's limit | A limit of 1 MiB on one community: within it by the end of that round, and at every round after. A limit of 0: it holds only its remains |
+| Records filling a share | A community posting 500 records an hour fills its share: Kim's node never holds more than its share, and its deletes still arrive |
+| Pause | From the round it's paused, the community gets no request answered and sends none, and its holds stay |
+| Over and over | Kim subscribes and unsubscribes 200 times, a minute apart. Afterwards her node's community tables and disk are no larger than after the first unsubscription, plus that community's remains. Other subscribers' peer tables have at most one entry for her node |
+
+### Part 7: unsubscribing, and coming back (aims 1 and 4)
+
+From part 3's day 6: one subscriber unsubscribes normally, and one under the disk floor. On day 8 the first subscribes again.
+
+| Case | Mark |
+| --- | --- |
+| At once | From the next request after unsubscribing, its node answers no `have`, `get` or file request for the community, and has released its holds |
+| Nothing is lost | No file is lost because of the unsubscription: every file whose only copies were the leaver's is reported, and must be 0 at target 3 with 50 subscribers |
+| Coming back | Subscribing again, the node shows nothing of the community until it has caught up. A record deleted while it was away isn't shown at any point |
+
+### Estimates and decisions (aim 2, across parts 1, 3 and 4)
+
+At the maintainer's request, the run measures what stale estimates cost in decisions, not how current they are. A 3,000-file community is added to part 3, as in the exploratory part 1b, with target 3. Reported, and marked only where a mark says so:
+
+| Measure | How |
+| --- | --- |
+| Scarce, counted as enough | For each file that becomes scarce (fewer than 3 reachable copies), the hours until each subscriber that counted it at target stops counting it so. Median, 90th percentile and maximum, with files where it never happened counted apart |
+| Stale estimates keeping a recoverable file from copies | Recoverable files (at least one reachable copy) left under target for a day or more while some node with room counted them at target on a confirmation over a day old. **Mark: 0 files left with no new copy for 72 hours this way** |
+| Checks monopolized | The share of each day's estimating checks that go to the busiest 1% and 10% of files. Files that use their 2 checks a day every day |
+| Never checked | Files no `have` or piece check named during the run. **Mark: every file is named at least once every 7 days**, the life of a confirmation |
+| Cost | Per node and day: bytes and messages of `have` and piece checks, the CPU time of the survey, and relay bytes |
+
+### Not in this run
+
+- Smarter use of the estimating budget (the maintainer's decision above): an exploration of its own, after this run, using what this run reports.
+- Telling one machine's endpoints apart: P15.
+- Real hardware: the costs are measured on x86_64. The ODROID M1S, due around 2026-12-07, repeats part 2's costs when it arrives.
