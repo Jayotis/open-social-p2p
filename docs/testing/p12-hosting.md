@@ -1,6 +1,6 @@
 # P12 4.6: community hosting, measured
 
-**Status:** plan for the exploratory run, accepted by the maintainer on 2026-12-03 with changes, all made below: a cell qualifies only if it also redistributes storage; retirements that counted Oscar's endpoints as independent copies are reported apart; the finalists are repeated on two more seeds; part 1b tells scarcity apart from recoverability and shows files never checked again. The measured run's marks come after it, written against the five aims of [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#what-stage-4-must-establish).
+**Status:** exploratory run done 2026-12-03, [results below](#results-of-the-exploratory-run-2026-12-03): the maintainer adopted 3 confirmed copies and a delay of up to 72 hours, with the Oscar losses kept as a known limitation. The plan for it was accepted by the maintainer on 2026-12-03 with changes, all made below: a cell qualifies only if it also redistributes storage; retirements that counted Oscar's endpoints as independent copies are reported apart; the finalists are repeated on two more seeds; part 1b tells scarcity apart from recoverability and shows files never checked again. The measured run's marks come after it, written against the five aims of [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#what-stage-4-must-establish).
 
 This is the measured run of ADR 0047 §4.6, stage 4 of the [P12 build plan](../42-p12-build-plan.md). It has two parts, in this order:
 
@@ -107,3 +107,77 @@ ADR 0047 keeps 600 checks a day and 2 a file until this is measured. The run rep
 - The tables above, per cell and for part 1b.
 - The target and delay chosen, and why, written into ADR 0047's choice 2.
 - The harness command and the commit it ran on, so the run can be repeated.
+
+## Results of the exploratory run (2026-12-03)
+
+Exploratory, so nothing here is marked. The cells ran on d574eae (`osp-hosting cell`, 9 cells side by side under `notes/run.sh`, then the two finalists on seeds 147 and 247, 4 side by side). The tables were made afterwards by `osp-hosting table`, which analyzes each cell again from the hours and decisions it saved, with two fixes to the analysis made after the run: a loss is *never copied* only if no subscriber held the file at all, away or not (it had been put down as never copied when the other holders were away), and the loss columns count files, not losses (one file lost on four days had counted four times). Each cell took about 2.5 hours.
+
+### Part 1a: the grid, seed 47
+
+| Cell | Files lost after a retirement | All holders away | Never copied | Counted at target, then lost | New files still scarce after a day | Files with no reachable copy (mean from day 2) | Retired | Retired on Oscar's count |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3 copies, 6 h | 2 | 6 | 0 | 8 | 6.2% | 1.5% | 111 | 13 |
+| 3 copies, 24 h | 2 | 12 | 0 | 14 | 12.5% | 3.3% | 46 | 3 |
+| **3 copies, 72 h** | **0** | 14 | 0 | 14 | 9.4% | 4.3% | 12 | 1 |
+| 5 copies, 6 h | 2 | 0 | 1 | 2 | 43.8% | 0.5% | 349 | 252 |
+| 5 copies, 24 h | 5 | 0 | 0 | 5 | 53.1% | 0.9% | 120 | 89 |
+| 5 copies, 72 h | 0 | 7 | 0 | 7 | 59.4% | 1.1% | 38 | 31 |
+| 8 copies, 6 h | 0 | 7 | 4 | 0 | 100% | 1.5% | 11 | 11 |
+| 8 copies, 24 h | 0 | 12 | 6 | 0 | 96.9% | 2.6% | 8 | 7 |
+| 8 copies, 72 h | 0 | 7 | 4 | 0 | 96.9% | 1.5% | 4 | 4 |
+
+Every lost file stayed lost 17 to 20 hours, until Alice's next visit or a holder's return. No file was lost with Oscar's endpoints as its only copies: when he went, 0 to 4 files had only his copies, and each had another within an hour. Every cell filled 90% of the 16 budgets and accommodated scarce files in room a retirement freed.
+
+- **Only 3 copies, 72 h qualifies** by the plan's rule. Delays of 6 and 24 hours lost files after retirements at targets 3 and 5. Target 5 asks more of 16 budgets of 20 files than they hold: about half the files are always under it, and half the new files are still scarce after a day. Target 8 hardly retires and leaves almost every new file scarce.
+- **What target 3 costs:** more hours with no reachable copy of a file at all (1.5% to 4.3% of files on average, against 0.5% to 1.1% at target 5), from all of a file's 3 or so holders being away at once. Those losses no node's rule could avoid, and the plan doesn't count them against a cell; they're reported here.
+- **How wrong the estimate is:** at target 3, about 20% of the node-file-hours counted at target were wrong (fewer reachable copies than the target), about 30% with Oscar's four counted as one. At target 5 a third were wrong, three quarters with Oscar as one. Almost all of it is nodes away and Oscar's endpoints; partial-file hosts are 0.4% to 2.2% at targets 3 and 5, and copies dropped by an owner's lowered budget 0.0%.
+
+### The finalists, seeds 147 and 247
+
+| Cell | Seed | Files lost after a retirement | of those, retired on Oscar's count | All holders away | New files still scarce after a day | No reachable copy (mean) | Retired | Retired on Oscar's count | Qualifies |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3 copies, 72 h | 47 | 0 | – | 14 | 9.4% | 4.3% | 12 | 1 | yes |
+| 3 copies, 72 h | 147 | 0 | – | 11 | 0.0% | 2.4% | 61 | 24 | yes |
+| 3 copies, 72 h | 247 | 2 | 2 | 3 | 6.2% | 1.6% | 62 | 16 | **no** |
+| 5 copies, 24 h | 47 | 5 | 4 | 0 | 53.1% | 0.9% | 120 | 89 | no |
+| 5 copies, 24 h | 147 | 2 | 1 | 1 | 46.9% | 0.4% | 96 | 81 | no |
+| 5 copies, 24 h | 247 | 2 | 2 | 2 | 46.9% | 0.6% | 109 | 80 | no |
+
+(*Of those, retired on Oscar's count* is from the saved decisions: every retirement of the file in the 7 days before its loss passed its fresh check only by counting two or more of Oscar's endpoints as separate copies.)
+
+**Neither finalist qualifies on all three seeds,** so by the plan the maintainer chose from the tables. On seed 247, 3 copies, 72 h lost 2 files after retirements, and both were retired on Oscar's count. File 42 was retired on day 4 after its fresh check passed on three endpoints, all of them Oscar's: one machine counted as three copies. He went on day 5, and the file was lost each time Alice left, four times by day 8. File 13 was retired on day 3 on one subscriber's copy and two of Oscar's endpoints, and lost on day 6. 5 copies, 24 h lost files after retirements on every seed, 9 in all, 7 of them on Oscar's count and 2 not.
+
+**The maintainer's choice (2026-12-03): 3 confirmed copies elsewhere, and a random retirement delay of up to 72 hours,** for the formal acceptance runs. The Oscar losses stay in these results as a **known architectural limitation**, not as successful outcomes: a piece check can't tell several endpoints of one machine from independent copies (ADR 0047 §4.4), and retirements that pass on such a count can lose a file when that machine goes. The replica-independence problem goes to the P15 review before the public release ([roadmap](../06-roadmap.md)). 4.6 goes on without a new identity or machine-verification mechanism.
+
+**Piece checks that timed out against a peer the harness knew was online:** 277 to 446 a cell on seed 47 (2.3% to 3.6% of checks), 187 to 249 on seeds 147 and 247. They're spread over every peer and almost all were against peers online the whole hour: the 1 s wait cap with 9 runs sharing one machine. Such a timeout drops one confirmation and holds nothing against the peer.
+
+### Part 1b: estimates at scale
+
+Seed 48, run beside the grid, so at the plan's 5 copies and up to 24 hours. 3,000 files; Kim's node makes 600 estimating checks a day.
+
+| Day | No confirmation | Newest older than 1 day | Older than 3 days |
+| --- | --- | --- | --- |
+| 0 | 53.9% | 0.6% | 0.0% |
+| 2 | 15.1% | 65.5% | 0.6% |
+| 4 | 0.6% | 96.1% | 60.7% |
+| 6 | 1.9% | 97.3% | 92.9% |
+| 7 | 22.4% | 56.7% | 54.9% |
+| 9 | 26.3% | 58.5% | 22.0% |
+
+| Hours until | Files | Median | 90th | Max | Never by day 10 |
+| --- | --- | --- | --- | --- | --- |
+| Estimate matches the copies, day 3's 900 dropped | 900 | 24 | 51 | 145 | 713 |
+| Estimate matches the copies, day 4's node gone | 1,800 | 0 | 29 | 122 | 1,479 |
+| Estimate matches, day 5 recoverable | 100 | 0 | 8 | 48 | 11 |
+| Estimate matches, day 5 unrecoverable | 100 | 2 | 23 | 98 | 9 |
+| First stale confirmation dropped, recoverable | 100 | 7 | 74 | 98 | 36 |
+| First stale confirmation dropped, unrecoverable | 100 | 11 | 97 | 98 | 9 |
+| Counted under the target, recoverable and unrecoverable | 200 | 0 | 0 | 0 | 0 |
+| A new copy, recoverable | 100 | 2 | 20 | 48 | 40 |
+
+- **Estimates are mostly stale at this size.** From day 4 to day 6 the newest confirmation of nearly every file was over a day old, and most files whose copies changed on days 3 and 4 never had an estimate matching the copies by day 10. Kim's node did look at every changed file again: none was starved of `have`s and checks.
+- **Day 5's 200 files:** Kim stopped counting all of them at the target at once, and none was still counted at it on day 10. 60 of the 100 recoverable files got a new copy, a median 2 hours later; 40 never did. Kim's budget was full from day 0 and none of her files had 5 confirmed copies elsewhere (a file had 3 to 4 on average), so she had nothing she could let go to make room.
+- **Decisions on old estimates:** all 600 of Kim's fetch decisions were made on day 0, with no confirmation yet, while her budget filled. None was made on an estimate older than a day, as she made none after.
+- **Piece checks:** 5,212, 898 of them to a peer out of reach, none of those online.
+
+By the plan, the limits (600 checks a day, 2 a file) stay as they are, and whether to change them is the maintainer's decision, with its own review.

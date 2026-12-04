@@ -76,12 +76,12 @@ use crate::{
 };
 
 /// Copies confirmed elsewhere a community's file is fetched up to, and
-/// above which a copy may be let go (choice 2: the exploratory run starts
-/// here).
-pub(crate) const TARGET_COPIES: usize = 5;
+/// above which a copy may be let go (choice 2, from the exploratory run,
+/// 2026-12-03).
+pub(crate) const TARGET_COPIES: usize = 3;
 /// Longest a copy picked to be let go waits before it's checked again
-/// (choice 2).
-pub(crate) const RELEASE_DELAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// (choice 2, from the exploratory run, 2026-12-03).
+pub(crate) const RELEASE_DELAY: Duration = Duration::from_secs(72 * 60 * 60);
 /// Reachable peers asked `have` a community a round.
 const HAVE_PEERS: usize = 3;
 /// Estimating checks a community a round, within the day's budget.
