@@ -329,6 +329,17 @@ Besides the choices, three corrections, each now in the text:
 - **A certified roster as historical proof** checked `valid_until` alone. Now it checks that membership covered the voucher's `published`: the join before it, no leave or withdrawal before it, and the `valid_until` certified as of then ([Issuer basis](#issuer-basis)).
 - **The 30-day expiry** is now one of 5.2's numbered checks, not only a definition.
 
+## Decided while building
+
+Code is built from this ADR, so details settled while writing it are recorded here.
+
+- **5.2 comes in two PRs.** 5.2a puts the voucher kind and its rules in `osp-proto` (`standing.rs`), as plain functions the node and `osp-sim` both call: the field checks, validity at `t`, periods and admission, founding standing with its stagger, the issuer-basis walk, and recognized-at-`t` with `valid_until`. 5.2b adds the node's intake, the walk's saved progress, keeping the chain, and issuing from the work table. Until 5.2b a node refuses vouchers on intake, as it does any kind it can't check.
+- **`renews` isn't a dependency.** Validity never reads it, and as a dependency it would keep every renewal before it for good. A voucher's dependencies are its founding record and the vouchers its basis names.
+- **An issuer basis names 2 to 8 vouchers,** distinct, and never the one it renews.
+- **A basis voucher that doesn't count is passed over, not held against the voucher.** If Bob names three vouchers and one turns out to come from an issuer without standing, the other two still show he was a member. The voucher is valid once two distinct issuers' named vouchers count; refused if, with all of them known, fewer do; waiting if a missing one could still make the difference.
+- **A walk steps, and every step makes progress.** A step looks at up to 256 vouchers not already decided. If it runs out first, it names the undecided voucher it was about to look at, and that's walked next; every step decides the voucher it starts from or names one further back, and bases go strictly back in time, so the walk finishes at any batch size. Verdicts are kept, waiting ones too, with the vouchers they wait on; a waiting verdict is dropped when one of those arrives.
+- **Dates come from the signed record.** The store clamps a record's date to its arrival for ordering; standing reads `published` from the record's own bytes, so a voucher dated ahead is the same on every node.
+
 ## Consequences
 
 - Membership needs a working node: an identity without one, or whose node is never chosen to serve, can't become a Reader. That's the network stance (a desktop node required), and 5.6 shows who it leaves out. A node can be shared by a household.
