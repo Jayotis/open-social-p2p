@@ -278,6 +278,20 @@ pub(crate) struct Share {
     pub limit: Option<u64>,
 }
 
+/// One community's place in the budget now, as the next round would see
+/// it, in bytes. For `osp-sim`, which checks it at every round.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CommunityShare {
+    /// Records and files held for it.
+    pub held: u64,
+    pub share: u64,
+    pub want: u64,
+    /// The owner's cap on it.
+    pub limit: Option<u64>,
+    /// Its copies waiting to be let go.
+    pub releasing: u64,
+}
+
 /// The room left for fetching in one round.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Budget {
@@ -467,6 +481,29 @@ impl Core {
             left: quota.saturating_sub(total),
             quota,
         })
+    }
+
+    /// Every subscription's place in the budget now, and the quota shared
+    /// out. For `osp-sim`.
+    pub(crate) fn community_shares(
+        &self,
+        now: i64,
+    ) -> Result<(HashMap<CommunityId, CommunityShare>, u64)> {
+        let budget = self.community_budget(now)?;
+        let mut out = HashMap::new();
+        for (c, s) in &budget.shares {
+            out.insert(
+                *c,
+                CommunityShare {
+                    held: s.held,
+                    share: s.share,
+                    want: s.want,
+                    limit: s.limit,
+                    releasing: self.db.waiting_bytes(c)?,
+                },
+            );
+        }
+        Ok((out, budget.quota))
     }
 
     /// The owner's limits, at once (ADR 0047 §4.4): with the disk under its

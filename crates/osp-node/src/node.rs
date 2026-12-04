@@ -432,6 +432,9 @@ pub(crate) struct Core {
     /// With `SimSettings::record_community_decisions`, the community
     /// decisions not yet taken by the simulator (ADR 0047 §4.6).
     pub community_decisions: Mutex<Vec<crate::community_copies::CommunityDecision>>,
+    /// Turns each community has had in this node's rounds since it
+    /// started. For `osp-sim`.
+    pub community_turns: Mutex<HashMap<osp_proto::CommunityId, u64>>,
     /// The Universe's tree and places, kept between snapshots (ADR 0034).
     pub atlas: crate::world::Atlas,
 }
@@ -844,6 +847,7 @@ impl Node {
             #[cfg(feature = "sim")]
             who_vouched_askers: Mutex::new(Vec::new()),
             community_decisions: Mutex::new(Vec::new()),
+            community_turns: Mutex::new(HashMap::new()),
             atlas: Default::default(),
         });
 

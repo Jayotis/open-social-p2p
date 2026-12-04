@@ -13,7 +13,9 @@
 //! The measured run (the same document's marks) adds a part each:
 //!
 //! - `growth`: part 1, one community growing to 1,000 subscribers.
+//! - `catchup`: part 2, one node in 20 communities catching up at once.
 
+pub mod catchup;
 pub mod grid;
 pub mod growth;
 pub mod scale;

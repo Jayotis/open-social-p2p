@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-pub use crate::community_copies::{CommunityDecision, FileEstimate};
+pub use crate::community_copies::{CommunityDecision, CommunityShare, FileEstimate};
 pub use crate::community_traffic::CommunityTraffic;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
@@ -385,6 +385,12 @@ impl Core {
             active.rotate_left(first);
         }
         for community in &active {
+            *self
+                .community_turns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(*community)
+                .or_default() += 1;
             self.pull_places(community, &mut pulled).await?;
             self.survey_copies(community).await?;
         }
@@ -1522,6 +1528,21 @@ impl Node {
     /// confirmed. For `osp-sim` (ADR 0047 §4.6).
     pub fn community_estimates(&self, community: &CommunityId) -> Result<Vec<FileEstimate>> {
         self.core.db.community_estimates(community, now_ms())
+    }
+
+    /// Each subscription's place in the budget now, and the quota shared
+    /// out. For `osp-sim`.
+    pub fn community_shares(&self) -> Result<(HashMap<CommunityId, CommunityShare>, u64)> {
+        self.core.community_shares(now_ms())
+    }
+
+    /// Turns each community has had in this node's rounds. For `osp-sim`.
+    pub fn community_turns(&self) -> HashMap<CommunityId, u64> {
+        self.core
+            .community_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The files this node holds whole for `community`. For `osp-sim`.

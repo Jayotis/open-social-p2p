@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use osp_sim::hosting::{grid, growth, scale};
+use osp_sim::hosting::{catchup, grid, growth, scale};
 
 #[derive(Parser)]
 #[command(version)]
@@ -73,6 +73,21 @@ enum Part {
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// The measured run's part 2: one node in 20 communities, all catching
+    /// up at once, and the same world with none, to compare.
+    Catchup {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 102)]
+        seed: u64,
+        #[arg(long, default_value_t = 48)]
+        hours: i64,
+    },
+    /// Part 2's report again, from what a run under `--dir` saved.
+    CatchupTable {
         #[arg(long)]
         dir: PathBuf,
     },
@@ -182,6 +197,12 @@ async fn main() -> Result<()> {
             println!("{}", growth::run(&s).await?);
         }
         Part::GrowthTable { dir } => println!("{}", growth::table(&dir)?),
+        Part::Catchup { dir, seed, hours } => {
+            empty(&dir)?;
+            let s = catchup::Settings { dir, seed, hours };
+            println!("{}", catchup::run(&s).await?);
+        }
+        Part::CatchupTable { dir } => println!("{}", catchup::table(&dir)?),
         Part::Table { dir } => println!("{}", table(&dir)?),
     }
     Ok(())

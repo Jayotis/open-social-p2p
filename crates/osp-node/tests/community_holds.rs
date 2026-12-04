@@ -257,3 +257,52 @@ async fn a_communitys_files_stop_with_its_subscription_and_go_with_their_records
     .await;
     assert!(kim.community_file(&b.blob).await.unwrap().1.is_empty());
 }
+
+/// Kim's node subscribes to Gardeners and Birders through Alice's. Each
+/// round gives every active community a turn, and the budget it reads
+/// gives each a share, together within the quota, with what each holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_round_gives_every_community_a_turn_and_a_share() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(54);
+    let alices_node = start(dir.path(), &net, "Alice", Link::default()).await;
+    let kim = start(dir.path(), &net, "Kim", Link::default()).await;
+    let alices_media = media(&alices_node).await;
+    let alice = SecretKey::generate();
+    let (garden, gardeners) = founding(&alice, "Gardeners");
+    let (birding, birders) = founding(&alice, "Birders");
+    write(&alices_node, &garden);
+    write(&alices_node, &birding);
+    let a = alices_node
+        .import_community_file(&gardeners, &some_file(dir.path(), "a", 1))
+        .await
+        .unwrap();
+    write(&alices_node, &note(&alice, gardeners, "Tomatoes", &[a]));
+    for c in [gardeners, birders] {
+        alices_node.subscribe_community(&c, None).await.unwrap();
+        kim.subscribe_community(&c, Some(alices_media))
+            .await
+            .unwrap();
+    }
+    let before = kim.community_turns();
+    kim.pull_communities().await.unwrap();
+    kim.pull_communities().await.unwrap();
+    let turns = kim.community_turns();
+    for c in [gardeners, birders] {
+        let had = before.get(&c).copied().unwrap_or(0);
+        assert!(turns[&c] >= had + 2, "{c:?}: {turns:?}");
+    }
+
+    let (shares, quota) = kim.community_shares().unwrap();
+    assert_eq!(shares.len(), 2, "{shares:?}");
+    let held: u64 = shares.values().map(|s| s.held).sum();
+    assert!(held <= quota, "{held} > {quota}");
+    // Gardeners holds its records and file A.
+    let garden_share = shares[&gardeners];
+    assert!(garden_share.held >= a.size, "{garden_share:?}");
+    assert!(
+        garden_share.share > 0 && garden_share.want > 0,
+        "{garden_share:?}"
+    );
+    assert_eq!(garden_share.releasing, 0);
+}
