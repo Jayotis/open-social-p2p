@@ -707,6 +707,17 @@ fn eligible(
         }
         // Anyone may declare: it grants nothing (Doc 36, decision 35).
         CommunityBody::Participation(_) => {}
+        // Governance records are checked against the certified state, which
+        // the node keeps from part 7.1b (ADR 0050). Until then it refuses
+        // them, as it does any kind it can't check.
+        CommunityBody::Proposal(_)
+        | CommunityBody::Approval(_)
+        | CommunityBody::Acceptance(_)
+        | CommunityBody::WithdrawalOfConsent(_)
+        | CommunityBody::Resignation(_)
+        | CommunityBody::Revision(_) => {
+            bail!("this node doesn't take governance records yet (ADR 0050, part 7.1b)")
+        }
         // A withdrawal names its author's own declaration in the community.
         CommunityBody::Withdrawal(w) => {
             let declared = stored(tx, &w.declaration)?.context("unreachable: checked")?;
@@ -1051,6 +1062,8 @@ mod tests {
             name: name.into(),
             members: members.iter().map(|m| m.public()).collect(),
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
         });
         let obj = sign(by, None, body);
         let id = CommunityId::of_founding(obj.id());

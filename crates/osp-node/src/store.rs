@@ -3852,6 +3852,8 @@ mod tests {
                 name: "Gardeners".into(),
                 members: vec![alice.public()],
                 rules: String::new(),
+                founders: Vec::new(),
+                writers: Vec::new(),
             }),
         );
         let c = CommunityId::of_founding(founded.id());

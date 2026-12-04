@@ -15,6 +15,10 @@ use anyhow::{Result, ensure};
 use iroh_base::PublicKey;
 use serde::{Deserialize, Serialize};
 
+use crate::governance::{
+    self, Acceptance, Approval, MAX_REVISION_BYTES, Proposal, Resignation, Revision,
+    WithdrawalOfConsent,
+};
 use crate::object::ObjectId;
 
 crate::types::hex_id! {
@@ -158,6 +162,13 @@ pub enum CommunityBody {
     Delete(CommunityDelete),
     Participation(Participation),
     Withdrawal(Withdrawal),
+    // Governance (ADR 0050 §7.1).
+    Proposal(Proposal),
+    Approval(Approval),
+    Acceptance(Acceptance),
+    WithdrawalOfConsent(WithdrawalOfConsent),
+    Resignation(Resignation),
+    Revision(Revision),
     #[cfg(feature = "community-fixtures")]
     FixtureFounding(FixtureFounding),
     #[cfg(feature = "community-fixtures")]
@@ -192,8 +203,17 @@ pub struct Withdrawal {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FixtureFounding {
     pub name: String,
-    /// Who may write `fixture_note`s.
+    /// Who may write `fixture_note`s, and the roster governance revisions
+    /// start from (ADR 0050 §7.3).
     pub members: Vec<PublicKey>,
+    /// The founders, among the members, standing in for stage 9's founding
+    /// election.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub founders: Vec<PublicKey>,
+    /// The Writers, among the members, standing in for stage 5's
+    /// recognitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writers: Vec<PublicKey>,
     /// Free text standing in for a real founding record's rules.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rules: String,
@@ -224,6 +244,12 @@ impl CommunityBody {
             CommunityBody::Delete(_) => "delete",
             CommunityBody::Participation(_) => "participation",
             CommunityBody::Withdrawal(_) => "withdrawal",
+            CommunityBody::Proposal(_) => "proposal",
+            CommunityBody::Approval(_) => "approval",
+            CommunityBody::Acceptance(_) => "acceptance",
+            CommunityBody::WithdrawalOfConsent(_) => "withdrawal_of_consent",
+            CommunityBody::Resignation(_) => "resignation",
+            CommunityBody::Revision(_) => "revision",
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => "fixture_founding",
             #[cfg(feature = "community-fixtures")]
@@ -236,7 +262,13 @@ impl CommunityBody {
         match self {
             CommunityBody::Delete(_)
             | CommunityBody::Participation(_)
-            | CommunityBody::Withdrawal(_) => false,
+            | CommunityBody::Withdrawal(_)
+            | CommunityBody::Proposal(_)
+            | CommunityBody::Approval(_)
+            | CommunityBody::Acceptance(_)
+            | CommunityBody::WithdrawalOfConsent(_)
+            | CommunityBody::Resignation(_)
+            | CommunityBody::Revision(_) => false,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => true,
             #[cfg(feature = "community-fixtures")]
@@ -250,6 +282,12 @@ impl CommunityBody {
             CommunityBody::Participation(_) | CommunityBody::Withdrawal(_) => {
                 KindScope::Is(Scope::Membership)
             }
+            CommunityBody::Proposal(_)
+            | CommunityBody::Approval(_)
+            | CommunityBody::Acceptance(_)
+            | CommunityBody::WithdrawalOfConsent(_)
+            | CommunityBody::Resignation(_)
+            | CommunityBody::Revision(_) => KindScope::Is(Scope::Administration),
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => KindScope::Is(Scope::Administration),
             #[cfg(feature = "community-fixtures")]
@@ -262,7 +300,13 @@ impl CommunityBody {
         match self {
             CommunityBody::Delete(_)
             | CommunityBody::Participation(_)
-            | CommunityBody::Withdrawal(_) => MAX_RECORD_BYTES,
+            | CommunityBody::Withdrawal(_)
+            | CommunityBody::Proposal(_)
+            | CommunityBody::Approval(_)
+            | CommunityBody::Acceptance(_)
+            | CommunityBody::WithdrawalOfConsent(_)
+            | CommunityBody::Resignation(_) => MAX_RECORD_BYTES,
+            CommunityBody::Revision(_) => MAX_REVISION_BYTES,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => MAX_FOUNDING_BYTES,
             #[cfg(feature = "community-fixtures")]
@@ -272,9 +316,17 @@ impl CommunityBody {
 
     fn check(&self) -> Result<()> {
         match self {
+            // Governance kinds are checked with their `published` date, in
+            // `CommunityRecord::check_limits`.
             CommunityBody::Delete(_)
             | CommunityBody::Participation(_)
-            | CommunityBody::Withdrawal(_) => {}
+            | CommunityBody::Withdrawal(_)
+            | CommunityBody::Proposal(_)
+            | CommunityBody::Approval(_)
+            | CommunityBody::Acceptance(_)
+            | CommunityBody::WithdrawalOfConsent(_)
+            | CommunityBody::Resignation(_)
+            | CommunityBody::Revision(_) => {}
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(f) => {
                 ensure!(!f.name.trim().is_empty(), "a community needs a name");
@@ -290,6 +342,16 @@ impl CommunityBody {
                     members.windows(2).all(|w| w[0] != w[1]),
                     "a fixture lists the same member twice"
                 );
+                for (what, list) in [("founder", &f.founders), ("writer", &f.writers)] {
+                    let mut seen = std::collections::BTreeSet::new();
+                    for who in list {
+                        ensure!(seen.insert(who), "a fixture lists the same {what} twice");
+                        ensure!(
+                            members.binary_search(who).is_ok(),
+                            "a fixture's {what} must be one of its members"
+                        );
+                    }
+                }
             }
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureNote(n) => {
@@ -321,16 +383,31 @@ impl CommunityRecord {
 
     /// What must already be stored before this record can be checked: the
     /// community's founding record, for everything but a founding record,
-    /// and for a withdrawal, the participation record it names.
+    /// for a withdrawal, the participation record it names, and for a
+    /// governance record, what it names: a proposal its base, consent its
+    /// proposal, a resignation its appointment, a revision the one before
+    /// and every record it binds.
     ///
     /// A delete also depends on its target ([`Self::deletes`]) but doesn't
     /// wait for it: it may arrive first, and is kept so the target is never
     /// shown when it comes (ADR 0045 §2.3, deletes win).
     pub fn dependencies(&self) -> Vec<ObjectId> {
         let mut deps: Vec<ObjectId> = self.community.iter().map(CommunityId::founding).collect();
-        if let CommunityBody::Withdrawal(w) = &self.body {
-            deps.push(w.declaration);
+        match &self.body {
+            CommunityBody::Withdrawal(w) => deps.push(w.declaration),
+            CommunityBody::Proposal(p) => deps.push(p.base.id),
+            CommunityBody::Approval(a) => deps.push(a.proposal),
+            CommunityBody::Acceptance(a) => deps.push(a.proposal),
+            CommunityBody::WithdrawalOfConsent(w) => deps.push(w.consent),
+            CommunityBody::Resignation(r) => deps.push(r.appointment),
+            CommunityBody::Revision(r) => {
+                deps.push(r.previous);
+                deps.extend(r.bound());
+            }
+            _ => {}
         }
+        let mut seen = std::collections::BTreeSet::new();
+        deps.retain(|d| seen.insert(*d));
         deps
     }
 
@@ -374,7 +451,8 @@ impl CommunityRecord {
                 self.body.kind()
             );
         }
-        self.body.check()
+        self.body.check()?;
+        governance::check_body(&self.body, &self.published)
     }
 }
 
@@ -708,6 +786,8 @@ mod tests {
                 name: "Gardeners".into(),
                 members,
                 rules,
+                founders: Vec::new(),
+                writers: Vec::new(),
             })
         }
 
