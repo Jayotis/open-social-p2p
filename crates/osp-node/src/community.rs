@@ -189,6 +189,8 @@ impl Core {
                 name,
                 members,
                 rules: String::new(),
+                founders: Vec::new(),
+                writers: Vec::new(),
             }),
         }))?;
         match self.receive_community(&founding, None)? {

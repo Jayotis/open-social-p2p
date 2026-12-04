@@ -150,6 +150,8 @@ async fn found_on(node: &Node, alice: &SecretKey, name: &str) -> CommunityId {
             name: name.into(),
             members: vec![alice.public()],
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
         }),
     );
     let id = CommunityId::of_founding(founded.id());
@@ -847,6 +849,8 @@ async fn a_forged_delete_removes_nothing() {
             name: "Gardeners".into(),
             members: vec![alice.public(), mallory.public()],
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
         }),
     );
     let id = CommunityId::of_founding(founded.id());

@@ -364,6 +364,17 @@ Choice 9 taken, and accepted with two details, both now in the text:
 - **Consensus safety when a locked revision completes after consent expires:** consent is judged at the revision's `as_of`, so a locked revision stays valid and completes; only fresh revisions can't bind expired consent ([7.1](#71-revisions)), with a test.
 - **Resignations name the appointment** they end, so one can't be replayed against a later appointment ([7.4](#74-first-use-promoting-a-moderator)), with a test.
 
+## Decided while building
+
+Code is built from this ADR, so details settled while writing it are recorded here.
+
+- **7.1 comes in two PRs.** 7.1a puts the kinds and the revision check in `osp-proto` (`governance.rs`), as plain functions both the node and `osp-certify` call, so there's one implementation of what makes a revision valid. 7.1b adds the certificate's format and checks, the node's intake, the evidence rules and the derived view. Until 7.1b a node refuses governance records on intake, as it does any kind it can't check.
+- **A revision's entries:** an included proposal binds its approvals, acceptance and evidence; a resignation is an entry of its own, with no approvals. At most 64 entries a revision and 64 approvals an entry. `evidence` must be empty until stage 5 defines a kind of evidence.
+- **A promotion is a proposal of its own,** one change, so its single acceptance is never in doubt.
+- **A duplicate never applies twice:** written before the promotion it duplicates, it's stale; written after, the candidate is already a moderator. Both are refused.
+- **Founders at a proposal's base are today's founders.** None change until stage 8's elections, which must keep the founders at each height.
+- **Times are RFC 3339 strings,** like `published`: `as_of` and `until`. Consent's 14 days are checked against the record's own `published`; the signer can only shorten their own consent by backdating it.
+
 ## Consequences
 
 - Each community gets one certified history, checked by anyone from the founding record with the same verdict as its certifiers, and stages 8–12 write their decisions into it rather than each building their own.

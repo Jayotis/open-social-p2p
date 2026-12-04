@@ -64,6 +64,8 @@ fn founding(by: &SecretKey, name: &str, members: &[&SecretKey]) -> (SignedObject
             name: name.into(),
             members: members.iter().map(|m| m.public()).collect(),
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
         }),
     );
     let id = CommunityId::of_founding(founded.id());

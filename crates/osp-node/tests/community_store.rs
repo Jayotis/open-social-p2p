@@ -63,6 +63,8 @@ async fn records_by_a_revoked_key_are_refused() {
             name: "Gardeners".into(),
             members: vec![alice.public()],
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
         }),
     );
     let founded = SignedObject::sign_certified(&old, &founding).unwrap();
@@ -97,6 +99,8 @@ async fn whats_stored_survives_a_restart() {
             name: "Gardeners".into(),
             members: vec![alice.public()],
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
         }),
     );
     let founded = SignedObject::sign(&alice, &founding).unwrap();

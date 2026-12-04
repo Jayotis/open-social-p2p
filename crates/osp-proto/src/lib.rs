@@ -11,6 +11,7 @@ pub mod code;
 pub mod community;
 pub mod connected;
 pub mod framing;
+pub mod governance;
 pub mod lists;
 pub mod machine;
 pub mod object;
