@@ -1,6 +1,6 @@
 # ADR 0048: Community standing and sponsorship
 
-**Status:** Accepted (2026-12-04). Choices 1, 2, 3, 4, 6, 8 and 9 decided by the maintainer with additions, 5, 7 and 10 taken as leaned, and three corrections made ([Choices](#choices-for-the-maintainer), [the review](#the-maintainers-review-2026-12-04)). The spec for stage 5 of the [P12 build plan](../42-p12-build-plan.md#stage-5--standing-and-sponsorship-docs-24-35-adr-0048). It carries out [Doc 24](../24-p12-4-layered-standing-and-sponsorship.md)'s parts A–D and F and decisions 21–30 of [Doc 35](../35-p12-technical-standing-and-sponsorship.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync and [ADR 0047](0047-community-subscriptions-and-hosting.md)'s checked work. Leadership promotions beyond Writer are [ADR 0050](0050-governance-revisions-and-certification.md)'s (7.4) and stage 8's; discipline and integrity challenges are stage 10's. Code follows in parts 5.1–5.7, one PR each.
+**Status:** Accepted (2026-12-04). Choices 1, 2, 3, 4, 6, 8 and 9 decided by the maintainer with additions, 5, 7 and 10 taken as leaned, and three corrections made ([Choices](#choices-for-the-maintainer), [the review](#the-maintainers-review-2026-12-04)). Amended the same day: leaving recognized membership is public ([the amendment](#amendment-leaving-membership-is-public-2026-12-04)). The spec for stage 5 of the [P12 build plan](../42-p12-build-plan.md#stage-5--standing-and-sponsorship-docs-24-35-adr-0048). It carries out [Doc 24](../24-p12-4-layered-standing-and-sponsorship.md)'s parts A–D and F and decisions 21–30 of [Doc 35](../35-p12-technical-standing-and-sponsorship.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync and [ADR 0047](0047-community-subscriptions-and-hosting.md)'s checked work. Leadership promotions beyond Writer are [ADR 0050](0050-governance-revisions-and-certification.md)'s (7.4) and stage 8's; discipline and integrity challenges are stage 10's. Code follows in parts 5.1–5.7, one PR each.
 
 ## Context
 
@@ -30,7 +30,7 @@ Checked on main at a5bc797, with 7.1a (#389):
 
 - **Checked work** (`db/partners.rs`, ADR 0047): per community and per serving **endpoint** (a node's relay-only media endpoint, not a person), each direction's faded bytes and the days in the last 30. Credited when a `get` answer brings records Kim lacked that pass the checking path (`community.rs`), or a complete, checked community file download (`store.rs`). At most **16 nodes on record** a community: the one with the least work is dropped. Records the subject wrote themselves count like any others.
 - **From endpoint to person:** a profile lists its identity's home nodes and their media endpoints' signed bindings (ADR 0024, `binding.rs`). Nothing in the community code maps a serving endpoint to an identity yet.
-- **Subscriptions:** `participation` and `withdrawal` records (stage 4). Unsubscribing signs a withdrawal.
+- **Subscriptions:** `participation` and `withdrawal` records (stage 4), kept on the subscriber's node and served to nobody. Unsubscribing signs a withdrawal.
 - **Fixtures:** `fixture_founding` lists `members`, `founders` and `writers` (7.1a). There's no founding record of a real community until stage 9.
 - **The membership scope** exists in ADR 0045, closed, with no kinds.
 - **Governance** (7.1a): the revision kinds and check in `osp_proto::governance`; a revision's `evidence` must be empty "until stage 5 defines a kind of evidence". Stage 7 is paused after 7.1a, with 7.1b next.
@@ -121,8 +121,8 @@ The record's own `published` is its issue time; it's valid for 30 days from it. 
 **When a node issues one.** Once a day, at an hour chosen at random per node, the node checks each subject in its work table. It issues a voucher when all of these hold:
 
 - its owner is a recognized member now;
-- the subject has 3 qualifying days with this node in the last 30;
-- the subject has a participation record and no later withdrawal;
+- the subject has 3 qualifying days with this node in the last 30 (serving the community means they subscribe to it: a node serves only its active subscriptions, ADR 0047);
+- the subject isn't [withdrawn](#leaving-and-rejoining) by the records this node holds;
 - and the node holds no counted voucher of its own for the subject, or the one it holds is 20 days old or more (a **renewal**, naming it in `renews`).
 
 No person approves it; it's the node's owner's voucher, signed with their signing key, as Doc 35, decision 22 says. A renewal that's due but whose work has stopped isn't issued, and is tried again each day until the old voucher expires. An owner can turn vouching off for a community (5.7); it's on by default, since a community where no one vouches keeps no members.
@@ -133,7 +133,7 @@ No person approves it; it's the node's owner's voucher, signed with their signin
 2. `published ≤ t`. A voucher dated ahead of a node's clock is kept but doesn't count yet; it isn't refused, so nodes don't differ by their clocks.
 3. `t < published + 30 days`. It has expired at exactly 30 days.
 4. The issuer isn't the subject.
-5. The issuer was a recognized member at `published` ([Issuer basis](#issuer-basis)).
+5. The issuer was a recognized member at `published` ([Issuer basis](#issuer-basis)): by founding standing or vouchers. The issuer's own membership withdrawals don't enter this check ([Leaving and rejoining](#leaving-and-rejoining)).
 6. It's the one its issuer's [period](#one-voucher-a-period) admits, and of those admitted and valid at `t`, the counted voucher of its issuer and subject (the latest `published`; on a tie, the lowest ID).
 
 **A backdated voucher** is bounded by rule 5: an issuer whose standing ended can only date a voucher inside the time they were recognized, so it expires at most 30 days after their standing did. Their later renewals fail.
@@ -164,7 +164,7 @@ A voucher names why its issuer was a member when they signed it, and a node chec
 The walk always goes strictly back in time, so a cycle can't be built; the walk still keeps the IDs it has visited and refuses a voucher whose basis reaches itself, in case the rule above has a bug. It stops early at anything already established:
 
 - **A node's own derived view.** Standing it derived earlier from checked records it doesn't check again (memoized, per identity and interval).
-- **A certified roster** (once stage 7.3 is built). The issuer must have been a member at the voucher's `published`, read from the certified chain, not from one field: an entry that joined at a revision whose `as_of` is at or before `published`; no certified leave whose `as_of` is at or before `published`, nor a withdrawal record of the issuer's `published` before it; and the entry's `valid_until`, as of the last certified join or refresh at or before `published`, after `published`. Before the join, or after a leave, the roster says nothing and the walk goes on through vouchers.
+- **A certified roster** (once stage 7.3 is built). The issuer must have been a member at the voucher's `published`, read from the certified chain, not from one field: an entry that joined at a revision whose `as_of` is at or before `published`; no certified leave whose `as_of` is at or before `published`; and the entry's `valid_until`, as of the last certified join or refresh at or before `published`, after `published`. Before the join, or after a leave, the roster says nothing and the walk goes on through vouchers.
 - **Founding standing**, the root.
 
 **A long walk is resumable.** A node that has carried a community since its founding rarely walks more than one step. Jimmy's node, joining a community three years old before 7.3, may walk many generations of vouchers. It works in **batches of 256 records**: it fetches what's missing with `get`, checks what it can, and after 256 records pauses. Its progress is saved in a table (each voucher's state: verified with its interval, refused with the reason, or waiting on named records), so a restart doesn't lose it, and the next batch runs in a later background turn. Anything verified once is reused by every later walk. Batches are paced like other community work, at most one a community every 3 minutes and taking turns with other communities, so a long walk never crowds out sync. Meanwhile the voucher is **pending**, not invalid, and the subject's standing shows as unknown on that node (aim 5). There's no depth beyond which a walk can't finish; it ends at an anchor, at a refusal, or waiting on a record no carrier has. A circle of newcomers vouching for each other never reaches founding or a roster, so it's refused once the walk finds no root.
@@ -184,17 +184,42 @@ A node derives each identity's standing in each community it carries, in its own
 | Standing | Holds at t when |
 | --- | --- |
 | Visitor | none of the below |
-| Subscriber | a participation record, and no later withdrawal |
-| Reader | Subscriber, and founding standing, or 2 vouchers valid at t from distinct issuers |
-| Writer | Reader, and a Writer recognition the subject accepted (5.4), with no withdrawal or resignation since |
+| Subscriber | an active subscription: known only on the subscriber's own node, since participation records are never published (ADR 0047, 4.1) |
+| Reader | founding standing, or 2 vouchers valid at t from distinct issuers, and not [withdrawn](#leaving-and-rejoining) at t |
+| Writer | Reader, and a Writer recognition the subject accepted (5.4), with no membership withdrawal or resignation since the recognition |
 | Moderator | from the certified governance view (ADR 0050, 7.4), or a fixture's `founders`, who inherit it |
 | Founder | from the founding record and certified governance, or a fixture's `founders` |
 
 Higher standings include the lower ones and count once: Bob, a founder, has one vote and one roster entry, not four.
 
-**Told apart, each with its own reason:** *lapsed* (fewer than 2 valid vouchers, with a `lapsed_at`), *withdrawn* (a withdrawal record), *restricted* (discipline; stage 10's records, a fixture kind until then), *pending* (evidence missing, being fetched). The app and the roster read the reason, not only the level.
+**Told apart, each with its own reason:** *lapsed* (fewer than 2 valid vouchers, with a `lapsed_at`), *withdrawn* (a public membership withdrawal, not yet reactivated), *restricted* (discipline; stage 10's records, a fixture kind until then), *pending* (evidence missing, being fetched). The app and the roster read the reason, not only the level.
 
 **Valid until.** For each Reader, `valid_until` is when their standing ends if nothing is renewed: the second-latest expiry among their counted vouchers (one voucher left isn't enough), or their founding standing's end, whichever is later. Stage 7.3's roster entries carry it.
+
+#### Leaving and rejoining
+
+Decided by the maintainer on 2026-12-04 (option 1, split). Subscribing, pausing and unsubscribing stay private for someone who never held recognized membership (ADR 0047, 4.1). Leaving recognized membership is public, so every node ends Kim's standing, and what it lets her do, at the same point; rejoining is public too, and names what it ends.
+
+```text
+membership_withdrawal {
+    after,        // none for Kim's first; otherwise the reactivation it ends
+}
+membership_reactivation {
+    withdrawal,   // the withdrawal it ends
+}
+```
+
+Both are signed by Kim about herself, in the membership scope, about 300 bytes, saying nothing else: no reason, no subscription, no node.
+
+**The chain, not the clock, gives the order.** Kim's withdrawals and reactivations in a community form one chain: a withdrawal with no `after` starts it, and each link names the one before. A link counts only if its author is the author of the link it names, its `published` is at least 24 hours after that link's (so leaving and rejoining over and over builds at most one link a day), and the link it names counts. Where Kim's links fork, two naming the same link or two starting the chain, the lowest ID is taken at each step and the others count for nothing: a function of the records held, so every node holding them agrees whatever order they came in. Kim is **withdrawn at t** when the last link on the chain with `published ≤ t` is a withdrawal. Because each link is dated after the one it names, the chain's order and its dates never disagree. A link that names one the node doesn't hold is pending, and Kim's standing shows as unknown until it comes (aim 5).
+
+**Rejoining** (choice 5). Once reactivated, Kim's unexpired vouchers count again, and so does founding standing still inside its window: nothing in the formula above remembers the gap. A voucher an issuer signed while Kim was withdrawn (an issuer that hadn't heard yet) counts only while she isn't withdrawn, like any other. Roles don't return: a membership withdrawal ends a Writer recognition for good (5.4), and stage 7 reads it as a roster leave and the end of any office ([7.3, 7.4](0050-governance-revisions-and-certification.md)), so becoming a Writer or moderator again takes a new recognition or revision.
+
+**A withdrawal ends what Kim holds, never what she gave.** Her own standing ends at the withdrawal's `published`. But checks of the vouchers she signed read her standing by its basis alone, founding or vouchers, never her withdrawals ([rule 5](#52-membership-vouchers)). This is ADR 0050's lesson with consent: a date the signer chooses may only take something from the signer. If withdrawals entered the issuer check, Kim could sign a withdrawal dated last month and take back a voucher she gave Jimmy, and every voucher Jimmy signed since whose basis needed it, on down his chain. Backdating her withdrawal now only shortens her own history. Certified history is fixed whatever she signs later (ADR 0050). A sponsorship she signed is judged by stage 6's ordering rule, which covers membership withdrawals as it does sponsorship withdrawals (5.5); placements aren't enabled until then.
+
+**What it doesn't stop.** A dishonest member who withdraws and goes on signing vouchers has them counted until her own vouchers expire, at most 30 days: the same bound as a lapsed issuer backdating a voucher. Honest nodes stop vouching at once.
+
+**Signed by the node, on the owner's word.** Kim's node signs the withdrawal when she unsubscribes and its view shows she has held recognized membership since her last withdrawal; and the reactivation when she subscribes again and the chain's last link is a withdrawal, after the community has caught up (ADR 0047, so a node whose remains went learns her chain before extending it). A node whose link lost a fork signs the next one on the chain's winner. Nothing else signs them: lapsing, pausing and a full budget don't.
 
 **Office while lapsed.** A founder or moderator whose Reader standing lapses keeps the office and can't exercise it until standing returns (Doc 24; ADR 0050 counts their seat and refuses their approval). Formal removal is stage 8's, 10's and 12's, never a side effect of lapsing.
 
@@ -211,7 +236,7 @@ Three new kinds, in the membership scope:
 - **`writer_acceptance { recognition }`**: the subject accepts. Without it the recognition is an offer and grants nothing (Doc 24: candidates accept voluntarily). Like ADR 0050's acceptances, it's valid if signed within 14 days of the recognition.
 - **`writer_resignation { recognition }`**: the Writer gives it up. It names the recognition it ends, so it can't be replayed against a later one (as ADR 0050's resignations do). Nothing but a new recognition the subject accepts makes them a Writer again.
 
-**Lapse and return** (Doc 35, decision 28). A Writer whose Reader standing lapses can't start threads or sponsor; when standing comes back, Writer comes back with it, with no new recognition. A **withdrawal** (unsubscribing) ends the recognition for good: Kim rejoining is a Reader again once her vouchers say so (choice 5), and a Writer again only by a new recognition. A recognition can't be retracted by a moderator in stage 5; ending one against the Writer's will is discipline, stage 10's.
+**Lapse and return** (Doc 35, decision 28). A Writer whose Reader standing lapses can't start threads or sponsor; when standing comes back, Writer comes back with it, with no new recognition. A **membership withdrawal** (Kim unsubscribing as a recognized member) ends the recognition for good: Kim rejoining is a Reader again once her vouchers say so (choice 5), and a Writer again only by a new recognition ([Leaving and rejoining](#leaving-and-rejoining)). A recognition can't be retracted by a moderator in stage 5; ending one against the Writer's will is discipline, stage 10's.
 
 **Suggestions.** A moderator's node lists candidates for its owner: Readers with live nominations, ordered by the number of distinct nominators, and Readers its own node has qualifying days with. Stage 6 adds threads and replies to it. It's a list for a person to look at, on that node only. No score is shown or sent.
 
@@ -247,12 +272,14 @@ Added to ADR 0045's table:
 | `writer_recognition` | membership | the founding record, the moderator's basis | a moderator | anyone | anyone carrying the community |
 | `writer_acceptance` | membership | its recognition | the recognition's subject | anyone | anyone carrying the community |
 | `writer_resignation` | membership | its recognition | the recognition's subject | anyone | anyone carrying the community |
+| `membership_withdrawal` | membership | the founding record, the reactivation in `after` | the identity leaving, about itself | anyone | anyone carrying the community |
+| `membership_reactivation` | membership | its withdrawal | that withdrawal's author | anyone | anyone carrying the community |
 | `sponsorship` | content | the founding record | a Writer, Moderator or Founder | anyone | anyone carrying the community |
 | `sponsorship_withdrawal` | content | its sponsorship | the sponsorship's author | anyone | anyone carrying the community |
 
-"Who may write" is checked at the record's `published`, against the standing the records give then; a record whose author's standing can't yet be known waits as pending. `delete` is refused for vouchers, recognitions, acceptances, resignations, sponsorships and their withdrawals. `sponsorship` and `sponsorship_withdrawal` are taken in and checked in stage 5; no placement uses them until stage 6 defines their order.
+"Who may write" is checked at the record's `published`, against the standing the records give then; a record whose author's standing can't yet be known waits as pending. `delete` is refused for vouchers, recognitions, acceptances, resignations, membership withdrawals and reactivations, sponsorships and their withdrawals. A membership withdrawal by someone who never held standing changes nothing, and is kept like any record. `sponsorship` and `sponsorship_withdrawal` are taken in and checked in stage 5; no placement uses them until stage 6 defines their order.
 
-7.1a's revision check gains its first kinds of evidence: `membership_voucher` for roster joins and refreshes (7.3), and `writer_recognition` with its acceptance for 7.4.
+7.1a's revision check gains its first kinds of evidence: `membership_voucher` for roster joins and refreshes and `membership_withdrawal` for leaves (7.3), and `writer_recognition` with its acceptance for 7.4.
 
 ### 5.6 The measured run
 
@@ -265,7 +292,7 @@ Marks are set in `docs/testing/p12-standing.md` before the run, against the aims
 - **A circle:** 10 new identities, all serving each other daily, none served to a member: Readers made, 0.
 - **Self-serving:** an identity that serves only its own posts: Readers made from that, 0.
 - **One machine, many identities:** 5 identities bound to one endpoint, one operator: days credited, never more than the node's own, and what it took to make them Readers compared with 5 nodes.
-- **Churn and outages:** issuers going offline for 1, 7 and 30 days; an issuer leaving; members leaving and rejoining: standing ended before its vouchers' expiry, 0; lapses that come back once work does, with the time it took.
+- **Churn and outages:** issuers going offline for 1, 7 and 30 days; an issuer leaving; members leaving and rejoining: every node showing a leaver withdrawn from the same point, and a rejoiner a Reader again from the same point; standing ended before its vouchers' expiry other than by the member's own withdrawal, 0; lapses that come back once work does, with the time it took.
 - **Founding:** first expiries spread over the 15 days; members still Readers at day 60.
 - **Order and restarts:** every node's view compared, same records, same time: differences, 0. A node that joins at day 90 derives the same standing, with how far it had to walk.
 - **Writers:** a Writer lapses and returns as Writer; withdraws and doesn't; nominations alone make 0 Writers.
@@ -296,11 +323,12 @@ Stage 4 is open: 4.6's six-day run is pending, then 4.7. 5.1 changes the work-re
 
 - **5.1:** each row of the work table above; a 300-byte record and a large file each make one qualifying day; an item pushed without being asked for doesn't count; a record the subject wrote doesn't count, and still keeps the peer reachable and counts as a partner; a shared node's day credited to its worker alone; the day's worker fixed before the day and unchanged by who asks or by a settings change during it; automatic allocation gives the day to whoever's standing ends soonest; an assignment naming an identity the endpoint isn't bound to ignored; two different assignments for one day at one receiver credit nobody and block 30 days at that receiver only, leaving everyone's existing vouchers and standing as they were; assignments never leave the receiver; a voucher's bytes hold no day, size, file, endpoint or address; bad data removes days and blocks 30; a timeout doesn't; 1,000-subject bound drops the fewest days; nothing in the table is ever sent.
 - **5.2:** issued on the third day and not before; renewed at day 20, and not while the work has stopped; not issued while the owner isn't a member, or with vouching off; a voucher from a lapsed issuer, dated after their standing ended, doesn't count; dated before, counts until its 30 days; future-dated, kept and counted once its time comes; self-voucher refused; expired at exactly 30 days; one counted per issuer and subject; two vouchers in one 10-day period, delivered in both orders, leave every node with the lower ID; delete refused.
-- **Issuer basis:** a circle of newcomers refused once the walk ends; a basis voucher not strictly earlier refused, and a basis reaching itself refused; a walk stopped by the node's own view, by founding, and (with 7.3) by a certified roster; a roster anchor refused when the issuer joined after `published`, left or withdrew before it, or had a `valid_until` before it at the last certified transition, even if a later refresh extends it; a three-year chain walked in batches of 256, across a restart, resuming where it paused, reusing what it verified, and valid at the end; a missing record is pending, not invalid.
+- **Issuer basis:** a circle of newcomers refused once the walk ends; a basis voucher not strictly earlier refused, and a basis reaching itself refused; a walk stopped by the node's own view, by founding, and (with 7.3) by a certified roster; a roster anchor refused when the issuer joined after `published`, had a certified leave before it, or had a `valid_until` before it at the last certified transition, even if a later refresh extends it; a three-year chain walked in batches of 256, across a restart, resuming where it paused, reusing what it verified, and valid at the end; a missing record is pending, not invalid.
 - **Keeping the chain:** an expired voucher a valid one depends on is kept, and dropped once a certified roster anchors past it; a newcomer verifies a current voucher from a carrier after every non-dependency has gone; at a full budget, the oldest links go first, the budget isn't exceeded, and the node reports itself a partial history carrier.
 - **Founding:** founding members' nodes vouch for each other from activation; a founding member who worked is still a Reader the day after founding standing ends; one who didn't is not.
 - **5.3:** each standing's row; 2 vouchers from one issuer is not a Reader; 3 issuers then one lapsing leaves a Reader; `valid_until` is the second-latest expiry; founding standing ends with its stagger; lapsed, withdrawn, restricted and pending told apart; a lapsed founder holds office and can't act; shuffled delivery orders and a restart give the same view; rebuild equals incremental.
-- **5.4:** recognition without acceptance grants nothing; acceptance after 14 days doesn't count; lapse and return restores Writer; withdrawal ends it; resignation naming an older recognition does nothing; nominations grant nothing; a non-moderator's recognition refused.
+- **Leaving and rejoining:** a membership withdrawal ends Kim's Reader standing on every node from its `published`, and a reactivation brings back her unexpired vouchers and founding standing, not Writer; withdrawal, reactivation, withdrawal, reactivation delivered in every order give the same view at every t; a link dated less than 24 hours after the one it names, by another author, or naming one that doesn't count, counts for nothing; two forks taken by lowest ID in both delivery orders; a link naming one not held is pending; a backdated withdrawal leaves every voucher Kim signed, and every chain through them, as it was; a withdrawn issuer's later voucher counts until her own vouchers expire, not after; a voucher signed for Kim while she was withdrawn counts only after her reactivation, until it expires; a node unsubscribing for someone who never held standing signs no public record, and for a former Reader signs one; resubscribing signs the reactivation only after catch-up; pausing and lapsing sign nothing; delete refused.
+- **5.4:** recognition without acceptance grants nothing; acceptance after 14 days doesn't count; lapse and return restores Writer; a membership withdrawal ends it, and a reactivation with valid vouchers doesn't restore it; resignation naming an older recognition does nothing; nominations grant nothing; a non-moderator's recognition refused.
 - **5.5:** sponsorship by a Writer checks out, by a Reader refused; bound to its post, author and community; delete refused; a withdrawal by anyone but the sponsor refused; a placement past 14 days refused (with stage 6).
 - **On the simulated network, with real nodes:** Kim serves Alice and Bob records they lack on three days and becomes a Reader on every node; Alice goes offline and Sam's voucher carries Kim through renewal; a node joining later derives the same standing.
 
@@ -314,7 +342,7 @@ Choices 1, 2, 3, 4, 6, 8 and 9 decided by the maintainer on 2026-12-04, with the
 2. **Serving your own posts.** **Decided: doesn't count for technical standing.** Original posts are a social contribution; carrying and distributing other people's is a technical one, and the distinction stays. Added: nothing discourages hosting your own content: it still keeps a peer reachable, counts for picking sources, and counts as social evidence (5.1).
 3. **Founding standing and its stagger.** **Decided: 30 days from activation, plus a deterministic 0–14 days,** so the founding roster doesn't lose standing all at once. Added: founding members start earning ordinary vouchers at activation, not as founding standing nears its end, and nobody keeps special membership privileges for having founded the community ([Founding standing](#founding-standing)).
 4. **Who may read vouchers, nominations and recognitions.** **Decided: anyone.** Membership must be independently verifiable. Added: a voucher establishes that qualifying work occurred, not everything the two nodes did together. It discloses no individual transfers or requested files, no IP addresses or machine identifiers, no detailed work history, and no private viewing or relationships (aim 7; the voucher's fields in 5.2). What it does show: that Alice vouched for Kim in that community.
-5. **Rejoining after unsubscribing.** **Taken: unexpired vouchers count again; roles don't.** Doc 35 (decision 28) keeps unexpired work evidence and ends roles. So Kim back within a month is a Reader at once, and a Writer only by a new recognition.
+5. **Rejoining after unsubscribing.** **Taken: unexpired vouchers count again; roles don't.** Doc 35 (decision 28) keeps unexpired work evidence and ends roles. So Kim back within a month is a Reader at once, and a Writer only by a new recognition. Amended 2026-12-04: leaving and rejoining are public signed records once Kim has held recognized membership ([Leaving and rejoining](#leaving-and-rejoining)).
 6. **How far a node walks an issuer's basis.** **Decided: batches of 256 records, never a depth limit.** A node joining a three-year-old community pauses after 256, keeps its progress, resumes in a later background turn, reuses what it verified, detects cycles and bounds its resource use ([Issuer basis](#issuer-basis)). Added: a voucher can depend on much older ones, so the chain is kept until a certified roster anchors past it, within the owner's budget ([Keeping the chain](#keeping-the-chain)).
 7. **Writer recognitions in stage 5.** **Taken: a Writer can resign; a moderator can't retract.** Retraction against a Writer's will is discipline, with its appeal (stage 10).
 8. **How long a sponsorship lasts.** **Decided: 14 days to be placed.** The maintainer replaced deletion: it had ADR 0050's ordering problem, one node getting the placement first and another the deletion. Now a sponsor withdraws with a signed record; stage 6 must define deterministic publication and withdrawal semantics before placements are enabled; and a withdrawal never invalidates a thread already legitimately published ([5.5](#55-sponsorship)).
@@ -326,8 +354,14 @@ Choices 1, 2, 3, 4, 6, 8 and 9 decided by the maintainer on 2026-12-04, with the
 Besides the choices, three corrections, each now in the text:
 
 - **Voucher intake didn't depend on arrival order.** Refusing a third voucher within 10 days kept whichever two came first, so nodes could keep different ones. Now each 10-day period admits the voucher with the lowest ID ([One voucher a period](#one-voucher-a-period)).
-- **A certified roster as historical proof** checked `valid_until` alone. Now it checks that membership covered the voucher's `published`: the join before it, no leave or withdrawal before it, and the `valid_until` certified as of then ([Issuer basis](#issuer-basis)).
+- **A certified roster as historical proof** checked `valid_until` alone. Now it checks that membership covered the voucher's `published`: the join before it, no certified leave before it (amended: no withdrawal record either, see the amendment below), and the `valid_until` certified as of then ([Issuer basis](#issuer-basis)).
 - **The 30-day expiry** is now one of 5.2's numbered checks, not only a definition.
+
+### Amendment: leaving membership is public (2026-12-04)
+
+The spec had unsubscribing sign only ADR 0047's private withdrawal. Other nodes, which count Kim as a Reader from her public vouchers, would never see it, so her standing and Writer recognition would run on everywhere until they expired. The maintainer chose option 1, split: subscriptions, pauses and unsubscriptions of people who never held recognized membership stay private; leaving recognized membership is a new public signed record, rejoining a public reactivation naming it; unexpired vouchers count again and Writer and leadership roles don't return; the result is the same in any arrival order and can be checked at any past time. Written into [Leaving and rejoining](#leaving-and-rejoining), 5.2's issuing conditions, 5.3's table, the rights table and the tests. Participation records are no longer part of anyone's public standing: Subscriber is known only on the subscriber's own node.
+
+One call made in writing it, for the maintainer to check: **a withdrawal never takes back what its author signed.** The issuer check of rule 5 ignores withdrawals, and the certified-roster anchor no longer reads them, so a backdated withdrawal can't cancel vouchers the leaver gave others (and the chains built on them). The cost: a dishonest member who withdraws and keeps vouching is counted until her own vouchers expire, at most 30 days, the bound a lapsed issuer already has.
 
 ## Consequences
 
