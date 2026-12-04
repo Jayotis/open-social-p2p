@@ -631,6 +631,15 @@ fn mark(ok: bool) -> &'static str {
     if ok { "**met**" } else { "**missed**" }
 }
 
+/// A mark over `cases`: with none, nothing was judged, which isn't a pass.
+fn mark_over(ok: bool, cases: usize) -> &'static str {
+    if cases == 0 {
+        "**inconclusive**: nothing to judge"
+    } else {
+        mark(ok)
+    }
+}
+
 /// The part's marks and what's reported with them.
 pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     let mut out = String::new();
@@ -661,6 +670,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     );
     let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
     let mut share_ok = true;
+    let mut share_days = 0;
     let mut alice_by_day = BTreeMap::new();
     for d in &saved.days_seen {
         let all = d
@@ -670,8 +680,11 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         let alice = d.sent.first().copied().unwrap_or_default();
         let records = alice.records as f64 / all.records.max(1) as f64;
         let media = alice.media_bytes as f64 / all.media_bytes.max(1) as f64;
-        if d.day >= 3 && (records > 0.10 || media > 0.10) {
-            share_ok = false;
+        if d.day >= 3 {
+            share_days += 1;
+            if records > 0.10 || media > 0.10 {
+                share_ok = false;
+            }
         }
         alice_by_day.insert(d.day, upload(&alice));
         let _ = writeln!(
@@ -689,7 +702,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         let _ = writeln!(
             out,
             "- From day 3, at most 10% of records and of file bytes from Alice's node: {}",
-            mark(share_ok)
+            mark_over(share_ok, share_days)
         );
         match (alice_by_day.get(&1), alice_by_day.get(&5)) {
             (Some(&d1), Some(&d5)) => {
@@ -730,14 +743,17 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         .collect();
     let _ = writeln!(
         out,
-        "- Online all of their first day: {}; with {PEERS_WANTED} reachable peers other than Alice within 24 hours: {} ({}). Hours to get them: median {}, 90th {}, max {}. Those short had at most {:?} peers",
+        "- Online all of their first day: {}; with {PEERS_WANTED} reachable peers other than Alice within 24 hours: {} ({}). Hours to get them: median {}, 90th {}, max {}.{}",
         first_day.len(),
         found,
-        mark(found == first_day.len()),
+        mark_over(found == first_day.len(), first_day.len()),
         show(quantile(&at, 0.5)),
         show(quantile(&at, 0.9)),
         show(at.last().copied()),
-        short.iter().max()
+        match short.iter().max() {
+            Some(most) => format!(" Those short had at most {most} peers"),
+            None => String::new(),
+        }
     );
     let apart: Vec<f64> = saved
         .newcomers
@@ -784,7 +800,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         "- Joined by day 4 and online at least 24 hours: {}; served a record or a whole file: {} ({}); named a reachable peer or partner by another subscriber at the end: {}",
         due.len(),
         worked,
-        mark(worked == due.len()),
+        mark_over(worked == due.len(), due.len()),
         named
     );
 
