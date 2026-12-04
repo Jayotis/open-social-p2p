@@ -314,6 +314,8 @@ Doc 42 puts stage 5 (standing) before stage 7, because rosters come from members
 - **7.3** reads stage 5's vouchers. Joins, refreshes and leaves can be built and tested with fixture evidence, but the real evidence waits for stage 5's code.
 - **7.5** runs once 7.3 reads real vouchers, so churn is real expiry and renewal. The exploratory large rosters can run earlier, on fixtures.
 
+**Paused after 7.1a (2026-12-04).** The maintainer put stage 5 back ahead of the rest of stage 7, as Doc 42 orders it. 7.1b and the parts after it resume once stage 5 is built ([ADR 0048, Order of building](0048-community-standing-and-sponsorship.md#order-of-building)).
+
 ## Tests
 
 - **7.1:** round trip of each kind; size limits; a revision missing a bound record isn't applied; a delete of bound evidence is ignored, and of an approval refused; at a full budget, other community records go first, then the oldest bound records, the budget is never exceeded and the node reports itself a partial history carrier; a stale proposal refused; two changes in one slot refused, a duplicate applied once; every change kind declares its conflict rule and none is `Contradicts`; an approval or acceptance past its `until` not counted; an honest proposer leaves out a change whose consent it holds a withdrawal for; an approval by a founder who has since left not counted; the derived view rebuilt from certified revisions equals the incremental one and survives a restart.
