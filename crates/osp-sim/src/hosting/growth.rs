@@ -15,7 +15,9 @@
 //! The harness keeps, each hour, who's online and who holds each file
 //! (a node away keeps what it held), and each day what every node sent, by
 //! kind. A newcomer's reachable peers are read each hour of its first day.
-//! `analyze` turns that into the part's marks.
+//! Each hour a node outside the community samples fetches from the
+//! subscribers (`sample_fetches`). `report` turns that into the part's
+//! marks.
 //!
 //! A trial (`Settings::trial_hours`) sizes the run first: every subscriber
 //! joins in the first hour, Alice has posted three days of files, and the
@@ -61,6 +63,13 @@ const PEERS_WANTED: usize = 3;
 const TARGET: usize = 3;
 /// Every this many subscribers, one node's home is measured on disk.
 const DISK_SAMPLE_EVERY: usize = 100;
+/// Sampled fetches an hour, holders tried for each, and the wait for each.
+const SAMPLES: usize = 10;
+const TRIES: usize = 5;
+const TRY_WAIT: Duration = Duration::from_secs(10);
+/// Mixed into the seed for the samples' own random choices, so sampling
+/// leaves the run's joins and absences as they were.
+const SAMPLE_SEED: u64 = 0x5a3b_1e5f;
 
 pub struct Settings {
     pub dir: PathBuf,
@@ -144,6 +153,21 @@ pub struct Hour {
     pub wall_secs: f64,
     pub cpu_secs: f64,
     pub rounds: usize,
+    #[serde(default)]
+    pub fetches: Fetches,
+}
+
+/// One hour's sampled fetches: reachability, as a node outside the
+/// community sees it, of files posted at least an hour before, from the
+/// subscribers holding them online (never Alice).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Fetches {
+    pub tried: usize,
+    pub fetched: usize,
+    /// No subscriber holding it was online: nothing to fetch from.
+    pub no_copy_online: usize,
+    /// Every holder tried (at most `TRIES`) failed.
+    pub failed: usize,
 }
 
 /// One subscriber's first day, and its work.
@@ -212,6 +236,10 @@ pub struct Saved {
     pub newcomers: BTreeMap<usize, Newcomer>,
     pub days_seen: Vec<Day>,
     pub wall_secs: u64,
+    /// Whole files each subscriber served the sampling nodes: not work for
+    /// another subscriber.
+    #[serde(default)]
+    pub probe_served: BTreeMap<usize, u64>,
 }
 
 pub async fn run(s: &Settings) -> Result<String> {
@@ -267,6 +295,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut traffic_hour_start: Vec<CommunityTraffic> = vec![CommunityTraffic::default()];
     let mut decisions = Decisions::default();
     let mut last_hours: Vec<f64> = Vec::new();
+    let mut sample_rng = Rng::new(s.seed ^ SAMPLE_SEED);
 
     for hour in 0..total_hours {
         let (day, hh) = (hour / 24, hour % 24);
@@ -426,6 +455,18 @@ pub async fn run(s: &Settings) -> Result<String> {
                 c.peers_at_hour = Some(hour - c.joined_hour);
             }
         }
+        let fetches = sample_fetches(
+            hour,
+            &homes,
+            &net,
+            &settings,
+            &saved.files,
+            &holders,
+            &peers,
+            &mut sample_rng,
+            &mut saved.probe_served,
+        )
+        .await?;
         let now: Vec<CommunityTraffic> = peers.iter().map(|p| p.node.community_traffic()).collect();
         traffic_hour_start.resize(now.len(), CommunityTraffic::default());
         let mut sent = CommunityTraffic::default();
@@ -444,6 +485,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             wall_secs: hour_began.elapsed().as_secs_f64(),
             cpu_secs: cpu_secs() - cpu_began,
             rounds,
+            fetches,
         };
         serde_json::to_writer(&mut hours_out, &h)?;
         hours_out.write_all(b"\n")?;
@@ -528,6 +570,89 @@ pub async fn run(s: &Settings) -> Result<String> {
     let text = report(&saved, &hours);
     std::fs::write(s.dir.join("report.md"), &text)?;
     Ok(text)
+}
+
+/// The hour's sampled fetches. A node outside the community, new each hour
+/// so nothing it fetched before helps it, fetches up to `SAMPLES` files
+/// posted at least an hour before, at random, each from up to `TRIES` of
+/// the subscribers holding it online, one at a time, as a viewer would.
+/// Holders serve a community's file to anyone while subscribed.
+#[allow(clippy::too_many_arguments)]
+async fn sample_fetches(
+    hour: i64,
+    homes: &Path,
+    net: &SimNet,
+    settings: &SimSettings,
+    files: &[File],
+    holders: &[Bits],
+    peers: &[Peer],
+    rng: &mut Rng,
+    probe_served: &mut BTreeMap<usize, u64>,
+) -> Result<Fetches> {
+    let mut due: Vec<usize> = (0..files.len())
+        .filter(|&f| files[f].posted_hour < hour)
+        .collect();
+    rng.shuffle(&mut due);
+    due.truncate(SAMPLES);
+    let mut fetches = Fetches::default();
+    if due.is_empty() {
+        return Ok(fetches);
+    }
+    let name = format!("Probe-{hour:03}");
+    let probe = Peer::start(homes, net, &name, 64, settings.clone()).await?;
+    let mut tasks = Vec::new();
+    for f in due {
+        fetches.tried += 1;
+        let mut from: Vec<usize> = holders[f]
+            .iter()
+            .filter(|&n| n != ALICE && peers[n].online())
+            .collect();
+        if from.is_empty() {
+            fetches.no_copy_online += 1;
+            continue;
+        }
+        rng.shuffle(&mut from);
+        from.truncate(TRIES);
+        let mut addrs = Vec::new();
+        for &n in &from {
+            let addr = peers[n]
+                .node
+                .media_addr()
+                .await
+                .context("no media endpoint")?;
+            addrs.push((n, addr));
+        }
+        let node = probe.node.clone();
+        let blob = files[f].blob;
+        tasks.push(tokio::spawn(async move {
+            for (n, addr) in addrs {
+                let got = tokio::time::timeout(
+                    TRY_WAIT,
+                    node.download_blob_from(&blob, FILE_BYTES as u64, &[addr]),
+                )
+                .await;
+                match got {
+                    Ok(Ok(_)) => return Some(n),
+                    Ok(Err(e)) => debug!(file = f, from = n, "sampled fetch: {e:#}"),
+                    Err(_) => debug!(file = f, from = n, "sampled fetch timed out"),
+                }
+            }
+            None
+        }));
+    }
+    for t in tasks {
+        match t.await? {
+            Some(n) => {
+                fetches.fetched += 1;
+                *probe_served.entry(n).or_default() += 1;
+            }
+            None => fetches.failed += 1,
+        }
+    }
+    let home = probe.home.clone();
+    probe.shutdown().await?;
+    std::fs::remove_dir_all(&home).ok();
+    Ok(fetches)
 }
 
 /// Alice's node posts one new file in a note, at `hour` (-1 before the
@@ -791,7 +916,8 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         .iter()
         .filter(|(n, _)| {
             let t = sent_total(*n);
-            t.records > 0 || t.whole_files > 0
+            let to_probe = saved.probe_served.get(n).copied().unwrap_or(0);
+            t.records > 0 || t.whole_files > to_probe
         })
         .count();
     let named = due.iter().filter(|(_, c)| c.named_by > 0).count();
@@ -860,6 +986,37 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             c.iter().filter(|&&(r, _)| r == 0).count(),
             c.iter().filter(|&&(_, a)| a == 0).count(),
             show(quantile(&held, 0.5)),
+        );
+    }
+
+    // Reachability: sampled fetches, reported and not marked.
+    let _ = writeln!(out, "\n## Sampled fetches\n");
+    let _ = writeln!(
+        out,
+        "Each hour a node outside the community fetches up to {SAMPLES} files posted at least an hour before, each from up to {TRIES} subscribers holding it online, never Alice. Its fetches are left out of \"Newcomers get work\".\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Tried | Fetched | No subscriber copy online | Failed |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    let mut by_day: BTreeMap<i64, Fetches> = BTreeMap::new();
+    for h in hours {
+        let d = by_day.entry(h.hour / 24).or_default();
+        d.tried += h.fetches.tried;
+        d.fetched += h.fetches.fetched;
+        d.no_copy_online += h.fetches.no_copy_online;
+        d.failed += h.fetches.failed;
+    }
+    for (day, f) in &by_day {
+        let _ = writeln!(
+            out,
+            "| {day} | {} | {} ({}) | {} | {} |",
+            f.tried,
+            f.fetched,
+            pct(f.fetched, f.tried),
+            f.no_copy_online,
+            f.failed
         );
     }
 
