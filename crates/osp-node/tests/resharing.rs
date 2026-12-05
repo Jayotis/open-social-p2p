@@ -66,6 +66,11 @@ fn sim(net: &SimNet) -> SimSettings {
     SimSettings {
         network: Some(net.link(Link::default())),
         machine_names: true,
+        // Each test asks to be listed once it has what it wants listed. A
+        // node's own ask, at a random time in its first 5 minutes, could
+        // come first and be read with nothing to list; asking again then
+        // doesn't bring the next read any sooner.
+        ask_listing_wait: Duration::from_secs(3600),
         ..SimSettings::default()
     }
 }
@@ -150,6 +155,20 @@ async fn post_photo(node: &Node, dir: &Path, text: &str) -> (ObjectId, BlobHash)
         panic!("not shown")
     };
     (id, item.attachments[0].attachment.blob)
+}
+
+/// Lets go of every file of `post` on `node`: the photo and its thumbnail.
+/// A check picks one of them, so one kept would still pass some checks.
+async fn let_go_of_media(node: &Node, post: ObjectId) {
+    let ClientResponse::Item { item } = call(node, ClientRequest::Show { id: post }).await else {
+        panic!("not shown")
+    };
+    for shown in &item.attachments {
+        let a = &shown.attachment;
+        for blob in std::iter::once(a.blob).chain(a.thumbnail.as_ref().map(|t| t.blob)) {
+            node.let_go_of_blob(&blob).await.unwrap();
+        }
+    }
 }
 
 /// Who reshared a found post, and whether they host it, as `osp show` says.
@@ -479,12 +498,12 @@ async fn failed_checks_list_a_hosting_reshare_as_plain() {
     capture_logs();
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(72);
-    let (directory, kim, post, photo) =
+    let (directory, kim, post, _) =
         kim_and_directory(dir.path(), &net, Duration::from_millis(500), 16).await;
 
     // Carol's copy is gone before the directory first checks it.
     let carol = resharer(dir.path(), &net, &directory, "Carol", post, true).await;
-    carol.let_go_of_blob(&photo).await.unwrap();
+    let_go_of_media(&carol, post).await;
     assert!(carol.ask_to_be_listed().await);
     wait_for_listing(
         &net,
@@ -498,7 +517,7 @@ async fn failed_checks_list_a_hosting_reshare_as_plain() {
     let jimmy = resharer(dir.path(), &net, &directory, "Jimmy", post, true).await;
     assert!(jimmy.ask_to_be_listed().await);
     wait_for_listing(&net, &directory, jimmy.identity(), Some(vec![(post, true)])).await;
-    jimmy.let_go_of_blob(&photo).await.unwrap();
+    let_go_of_media(&jimmy, post).await;
     let lost = Instant::now();
     wait_for_listing(
         &net,
@@ -947,7 +966,7 @@ async fn a_resharer_failing_two_checks_in_a_row_stops_being_named() {
         named_by(&media_hosts_as_stranger(&net, &kim, post, photo).await).contains(&jimmy.node_id())
     })
     .await;
-    jimmy.let_go_of_blob(&photo).await.unwrap();
+    let_go_of_media(&jimmy, post).await;
     let lost = Instant::now();
     until("Jimmy is still named", async || {
         !named_by(&media_hosts_as_stranger(&net, &kim, post, photo).await)
