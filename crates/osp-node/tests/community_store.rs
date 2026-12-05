@@ -65,6 +65,7 @@ async fn records_by_a_revoked_key_are_refused() {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     );
     let founded = SignedObject::sign_certified(&old, &founding).unwrap();
@@ -101,6 +102,7 @@ async fn whats_stored_survives_a_restart() {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     );
     let founded = SignedObject::sign(&alice, &founding).unwrap();

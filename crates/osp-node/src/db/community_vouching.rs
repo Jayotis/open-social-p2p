@@ -23,7 +23,7 @@ use osp_proto::{
 };
 use rusqlite::{OptionalExtension, params};
 
-use super::{Db, community_walk};
+use super::{Db, community_standing, community_walk};
 
 /// Most subjects a community's work table keeps (ADR 0048 §5.1).
 pub(crate) const MAX_WORK_SUBJECTS: i64 = 1_000;
@@ -132,8 +132,10 @@ impl Db {
 
     /// The vouchers `owner`'s node is due to sign in `community` at `now`,
     /// and the basis they name. None if the owner isn't a recognized member
-    /// now by the vouchers this node has walked, or by founding standing.
-    /// Whether the subject has withdrawn is part 5.3's.
+    /// now by the vouchers this node has walked, or by founding standing,
+    /// or is withdrawn, restricted or of unknown standing. A subject who
+    /// has withdrawn gets none, nor one with a membership link waiting for
+    /// the link it names, until that's resolved.
     pub(crate) fn vouchers_due(
         &self,
         community: &CommunityId,
@@ -143,6 +145,14 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
+        // Standing as of now: the owner vouches only while a member, not
+        // withdrawn, restricted or unknown, and for nobody withdrawn
+        // (ADR 0048 §5.2, "Leaving and rejoining").
+        community_standing::refresh(&tx, community, now)?;
+        let owner_now = community_standing::read(&tx, community, owner)?;
+        if !matches!(owner_now.status, standing::Status::Member { .. }) {
+            return Ok(None);
+        }
         let Some(basis) = owner_basis(&tx, community, owner, now)? else {
             return Ok(None);
         };
@@ -164,6 +174,18 @@ impl Db {
             .collect::<rusqlite::Result<_>>()?;
         let mut due = Vec::new();
         for (subject, days) in subjects {
+            let key: PublicKey = subject.parse()?;
+            // Withdrawn, or a link of theirs still waiting, which may be a
+            // withdrawal: deferred until it's known. A newcomer whose
+            // vouchers are being walked isn't held back.
+            if let standing::Status::Withdrawn { .. } =
+                community_standing::read(&tx, community, &key)?.status
+            {
+                continue;
+            }
+            if community_standing::link_pending(&tx, community, &key)? {
+                continue;
+            }
             // The owner's latest voucher for the subject that this node
             // keeps, walked or not.
             let own: Option<(String, i64)> = tx
@@ -188,7 +210,7 @@ impl Db {
                 _ => None,
             };
             due.push(Due {
-                subject: subject.parse()?,
+                subject: key,
                 renews,
             });
         }
@@ -300,6 +322,7 @@ mod tests {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         });
         let obj = sign_at(alice, None, body, T0);
         let id = CommunityId::of_founding(obj.id());
@@ -405,6 +428,100 @@ mod tests {
         );
         // Bob's expires at day 55: one issuer isn't enough.
         assert_eq!(due(&db, &c, &alice, T0 + 55 * DAY_MS), None);
+    }
+
+    /// Kim's node served Alice's on 3 days, but Kim has withdrawn: nothing
+    /// is due for her until she rejoins. Alice withdrawn vouches for
+    /// nobody; Rita, a founding member under discipline, neither.
+    #[test]
+    fn none_for_a_withdrawn_subject_nor_from_a_withdrawn_or_restricted_owner() {
+        use osp_proto::standing::{MembershipReactivation, MembershipWithdrawal};
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
+        let body = CommunityBody::FixtureFounding(FixtureFounding {
+            name: "Gardeners".into(),
+            members: vec![alice.public(), bob.public(), rita.public()],
+            rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
+            restricted: vec![rita.public()],
+        });
+        let found = sign_at(&alice, None, body, T0);
+        let c = CommunityId::of_founding(found.id());
+        subscribed(&db, &found, &c);
+        work(&db, &c, &kim, &[1, 2, 3]);
+        work(&db, &c, &bob, &[1, 2, 3]);
+        let left = sign_at(
+            &kim,
+            Some(c),
+            CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after: None }),
+            at(2),
+        );
+        take(&db, &c, &left, at(3));
+        let subjects = |d: Option<Vec<Due>>| {
+            let mut s: Vec<_> = d.unwrap().into_iter().map(|d| d.subject).collect();
+            s.sort();
+            s
+        };
+        assert_eq!(subjects(due(&db, &c, &alice, at(3))), [bob.public()]);
+        assert_eq!(due(&db, &c, &rita, at(3)), None, "restricted");
+
+        let back = sign_at(
+            &kim,
+            Some(c),
+            CommunityBody::MembershipReactivation(MembershipReactivation {
+                withdrawal: left.id(),
+            }),
+            at(3) + DAY_MS,
+        );
+        take(&db, &c, &back, at(4));
+        work(&db, &c, &kim, &[4]);
+        let mut both = vec![bob.public(), kim.public()];
+        both.sort();
+        assert_eq!(subjects(due(&db, &c, &alice, at(4))), both);
+
+        // Bob's reactivation comes before the withdrawal it names: his
+        // standing is unknown, and his voucher waits until it's resolved.
+        // Lee, a newcomer with a voucher still being walked, isn't held back.
+        let lee = key(7);
+        work(&db, &c, &lee, &[2, 3, 4]);
+        let walking = voucher(&bob, c, &lee, &[], 4);
+        db.receive_community(&walking, None, at(4), |o| o.verify())
+            .unwrap();
+        let bob_left = sign_at(
+            &bob,
+            Some(c),
+            CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after: None }),
+            at(1),
+        );
+        let bob_back = sign_at(
+            &bob,
+            Some(c),
+            CommunityBody::MembershipReactivation(MembershipReactivation {
+                withdrawal: bob_left.id(),
+            }),
+            at(2) + DAY_MS,
+        );
+        let peer = Some(key(9).public());
+        db.receive_community(&bob_back, peer, at(4), |o| o.verify())
+            .unwrap();
+        let mut kim_lee = vec![kim.public(), lee.public()];
+        kim_lee.sort();
+        assert_eq!(subjects(due(&db, &c, &alice, at(4) + 1)), kim_lee);
+        db.receive_community(&bob_left, peer, at(4), |o| o.verify())
+            .unwrap();
+        let mut all = vec![bob.public(), kim.public(), lee.public()];
+        all.sort();
+        assert_eq!(subjects(due(&db, &c, &alice, at(4) + 2)), all);
+
+        let alice_left = sign_at(
+            &alice,
+            Some(c),
+            CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after: None }),
+            at(5),
+        );
+        take(&db, &c, &alice_left, at(5));
+        assert_eq!(due(&db, &c, &alice, at(5) + 1), None);
     }
 
     /// The work table keeps 30 days, and 1,000 subjects a community: past

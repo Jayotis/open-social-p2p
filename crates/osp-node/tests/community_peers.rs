@@ -102,6 +102,7 @@ async fn two_new_subscribers_find_each_other_without_the_founder() {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     );
     let gardeners = CommunityId::of_founding(founded.id());

@@ -1,0 +1,853 @@
+//! Derived standing (ADR 0048 §5.3, part 5.3b): each identity's standing in
+//! each community this node subscribes to, from the records and the walk's
+//! verdicts alone, kept up to date a few identities at a time.
+//!
+//! Triggers note in `community_standing_dirty` every identity a change
+//! names: a voucher for it taken in, walked, displaced or gone; a
+//! withdrawal or reactivation of its own stored or gone; a whole community
+//! ('*') when its founding record comes or goes. A voucher that becomes
+//! known re-walks those whose basis named it, and their verdicts name their
+//! subjects in turn. [`Db::refresh_standing`] recomputes only those, the
+//! identities whose `next_change_ms` has come (the timer: a voucher
+//! starting or expiring, founding standing ending, a link coming into
+//! effect), and those whose link stopped or started waiting. Nothing is
+//! scanned.
+//!
+//! [`Db::rebuild_standing`] derives the same from scratch; a test holds the
+//! two to each other, across shuffled arrival orders and a restart.
+//!
+//! An identity the records say nothing about has no row, and reads as a
+//! Visitor who was never a member. Subscriber is known only on the
+//! subscriber's own node, and is the node's to add for its owner.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Context, Result, bail};
+use iroh::PublicKey;
+use osp_proto::{
+    Payload, SignedObject,
+    community::CommunityId,
+    standing::{
+        self, Facts, IssuerBasis, Level, LinkFacts, Office, Standing, Status, VoucherFacts,
+    },
+};
+use rusqlite::{OptionalExtension, Transaction, params};
+
+use super::Db;
+
+/// The dirty mark for a whole community.
+const ALL: &str = "*";
+
+/// What a refresh did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Refreshed {
+    /// Rows read to find what to recompute: dirty marks and standing rows
+    /// whose time has come. A refresh with nothing to do reads none.
+    pub examined: usize,
+    /// Identities recomputed.
+    pub derived: usize,
+}
+
+/// What every identity's standing in one community reads alike, from its
+/// founding record alone: activation and a fixture's roles. Loaded only
+/// when there's something to recompute.
+struct Community {
+    id: CommunityId,
+    /// Activation, from the founding record's own date.
+    activation: Option<i64>,
+    founders: BTreeSet<PublicKey>,
+    writers: BTreeSet<PublicKey>,
+    restricted: BTreeSet<PublicKey>,
+}
+
+impl Community {
+    fn load(tx: &Transaction, id: &CommunityId) -> Result<Self> {
+        let mut c = Self {
+            id: *id,
+            activation: None,
+            founders: BTreeSet::new(),
+            writers: BTreeSet::new(),
+            restricted: BTreeSet::new(),
+        };
+        let signed: Option<String> = tx
+            .query_row(
+                "SELECT signed FROM community_records WHERE id = ?1",
+                params![id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(signed) = signed else {
+            return Ok(c);
+        };
+        let obj: SignedObject =
+            serde_json::from_str(&signed).context("corrupt community record")?;
+        let Payload::Community(record) = obj.stored_payload()? else {
+            bail!("a stored community record isn't one");
+        };
+        c.activation = Some(
+            osp_proto::parse_rfc3339_ms(&record.published)
+                .context("a founding record's date can't be read")?,
+        );
+        c.roles(record);
+        Ok(c)
+    }
+
+    /// A fixture's founders, writers and restricted identities, standing in
+    /// for certified offices, recognitions (5.4) and discipline (stage 10).
+    #[cfg(feature = "community-fixtures")]
+    fn roles(&mut self, record: osp_proto::community::CommunityRecord) {
+        if let osp_proto::community::CommunityBody::FixtureFounding(f) = record.body {
+            self.founders = f.founders.into_iter().collect();
+            self.writers = f.writers.into_iter().collect();
+            self.restricted = f.restricted.into_iter().collect();
+        }
+    }
+
+    #[cfg(not(feature = "community-fixtures"))]
+    fn roles(&mut self, _record: osp_proto::community::CommunityRecord) {}
+
+    /// Every identity the records say something about, for a rebuild.
+    fn named(&self, tx: &Transaction) -> Result<BTreeSet<String>> {
+        let mut who: BTreeSet<String> = self.restricted.iter().map(|k| k.to_string()).collect();
+        let rows: Vec<String> = tx
+            .prepare(
+                "SELECT member FROM community_members WHERE community = ?1
+                 UNION
+                 SELECT subject FROM community_walk
+                 WHERE community = ?1 AND verdict IN ('valid', 'todo', 'waiting')
+                 UNION
+                 SELECT actor FROM community_records
+                 WHERE community = ?1
+                   AND kind IN ('membership_withdrawal', 'membership_reactivation')
+                 UNION
+                 SELECT author FROM community_pending_links WHERE community = ?1",
+            )?
+            .query_map(params![self.id.to_string()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        who.extend(rows);
+        Ok(who)
+    }
+}
+
+/// Whether `identity` has a withdrawal or reactivation in `community`
+/// waiting for the link it names.
+pub(super) fn link_pending(
+    conn: &rusqlite::Connection,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM community_pending_links WHERE community = ?1 AND author = ?2",
+            params![community.to_string(), identity.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn is_member(tx: &Transaction, community: &CommunityId, identity: &PublicKey) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM community_members WHERE community = ?1 AND member = ?2",
+            params![community.to_string(), identity.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// A link's facts from its stored signed bytes, if it's a link.
+fn link_of(id: &str, signed: &str) -> Result<Option<LinkFacts>> {
+    let obj: SignedObject = serde_json::from_str(signed).context("corrupt community record")?;
+    let Payload::Community(record) = obj.stored_payload()? else {
+        bail!("a stored community record isn't one");
+    };
+    Ok(LinkFacts::of(id.parse()?, &record))
+}
+
+/// One identity's row, as derived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    standing: Standing,
+    link_pending: bool,
+    next_change: Option<i64>,
+}
+
+/// `identity`'s standing in `c` at `now`, or None if the records say
+/// nothing about it.
+fn derive(tx: &Transaction, c: &Community, identity: &PublicKey, now: i64) -> Result<Option<Row>> {
+    let community = c.id.to_string();
+    let who = identity.to_string();
+    let mut vouchers = Vec::new();
+    let mut undecided = Vec::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT id, issuer, published_ms, basis, verdict FROM community_walk
+             WHERE community = ?1 AND subject = ?2
+               AND verdict IN ('valid', 'todo', 'waiting')",
+        )?;
+        let mut q = stmt.query(params![community, who])?;
+        while let Some(r) = q.next()? {
+            let facts = VoucherFacts {
+                id: r.get::<_, String>(0)?.parse()?,
+                issuer: r.get::<_, String>(1)?.parse()?,
+                subject: *identity,
+                published_ms: r.get(2)?,
+                basis: serde_json::from_str::<IssuerBasis>(&r.get::<_, String>(3)?)?,
+            };
+            if r.get::<_, String>(4)? == "valid" {
+                vouchers.push(facts);
+            } else {
+                undecided.push(facts);
+            }
+        }
+    }
+    let links: Vec<LinkFacts> = tx
+        .prepare(
+            "SELECT id, signed FROM community_records
+             WHERE community = ?1 AND actor = ?2
+               AND kind IN ('membership_withdrawal', 'membership_reactivation')",
+        )?
+        .query_map(params![community, who], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(id, signed)| link_of(&id, &signed).transpose())
+        .collect::<Result<_>>()?;
+    let chain = standing::chain(identity, &links);
+
+    // Founding standing, and a fixture's roles, are its members', from
+    // activation.
+    let since = match c.activation {
+        Some(a) if is_member(tx, &c.id, identity)? => Some(a),
+        _ => None,
+    };
+    let founding = since.map(|a| (a, standing::founding_until(&c.id, identity, a)));
+    let facts = Facts {
+        founding,
+        vouchers: &vouchers,
+        undecided: &undecided,
+        chain: &chain,
+        link_pending: link_pending(tx, &c.id, identity)?,
+        writer_since: since.filter(|_| c.writers.contains(identity)),
+        office: since
+            .filter(|_| c.founders.contains(identity))
+            .map(|s| (Office::Founder, s)),
+        restricted: c.restricted.contains(identity),
+        subscribed: false,
+    };
+    if facts.founding.is_none()
+        && vouchers.is_empty()
+        && undecided.is_empty()
+        && chain.is_empty()
+        && !facts.link_pending
+        && !facts.restricted
+    {
+        return Ok(None);
+    }
+    Ok(Some(Row {
+        standing: standing::standing(identity, now, &facts),
+        link_pending: facts.link_pending,
+        next_change: standing::next_change(now, &facts),
+    }))
+}
+
+fn status_cols(s: &Status) -> (&'static str, Option<i64>) {
+    match *s {
+        Status::Member { valid_until } => ("member", Some(valid_until)),
+        Status::Lapsed { at } => ("lapsed", Some(at)),
+        Status::Withdrawn { since } => ("withdrawn", Some(since)),
+        Status::Restricted => ("restricted", None),
+        Status::Pending => ("pending", None),
+        Status::Never => ("never", None),
+    }
+}
+
+fn status_from(name: &str, at: Option<i64>) -> Result<Status> {
+    let at = || at.context("a standing's time is missing");
+    Ok(match name {
+        "member" => Status::Member { valid_until: at()? },
+        "lapsed" => Status::Lapsed { at: at()? },
+        "withdrawn" => Status::Withdrawn { since: at()? },
+        "restricted" => Status::Restricted,
+        "pending" => Status::Pending,
+        "never" => Status::Never,
+        other => bail!("unknown standing {other}"),
+    })
+}
+
+fn level_name(l: Level) -> &'static str {
+    match l {
+        Level::Visitor => "visitor",
+        Level::Subscriber => "subscriber",
+        Level::Reader => "reader",
+        Level::Writer => "writer",
+        Level::Moderator => "moderator",
+        Level::Founder => "founder",
+    }
+}
+
+fn level_from(name: &str) -> Result<Level> {
+    Ok(match name {
+        "visitor" => Level::Visitor,
+        "subscriber" => Level::Subscriber,
+        "reader" => Level::Reader,
+        "writer" => Level::Writer,
+        "moderator" => Level::Moderator,
+        "founder" => Level::Founder,
+        other => bail!("unknown level {other}"),
+    })
+}
+
+fn office_name(o: Office) -> &'static str {
+    match o {
+        Office::Moderator => "moderator",
+        Office::Founder => "founder",
+    }
+}
+
+fn office_from(name: &str) -> Result<Office> {
+    Ok(match name {
+        "moderator" => Office::Moderator,
+        "founder" => Office::Founder,
+        other => bail!("unknown office {other}"),
+    })
+}
+
+/// Recomputes `identity`'s row.
+fn store(tx: &Transaction, c: &Community, identity: &str, now: i64) -> Result<()> {
+    let key: PublicKey = identity.parse()?;
+    let community = c.id.to_string();
+    match derive(tx, c, &key, now)? {
+        None => {
+            tx.execute(
+                "DELETE FROM community_standing WHERE community = ?1 AND identity = ?2",
+                params![community, identity],
+            )?;
+        }
+        Some(row) => {
+            let (status, status_ms) = status_cols(&row.standing.status);
+            tx.execute(
+                "INSERT OR REPLACE INTO community_standing
+                 (community, identity, status, status_ms, level, office, link_pending,
+                  next_change_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    community,
+                    identity,
+                    status,
+                    status_ms,
+                    level_name(row.standing.level),
+                    row.standing.office.map(office_name),
+                    row.link_pending,
+                    row.next_change
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Brings `community`'s standing up to `now`, which only runs forward: the
+/// identities marked dirty (a link starting or stopping waiting marks its
+/// author), and those whose `next_change_ms` has come, read by its index.
+/// Nothing else is read; with nothing to do, nothing is loaded.
+pub(super) fn refresh(tx: &Transaction, community: &CommunityId, now: i64) -> Result<Refreshed> {
+    let cs = community.to_string();
+    let mut who: BTreeSet<String> = tx
+        .prepare(
+            "SELECT identity FROM community_standing_dirty WHERE community = ?1
+             UNION ALL
+             SELECT identity FROM community_standing
+             WHERE community = ?1 AND next_change_ms <= ?2",
+        )?
+        .query_map(params![cs, now], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut done = Refreshed {
+        examined: who.len(),
+        derived: 0,
+    };
+    if who.is_empty() {
+        return Ok(done);
+    }
+    let c = Community::load(tx, community)?;
+    if who.remove(ALL) {
+        // A whole community: everyone named, and every row held, so one
+        // the records no longer name goes.
+        let held: Vec<String> = tx
+            .prepare("SELECT identity FROM community_standing WHERE community = ?1")?
+            .query_map(params![cs], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        done.examined += held.len();
+        who.extend(held);
+        who.extend(c.named(tx)?);
+    }
+    for identity in &who {
+        store(tx, &c, identity, now)?;
+    }
+    done.derived = who.len();
+    tx.execute(
+        "DELETE FROM community_standing_dirty WHERE community = ?1",
+        params![cs],
+    )?;
+    Ok(done)
+}
+
+/// `identity`'s standing in `community` as last refreshed: a Visitor who
+/// was never a member if the records say nothing of it.
+pub(super) fn read(
+    conn: &rusqlite::Connection,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<Standing> {
+    let row: Option<(String, Option<i64>, String, Option<String>)> = conn
+        .query_row(
+            "SELECT status, status_ms, level, office FROM community_standing
+             WHERE community = ?1 AND identity = ?2",
+            params![community.to_string(), identity.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        None => Standing {
+            level: Level::Visitor,
+            status: Status::Never,
+            office: None,
+        },
+        Some((status, at, level, office)) => Standing {
+            level: level_from(&level)?,
+            status: status_from(&status, at)?,
+            office: office.as_deref().map(office_from).transpose()?,
+        },
+    })
+}
+
+impl Db {
+    /// Brings `community`'s derived standing up to `now` (ADR 0048 §5.3):
+    /// a pull round does it after walking the vouchers.
+    pub(crate) fn refresh_standing(&self, community: &CommunityId, now: i64) -> Result<Refreshed> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let done = refresh(&tx, community, now)?;
+        tx.commit()?;
+        Ok(done)
+    }
+
+    #[cfg(test)]
+    /// Derives `community`'s standing from scratch at `now`, as a refresh
+    /// after a restart from nothing would.
+    pub(crate) fn rebuild_standing(&self, community: &CommunityId, now: i64) -> Result<Refreshed> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM community_standing WHERE community = ?1",
+            params![community.to_string()],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO community_standing_dirty VALUES (?1, ?2)",
+            params![community.to_string(), ALL],
+        )?;
+        let done = refresh(&tx, community, now)?;
+        tx.commit()?;
+        Ok(done)
+    }
+
+    #[cfg(test)]
+    /// `identity`'s standing in `community` as last refreshed.
+    pub(crate) fn community_standing(
+        &self,
+        community: &CommunityId,
+        identity: &PublicKey,
+    ) -> Result<Standing> {
+        read(&self.conn(), community, identity)
+    }
+
+    /// Every row of `community`'s standing, sorted, to compare.
+    #[cfg(test)]
+    pub(crate) fn standing_rows(&self, community: &CommunityId) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let rows = conn
+            .prepare(
+                "SELECT identity, status, status_ms, level, office, link_pending, next_change_ms
+                 FROM community_standing WHERE community = ?1 ORDER BY identity",
+            )?
+            .query_map(params![community.to_string()], |r| {
+                Ok(format!(
+                    "{} {} {:?} {} {:?} {} {:?}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+}
+
+#[cfg(all(test, feature = "community-fixtures"))]
+mod tests {
+    use iroh::SecretKey;
+    use osp_proto::{
+        community::{CommunityBody, FixtureFounding},
+        standing::{DAY_MS, MembershipReactivation, MembershipWithdrawal},
+    };
+
+    use super::*;
+    use crate::db::community_walk::tests::{
+        NOW, T0, key, open, receive, sign_at, subscribed, voucher, walk_all,
+    };
+
+    fn day(d: i64) -> i64 {
+        T0 + d * DAY_MS
+    }
+
+    fn leave(
+        by: &SecretKey,
+        c: CommunityId,
+        after: Option<&SignedObject>,
+        at: i64,
+    ) -> SignedObject {
+        let body = CommunityBody::MembershipWithdrawal(MembershipWithdrawal {
+            after: after.map(|a| a.id()),
+        });
+        sign_at(by, Some(c), body, at)
+    }
+
+    fn rejoin(by: &SecretKey, c: CommunityId, withdrawal: &SignedObject, at: i64) -> SignedObject {
+        let body = CommunityBody::MembershipReactivation(MembershipReactivation {
+            withdrawal: withdrawal.id(),
+        });
+        sign_at(by, Some(c), body, at)
+    }
+
+    /// Gardeners, founded at T0: Alice a founder, Bob a Writer, both
+    /// founding members; Rita under discipline.
+    fn gardeners(
+        alice: &SecretKey,
+        bob: &SecretKey,
+        rita: &SecretKey,
+    ) -> (SignedObject, CommunityId) {
+        let body = CommunityBody::FixtureFounding(FixtureFounding {
+            name: "Gardeners".into(),
+            members: vec![alice.public(), bob.public()],
+            founders: vec![alice.public()],
+            writers: vec![bob.public()],
+            restricted: vec![rita.public()],
+            rules: String::new(),
+        });
+        let obj = sign_at(alice, None, body, T0);
+        let id = CommunityId::of_founding(obj.id());
+        (obj, id)
+    }
+
+    fn at(db: &Db, c: &CommunityId, who: &SecretKey, t: i64) -> Standing {
+        db.refresh_standing(c, t).unwrap();
+        db.community_standing(c, &who.public()).unwrap()
+    }
+
+    /// Each standing's row, told apart: a founder, a Writer, a Reader by
+    /// vouchers with `valid_until` at the second-latest expiry, one voucher
+    /// that isn't enough, one being walked, one under discipline, one the
+    /// records say nothing of. Then Kim leaves and rejoins, as Reader, and
+    /// Alice's founding standing ends: she keeps the office, and can't act.
+    #[test]
+    fn each_standing_is_derived_and_told_apart() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy, lee, rita, nobody) =
+            (key(1), key(2), key(3), key(4), key(5), key(6), key(7));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let j = voucher(&alice, c, &jimmy, &[], 5);
+        for v in [&a, &b, &j] {
+            receive(&db, v).unwrap();
+        }
+        walk_all(&db, &c);
+        // Kim's voucher for Lee, never walked: undecided.
+        let l = voucher(&kim, c, &lee, &[&a, &b], 10);
+        receive(&db, &l).unwrap();
+
+        let t = day(12);
+        let s = at(&db, &c, &alice, t);
+        assert_eq!((s.level, s.office), (Level::Founder, Some(Office::Founder)));
+        let until = standing::founding_until(&c, &alice.public(), T0);
+        assert_eq!(s.status, Status::Member { valid_until: until });
+        assert_eq!(at(&db, &c, &bob, t).level, Level::Writer);
+        let s = at(&db, &c, &kim, t);
+        assert_eq!(s.level, Level::Reader);
+        assert_eq!(
+            s.status,
+            Status::Member {
+                valid_until: day(33)
+            }
+        );
+        let s = at(&db, &c, &jimmy, t);
+        assert_eq!((s.level, s.status), (Level::Visitor, Status::Never));
+        assert_eq!(at(&db, &c, &lee, t).status, Status::Pending);
+        let s = at(&db, &c, &rita, t);
+        assert_eq!((s.level, s.status), (Level::Visitor, Status::Restricted));
+        assert_eq!(at(&db, &c, &nobody, t).status, Status::Never);
+        assert!(
+            !db.standing_rows(&c)
+                .unwrap()
+                .iter()
+                .any(|r| r.starts_with(&nobody.public().to_string())),
+            "no row for an identity the records say nothing of"
+        );
+
+        // Kim leaves on day 13: withdrawn from then, on her vouchers alone.
+        let w = leave(&kim, c, None, day(13));
+        receive(&db, &w).unwrap();
+        assert_eq!(at(&db, &c, &kim, day(13) - 1).level, Level::Reader);
+        assert_eq!(
+            at(&db, &c, &kim, day(14)).status,
+            Status::Withdrawn { since: day(13) }
+        );
+        // Back a day later: a Reader again on the same vouchers.
+        receive(&db, &rejoin(&kim, c, &w, day(14))).unwrap();
+        assert_eq!(
+            at(&db, &c, &kim, day(15)).status,
+            Status::Member {
+                valid_until: day(33)
+            }
+        );
+        // Lapsed at the second-latest expiry, with when.
+        assert_eq!(
+            at(&db, &c, &kim, day(33)).status,
+            Status::Lapsed { at: day(33) }
+        );
+
+        // Alice's founding standing ends: lapsed, and still the founder,
+        // who can't act on it until standing returns.
+        let s = at(&db, &c, &alice, until);
+        assert_eq!(s.status, Status::Lapsed { at: until });
+        assert_eq!((s.level, s.office), (Level::Visitor, Some(Office::Founder)));
+    }
+
+    /// Bob, a Writer from the fixture, leaves and rejoins: a Reader again,
+    /// never a Writer. A founder's office ends the same way.
+    #[test]
+    fn a_withdrawal_ends_a_role_for_good() {
+        let (_dir, db) = open();
+        let (alice, bob, rita) = (key(1), key(2), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for who in [&alice, &bob] {
+            let w = leave(who, c, None, day(2));
+            receive(&db, &w).unwrap();
+            receive(&db, &rejoin(who, c, &w, day(3))).unwrap();
+        }
+        let s = at(&db, &c, &bob, day(4));
+        assert_eq!((s.level, s.office), (Level::Reader, None));
+        let s = at(&db, &c, &alice, day(4));
+        assert_eq!((s.level, s.office), (Level::Reader, None));
+    }
+
+    /// A reactivation that came before the withdrawal it names waits, and
+    /// Kim's standing is unknown until the withdrawal comes.
+    #[test]
+    fn a_link_waiting_for_the_one_it_names_leaves_standing_unknown() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for v in [
+            voucher(&alice, c, &kim, &[], 3),
+            voucher(&bob, c, &kim, &[], 4),
+        ] {
+            receive(&db, &v).unwrap();
+        }
+        walk_all(&db, &c);
+        let w = leave(&kim, c, None, day(6));
+        let r = rejoin(&kim, c, &w, day(8));
+        let peer = Some(key(9).public());
+        db.receive_community(&r, peer, NOW, |o| o.verify()).unwrap();
+        assert_eq!(at(&db, &c, &kim, day(10)).status, Status::Pending);
+        db.receive_community(&w, peer, NOW, |o| o.verify()).unwrap();
+        assert_eq!(
+            at(&db, &c, &kim, day(10)).status,
+            Status::Member {
+                valid_until: day(33)
+            }
+        );
+        // Derived at day 7 from the same records: withdrawn then.
+        db.rebuild_standing(&c, day(7)).unwrap();
+        assert_eq!(
+            db.community_standing(&c, &kim.public()).unwrap().status,
+            Status::Withdrawn { since: day(6) }
+        );
+    }
+
+    /// The refresh after a change and after nothing: the rows it reads to
+    /// find its work, not only what it recomputes.
+    fn work(db: &Db, c: &CommunityId, t: i64) -> (usize, usize) {
+        let r = db.refresh_standing(c, t).unwrap();
+        (r.examined, r.derived)
+    }
+
+    /// A refresh reads and recomputes only the identities a record or the
+    /// clock named: none when nothing changed, Kim's alone for a new
+    /// voucher of hers, and on her vouchers' expiry, by the timer.
+    #[test]
+    fn a_refresh_recomputes_only_what_changed() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        let (_, derived) = work(&db, &c, day(5));
+        assert_eq!(derived, 3, "Alice, Bob and Rita: the whole community once");
+        assert_eq!(work(&db, &c, day(5)), (0, 0));
+        for v in [
+            voucher(&alice, c, &kim, &[], 3),
+            voucher(&bob, c, &kim, &[], 4),
+        ] {
+            receive(&db, &v).unwrap();
+        }
+        walk_all(&db, &c);
+        assert_eq!(work(&db, &c, day(5)), (1, 1));
+        assert_eq!(work(&db, &c, day(6)), (0, 0));
+        // Day 33: Kim's second-latest voucher expires.
+        assert_eq!(work(&db, &c, day(33)), (1, 1));
+        assert_eq!(
+            db.community_standing(&c, &kim.public()).unwrap().status,
+            Status::Lapsed { at: day(33) }
+        );
+    }
+
+    /// 200 founding members: once derived, a refresh with nothing due reads
+    /// no row of theirs; one member's link, or a link of theirs starting
+    /// and stopping waiting, reads that member alone; the day founding
+    /// standing ends for some, it reads exactly those.
+    #[test]
+    fn a_refresh_reads_no_more_than_its_work_in_a_large_community() {
+        let (_dir, db) = open();
+        let members: Vec<SecretKey> = (0..200u8).map(|n| key(n.wrapping_add(20))).collect();
+        let founder = &members[0];
+        let body = CommunityBody::FixtureFounding(FixtureFounding {
+            name: "Gardeners".into(),
+            members: members.iter().map(|m| m.public()).collect(),
+            founders: Vec::new(),
+            writers: Vec::new(),
+            restricted: Vec::new(),
+            rules: String::new(),
+        });
+        let found = sign_at(founder, None, body, T0);
+        let c = CommunityId::of_founding(found.id());
+        subscribed(&db, &found, &c);
+        assert_eq!(work(&db, &c, day(1)).1, 200);
+        assert_eq!(work(&db, &c, day(2)), (0, 0));
+
+        // A reactivation before its withdrawal: waiting, then stored.
+        let kim = &members[7];
+        let w = leave(kim, c, None, day(3));
+        let r = rejoin(kim, c, &w, day(5));
+        let peer = Some(key(9).public());
+        db.receive_community(&r, peer, NOW, |o| o.verify()).unwrap();
+        assert_eq!(work(&db, &c, day(6)), (1, 1));
+        assert_eq!(at(&db, &c, kim, day(6)).status, Status::Pending);
+        db.receive_community(&w, peer, NOW, |o| o.verify()).unwrap();
+        assert_eq!(work(&db, &c, day(6)), (1, 1));
+        assert!(matches!(
+            at(&db, &c, kim, day(6)).status,
+            Status::Member { .. }
+        ));
+        assert_eq!(work(&db, &c, day(7)), (0, 0));
+
+        // Founding standing ends over days 30 to 44: on day 33, those whose
+        // end has come, and nobody else.
+        let ended = members
+            .iter()
+            .filter(|m| standing::founding_until(&c, &m.public(), T0) <= day(33))
+            .count();
+        assert!(ended > 0 && ended < 200, "{ended}");
+        assert_eq!(work(&db, &c, day(33)), (ended, ended));
+        assert_eq!(work(&db, &c, day(33)), (0, 0));
+    }
+
+    /// A small shuffle, the same on every run.
+    fn shuffled<T: Clone>(items: &[T], seed: u64) -> Vec<T> {
+        let mut out = items.to_vec();
+        let mut s = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        for i in (1..out.len()).rev() {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            out.swap(i, (s >> 33) as usize % (i + 1));
+        }
+        out
+    }
+
+    /// The same records in six arrival orders, refreshed after each one and
+    /// at times between: every order ends with the same rows, they equal a
+    /// rebuild from scratch, and both hold across a restart and as the
+    /// clock runs on.
+    #[test]
+    fn incremental_equals_rebuild_in_any_order_and_across_a_restart() {
+        let (alice, bob, kim, jimmy, rita) = (key(1), key(2), key(3), key(4), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        let a2 = voucher(&alice, c, &jimmy, &[], 11);
+        let w = leave(&kim, c, None, day(12));
+        let r = rejoin(&kim, c, &w, day(14));
+        let w2 = leave(&kim, c, Some(&r), day(15));
+        let bob_w = leave(&bob, c, None, day(16));
+        let records = [a, b, k, a2, w, r, w2, bob_w];
+        let peer = Some(key(9).public());
+
+        let mut first: Option<Vec<String>> = None;
+        for seed in 0..6 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("t.db");
+            {
+                let db = Db::open(&path).unwrap();
+                subscribed(&db, &found, &c);
+                for (n, rec) in shuffled(&records, seed).iter().enumerate() {
+                    db.receive_community(rec, peer, NOW, |o| o.verify())
+                        .unwrap();
+                    walk_all(&db, &c);
+                    db.refresh_standing(&c, day(10 + n as i64)).unwrap();
+                }
+                db.refresh_standing(&c, day(20)).unwrap();
+                let rows = db.standing_rows(&c).unwrap();
+                db.rebuild_standing(&c, day(20)).unwrap();
+                assert_eq!(db.standing_rows(&c).unwrap(), rows, "order {seed}: rebuild");
+                match &first {
+                    None => first = Some(rows),
+                    Some(f) => assert_eq!(&rows, f, "order {seed}"),
+                }
+            }
+            // Across a restart, and on as the clock runs.
+            let db = Db::open(&path).unwrap();
+            assert_eq!(db.refresh_standing(&c, day(20)).unwrap().derived, 0);
+            assert_eq!(&db.standing_rows(&c).unwrap(), first.as_ref().unwrap());
+            for t in [day(34), day(41), day(60)] {
+                db.refresh_standing(&c, t).unwrap();
+                let rows = db.standing_rows(&c).unwrap();
+                db.rebuild_standing(&c, t).unwrap();
+                assert_eq!(db.standing_rows(&c).unwrap(), rows, "order {seed} at {t}");
+            }
+        }
+        let rows = first.unwrap();
+        let kim_row = rows
+            .iter()
+            .find(|r| r.starts_with(&kim.public().to_string()))
+            .unwrap();
+        assert!(kim_row.contains(" withdrawn "), "{kim_row}");
+        let bob_row = rows
+            .iter()
+            .find(|r| r.starts_with(&bob.public().to_string()))
+            .unwrap();
+        assert!(bob_row.contains(" withdrawn "), "{bob_row}");
+    }
+}

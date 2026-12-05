@@ -29,6 +29,7 @@ pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_holds;
 pub(crate) mod community_peers;
+pub(crate) mod community_standing;
 pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod evidence;
@@ -1329,6 +1330,88 @@ const MIGRATIONS: &[&str] = &[
     // Who sent a fetch event's bytes, kept beside it so a summed event's
     // `from_author` counts all of them (ADR 0033): never part of the event.
     "ALTER TABLE events ADD COLUMN sources TEXT",
+    // Derived standing (ADR 0048 §5.3, part 5.3b, `db::community_standing`):
+    // each identity's standing in each community, as of the last refresh,
+    // with when it next changes if no record comes. Triggers mark the
+    // identities a change names as dirty, '*' for a whole community when
+    // its founding record comes or goes, and a refresh recomputes only
+    // those and the ones whose time has come. `community_pending_links`
+    // names the author of each withdrawal or reactivation waiting in
+    // `community_pending`, written as it goes in; it marks the author when
+    // it comes and when it goes. Every subscribed community is derived in
+    // full on its first refresh. A link already waiting before this isn't
+    // named: it's stored or dropped within the pending table's 20 minutes.
+    "CREATE TABLE community_standing (
+        community      TEXT NOT NULL,
+        identity       TEXT NOT NULL,
+        status         TEXT NOT NULL CHECK (status IN
+                           ('member', 'lapsed', 'withdrawn', 'restricted', 'pending', 'never')),
+        status_ms      INTEGER,
+        level          TEXT NOT NULL,
+        office         TEXT,
+        link_pending   INTEGER NOT NULL,
+        next_change_ms INTEGER,
+        PRIMARY KEY (community, identity)
+    );
+    CREATE INDEX community_standing_by_change ON community_standing(community, next_change_ms);
+    CREATE TABLE community_standing_dirty (
+        community TEXT NOT NULL,
+        identity  TEXT NOT NULL,
+        PRIMARY KEY (community, identity)
+    );
+    CREATE INDEX community_walk_by_subject ON community_walk(community, subject);
+    CREATE INDEX community_records_links ON community_records(community, actor)
+        WHERE kind IN ('membership_withdrawal', 'membership_reactivation');
+    CREATE TRIGGER community_standing_voucher_in AFTER INSERT ON community_walk
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject);
+    END;
+    CREATE TRIGGER community_standing_voucher_verdict AFTER UPDATE OF verdict ON community_walk
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject);
+    END;
+    CREATE TRIGGER community_standing_voucher_out AFTER DELETE ON community_walk
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community, OLD.subject);
+    END;
+    CREATE TRIGGER community_standing_record_in AFTER INSERT ON community_records
+    WHEN NEW.id = NEW.community
+      OR NEW.kind IN ('membership_withdrawal', 'membership_reactivation')
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community,
+            CASE WHEN NEW.id = NEW.community THEN '*' ELSE NEW.actor END);
+    END;
+    CREATE TRIGGER community_standing_record_out AFTER DELETE ON community_records
+    WHEN OLD.id = OLD.community
+      OR OLD.kind IN ('membership_withdrawal', 'membership_reactivation')
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community,
+            CASE WHEN OLD.id = OLD.community THEN '*' ELSE OLD.actor END);
+    END;
+    CREATE TABLE community_pending_links (
+        id        TEXT PRIMARY KEY,
+        community TEXT NOT NULL,
+        author    TEXT NOT NULL
+    );
+    CREATE INDEX community_pending_links_by_author ON community_pending_links(community, author);
+    CREATE TRIGGER community_standing_link_waits AFTER INSERT ON community_pending_links
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.author);
+    END;
+    CREATE TRIGGER community_standing_link_waits_no_more AFTER DELETE ON community_pending
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty
+            SELECT community, author FROM community_pending_links WHERE id = OLD.id;
+        DELETE FROM community_pending_links WHERE id = OLD.id;
+    END;
+    CREATE TRIGGER community_standing_unsubscribed AFTER DELETE ON community_subscriptions
+    BEGIN
+        DELETE FROM community_standing WHERE community = OLD.community;
+        DELETE FROM community_standing_dirty WHERE community = OLD.community;
+        DELETE FROM community_pending_links WHERE community = OLD.community;
+    END;
+    INSERT INTO community_standing_dirty (community, identity)
+        SELECT community, '*' FROM community_subscriptions;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8807,6 +8890,8 @@ pub(crate) mod tests {
                      DROP TABLE community_live; DROP TABLE community_media;
                      DROP TABLE community_walk; DROP TABLE community_walk_waits;
                      DROP TABLE community_work_days; DROP TABLE community_vouching;
+                     DROP TABLE community_standing; DROP TABLE community_standing_dirty;
+                     DROP TABLE community_pending_links;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;

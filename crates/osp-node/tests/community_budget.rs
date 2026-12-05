@@ -152,6 +152,7 @@ async fn found_on(node: &Node, alice: &SecretKey, name: &str) -> CommunityId {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     );
     let id = CommunityId::of_founding(founded.id());
@@ -851,6 +852,7 @@ async fn a_forged_delete_removes_nothing() {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     );
     let id = CommunityId::of_founding(founded.id());
@@ -931,6 +933,7 @@ async fn at_a_full_budget_the_oldest_vouchers_go_and_the_owner_is_told() {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         }),
         50,
     );

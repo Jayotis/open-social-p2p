@@ -63,6 +63,7 @@ fn founding(by: &SecretKey, name: &str) -> (SignedObject, CommunityId) {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     );
     let id = CommunityId::of_founding(founded.id());
