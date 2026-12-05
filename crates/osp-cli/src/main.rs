@@ -576,6 +576,19 @@ enum CommunityCommand {
     /// As a moderator, Readers you might recognize as Writers: those
     /// nominated, and those whose nodes served yours. Only on your node
     Suggestions { community: osp_proto::CommunityId },
+    /// As a Writer, moderator or founder, sponsor someone else's post: its
+    /// author may place it in the community as a thread within 14 days.
+    /// You can have 10 open at once, and sponsor 10 in 14 days
+    Sponsor {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+        author: PublicKey,
+    },
+    /// Withdraw a sponsorship of yours: no later placement under it
+    Unsponsor {
+        community: osp_proto::CommunityId,
+        sponsorship: osp_proto::ObjectId,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1049,6 +1062,24 @@ async fn main() -> Result<()> {
         Command::Community(CommunityCommand::Suggestions { community }) => {
             ClientRequest::CommunityWriterSuggestions { community }
         }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Sponsor {
+            community,
+            post,
+            author,
+        }) => ClientRequest::CommunitySponsor {
+            community,
+            post,
+            author,
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Unsponsor {
+            community,
+            sponsorship,
+        }) => ClientRequest::CommunityWithdrawSponsorship {
+            community,
+            sponsorship,
+        },
         Command::Hops { answer } => {
             let yes = matches!(answer, YesNo::Yes);
             done(send(&home, ClientRequest::SetHops { yes }).await?)?;
@@ -2632,6 +2663,11 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 }
                 println!("{}  {}", s.subject, why.join("; "));
             }
+        }
+        ClientResponse::Sponsored { sponsorship } => {
+            println!(
+                "Sponsored. To withdraw it: osp community unsponsor <community> {sponsorship}"
+            );
         }
         ClientResponse::Blocked { posts, files } => {
             println!(

@@ -121,6 +121,21 @@ pub enum ClientRequest {
     CommunityWriterSuggestions {
         community: crate::community::CommunityId,
     },
+    /// Sponsors `post`, by `author`, letting its author place it here as a
+    /// thread within 14 days (ADR 0048 §5.5). The owner must be a Writer,
+    /// moderator or founder with standing; 10 open at once, and 10 new in
+    /// 14 days. Answered with `Sponsored`.
+    CommunitySponsor {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        author: PublicKey,
+    },
+    /// Withdraws one of the owner's sponsorships: no later placement under
+    /// it. Never limited.
+    CommunityWithdrawSponsorship {
+        community: crate::community::CommunityId,
+        sponsorship: ObjectId,
+    },
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -770,6 +785,10 @@ pub enum ClientResponse {
     },
     WriterSuggestions {
         suggestions: Vec<WriterSuggestion>,
+    },
+    /// A sponsorship just signed.
+    Sponsored {
+        sponsorship: ObjectId,
     },
     Ok,
     Posted {

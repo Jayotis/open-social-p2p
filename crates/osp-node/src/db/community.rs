@@ -17,6 +17,7 @@ use iroh::EndpointId;
 use osp_proto::{
     ObjectId, Payload, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, HeldRecord, KindScope, Scope},
+    sponsorship::{self, SponsorshipFacts, SponsorshipWithdrawalFacts},
     standing::{self, BasisCheck, LinkFacts, VoucherFacts},
     writer::{self, AnswerFacts, ModeratorBasis, NominationFacts, RecognitionFacts},
 };
@@ -26,7 +27,7 @@ use tracing::debug;
 use super::{
     COMMUNITY_VIEWS_SCHEMA, Db,
     community_budget::{Admission, Admitted, next_epoch, remove_former_in, remove_ordinary_in},
-    community_standing, community_walk,
+    community_sponsorship, community_standing, community_walk,
 };
 pub use crate::community::Received;
 
@@ -151,7 +152,8 @@ impl Db {
             || record.body.is_founding()
             || LinkFacts::of(id, &record).is_some()
             || RecognitionFacts::of(id, &record).is_some()
-            || AnswerFacts::of(id, &record).is_some();
+            || AnswerFacts::of(id, &record).is_some()
+            || SponsorshipWithdrawalFacts::of(id, &record).is_some();
         let no_room = Received::NoRoom { essential };
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -645,7 +647,8 @@ impl Db {
 /// served. A membership voucher is served once its walk found it valid
 /// (ADR 0048 §5.2), and a membership withdrawal or reactivation is open to
 /// anyone (§5.3), as are nominations and Writer recognitions, acceptances
-/// and resignations (§5.4); declarations, moderation and the rest of administration
+/// and resignations (§5.4), and sponsorships and their withdrawals (§5.5);
+/// declarations, moderation and the rest of administration
 /// stay closed until their stages. A delete is read as its
 /// target is, which is never a closed kind: a declaration can't be deleted,
 /// and other closed kinds are refused on intake. While a community catches up after its
@@ -655,7 +658,8 @@ impl Db {
 const SERVABLE: &str =
     "r.kind IN ('delete', 'fixture_founding', 'fixture_note', 'membership_voucher',
                 'membership_withdrawal', 'membership_reactivation', 'nomination',
-                'writer_recognition', 'writer_acceptance', 'writer_resignation')
+                'writer_recognition', 'writer_acceptance', 'writer_resignation',
+                'sponsorship', 'sponsorship_withdrawal')
     AND (r.kind != 'membership_voucher'
          OR r.id IN (SELECT id FROM community_walk WHERE verdict = 'valid'))
     AND r.community IN (SELECT community FROM community_subscriptions WHERE state = 'active')
@@ -670,7 +674,8 @@ const SERVABLE: &str =
 /// that came first counts for nothing.
 /// A Writer recognition, its acceptance and resignation are ended only by
 /// what the rules say (§5.4): nobody takes back an offer, a yes or a no.
-const UNDELETABLE: [&str; 8] = [
+/// A sponsor changes their mind with a withdrawal, never a delete (§5.5).
+const UNDELETABLE: [&str; 10] = [
     "participation",
     "withdrawal",
     community_walk::VOUCHER,
@@ -679,7 +684,11 @@ const UNDELETABLE: [&str; 8] = [
     WRITER_RECOGNITION,
     "writer_acceptance",
     "writer_resignation",
+    SPONSORSHIP,
+    SPONSORSHIP_WITHDRAWAL,
 ];
+const SPONSORSHIP: &str = "sponsorship";
+const SPONSORSHIP_WITHDRAWAL: &str = "sponsorship_withdrawal";
 const WRITER_RECOGNITION: &str = "writer_recognition";
 const MEMBERSHIP_WITHDRAWAL: &str = "membership_withdrawal";
 const MEMBERSHIP_REACTIVATION: &str = "membership_reactivation";
@@ -784,8 +793,9 @@ fn eligible(
                         && deletable(&target.kind)
                         && target.community != d.object.to_string(),
                     "a founding record, a delete, a declaration, a voucher, a \
-                     membership withdrawal or reactivation, or a Writer \
-                     recognition, acceptance or resignation can't be deleted"
+                     membership withdrawal or reactivation, a Writer \
+                     recognition, acceptance or resignation, or a sponsorship \
+                     or its withdrawal can't be deleted"
                 );
             }
         }
@@ -905,6 +915,35 @@ fn eligible(
                     writer::AnswerKind::Acceptance => ", and within 14 days",
                     writer::AnswerKind::Resignation => "",
                 }
+            );
+        }
+        // It counts by what it names (ADR 0048 §5.5), which is here: it
+        // waited for it. Named evidence that plainly fails is refused;
+        // vouchers still being walked leave it kept and not yet counting
+        // (`Db::sponsorship_counts`). The sponsor's later records aren't
+        // read. No limit on how many is checked here: what a node holds
+        // depends on what arrived when, so limits are for signing.
+        CommunityBody::Sponsorship(_) => {
+            let s = SponsorshipFacts::of(ObjectId::from_bytes([0; 32]), record)
+                .context("a sponsorship's date can't be read")?;
+            if let BasisCheck::Fails(why) = community_sponsorship::check(tx, community, &s)? {
+                bail!(
+                    "a sponsorship by {} doesn't count: {why}",
+                    record.actor.fmt_short()
+                );
+            }
+        }
+        // Only the sponsor withdraws, dated at or after the sponsorship.
+        // Reads only the two records.
+        CommunityBody::SponsorshipWithdrawal(_) => {
+            let w = SponsorshipWithdrawalFacts::of(ObjectId::from_bytes([0; 32]), record)
+                .context("a withdrawal's date can't be read")?;
+            let named = stored_in(tx, &w.sponsorship, community)?;
+            let s = SponsorshipFacts::of(w.sponsorship, &named)
+                .context("it names a record that isn't a sponsorship")?;
+            ensure!(
+                sponsorship::withdraws(&w, &s),
+                "a sponsorship withdrawal must be by the sponsor, dated at or after it"
             );
         }
         // A withdrawal names its author's own declaration in the community.
@@ -1182,7 +1221,7 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
         "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
          SELECT r.id, r.community, r.kind, r.scope, r.actor, r.published_ms, r.seq
          FROM community_records r
-         WHERE r.kind != ?1 AND (r.kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) OR (NOT EXISTS (
+         WHERE r.kind != ?1 AND (r.kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) OR (NOT EXISTS (
              SELECT 1 FROM community_records d
              WHERE d.kind = ?1 AND d.target = r.id
                AND d.actor = r.actor AND d.community = r.community)
@@ -1198,7 +1237,9 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
             UNDELETABLE[4],
             UNDELETABLE[5],
             UNDELETABLE[6],
-            UNDELETABLE[7]
+            UNDELETABLE[7],
+            UNDELETABLE[8],
+            UNDELETABLE[9]
         ],
     )?;
     let foundings: Vec<(String, String, i64)> = tx

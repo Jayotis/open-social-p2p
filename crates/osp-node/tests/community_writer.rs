@@ -2,8 +2,9 @@
 //! part 5.4b). Alice's node is a founder of Gardeners; Kim and Jimmy are
 //! founding members, so Readers. Kim nominates Jimmy, and Alice's
 //! suggestions list shows him; Alice offers him Writer; Jimmy's node gets
-//! the offer by pulling, he accepts, and every node shows him a Writer; he
-//! resigns, and is a Reader again.
+//! the offer by pulling, he accepts, and every node shows him a Writer. As
+//! one, he sponsors a post of Kim's and withdraws it (ADR 0048 §5.5), which
+//! Kim, a Reader, can't. He resigns, and is a Reader again.
 
 use std::{
     path::{Path, PathBuf},
@@ -272,6 +273,49 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
         "already a Writer",
     )
     .await;
+
+    // A Writer now, Jimmy sponsors a post of Kim's; Kim, a Reader, can't
+    // sponsor his, and he can't sponsor his own.
+    let post = osp_proto::ObjectId::from_bytes([5; 32]);
+    let sponsorship = match jimmy
+        .handle(ClientRequest::CommunitySponsor {
+            community,
+            post,
+            author: k,
+        })
+        .await
+    {
+        ClientResponse::Sponsored { sponsorship } => sponsorship,
+        other => panic!("{other:?}"),
+    };
+    refused(
+        &kim,
+        ClientRequest::CommunitySponsor {
+            community,
+            post,
+            author: j,
+        },
+        "only a Writer",
+    )
+    .await;
+    refused(
+        &jimmy,
+        ClientRequest::CommunitySponsor {
+            community,
+            post,
+            author: j,
+        },
+        "others' posts",
+    )
+    .await;
+    let withdraw = ClientRequest::CommunityWithdrawSponsorship {
+        community,
+        sponsorship,
+    };
+    pull(&[&alice, &kim]).await;
+    refused(&kim, withdraw.clone(), "only its sponsor").await;
+    ok(&jimmy, withdraw.clone()).await;
+    refused(&jimmy, withdraw, "already withdrawn").await;
 
     // He resigns: a Reader again everywhere, and suggested again while
     // Kim's nomination is live.
