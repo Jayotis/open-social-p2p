@@ -1335,8 +1335,12 @@ const MIGRATIONS: &[&str] = &[
     // with when it next changes if no record comes. Triggers mark the
     // identities a change names as dirty, '*' for a whole community when
     // its founding record comes or goes, and a refresh recomputes only
-    // those and the ones whose time has come. Every subscribed community is
-    // derived in full on its first refresh.
+    // those and the ones whose time has come. `community_pending_links`
+    // names the author of each withdrawal or reactivation waiting in
+    // `community_pending`, written as it goes in; it marks the author when
+    // it comes and when it goes. Every subscribed community is derived in
+    // full on its first refresh. A link already waiting before this isn't
+    // named: it's stored or dropped within the pending table's 20 minutes.
     "CREATE TABLE community_standing (
         community      TEXT NOT NULL,
         identity       TEXT NOT NULL,
@@ -1383,6 +1387,28 @@ const MIGRATIONS: &[&str] = &[
     BEGIN
         INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community,
             CASE WHEN OLD.id = OLD.community THEN '*' ELSE OLD.actor END);
+    END;
+    CREATE TABLE community_pending_links (
+        id        TEXT PRIMARY KEY,
+        community TEXT NOT NULL,
+        author    TEXT NOT NULL
+    );
+    CREATE INDEX community_pending_links_by_author ON community_pending_links(community, author);
+    CREATE TRIGGER community_standing_link_waits AFTER INSERT ON community_pending_links
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.author);
+    END;
+    CREATE TRIGGER community_standing_link_waits_no_more AFTER DELETE ON community_pending
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty
+            SELECT community, author FROM community_pending_links WHERE id = OLD.id;
+        DELETE FROM community_pending_links WHERE id = OLD.id;
+    END;
+    CREATE TRIGGER community_standing_unsubscribed AFTER DELETE ON community_subscriptions
+    BEGIN
+        DELETE FROM community_standing WHERE community = OLD.community;
+        DELETE FROM community_standing_dirty WHERE community = OLD.community;
+        DELETE FROM community_pending_links WHERE community = OLD.community;
     END;
     INSERT INTO community_standing_dirty (community, identity)
         SELECT community, '*' FROM community_subscriptions;",
@@ -8865,6 +8891,7 @@ pub(crate) mod tests {
                      DROP TABLE community_walk; DROP TABLE community_walk_waits;
                      DROP TABLE community_work_days; DROP TABLE community_vouching;
                      DROP TABLE community_standing; DROP TABLE community_standing_dirty;
+                     DROP TABLE community_pending_links;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;

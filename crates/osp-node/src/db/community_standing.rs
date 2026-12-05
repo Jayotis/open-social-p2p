@@ -20,7 +20,7 @@
 //! Visitor who was never a member. Subscriber is known only on the
 //! subscriber's own node, and is the node's to add for its owner.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
 use iroh::PublicKey;
@@ -33,7 +33,7 @@ use osp_proto::{
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::{Db, community_walk};
+use super::Db;
 
 /// The dirty mark for a whole community.
 const ALL: &str = "*";
@@ -41,110 +41,120 @@ const ALL: &str = "*";
 /// What a refresh did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Refreshed {
+    /// Rows read to find what to recompute: dirty marks and standing rows
+    /// whose time has come. A refresh with nothing to do reads none.
+    pub examined: usize,
     /// Identities recomputed.
     pub derived: usize,
 }
 
-/// What every identity's standing in one community reads alike: founding,
-/// the fixture's roles, and whose links wait.
+/// What every identity's standing in one community reads alike, from its
+/// founding record alone: activation and a fixture's roles. Loaded only
+/// when there's something to recompute.
 struct Community {
     id: CommunityId,
     /// Activation, from the founding record's own date.
     activation: Option<i64>,
-    members: BTreeSet<PublicKey>,
     founders: BTreeSet<PublicKey>,
     writers: BTreeSet<PublicKey>,
     restricted: BTreeSet<PublicKey>,
-    /// Authors of a withdrawal or reactivation waiting for the link it
-    /// names.
-    link_pending: BTreeSet<PublicKey>,
 }
 
 impl Community {
     fn load(tx: &Transaction, id: &CommunityId) -> Result<Self> {
-        let (activation, members) = match community_walk::founding(tx, id)? {
-            Some((a, m)) => (Some(a), m),
-            None => (None, BTreeSet::new()),
-        };
         let mut c = Self {
             id: *id,
-            activation,
-            members,
+            activation: None,
             founders: BTreeSet::new(),
             writers: BTreeSet::new(),
             restricted: BTreeSet::new(),
-            link_pending: BTreeSet::new(),
         };
-        c.load_roles(tx)?;
-        let pending: Vec<(String, String)> = tx
-            .prepare("SELECT id, signed FROM community_pending WHERE community = ?1")?
-            .query_map(params![id.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (pid, signed) in pending {
-            if let Some(link) = link_of(&pid, &signed)? {
-                c.link_pending.insert(link.author);
-            }
-        }
-        Ok(c)
-    }
-
-    /// A fixture's founders, writers and restricted identities, standing in
-    /// for certified offices, recognitions (5.4) and discipline (stage 10).
-    #[cfg(feature = "community-fixtures")]
-    fn load_roles(&mut self, tx: &Transaction) -> Result<()> {
-        use osp_proto::community::CommunityBody;
         let signed: Option<String> = tx
             .query_row(
                 "SELECT signed FROM community_records WHERE id = ?1",
-                params![self.id.to_string()],
+                params![id.to_string()],
                 |r| r.get(0),
             )
             .optional()?;
         let Some(signed) = signed else {
-            return Ok(());
+            return Ok(c);
         };
         let obj: SignedObject =
             serde_json::from_str(&signed).context("corrupt community record")?;
         let Payload::Community(record) = obj.stored_payload()? else {
             bail!("a stored community record isn't one");
         };
-        if let CommunityBody::FixtureFounding(f) = record.body {
+        c.activation = Some(
+            osp_proto::parse_rfc3339_ms(&record.published)
+                .context("a founding record's date can't be read")?,
+        );
+        c.roles(record);
+        Ok(c)
+    }
+
+    /// A fixture's founders, writers and restricted identities, standing in
+    /// for certified offices, recognitions (5.4) and discipline (stage 10).
+    #[cfg(feature = "community-fixtures")]
+    fn roles(&mut self, record: osp_proto::community::CommunityRecord) {
+        if let osp_proto::community::CommunityBody::FixtureFounding(f) = record.body {
             self.founders = f.founders.into_iter().collect();
             self.writers = f.writers.into_iter().collect();
             self.restricted = f.restricted.into_iter().collect();
         }
-        Ok(())
     }
 
     #[cfg(not(feature = "community-fixtures"))]
-    fn load_roles(&mut self, _tx: &Transaction) -> Result<()> {
-        Ok(())
-    }
+    fn roles(&mut self, _record: osp_proto::community::CommunityRecord) {}
 
-    /// Every identity the records say something about.
+    /// Every identity the records say something about, for a rebuild.
     fn named(&self, tx: &Transaction) -> Result<BTreeSet<String>> {
-        let c = self.id.to_string();
-        let mut who: BTreeSet<String> = self
-            .members
-            .iter()
-            .chain(&self.restricted)
-            .chain(&self.link_pending)
-            .map(|k| k.to_string())
-            .collect();
+        let mut who: BTreeSet<String> = self.restricted.iter().map(|k| k.to_string()).collect();
         let rows: Vec<String> = tx
             .prepare(
-                "SELECT DISTINCT subject FROM community_walk
+                "SELECT member FROM community_members WHERE community = ?1
+                 UNION
+                 SELECT subject FROM community_walk
                  WHERE community = ?1 AND verdict IN ('valid', 'todo', 'waiting')
                  UNION
-                 SELECT DISTINCT actor FROM community_records
+                 SELECT actor FROM community_records
                  WHERE community = ?1
-                   AND kind IN ('membership_withdrawal', 'membership_reactivation')",
+                   AND kind IN ('membership_withdrawal', 'membership_reactivation')
+                 UNION
+                 SELECT author FROM community_pending_links WHERE community = ?1",
             )?
-            .query_map(params![c], |r| r.get(0))?
+            .query_map(params![self.id.to_string()], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         who.extend(rows);
         Ok(who)
     }
+}
+
+/// Whether `identity` has a withdrawal or reactivation in `community`
+/// waiting for the link it names.
+pub(super) fn link_pending(
+    conn: &rusqlite::Connection,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM community_pending_links WHERE community = ?1 AND author = ?2",
+            params![community.to_string(), identity.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn is_member(tx: &Transaction, community: &CommunityId, identity: &PublicKey) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM community_members WHERE community = ?1 AND member = ?2",
+            params![community.to_string(), identity.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
 }
 
 /// A link's facts from its stored signed bytes, if it's a link.
@@ -208,18 +218,19 @@ fn derive(tx: &Transaction, c: &Community, identity: &PublicKey, now: i64) -> Re
         .collect::<Result<_>>()?;
     let chain = standing::chain(identity, &links);
 
-    let founding = c
-        .activation
-        .filter(|_| c.members.contains(identity))
-        .map(|a| (a, standing::founding_until(&c.id, identity, a)));
-    // A fixture's roles are among its members, from activation.
-    let since = c.activation.filter(|_| c.members.contains(identity));
+    // Founding standing, and a fixture's roles, are its members', from
+    // activation.
+    let since = match c.activation {
+        Some(a) if is_member(tx, &c.id, identity)? => Some(a),
+        _ => None,
+    };
+    let founding = since.map(|a| (a, standing::founding_until(&c.id, identity, a)));
     let facts = Facts {
         founding,
         vouchers: &vouchers,
         undecided: &undecided,
         chain: &chain,
-        link_pending: c.link_pending.contains(identity),
+        link_pending: link_pending(tx, &c.id, identity)?,
         writer_since: since.filter(|_| c.writers.contains(identity)),
         office: since
             .filter(|_| c.founders.contains(identity))
@@ -340,60 +351,48 @@ fn store(tx: &Transaction, c: &Community, identity: &str, now: i64) -> Result<()
 }
 
 /// Brings `community`'s standing up to `now`, which only runs forward: the
-/// identities marked dirty,
-/// those whose time has come, and those whose link started or stopped
-/// waiting. Rows of communities no longer subscribed go.
+/// identities marked dirty (a link starting or stopping waiting marks its
+/// author), and those whose `next_change_ms` has come, read by its index.
+/// Nothing else is read; with nothing to do, nothing is loaded.
 pub(super) fn refresh(tx: &Transaction, community: &CommunityId, now: i64) -> Result<Refreshed> {
-    tx.execute_batch(
-        "DELETE FROM community_standing
-         WHERE community NOT IN (SELECT community FROM community_subscriptions);
-         DELETE FROM community_standing_dirty
-         WHERE community NOT IN (SELECT community FROM community_subscriptions);",
-    )?;
     let cs = community.to_string();
-    let dirty: BTreeSet<String> = tx
-        .prepare("SELECT identity FROM community_standing_dirty WHERE community = ?1")?
-        .query_map(params![cs], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    let c = Community::load(tx, community)?;
-    let held: BTreeMap<String, (Option<i64>, bool)> = tx
+    let mut who: BTreeSet<String> = tx
         .prepare(
-            "SELECT identity, next_change_ms, link_pending FROM community_standing
-             WHERE community = ?1",
+            "SELECT identity FROM community_standing_dirty WHERE community = ?1
+             UNION ALL
+             SELECT identity FROM community_standing
+             WHERE community = ?1 AND next_change_ms <= ?2",
         )?
-        .query_map(params![cs], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .query_map(params![cs, now], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut who: BTreeSet<String> = if dirty.contains(ALL) {
-        let mut all = c.named(tx)?;
-        all.extend(held.keys().cloned());
-        all
-    } else {
-        let mut some = dirty;
-        for (identity, (next, pending)) in &held {
-            let waits = identity
-                .parse::<PublicKey>()
-                .is_ok_and(|k| c.link_pending.contains(&k));
-            if next.is_some_and(|n| n <= now) || *pending != waits {
-                some.insert(identity.clone());
-            }
-        }
-        some.extend(
-            c.link_pending
-                .iter()
-                .map(|k| k.to_string())
-                .filter(|k| !held.get(k).is_some_and(|(_, p)| *p)),
-        );
-        some
+    let mut done = Refreshed {
+        examined: who.len(),
+        derived: 0,
     };
-    who.remove(ALL);
+    if who.is_empty() {
+        return Ok(done);
+    }
+    let c = Community::load(tx, community)?;
+    if who.remove(ALL) {
+        // A whole community: everyone named, and every row held, so one
+        // the records no longer name goes.
+        let held: Vec<String> = tx
+            .prepare("SELECT identity FROM community_standing WHERE community = ?1")?
+            .query_map(params![cs], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        done.examined += held.len();
+        who.extend(held);
+        who.extend(c.named(tx)?);
+    }
     for identity in &who {
         store(tx, &c, identity, now)?;
     }
+    done.derived = who.len();
     tx.execute(
         "DELETE FROM community_standing_dirty WHERE community = ?1",
         params![cs],
     )?;
-    Ok(Refreshed { derived: who.len() })
+    Ok(done)
 }
 
 /// `identity`'s standing in `community` as last refreshed: a Visitor who
@@ -686,21 +685,25 @@ mod tests {
         );
     }
 
-    /// A refresh recomputes only the identities a record or the clock named:
-    /// none when nothing changed, Kim's alone for a new voucher of hers,
-    /// and on her vouchers' expiry, by the timer.
+    /// The refresh after a change and after nothing: the rows it reads to
+    /// find its work, not only what it recomputes.
+    fn work(db: &Db, c: &CommunityId, t: i64) -> (usize, usize) {
+        let r = db.refresh_standing(c, t).unwrap();
+        (r.examined, r.derived)
+    }
+
+    /// A refresh reads and recomputes only the identities a record or the
+    /// clock named: none when nothing changed, Kim's alone for a new
+    /// voucher of hers, and on her vouchers' expiry, by the timer.
     #[test]
     fn a_refresh_recomputes_only_what_changed() {
         let (_dir, db) = open();
         let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
         let (found, c) = gardeners(&alice, &bob, &rita);
         subscribed(&db, &found, &c);
-        let first = db.refresh_standing(&c, day(5)).unwrap();
-        assert_eq!(
-            first.derived, 3,
-            "Alice, Bob and Rita: the whole community once"
-        );
-        assert_eq!(db.refresh_standing(&c, day(5)).unwrap().derived, 0);
+        let (_, derived) = work(&db, &c, day(5));
+        assert_eq!(derived, 3, "Alice, Bob and Rita: the whole community once");
+        assert_eq!(work(&db, &c, day(5)), (0, 0));
         for v in [
             voucher(&alice, c, &kim, &[], 3),
             voucher(&bob, c, &kim, &[], 4),
@@ -708,14 +711,64 @@ mod tests {
             receive(&db, &v).unwrap();
         }
         walk_all(&db, &c);
-        assert_eq!(db.refresh_standing(&c, day(5)).unwrap().derived, 1);
-        assert_eq!(db.refresh_standing(&c, day(6)).unwrap().derived, 0);
+        assert_eq!(work(&db, &c, day(5)), (1, 1));
+        assert_eq!(work(&db, &c, day(6)), (0, 0));
         // Day 33: Kim's second-latest voucher expires.
-        assert_eq!(db.refresh_standing(&c, day(33)).unwrap().derived, 1);
+        assert_eq!(work(&db, &c, day(33)), (1, 1));
         assert_eq!(
             db.community_standing(&c, &kim.public()).unwrap().status,
             Status::Lapsed { at: day(33) }
         );
+    }
+
+    /// 200 founding members: once derived, a refresh with nothing due reads
+    /// no row of theirs; one member's link, or a link of theirs starting
+    /// and stopping waiting, reads that member alone; the day founding
+    /// standing ends for some, it reads exactly those.
+    #[test]
+    fn a_refresh_reads_no_more_than_its_work_in_a_large_community() {
+        let (_dir, db) = open();
+        let members: Vec<SecretKey> = (0..200u8).map(|n| key(n.wrapping_add(20))).collect();
+        let founder = &members[0];
+        let body = CommunityBody::FixtureFounding(FixtureFounding {
+            name: "Gardeners".into(),
+            members: members.iter().map(|m| m.public()).collect(),
+            founders: Vec::new(),
+            writers: Vec::new(),
+            restricted: Vec::new(),
+            rules: String::new(),
+        });
+        let found = sign_at(founder, None, body, T0);
+        let c = CommunityId::of_founding(found.id());
+        subscribed(&db, &found, &c);
+        assert_eq!(work(&db, &c, day(1)).1, 200);
+        assert_eq!(work(&db, &c, day(2)), (0, 0));
+
+        // A reactivation before its withdrawal: waiting, then stored.
+        let kim = &members[7];
+        let w = leave(kim, c, None, day(3));
+        let r = rejoin(kim, c, &w, day(5));
+        let peer = Some(key(9).public());
+        db.receive_community(&r, peer, NOW, |o| o.verify()).unwrap();
+        assert_eq!(work(&db, &c, day(6)), (1, 1));
+        assert_eq!(at(&db, &c, kim, day(6)).status, Status::Pending);
+        db.receive_community(&w, peer, NOW, |o| o.verify()).unwrap();
+        assert_eq!(work(&db, &c, day(6)), (1, 1));
+        assert!(matches!(
+            at(&db, &c, kim, day(6)).status,
+            Status::Member { .. }
+        ));
+        assert_eq!(work(&db, &c, day(7)), (0, 0));
+
+        // Founding standing ends over days 30 to 44: on day 33, those whose
+        // end has come, and nobody else.
+        let ended = members
+            .iter()
+            .filter(|m| standing::founding_until(&c, &m.public(), T0) <= day(33))
+            .count();
+        assert!(ended > 0 && ended < 200, "{ended}");
+        assert_eq!(work(&db, &c, day(33)), (ended, ended));
+        assert_eq!(work(&db, &c, day(33)), (0, 0));
     }
 
     /// A small shuffle, the same on every run.

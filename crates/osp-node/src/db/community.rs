@@ -220,6 +220,19 @@ impl Db {
                     essential
                 ],
             )?;
+            // A link waiting leaves its author's standing unknown (ADR 0048
+            // §5.3): named here, so standing needn't read the pending table.
+            if LinkFacts::of(id, &record).is_some() {
+                tx.execute(
+                    "INSERT INTO community_pending_links (id, community, author)
+                     VALUES (?1, ?2, ?3)",
+                    params![
+                        id.to_string(),
+                        community.to_string(),
+                        record.actor.to_string()
+                    ],
+                )?;
+            }
             for m in &missing {
                 tx.execute(
                     "INSERT INTO community_waits (missing, waiting) VALUES (?1, ?2)",

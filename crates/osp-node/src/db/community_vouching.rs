@@ -134,7 +134,8 @@ impl Db {
     /// and the basis they name. None if the owner isn't a recognized member
     /// now by the vouchers this node has walked, or by founding standing,
     /// or is withdrawn, restricted or of unknown standing. A subject who
-    /// has withdrawn gets none.
+    /// has withdrawn gets none, nor one with a membership link waiting for
+    /// the link it names, until that's resolved.
     pub(crate) fn vouchers_due(
         &self,
         community: &CommunityId,
@@ -174,9 +175,15 @@ impl Db {
         let mut due = Vec::new();
         for (subject, days) in subjects {
             let key: PublicKey = subject.parse()?;
+            // Withdrawn, or a link of theirs still waiting, which may be a
+            // withdrawal: deferred until it's known. A newcomer whose
+            // vouchers are being walked isn't held back.
             if let standing::Status::Withdrawn { .. } =
                 community_standing::read(&tx, community, &key)?.status
             {
+                continue;
+            }
+            if community_standing::link_pending(&tx, community, &key)? {
                 continue;
             }
             // The owner's latest voucher for the subject that this node
@@ -472,6 +479,40 @@ mod tests {
         let mut both = vec![bob.public(), kim.public()];
         both.sort();
         assert_eq!(subjects(due(&db, &c, &alice, at(4))), both);
+
+        // Bob's reactivation comes before the withdrawal it names: his
+        // standing is unknown, and his voucher waits until it's resolved.
+        // Lee, a newcomer with a voucher still being walked, isn't held back.
+        let lee = key(7);
+        work(&db, &c, &lee, &[2, 3, 4]);
+        let walking = voucher(&bob, c, &lee, &[], 4);
+        db.receive_community(&walking, None, at(4), |o| o.verify())
+            .unwrap();
+        let bob_left = sign_at(
+            &bob,
+            Some(c),
+            CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after: None }),
+            at(1),
+        );
+        let bob_back = sign_at(
+            &bob,
+            Some(c),
+            CommunityBody::MembershipReactivation(MembershipReactivation {
+                withdrawal: bob_left.id(),
+            }),
+            at(2) + DAY_MS,
+        );
+        let peer = Some(key(9).public());
+        db.receive_community(&bob_back, peer, at(4), |o| o.verify())
+            .unwrap();
+        let mut kim_lee = vec![kim.public(), lee.public()];
+        kim_lee.sort();
+        assert_eq!(subjects(due(&db, &c, &alice, at(4) + 1)), kim_lee);
+        db.receive_community(&bob_left, peer, at(4), |o| o.verify())
+            .unwrap();
+        let mut all = vec![bob.public(), kim.public(), lee.public()];
+        all.sort();
+        assert_eq!(subjects(due(&db, &c, &alice, at(4) + 2)), all);
 
         let alice_left = sign_at(
             &alice,
