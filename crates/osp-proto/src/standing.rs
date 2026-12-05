@@ -688,6 +688,28 @@ fn lapsed_at(identity: &PublicKey, t: i64, facts: &Facts) -> Option<i64> {
         .max()
 }
 
+/// Whether `identity` has held recognized membership since its last
+/// withdrawal, as of `t` (ADR 0048, "Signed by the node, on the owner's
+/// word"): a member now, or lapsed since. Its node signs a public withdrawal
+/// on unsubscribing only then; for anyone else unsubscribing stays private.
+/// Read by its basis, founding or vouchers, whatever a restriction says. A
+/// link of its own still waiting means its chain isn't known: false.
+pub fn held_since_last_withdrawal(identity: &PublicKey, t: i64, facts: &Facts) -> bool {
+    if facts.link_pending || withdrawn_since(facts.chain, t).is_some() {
+        return false;
+    }
+    if valid_until(identity, t, facts.founding, facts.vouchers).is_some() {
+        return true;
+    }
+    let last_left = facts
+        .chain
+        .iter()
+        .rev()
+        .find(|l| l.kind == LinkKind::Withdrawal && l.published_ms <= t)
+        .map(|l| l.published_ms);
+    lapsed_at(identity, t, facts).is_some_and(|at| last_left.is_none_or(|w| at > w))
+}
+
 /// The next time after `t` at which `identity`'s standing from `facts` can
 /// change with no new record: a voucher coming into effect or expiring,
 /// founding standing starting or ending, or a link coming into effect. A
@@ -1428,6 +1450,38 @@ mod tests {
             ..Facts::default()
         };
         assert_eq!(standing(&kim, at(36), &f).status, Status::Pending);
+        // Held since her last withdrawal: as a member, or lapsed since; not
+        // if she never was, nor if she was only before she left, nor while
+        // withdrawn or with a link of hers waiting.
+        let held = |chain: &[LinkFacts], vouchers: &[VoucherFacts], t: i64| {
+            let f = Facts {
+                vouchers,
+                chain,
+                ..Facts::default()
+            };
+            held_since_last_withdrawal(&kim, t, &f)
+        };
+        assert!(held(&[], &two, at(10)));
+        assert!(held(&[], &two, at(40)), "lapsed since");
+        assert!(!held(&[], &[], at(10)), "never a member");
+        let left = [leave(1, at(5), None)];
+        assert!(!held(&left, &two, at(10)), "withdrawn");
+        let back = [leave(1, at(5), None), rejoin(2, at(7), 1)];
+        assert!(held(&back, &two, at(10)), "a member again");
+        assert!(
+            held(&back, &two, at(40)),
+            "a member days 7 to 30, then lapsed"
+        );
+        // Back on day 35, after her vouchers ran out on day 30: the last
+        // time she stopped being a member was her withdrawal, not since.
+        let late = [leave(1, at(5), None), rejoin(2, at(35), 1)];
+        assert!(!held(&late, &two, at(40)));
+        let waiting = Facts {
+            vouchers: &two,
+            link_pending: true,
+            ..Facts::default()
+        };
+        assert!(!held_since_last_withdrawal(&kim, at(10), &waiting));
         // Pending too, as a member or withdrawn, while a link of hers waits
         // for the one it names: the chain held may not be all of it.
         let gone = [leave(1, at(5), None)];
