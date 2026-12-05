@@ -31,7 +31,12 @@ impl Core {
         let mut signed = 0;
         for sub in self.db.subscriptions()? {
             let c = sub.community;
-            if sub.state != SubscriptionState::Active || !sub.vouching || self.db.catching_up(&c)? {
+            // Not while it's still learning the owner's own chain (5.3c).
+            if sub.state != SubscriptionState::Active
+                || !sub.vouching
+                || self.db.catching_up(&c)?
+                || !self.db.membership_settled(&c)?
+            {
                 continue;
             }
             let Some(vouching) = self.db.vouchers_due(&c, &owner, now)? else {

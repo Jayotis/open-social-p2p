@@ -45,7 +45,7 @@ use tracing::{debug, info};
 use crate::{
     db::{
         BlobHold,
-        membership_outbox::{Due as OutboxDue, Outcome},
+        membership_outbox::{Due as OutboxDue, Leave, Outcome},
         now_ms,
         partners::Way,
     },
@@ -436,6 +436,10 @@ impl Core {
             // Then the standing those verdicts, new links and the clock
             // changed, and nothing else (ADR 0048 §5.3).
             self.db.refresh_standing(community, now_ms())?;
+            // Whether the owner holds membership, noted for leaving later
+            // after the vouchers that show it have gone.
+            self.db
+                .note_owner_held(community, &self.signer.identity(), now_ms())?;
             self.rejoin_if_due(community)?;
         }
         // Once a day, the owner's vouchers due, after the walks so its own
@@ -987,17 +991,34 @@ impl Core {
                 .subscribing
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.db
-                .subscription(community)?
-                .context("not subscribed to that community")?;
             // Leaving recognized membership is public (ADR 0048, "Leaving
-            // and rejoining"): the withdrawal goes into the outbox, with
-            // its delivery list, before the peers are forgotten.
-            self.queue_withdrawal_if_due(community)?;
-            let ended = self
+            // and rejoining"): in the transaction that ends it, the
+            // withdrawal is signed, kept and queued with its delivery list,
+            // before the peers are forgotten.
+            let owner = self.signer.identity();
+            let now = now_ms();
+            let (ended, leave, peers) = self
                 .db
-                .end_subscription(community)?
+                .end_subscription_leaving(community, &owner, now, |after| {
+                    self.sign_link(
+                        community,
+                        CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after }),
+                        now,
+                    )
+                })?
                 .context("not subscribed to that community")?;
+            match leave {
+                Leave::Public { .. } => info!(
+                    %community,
+                    peers,
+                    "left as a recognized member: the withdrawal goes to the community's nodes"
+                ),
+                Leave::Undecided => info!(
+                    %community,
+                    "left; whether as a recognized member is decided if you subscribe again"
+                ),
+                Leave::Private => {}
+            }
             // Its holds go at once; a file nothing else keeps is refused
             // from now and its bytes go (§4.3).
             let freed = self.db.release_community(community)?;
@@ -1028,28 +1049,32 @@ impl Core {
         Ok(())
     }
 
-    /// Signs the owner's withdrawal from `community` and puts it in the
-    /// outbox, if they've held recognized membership since their last one.
-    /// Someone who never did leaves privately: nothing is signed.
-    fn queue_withdrawal_if_due(&self, community: &CommunityId) -> Result<()> {
-        let owner = self.signer.identity();
-        let now = now_ms();
-        let Some(after) = self.db.withdrawal_due(community, &owner, now)? else {
-            return Ok(());
-        };
-        let record = self.signer.sign(&Payload::Community(CommunityRecord {
-            actor: owner,
+    /// Signs a link of the owner's in `community`, dated `now`, without
+    /// storing it.
+    fn sign_link(
+        &self,
+        community: &CommunityId,
+        body: CommunityBody,
+        now: i64,
+    ) -> Result<SignedObject> {
+        self.signer.sign(&Payload::Community(CommunityRecord {
+            actor: self.signer.identity(),
             published: rfc3339_from_ms(now as u64),
             community: Some(*community),
-            body: CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after }),
-        }))?;
-        let peers = self.db.queue_withdrawal(community, &record, now)?;
-        info!(
-            %community,
-            peers,
-            "left as a recognized member: the withdrawal goes to the community's nodes"
-        );
-        Ok(())
+            body,
+        }))
+    }
+
+    /// Signs a link of the owner's, keeps it among their own for good, then
+    /// stores it like any record. A crash between leaves it kept, and it's
+    /// stored again the next round.
+    fn sign_own_link(&self, community: &CommunityId, body: CommunityBody) -> Result<()> {
+        let record = self.sign_link(community, body, now_ms())?;
+        self.db.keep_own_link(community, &record)?;
+        match self.receive_community(&record, None)? {
+            Received::Stored { .. } | Received::Had => Ok(()),
+            other => bail!("the record wasn't stored: {other:?}"),
+        }
     }
 
     /// One round of delivering the owner's withdrawals (ADR 0048,
@@ -1156,27 +1181,38 @@ impl Core {
         }
     }
 
-    /// After a resubscription: an undelivered withdrawal from the outbox is
-    /// stored again, so ordinary sync carries it; and once the community
-    /// has caught up and read its membership, and 24 hours have passed
-    /// since the owner's withdrawal, the reactivation is signed and the
-    /// outbox empties.
+    /// After a resubscription, each round: the owner's own links are stored
+    /// again, the earliest first, so pull sync carries any that didn't get
+    /// out, and a peer that never got them can't make the owner a member
+    /// again. Once the community has caught up and read its membership, a
+    /// leaving left undecided is decided, and its withdrawal signed if it was
+    /// public. Then, 24 hours after the owner's withdrawal, the reactivation
+    /// is signed and the outbox empties.
     fn rejoin_if_due(&self, community: &CommunityId) -> Result<()> {
-        if let Some(w) = self.db.queued_withdrawal(community)?
-            && !self.db.community_stored(&w.id())?
-            && let Err(e) = self.receive_community(&w, None)
-        {
-            debug!(%community, "the queued withdrawal isn't taken yet: {e:#}");
+        for link in self.db.own_links(community)? {
+            if !self.db.community_stored(&link.id())?
+                && let Err(e) = self.receive_community(&link, None)
+            {
+                debug!(%community, "an own link isn't taken yet: {e:#}");
+            }
         }
         let owner = self.signer.identity();
         let now = now_ms();
+        if let Some(after) = self.db.departure_due(community, &owner, now)? {
+            self.sign_own_link(
+                community,
+                CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after }),
+            )?;
+            info!(%community, "you'd left as a recognized member: signed the withdrawal");
+            return Ok(());
+        }
         let Some((withdrawal, from)) = self.db.reactivation_due(community, &owner, now)? else {
             return Ok(());
         };
         if now < from {
             return Ok(());
         }
-        self.sign_community(
+        self.sign_own_link(
             community,
             CommunityBody::MembershipReactivation(MembershipReactivation { withdrawal }),
         )?;
@@ -1903,6 +1939,24 @@ impl Node {
     #[cfg(feature = "community-fixtures")]
     pub fn rejoin_community_now(&self, community: &CommunityId) -> Result<()> {
         self.core.rejoin_if_due(community)
+    }
+
+    /// `identity`'s standing in `community`, refreshed now. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_standing_now(
+        &self,
+        community: &CommunityId,
+        identity: &iroh::PublicKey,
+    ) -> Result<osp_proto::standing::Standing> {
+        self.core.db.refresh_standing(community, now_ms())?;
+        self.core.db.community_standing(community, identity)
+    }
+
+    /// Removes a former subscription's remains now, as room or the count
+    /// of former subscriptions would. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub fn remove_former_now(&self, community: &CommunityId) -> Result<()> {
+        self.core.db.remove_former(community)
     }
 
     /// Walks one batch of `community`'s undecided vouchers now, as a pull

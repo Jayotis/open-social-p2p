@@ -1,26 +1,41 @@
 //! Leaving and rejoining recognized membership on the node (ADR 0048 §5.3,
 //! "Delivering the withdrawal", part 5.3c).
 //!
-//! Kim unsubscribes as a recognized member: her node signs a withdrawal,
-//! and its first and only write is here, with a delivery list copied from
-//! the community's peers before they're forgotten. Unsubscribed, nobody
-//! would pull it from her node, so it's pushed, one peer at a time, each at
-//! most once an hour and backing off to once a day, until 3 nodes hold it.
-//! A peer that refuses it goes from the list; one that doesn't answer stays
-//! (dishonesty, not connectivity). After 30 days it gives up, and keeps the
-//! withdrawal to go out again if she subscribes again. Her reactivation
-//! empties it.
+//! Kim unsubscribes as a recognized member: in the one transaction that
+//! ends her subscription, her node signs a withdrawal, keeps it among her
+//! own links (`membership_own`, for good, apart from the budget), and
+//! queues it with a delivery list copied from the community's peers before
+//! they're forgotten. A crash leaves her either subscribed with nothing
+//! signed, or gone with the withdrawal queued. Unsubscribed, nobody would
+//! pull it from her node, so it's pushed, one peer at a time, each at most
+//! once an hour and backing off to once a day, until 3 nodes hold it. A peer
+//! that refuses it goes from the list; one that doesn't answer stays
+//! (dishonesty, not connectivity). After 30 days it gives up. Either way the
+//! delivery list goes when delivery ends, and how it ended stays.
 //!
-//! A subscription starts out "rejoining": it signs no reactivation until it
-//! has read a peer's membership list to its end, so a node whose remains
-//! went learns her chain before extending it.
+//! If a link of hers waits for one her node never signed, her chain can't
+//! be known, so whether leaving is public can't either: the subscription
+//! ends all the same, and her intent to leave is kept
+//! (`membership_departures`), private, to be decided on subscribing again.
+//!
+//! A subscription starts out "rejoining": it signs no link and vouches for
+//! no one until it has read a peer's membership list to its end. Her own
+//! links are stored again first, so a peer that never got her withdrawal
+//! can't make her a member again before the 24 hours.
 
 use anyhow::{Context, Result};
 use iroh::EndpointId;
-use osp_proto::{SignedObject, community::CommunityId, standing::DAY_MS};
-use rusqlite::{OptionalExtension, params};
+use osp_proto::{
+    Payload, SignedObject, community::CommunityId, object::ObjectId, standing::DAY_MS,
+};
+use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::{Db, community_standing};
+use super::{
+    Db, community_standing,
+    subscriptions::{Subscription, forget_peers},
+};
+
+pub(crate) use community_standing::Leave;
 
 /// Peers copied into a delivery list, beyond the contact.
 pub(crate) const DELIVERY_PEERS: i64 = 16;
@@ -40,17 +55,27 @@ pub(crate) enum Outcome {
     NotNow,
 }
 
+/// Where delivering a withdrawal stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// Still being pushed: "Your leaving hasn't reached other members yet".
+    Delivering,
+    /// 3 nodes hold it.
+    Delivered,
+    /// 30 days passed without 3 holding it. It goes out again if the owner
+    /// subscribes again.
+    GaveUp,
+}
+
 /// The owner's withdrawal from one community, as delivery stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leaving {
     pub community: CommunityId,
     /// Nodes that answered held.
     pub held: usize,
-    /// Peers left to try.
+    /// Peers left to try: none once delivery has ended.
     pub peers: usize,
-    /// 30 days passed without 3 holding it. It goes out again if the owner
-    /// subscribes again.
-    pub gave_up: bool,
+    pub state: Delivery,
 }
 
 /// One try due now.
@@ -62,63 +87,202 @@ pub(crate) struct Due {
 }
 
 impl Db {
-    /// Whether the owner's leaving of `community` at `now` is public: their
-    /// withdrawal's `after` if it is (none to start the chain), with
+    /// What the owner's leaving of `community` at `now` takes, with
     /// standing brought up to `now` first.
-    pub(crate) fn withdrawal_due(
+    #[cfg(test)]
+    pub(crate) fn departure(
         &self,
         community: &CommunityId,
         owner: &iroh::PublicKey,
         now: i64,
-    ) -> Result<Option<Option<osp_proto::object::ObjectId>>> {
+    ) -> Result<Leave> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         community_standing::refresh(&tx, community, now)?;
-        let due = community_standing::withdrawal_due(&tx, community, owner, now)?;
+        let leave = community_standing::departure(&tx, community, owner, now)?;
         tx.commit()?;
-        Ok(due)
+        Ok(leave)
     }
 
-    /// Puts the owner's signed withdrawal from `community` in the outbox,
-    /// with up to 16 of its peers, the most recently reachable first, and
-    /// its contact: one transaction, before the peers are forgotten. One
-    /// already there (an earlier leaving, undelivered) is replaced.
-    pub(crate) fn queue_withdrawal(
+    /// Ends the subscription to `community` as the owner's unsubscribing
+    /// does, in one transaction (ADR 0048, "Signed by the node, on the
+    /// owner's word"): standing brought up to `now`; a public leaving's
+    /// withdrawal, signed by `sign` with the link it follows, kept among the
+    /// owner's own links and queued with up to 16 of the community's peers,
+    /// the most recently reachable first, and its contacts; an undecided
+    /// one's intent kept; then the subscription, its peers and cursors gone.
+    /// Returns the subscription as it was, how leaving went, and how many
+    /// peers the withdrawal goes to. If anything fails, nothing changes.
+    pub(crate) fn end_subscription_leaving(
         &self,
         community: &CommunityId,
-        record: &SignedObject,
+        owner: &iroh::PublicKey,
         now: i64,
-    ) -> Result<usize> {
+        sign: impl FnOnce(Option<ObjectId>) -> Result<SignedObject>,
+    ) -> Result<Option<(Subscription, Leave, usize)>> {
+        let Some(was) = self.subscription(community)? else {
+            return Ok(None);
+        };
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
-        tx.execute(
-            "DELETE FROM membership_outbox_peers WHERE community = ?1",
+        community_standing::refresh(&tx, community, now)?;
+        let leave = community_standing::departure(&tx, community, owner, now)?;
+        let mut peers = 0;
+        match leave {
+            Leave::Private => {}
+            Leave::Public { after } => {
+                let record = sign(after)?;
+                keep_own(&tx, community, &record)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO membership_outbox (community, record, queued_ms)
+                     VALUES (?1, ?2, ?3)",
+                    params![c, record.id().to_string(), now],
+                )?;
+                tx.execute(
+                    "DELETE FROM membership_outbox_peers WHERE community = ?1",
+                    params![c],
+                )?;
+                peers = tx.execute(
+                    "INSERT OR IGNORE INTO membership_outbox_peers (community, peer, next_ms)
+                     SELECT community, peer, ?2 FROM (
+                         SELECT community, peer FROM community_peers
+                         WHERE community = ?1 AND kind = 'reachable'
+                         ORDER BY served_ms DESC, peer LIMIT ?3)
+                     UNION
+                     SELECT community, peer, ?2 FROM community_peers
+                     WHERE community = ?1 AND source = 'contact'",
+                    params![c, now, DELIVERY_PEERS],
+                )?;
+            }
+            Leave::Undecided => {
+                tx.execute(
+                    "INSERT OR REPLACE INTO membership_departures (community, departed_ms)
+                     VALUES (?1, ?2)",
+                    params![c, now],
+                )?;
+            }
+        }
+        let ended = tx.execute(
+            "DELETE FROM community_subscriptions WHERE community = ?1",
             params![c],
         )?;
+        anyhow::ensure!(ended > 0, "not subscribed to that community");
+        forget_peers(&tx, &c)?;
+        tx.commit()?;
+        Ok(Some((was, leave, peers)))
+    }
+
+    /// Keeps a link the owner's node signed in `community` among its own,
+    /// for good; it settles an undecided leaving.
+    pub(crate) fn keep_own_link(
+        &self,
+        community: &CommunityId,
+        record: &SignedObject,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        keep_own(&tx, community, record)?;
         tx.execute(
-            "INSERT OR REPLACE INTO membership_outbox (community, record, signed, queued_ms)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                c,
-                record.id().to_string(),
-                serde_json::to_string(record)?,
-                now
-            ],
-        )?;
-        let copied = tx.execute(
-            "INSERT OR IGNORE INTO membership_outbox_peers (community, peer, next_ms)
-             SELECT community, peer, ?2 FROM (
-                 SELECT community, peer FROM community_peers
-                 WHERE community = ?1 AND kind = 'reachable'
-                 ORDER BY served_ms DESC, peer LIMIT ?3)
-             UNION
-             SELECT community, peer, ?2 FROM community_peers
-             WHERE community = ?1 AND source = 'contact'",
-            params![c, now, DELIVERY_PEERS],
+            "DELETE FROM membership_departures WHERE community = ?1",
+            params![community.to_string()],
         )?;
         tx.commit()?;
-        Ok(copied)
+        Ok(())
+    }
+
+    /// The owner's own links in `community`, the earliest first: the order
+    /// they're stored again in, so each finds the one it names.
+    pub(crate) fn own_links(&self, community: &CommunityId) -> Result<Vec<SignedObject>> {
+        let signed: Vec<String> = self
+            .conn()
+            .prepare(
+                "SELECT signed FROM membership_own WHERE community = ?1
+                 ORDER BY published_ms, id",
+            )?
+            .query_map(params![community.to_string()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        signed
+            .iter()
+            .map(|s| serde_json::from_str(s).context("corrupt own link"))
+            .collect()
+    }
+
+    /// Notes, after a refresh, whether the owner holds recognized
+    /// membership of `community` at `now` (`community_standing::note_held`).
+    pub(crate) fn note_owner_held(
+        &self,
+        community: &CommunityId,
+        owner: &iroh::PublicKey,
+        now: i64,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        community_standing::note_held(&tx, community, owner, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether `community`'s subscription has learnt the owner's chain:
+    /// it has read a peer's membership list, and no leaving of the owner's
+    /// waits to be decided. Until then it vouches for no one.
+    pub(crate) fn membership_settled(&self, community: &CommunityId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM membership_rejoining WHERE community = ?1
+                 UNION ALL
+                 SELECT 1 FROM membership_departures WHERE community = ?1",
+                params![community.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_none())
+    }
+
+    /// An undecided leaving of `community`, decided now that the
+    /// subscription is back, caught up and has read its membership: the
+    /// link a withdrawal would follow if the owner held recognized
+    /// membership since their last withdrawal at the time they left (it's
+    /// signed now, and the reactivation comes 24 hours later). If not, or
+    /// they're withdrawn already, the intent goes and nothing is signed.
+    /// None while there's nothing to sign yet.
+    pub(crate) fn departure_due(
+        &self,
+        community: &CommunityId,
+        owner: &iroh::PublicKey,
+        now: i64,
+    ) -> Result<Option<Option<ObjectId>>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        let Some(departed) = tx
+            .query_row(
+                "SELECT departed_ms FROM membership_departures WHERE community = ?1",
+                params![c],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        if !ready(&tx, &c)? {
+            return Ok(None);
+        }
+        community_standing::refresh(&tx, community, now)?;
+        let due = match community_standing::departure(&tx, community, owner, departed)? {
+            Leave::Undecided => None,
+            Leave::Public { after } => Some(after),
+            Leave::Private => {
+                tx.execute(
+                    "DELETE FROM membership_departures WHERE community = ?1",
+                    params![c],
+                )?;
+                None
+            }
+        };
+        tx.commit()?;
+        Ok(due)
     }
 
     /// For each withdrawal still being delivered, the one peer whose turn
@@ -127,9 +291,10 @@ impl Db {
         let rows: Vec<(String, String, String)> = self
             .conn()
             .prepare(
-                "SELECT o.community, p.peer, o.signed FROM membership_outbox o
+                "SELECT o.community, p.peer, m.signed FROM membership_outbox o
+                 JOIN membership_own m ON m.id = o.record
                  JOIN membership_outbox_peers p ON p.community = o.community
-                 WHERE o.gave_up = 0 AND p.held = 0 AND p.next_ms <= ?1
+                 WHERE o.state = 'delivering' AND p.held = 0 AND p.next_ms <= ?1
                    AND p.peer = (
                        SELECT q.peer FROM membership_outbox_peers q
                        WHERE q.community = o.community AND q.held = 0 AND q.next_ms <= ?1
@@ -142,14 +307,14 @@ impl Db {
                 Ok(Due {
                     community: c.parse()?,
                     peer: p.parse()?,
-                    record: serde_json::from_str(&signed).context("corrupt outbox entry")?,
+                    record: serde_json::from_str(&signed).context("corrupt own link")?,
                 })
             })
             .collect()
     }
 
-    /// Notes how a try went. Held by 3: delivery is done, and the entry
-    /// goes. Returns whether it's done.
+    /// Notes how a try went. Held by 3: delivery is done; the delivery list
+    /// goes, and the outcome stays. Returns whether it's done.
     pub(crate) fn delivered(
         &self,
         community: &CommunityId,
@@ -192,85 +357,85 @@ impl Db {
         )?;
         let done = held >= HELD_ENOUGH;
         if done {
-            forget(&tx, &c)?;
+            end_delivery(&tx, &c, "delivered")?;
         }
         tx.commit()?;
         Ok(done)
     }
 
     /// Gives up delivering withdrawals queued 30 days ago, and returns
-    /// their communities, for the owner to be told. Each is kept, to go out
-    /// again if the owner subscribes again.
+    /// their communities, for the owner to be told. The delivery list goes;
+    /// the withdrawal stays among the owner's links, to go out again if they
+    /// subscribe again, and how many held it stays.
     pub(crate) fn give_up_deliveries(&self, now: i64) -> Result<Vec<CommunityId>> {
-        let gone: Vec<String> = self
-            .conn()
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let gone: Vec<String> = tx
             .prepare(
-                "UPDATE membership_outbox SET gave_up = 1
-                 WHERE gave_up = 0 AND queued_ms <= ?1 RETURNING community",
+                "SELECT community FROM membership_outbox
+                 WHERE state = 'delivering' AND queued_ms <= ?1",
             )?
             .query_map(params![now - GIVE_UP_MS], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        for c in &gone {
+            end_delivery(&tx, c, "gave_up")?;
+        }
+        tx.commit()?;
         gone.into_iter().map(|c| c.parse()).collect()
     }
 
-    /// The owner's withdrawal from `community` still in the outbox, if any.
-    pub(crate) fn queued_withdrawal(
-        &self,
-        community: &CommunityId,
-    ) -> Result<Option<SignedObject>> {
-        let signed: Option<String> = self
-            .conn()
-            .query_row(
-                "SELECT signed FROM membership_outbox WHERE community = ?1",
-                params![community.to_string()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        signed
-            .map(|s| serde_json::from_str(&s).context("corrupt outbox entry"))
-            .transpose()
-    }
-
-    /// Every withdrawal of the owner's still in the outbox, as delivery
-    /// stands: the owner is told while it's undelivered, and if it gave up.
+    /// Every withdrawal of the owner's in the outbox, as delivery stands:
+    /// the owner is told while it's undelivered, and if it gave up.
     pub(crate) fn leaving(&self) -> Result<Vec<Leaving>> {
-        let rows: Vec<(String, i64, i64, bool)> = self
+        let rows: Vec<(String, i64, i64, String)> = self
             .conn()
             .prepare(
                 "SELECT o.community,
-                        (SELECT COUNT(*) FROM membership_outbox_peers p
-                         WHERE p.community = o.community AND p.held = 1),
+                        o.held + (SELECT COUNT(*) FROM membership_outbox_peers p
+                                  WHERE p.community = o.community AND p.held = 1),
                         (SELECT COUNT(*) FROM membership_outbox_peers p
                          WHERE p.community = o.community AND p.held = 0),
-                        o.gave_up
+                        o.state
                  FROM membership_outbox o ORDER BY o.community",
             )?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
-            .map(|(c, held, peers, gave_up)| {
+            .map(|(c, held, peers, state)| {
                 Ok(Leaving {
                     community: c.parse()?,
                     held: held.max(0) as usize,
                     peers: peers.max(0) as usize,
-                    gave_up,
+                    state: match state.as_str() {
+                        "delivering" => Delivery::Delivering,
+                        "delivered" => Delivery::Delivered,
+                        _ => Delivery::GaveUp,
+                    },
                 })
             })
             .collect()
     }
 
     /// A reactivation was signed: the outbox for `community` empties. The
-    /// withdrawal stays wherever it reached.
+    /// withdrawal stays among the owner's links, and wherever it reached.
     pub(crate) fn empty_outbox(&self, community: &CommunityId) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        forget(&tx, &community.to_string())?;
+        let c = community.to_string();
+        tx.execute(
+            "DELETE FROM membership_outbox WHERE community = ?1",
+            params![c],
+        )?;
+        tx.execute(
+            "DELETE FROM membership_outbox_peers WHERE community = ?1",
+            params![c],
+        )?;
         tx.commit()?;
         Ok(())
     }
 
-    /// A new subscription to `community` signs no reactivation until it has
-    /// read a peer's membership list to its end.
+    /// A new subscription to `community` signs no link and vouches for no
+    /// one until it has read a peer's membership list to its end.
     pub(crate) fn begin_rejoining(&self, community: &CommunityId) -> Result<()> {
         self.conn().execute(
             "INSERT OR IGNORE INTO membership_rejoining (community) VALUES (?1)",
@@ -290,29 +455,27 @@ impl Db {
 
     /// The withdrawal of the owner's that a reactivation would name in
     /// `community` at `now`, if one may be signed: the subscription is
-    /// active and has caught up and read its membership, the owner's chain
-    /// ends with that withdrawal, and 24 hours have passed since it. With
-    /// when it may be, if that's later.
+    /// active and has caught up and read its membership, no leaving waits
+    /// to be decided, the owner's chain ends with that withdrawal, and 24
+    /// hours have passed since it. With when it may be, if that's later.
     pub(crate) fn reactivation_due(
         &self,
         community: &CommunityId,
         owner: &iroh::PublicKey,
         now: i64,
-    ) -> Result<Option<(osp_proto::object::ObjectId, i64)>> {
+    ) -> Result<Option<(ObjectId, i64)>> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
-        let ready = tx
+        let undecided = tx
             .query_row(
-                "SELECT 1 FROM community_subscriptions WHERE community = ?1 AND state = 'active'
-                   AND community NOT IN (SELECT community FROM community_catch_up)
-                   AND community NOT IN (SELECT community FROM membership_rejoining)",
+                "SELECT 1 FROM membership_departures WHERE community = ?1",
                 params![c],
                 |_| Ok(()),
             )
             .optional()?
             .is_some();
-        if !ready {
+        if undecided || !ready(&tx, &c)? {
             return Ok(None);
         }
         community_standing::refresh(&tx, community, now)?;
@@ -322,10 +485,48 @@ impl Db {
     }
 }
 
-fn forget(tx: &rusqlite::Transaction, community: &str) -> Result<()> {
+/// Whether `community`'s subscription is active, caught up and has read a
+/// peer's membership list.
+fn ready(tx: &Transaction, community: &str) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM community_subscriptions WHERE community = ?1 AND state = 'active'
+               AND community NOT IN (SELECT community FROM community_catch_up)
+               AND community NOT IN (SELECT community FROM membership_rejoining)",
+            params![community],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+fn keep_own(tx: &Transaction, community: &CommunityId, record: &SignedObject) -> Result<()> {
+    let Payload::Community(r) = record.verify()? else {
+        anyhow::bail!("not a community record");
+    };
+    let published = osp_proto::parse_rfc3339_ms(&r.published).context("a link's published time")?;
     tx.execute(
-        "DELETE FROM membership_outbox WHERE community = ?1",
-        params![community],
+        "INSERT OR IGNORE INTO membership_own (id, community, published_ms, signed)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            record.id().to_string(),
+            community.to_string(),
+            published,
+            serde_json::to_string(record)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Delivery of `community`'s withdrawal ended as `state`: how many held it
+/// is kept, and the delivery list goes.
+fn end_delivery(tx: &Transaction, community: &str, state: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE membership_outbox SET state = ?2,
+             held = held + (SELECT COUNT(*) FROM membership_outbox_peers
+                            WHERE community = ?1 AND held = 1)
+         WHERE community = ?1",
+        params![community, state],
     )?;
     tx.execute(
         "DELETE FROM membership_outbox_peers WHERE community = ?1",
@@ -347,15 +548,8 @@ mod tests {
         T0, gardeners, key, open, receive, sign_at, subscribed, voucher, walk_all,
     };
 
-    fn leave(
-        by: &SecretKey,
-        c: CommunityId,
-        after: Option<&SignedObject>,
-        at: i64,
-    ) -> SignedObject {
-        let body = CommunityBody::MembershipWithdrawal(MembershipWithdrawal {
-            after: after.map(|a| a.id()),
-        });
+    fn leave(by: &SecretKey, c: CommunityId, after: Option<ObjectId>, at: i64) -> SignedObject {
+        let body = CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after });
         sign_at(by, Some(c), body, at)
     }
 
@@ -391,67 +585,103 @@ mod tests {
         (reachable, contact)
     }
 
+    /// `owner` unsubscribes from `c` at `at`, their node signing what's due.
+    /// Returns how leaving went, the withdrawal if one was signed, and the
+    /// peers it goes to.
+    fn unsubscribe(
+        db: &Db,
+        c: &CommunityId,
+        owner: &SecretKey,
+        at: i64,
+    ) -> (Leave, Option<SignedObject>, usize) {
+        let signed = std::cell::RefCell::new(None);
+        let (_, leave, peers) = db
+            .end_subscription_leaving(c, &owner.public(), at, |after| {
+                let w = leave(owner, *c, after, at);
+                *signed.borrow_mut() = Some(w.clone());
+                Ok(w)
+            })
+            .unwrap()
+            .expect("subscribed");
+        (leave, signed.into_inner(), peers)
+    }
+
+    fn count(db: &Db, sql: &str) -> i64 {
+        db.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// Kim, a Reader by Alice's and Bob's vouchers.
+    fn kim_a_reader(db: &Db, c: CommunityId, alice: &SecretKey, bob: &SecretKey, kim: &SecretKey) {
+        for v in [voucher(alice, c, kim, &[], 3), voucher(bob, c, kim, &[], 4)] {
+            receive(db, &v).unwrap();
+        }
+        walk_all(db, &c);
+    }
+
     /// Alice, a founding member, has held standing: her leaving is public,
-    /// starting the chain. Kim never held it: hers is private. Kim with two
+    /// starting the chain. Jimmy never held it: his is private. Kim with two
     /// vouchers is a Reader; withdrawn, she has nothing to withdraw again;
-    /// back, her next one names her reactivation.
+    /// back, her next one names her reactivation, also once her standing
+    /// has lapsed since.
     #[test]
-    fn a_withdrawal_is_due_only_for_someone_who_held_standing_since_their_last() {
+    fn leaving_is_public_only_for_someone_who_held_standing_since_their_last() {
         let (_dir, db) = open();
-        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
         let (found, c) = gardeners(&alice, &bob);
         subscribed(&db, &found, &c);
+        let public = |after| Leave::Public { after };
         assert_eq!(
-            db.withdrawal_due(&c, &alice.public(), day(5)).unwrap(),
-            Some(None)
+            db.departure(&c, &alice.public(), day(5)).unwrap(),
+            public(None)
         );
-        assert_eq!(db.withdrawal_due(&c, &kim.public(), day(5)).unwrap(), None);
-
-        for v in [
-            voucher(&alice, c, &kim, &[], 3),
-            voucher(&bob, c, &kim, &[], 4),
-        ] {
-            receive(&db, &v).unwrap();
-        }
-        walk_all(&db, &c);
         assert_eq!(
-            db.withdrawal_due(&c, &kim.public(), day(6)).unwrap(),
-            Some(None)
+            db.departure(&c, &jimmy.public(), day(5)).unwrap(),
+            Leave::Private
+        );
+
+        kim_a_reader(&db, c, &alice, &bob, &kim);
+        assert_eq!(
+            db.departure(&c, &kim.public(), day(6)).unwrap(),
+            public(None)
         );
         let w = leave(&kim, c, None, day(7));
         receive(&db, &w).unwrap();
-        assert_eq!(db.withdrawal_due(&c, &kim.public(), day(8)).unwrap(), None);
+        assert_eq!(
+            db.departure(&c, &kim.public(), day(8)).unwrap(),
+            Leave::Private
+        );
         let r = rejoin(&kim, c, &w, day(8));
         receive(&db, &r).unwrap();
         assert_eq!(
-            db.withdrawal_due(&c, &kim.public(), day(9)).unwrap(),
-            Some(Some(r.id()))
+            db.departure(&c, &kim.public(), day(9)).unwrap(),
+            public(Some(r.id()))
         );
         // Her standing lapsed on day 33: she held standing after
         // rejoining, so leaving on day 40 is still public.
         assert_eq!(
-            db.withdrawal_due(&c, &kim.public(), day(40)).unwrap(),
-            Some(Some(r.id()))
+            db.departure(&c, &kim.public(), day(40)).unwrap(),
+            public(Some(r.id()))
         );
     }
 
-    /// The outbox takes the withdrawal with 16 peers, the most recently
-    /// served first, and the contact. One peer a round is tried; a refusal
-    /// drops it, a timeout keeps it for an hour, then 2; 3 held ends it.
-    /// It survives a restart.
+    /// The withdrawal is kept among the owner's links and queued with 16
+    /// peers, the most recently served first, and the contact. One peer a
+    /// round is tried; a refusal drops it, a timeout keeps it for an hour,
+    /// then 2; 3 held ends delivery: the list goes, the outcome and the
+    /// withdrawal stay. It survives a restart.
     #[test]
     fn the_outbox_delivers_to_3_drops_refusals_and_backs_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let (alice, bob) = (key(1), key(2));
         let (found, c) = gardeners(&alice, &bob);
-        let w = leave(&alice, c, None, day(5));
-        let (reachable, contact) = {
+        let (reachable, contact, w) = {
             let db = Db::open(&path).unwrap();
             subscribed(&db, &found, &c);
-            let p = peers(&db, &c, 20);
-            assert_eq!(db.queue_withdrawal(&c, &w, day(5)).unwrap(), 17);
-            p
+            let (reachable, contact) = peers(&db, &c, 20);
+            let (leave, w, listed) = unsubscribe(&db, &c, &alice, day(5));
+            assert_eq!((leave, listed), (Leave::Public { after: None }, 17));
+            (reachable, contact, w.unwrap())
         };
         let db = Db::open(&path).unwrap();
         // The newest-served 16, and the contact; the 4 oldest left out.
@@ -467,7 +697,6 @@ mod tests {
         for old in &reachable[..4] {
             assert!(!listed.contains(&old.to_string()));
         }
-        assert_eq!(db.queued_withdrawal(&c).unwrap().unwrap().id(), w.id());
 
         let mut t = day(5);
         let one = |t: i64| {
@@ -501,49 +730,216 @@ mod tests {
             db.delivered(&c, &timed_out, Outcome::NotNow, t).unwrap();
         }
         assert_eq!(tries(&timed_out).1, t + DAY_MS, "backing off to a day");
-        let refused_gone: i64 = db
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM membership_outbox_peers WHERE peer = ?1",
-                params![first.peer.to_string()],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let refused_gone = count(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM membership_outbox_peers WHERE peer = '{}'",
+                first.peer
+            ),
+        );
         assert_eq!(refused_gone, 0, "a refusal drops the peer");
 
         let left = &db.leaving().unwrap()[0];
-        assert_eq!((left.held, left.peers, left.gave_up), (0, 16, false));
+        assert_eq!(
+            (left.held, left.peers, left.state),
+            (0, 16, Delivery::Delivering)
+        );
         for n in 1..=3 {
             let p = one(t).unwrap().peer;
             let done = db.delivered(&c, &p, Outcome::Held, t).unwrap();
             assert_eq!(done, n == 3);
         }
-        assert!(db.leaving().unwrap().is_empty(), "3 held: done");
+        let left = &db.leaving().unwrap()[0];
+        assert_eq!(
+            (left.held, left.peers, left.state),
+            (3, 0, Delivery::Delivered)
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM membership_outbox_peers"),
+            0,
+            "the delivery list goes"
+        );
         assert!(one(t).is_none());
+        let own: Vec<ObjectId> = db.own_links(&c).unwrap().iter().map(|l| l.id()).collect();
+        assert_eq!(own, [w.id()], "the owner's copy stays");
     }
 
-    /// Undelivered for 30 days: given up, the owner told, and kept to go
-    /// out on subscribing again. A reactivation empties it.
+    /// Undelivered for 30 days: given up, the owner told, the delivery list
+    /// gone and how many held it kept. The withdrawal stays among the
+    /// owner's links, to go out on subscribing again. A reactivation empties
+    /// the outbox and keeps the withdrawal.
     #[test]
-    fn after_30_days_it_gives_up_and_keeps_the_withdrawal() {
+    fn after_30_days_it_gives_up_drops_the_list_and_keeps_the_withdrawal() {
         let (_dir, db) = open();
         let (alice, bob) = (key(1), key(2));
         let (found, c) = gardeners(&alice, &bob);
         subscribed(&db, &found, &c);
         peers(&db, &c, 2);
-        let w = leave(&alice, c, None, day(5));
-        db.queue_withdrawal(&c, &w, day(5)).unwrap();
+        let (_, w, _) = unsubscribe(&db, &c, &alice, day(5));
+        let w = w.unwrap();
+        let p = db.deliveries_due(day(5)).unwrap()[0].peer;
+        db.delivered(&c, &p, Outcome::Held, day(5)).unwrap();
         assert!(db.give_up_deliveries(day(35) - 1).unwrap().is_empty());
         assert_eq!(db.give_up_deliveries(day(35)).unwrap(), [c]);
         assert!(
             db.give_up_deliveries(day(36)).unwrap().is_empty(),
             "told once"
         );
-        assert!(db.leaving().unwrap()[0].gave_up);
+        let left = &db.leaving().unwrap()[0];
+        assert_eq!(
+            (left.held, left.peers, left.state),
+            (1, 0, Delivery::GaveUp)
+        );
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM membership_outbox_peers"),
+            0
+        );
         assert!(db.deliveries_due(day(36)).unwrap().is_empty());
-        assert!(db.queued_withdrawal(&c).unwrap().is_some());
         db.empty_outbox(&c).unwrap();
         assert!(db.leaving().unwrap().is_empty());
+        assert_eq!(db.own_links(&c).unwrap()[0].id(), w.id());
+    }
+
+    /// Unsubscribing is one transaction: if signing fails partway, Kim is
+    /// still subscribed with her peers and nothing kept or queued; once it
+    /// commits, a restart finds her gone and the withdrawal queued.
+    #[test]
+    fn an_interrupted_unsubscribe_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let (alice, bob) = (key(1), key(2));
+        let (found, c) = gardeners(&alice, &bob);
+        {
+            let db = Db::open(&path).unwrap();
+            subscribed(&db, &found, &c);
+            peers(&db, &c, 3);
+            let failed = db.end_subscription_leaving(&c, &alice.public(), day(5), |_| {
+                anyhow::bail!("the signer went away")
+            });
+            assert!(failed.is_err());
+            assert!(db.subscription_active(&c).unwrap());
+            assert_eq!(count(&db, "SELECT COUNT(*) FROM community_peers"), 4);
+            for table in [
+                "membership_own",
+                "membership_outbox",
+                "membership_outbox_peers",
+            ] {
+                assert_eq!(count(&db, &format!("SELECT COUNT(*) FROM {table}")), 0);
+            }
+            unsubscribe(&db, &c, &alice, day(5));
+        }
+        let db = Db::open(&path).unwrap();
+        assert!(db.subscription(&c).unwrap().is_none(), "not participating");
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM community_peers"), 0);
+        assert_eq!(db.leaving().unwrap()[0].peers, 4);
+        assert_eq!(db.deliveries_due(day(5)).unwrap().len(), 1);
+    }
+
+    /// Kim's reactivation, signed on another of her machines, waits for a
+    /// withdrawal this node never got or signed: her chain can't be known.
+    /// She leaves all the same, nothing signed and her intent kept; back,
+    /// once the withdrawal has come and her membership is read, her node
+    /// signs the withdrawal it owed, from her reactivation. If her node had
+    /// signed both links, they'd place her chain at once.
+    #[test]
+    fn leaving_with_incomplete_membership_evidence_is_decided_on_return() {
+        let (_dir, db) = open();
+        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        kim_a_reader(&db, c, &alice, &bob, &kim);
+        let w = leave(&kim, c, None, day(5));
+        let r = rejoin(&kim, c, &w, day(7));
+        receive(&db, &r).unwrap();
+        assert_eq!(
+            db.departure(&c, &kim.public(), day(8)).unwrap(),
+            Leave::Undecided
+        );
+        let (leave_was, signed, _) = unsubscribe(&db, &c, &kim, day(8));
+        assert_eq!((leave_was, signed.is_none()), (Leave::Undecided, true));
+        assert!(db.subscription(&c).unwrap().is_none(), "gone all the same");
+        assert!(db.leaving().unwrap().is_empty(), "nothing pushed");
+        db.leave_remains(&c, None, day(8)).unwrap();
+
+        // Back: nothing until her membership is read and the chain known.
+        // Her vouchers come again, and her reactivation waits again.
+        subscribed(&db, &found, &c);
+        db.begin_rejoining(&c).unwrap();
+        kim_a_reader(&db, c, &alice, &bob, &kim);
+        receive(&db, &r).unwrap();
+        assert_eq!(db.departure_due(&c, &kim.public(), day(9)).unwrap(), None);
+        assert!(!db.membership_settled(&c).unwrap());
+        db.membership_read(&c).unwrap();
+        assert_eq!(db.departure_due(&c, &kim.public(), day(9)).unwrap(), None);
+        assert!(!db.membership_settled(&c).unwrap(), "still undecided");
+        assert_eq!(
+            db.reactivation_due(&c, &kim.public(), day(9)).unwrap(),
+            None
+        );
+        receive(&db, &w).unwrap();
+        assert_eq!(
+            db.departure_due(&c, &kim.public(), day(9)).unwrap(),
+            Some(Some(r.id())),
+            "a Reader again from day 7: public"
+        );
+        let owed = leave(&kim, c, Some(r.id()), day(9));
+        db.keep_own_link(&c, &owed).unwrap();
+        assert!(db.membership_settled(&c).unwrap());
+        assert_eq!(db.departure_due(&c, &kim.public(), day(9)).unwrap(), None);
+
+        // Her own links, though, she can always place.
+        let (_dir2, db) = open();
+        subscribed(&db, &found, &c);
+        kim_a_reader(&db, c, &alice, &bob, &kim);
+        receive(&db, &r).unwrap();
+        db.keep_own_link(&c, &w).unwrap();
+        db.keep_own_link(&c, &r).unwrap();
+        assert_eq!(
+            db.departure(&c, &kim.public(), day(8)).unwrap(),
+            Leave::Public {
+                after: Some(r.id())
+            }
+        );
+    }
+
+    /// Kim was a Reader on day 6, and her node noted it. By day 70 her
+    /// vouchers have expired and been dropped for room: the records alone
+    /// would make her someone who never held standing. The note keeps her
+    /// leaving public. Jimmy, never a member, still leaves privately.
+    #[test]
+    fn leaving_after_the_vouchers_that_showed_membership_went_is_public() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        kim_a_reader(&db, c, &alice, &bob, &kim);
+        db.refresh_standing(&c, day(6)).unwrap();
+        db.note_owner_held(&c, &kim.public(), day(6)).unwrap();
+        for _ in 0..2 {
+            assert!(db.trim_voucher_chain(&c, 1, day(70)).unwrap().is_some());
+        }
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM community_walk"),
+            0,
+            "her vouchers are gone"
+        );
+        assert_eq!(
+            db.departure(&c, &kim.public(), day(70)).unwrap(),
+            Leave::Public { after: None }
+        );
+        db.conn()
+            .execute("DELETE FROM membership_held", [])
+            .unwrap();
+        assert_eq!(
+            db.departure(&c, &kim.public(), day(70)).unwrap(),
+            Leave::Private,
+            "without the note, she'd look like she never held it"
+        );
+        // Kim's node's note is Kim's; Jimmy's node never made one.
+        assert_eq!(
+            db.departure(&c, &jimmy.public(), day(70)).unwrap(),
+            Leave::Private
+        );
     }
 
     /// A reactivation is due only once the subscription is active, caught

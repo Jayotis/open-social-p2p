@@ -1414,19 +1414,43 @@ const MIGRATIONS: &[&str] = &[
     INSERT INTO community_standing_dirty (community, identity)
         SELECT community, '*' FROM community_subscriptions;",
     // Leaving and rejoining (ADR 0048 §5.3, part 5.3c,
-    // `db::membership_outbox`): the owner's signed withdrawal from each
-    // community it left as a recognized member, until 3 nodes hold it, a
-    // reactivation empties it, or 30 days pass (`gave_up`; kept, to go out
-    // again on subscribing); its delivery list, each peer with its tries,
-    // when it may be tried next, and whether it answered held; and the
+    // `db::membership_outbox`). `membership_own`: every withdrawal and
+    // reactivation the owner's node signed, kept for good apart from the
+    // budget and from delivery, so a node whose remains went still knows
+    // its owner's chain. `membership_held`: the latest time the node saw its
+    // owner hold recognized membership in each community, kept after the
+    // vouchers that showed it go; private. `membership_departures`: an
+    // unsubscribe whose publicity couldn't be decided, as a link of the
+    // owner's was waiting for one the node never signed; decided on
+    // subscribing again. `membership_outbox`: delivery of the owner's
+    // withdrawal from each community it left as a recognized member, and
+    // how it ended (3 held, or 30 days without); its delivery list, each
+    // peer with its tries, when it may be tried next, and whether it
+    // answered held, until delivery ends. `membership_rejoining`: the
     // subscriptions that haven't yet read a peer's membership list to its
-    // end, which sign no reactivation until they have.
-    "CREATE TABLE membership_outbox (
+    // end, which sign no link and vouch for no one until they have.
+    "CREATE TABLE membership_own (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        published_ms INTEGER NOT NULL,
+        signed       TEXT NOT NULL
+    );
+    CREATE INDEX membership_own_by_community ON membership_own(community, published_ms);
+    CREATE TABLE membership_held (
         community TEXT PRIMARY KEY,
-        record    TEXT NOT NULL,
-        signed    TEXT NOT NULL,
+        held_ms   INTEGER NOT NULL
+    );
+    CREATE TABLE membership_departures (
+        community   TEXT PRIMARY KEY,
+        departed_ms INTEGER NOT NULL
+    );
+    CREATE TABLE membership_outbox (
+        community TEXT PRIMARY KEY,
+        record    TEXT NOT NULL REFERENCES membership_own(id),
         queued_ms INTEGER NOT NULL,
-        gave_up   INTEGER NOT NULL DEFAULT 0
+        state     TEXT NOT NULL DEFAULT 'delivering'
+                      CHECK (state IN ('delivering', 'delivered', 'gave_up')),
+        held      INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE membership_outbox_peers (
         community TEXT NOT NULL,
@@ -8920,6 +8944,8 @@ pub(crate) mod tests {
                      DROP TABLE community_standing; DROP TABLE community_standing_dirty;
                      DROP TABLE community_pending_links;
                      DROP TABLE membership_outbox; DROP TABLE membership_outbox_peers;
+                     DROP TABLE membership_own; DROP TABLE membership_held;
+                     DROP TABLE membership_departures;
                      DROP TABLE membership_rejoining;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;

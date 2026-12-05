@@ -13,7 +13,7 @@ use std::{
 
 use iroh::EndpointId;
 use osp_node::{
-    Config, Node, SimSettings,
+    Config, Delivery, Node, SimSettings,
     community::Received,
     simnet::{Link, SimNet},
 };
@@ -167,8 +167,8 @@ async fn a_members_leaving_reaches_the_node_online_and_spreads_by_pull() {
     }
     let leaving = &kim.membership_leaving().unwrap()[0];
     assert_eq!(
-        (leaving.held, leaving.peers, leaving.gave_up),
-        (1, 3, false)
+        (leaving.held, leaving.peers, leaving.state),
+        (1, 3, Delivery::Delivering)
     );
     assert_eq!(withdrawals(&alice, &gardeners), [kim.identity()]);
     // Nothing more is due this hour.
