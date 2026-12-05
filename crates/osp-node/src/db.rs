@@ -1463,6 +1463,21 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE membership_rejoining (
         community TEXT PRIMARY KEY
     );",
+    // Leaving and rejoining, the review's safeguards (ADR 0048 §5.3, part
+    // 5.3c, `db::membership_outbox`): an undecided leaving keeps the owner's
+    // signed links it held then, stored or waiting, not only its time, so
+    // rejoining through a peer that lacks them can't make them disappear.
+    // They're stored again on rejoining, and the leaving is decided only
+    // once every one of them is held; until then the node signs and vouches
+    // for nothing there.
+    "CREATE TABLE membership_departure_links (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        published_ms INTEGER NOT NULL,
+        signed       TEXT NOT NULL
+    );
+    CREATE INDEX membership_departure_links_by_community
+        ON membership_departure_links(community, published_ms);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8946,7 +8961,7 @@ pub(crate) mod tests {
                      DROP TABLE membership_outbox; DROP TABLE membership_outbox_peers;
                      DROP TABLE membership_own; DROP TABLE membership_held;
                      DROP TABLE membership_departures;
-                     DROP TABLE membership_rejoining;
+                     DROP TABLE membership_rejoining; DROP TABLE membership_departure_links;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;

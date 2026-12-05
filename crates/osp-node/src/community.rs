@@ -1015,7 +1015,9 @@ impl Core {
                 ),
                 Leave::Undecided => info!(
                     %community,
-                    "left; whether as a recognized member is decided if you subscribe again"
+                    "left; a membership record signed on another of your devices hasn't \
+                     reached this node, so whether you left as a recognized member is \
+                     settled when you subscribe again and it has"
                 ),
                 Leave::Private => {}
             }
