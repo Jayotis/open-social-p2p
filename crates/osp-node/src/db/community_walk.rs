@@ -548,6 +548,83 @@ impl Held {
     }
 }
 
+impl Held {
+    /// Only the vouchers `ids`, with founding standing: enough to read a
+    /// named basis ([`basis_check`]).
+    fn load_only(tx: &Transaction, community: &CommunityId, ids: &[ObjectId]) -> Result<Self> {
+        let mut rows = HashMap::new();
+        let mut stmt = tx.prepare(
+            "SELECT issuer, subject, published_ms, basis, verdict, reason
+             FROM community_walk WHERE community = ?1 AND id = ?2",
+        )?;
+        for id in ids {
+            let row = stmt
+                .query_row(params![community.to_string(), id.to_string()], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                    ))
+                })
+                .optional()?;
+            let Some((issuer, subject, published_ms, basis, verdict, reason)) = row else {
+                continue;
+            };
+            let facts = VoucherFacts {
+                id: *id,
+                issuer: issuer.parse()?,
+                subject: subject.parse()?,
+                published_ms,
+                basis: serde_json::from_str(&basis)?,
+            };
+            rows.insert(
+                *id,
+                Row {
+                    facts,
+                    verdict,
+                    reason,
+                    missing: Vec::new(),
+                },
+            );
+        }
+        Ok(Self {
+            community: *community,
+            rows,
+            founding: founding(tx, community)?,
+            decided: HashMap::new(),
+        })
+    }
+}
+
+/// What a check of `basis` reads ([`standing::basis_check`]), for rules
+/// that read it through another, such as [`writer::recognition_check`].
+///
+/// [`writer::recognition_check`]: osp_proto::writer::recognition_check
+pub(super) fn evidence(
+    tx: &Transaction,
+    community: &CommunityId,
+    basis: &IssuerBasis,
+) -> Result<impl Evidence + use<>> {
+    Held::load_only(tx, community, basis.vouchers())
+}
+
+/// Whether the voucher `id` is known here, as a record a basis names
+/// needs: held, or its walk's row kept after its record went (refused,
+/// displaced or dropped for room), which is all a basis reads of it.
+pub(super) fn known(conn: &Connection, id: &ObjectId) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM community_walk WHERE id = ?1",
+            params![id.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// When `community` was activated, from its founding record's own date,
 /// and its founding members.
 pub(super) fn founding(
@@ -1062,6 +1139,7 @@ pub(super) mod tests {
             let body = CommunityBody::WriterRecognition(WriterRecognition {
                 subject: kim.public(),
                 moderator_basis: basis,
+                member_basis: IssuerBasis::Founding,
             });
             sign_at(by, Some(c), body, at(day))
         };

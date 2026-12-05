@@ -17,7 +17,7 @@ use iroh::EndpointId;
 use osp_proto::{
     ObjectId, Payload, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, HeldRecord, KindScope, Scope},
-    standing::{self, LinkFacts, VoucherFacts},
+    standing::{self, BasisCheck, LinkFacts, VoucherFacts},
     writer::{self, AnswerFacts, ModeratorBasis, NominationFacts, RecognitionFacts},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -185,7 +185,9 @@ impl Db {
             if voucher.is_some() && dependency != community.founding() {
                 continue;
             }
-            if !has_record(&tx, &dependency)? {
+            // A voucher a basis names is here once its walk has a row,
+            // even if its record went: that's all a basis reads of it.
+            if !has_record(&tx, &dependency)? && !community_walk::known(&tx, &dependency)? {
                 missing.push(dependency);
             }
         }
@@ -858,20 +860,37 @@ fn eligible(
                 writer::MAX_LIVE_NOMINATIONS
             );
         }
-        // A founder, by the founding record, may recognize a Writer. Whether
-        // they were a member when they signed is read with standing, from
-        // the recognition's date: until then it grants nothing. Moderators
-        // appointed by certified revisions come with 7.4.
-        CommunityBody::WriterRecognition(r) => match r.moderator_basis {
-            ModeratorBasis::Founding => ensure!(
-                community_standing::is_founder_by_record(tx, community, &record.actor)?,
-                "{} isn't a founder, to recognize a Writer on founding",
-                record.actor.fmt_short()
-            ),
-            ModeratorBasis::Revision { .. } => {
-                bail!("this node doesn't take moderators' revisions yet (ADR 0050, part 7.4)")
+        // A founder, by the founding record, may recognize a Writer.
+        // Moderators appointed by certified revisions come with 7.4. Whether
+        // they were a member when they signed is read from the basis it
+        // names, which is here (it waited for it): one that plainly fails is
+        // refused; one whose vouchers are still being walked is kept, and
+        // grants nothing until they're found valid.
+        CommunityBody::WriterRecognition(r) => {
+            match r.moderator_basis {
+                ModeratorBasis::Founding => ensure!(
+                    community_standing::is_founder_by_record(tx, community, &record.actor)?,
+                    "{} isn't a founder, to recognize a Writer on founding",
+                    record.actor.fmt_short()
+                ),
+                ModeratorBasis::Revision { .. } => {
+                    bail!("this node doesn't take moderators' revisions yet (ADR 0050, part 7.4)")
+                }
             }
-        },
+            let facts = RecognitionFacts::of(ObjectId::from_bytes([0; 32]), record)
+                .context("a recognition's date can't be read")?;
+            let office = community_standing::office_by_record(tx, community, &record.actor)?;
+            if let BasisCheck::Fails(why) = writer::recognition_check(
+                &facts,
+                office,
+                &community_walk::evidence(tx, community, &facts.member_basis)?,
+            ) {
+                bail!(
+                    "a Writer recognition by {} doesn't count: {why}",
+                    record.actor.fmt_short()
+                );
+            }
+        }
         // Only the subject answers, dated after the recognition; an
         // acceptance within 14 days. Reads only the two records.
         CommunityBody::WriterAcceptance(_) | CommunityBody::WriterResignation(_) => {

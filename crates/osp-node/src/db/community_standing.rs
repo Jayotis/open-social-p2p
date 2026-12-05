@@ -29,13 +29,14 @@ use osp_proto::{
     community::CommunityId,
     object::ObjectId,
     standing::{
-        self, Facts, IssuerBasis, Level, LinkFacts, Office, Standing, Status, VoucherFacts,
+        self, BasisCheck, Facts, IssuerBasis, Level, LinkFacts, Office, Standing, Status,
+        VoucherFacts,
     },
     writer::{self, AnswerFacts, RecognitionFacts, WriterTerm},
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::Db;
+use super::{Db, community_walk};
 
 /// The dirty mark for a whole community.
 const ALL: &str = "*";
@@ -139,6 +140,19 @@ pub(super) fn is_founder_by_record(
     identity: &PublicKey,
 ) -> Result<bool> {
     Ok(Community::load(tx, community)?.founders.contains(identity))
+}
+
+/// Whether the founding record makes `identity` a founder it doesn't
+/// restrict: the office basis a founding recognition reads (ADR 0048
+/// §5.4). A fixture's restrictions stand for the community's life, so
+/// they're evidence at any date, not a later record.
+pub(super) fn office_by_record(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<bool> {
+    let c = Community::load(tx, community)?;
+    Ok(c.founders.contains(identity) && !c.restricted.contains(identity))
 }
 
 /// Whether `identity` has a withdrawal or reactivation in `community`
@@ -291,9 +305,11 @@ fn parsed(signed: &str) -> Result<osp_proto::community::CommunityRecord> {
 }
 
 /// `subject`'s Writer terms in `c` from the recognitions and answers held: a
-/// recognition counts if its moderator was one with standing at its
-/// `published` ([`writer::moderator_counts`]), read from the moderator's
-/// own records, not from the table, so it's the same whenever it's read.
+/// recognition counts if what it names shows its moderator one with
+/// standing at its `published` ([`writer::recognition_check`]): its office
+/// by the founding record and its member basis, never the moderator's later
+/// records, so it's the same whenever it's read and nothing the moderator
+/// signs afterwards takes it back.
 /// A fixture's writers are open terms from activation.
 fn writer_terms(
     tx: &Transaction,
@@ -339,15 +355,11 @@ fn writer_terms(
         .map(|(id, signed)| Ok(AnswerFacts::of(id.parse()?, &parsed(&signed)?)))
         .filter_map(Result::transpose)
         .collect::<Result<_>>()?;
-    // A moderator's own Writer terms don't make them one, so they're not read.
     let mut counts = BTreeSet::new();
     for r in &recognitions {
-        let k = known_but_writer(tx, c, &r.moderator)?;
-        if writer::moderator_counts(&standing::standing(
-            &r.moderator,
-            r.published_ms,
-            &k.facts(),
-        )) {
+        let office = c.founders.contains(&r.moderator) && !c.restricted.contains(&r.moderator);
+        let evidence = community_walk::evidence(tx, &c.id, &r.member_basis)?;
+        if writer::recognition_check(r, office, &evidence) == BasisCheck::Holds {
             counts.insert(r.id);
         }
     }
@@ -884,6 +896,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::community::Received;
     use crate::db::community_walk::tests::{
         NOW, T0, key, open, receive, sign_at, subscribed, voucher, walk_all,
     };
@@ -1246,9 +1259,20 @@ mod tests {
     }
 
     fn recognize(by: &SecretKey, c: CommunityId, subject: &SecretKey, at: i64) -> SignedObject {
+        recognize_on(by, c, subject, at, IssuerBasis::Founding)
+    }
+
+    fn recognize_on(
+        by: &SecretKey,
+        c: CommunityId,
+        subject: &SecretKey,
+        at: i64,
+        member_basis: IssuerBasis,
+    ) -> SignedObject {
         let body = CommunityBody::WriterRecognition(WriterRecognition {
             subject: subject.public(),
             moderator_basis: ModeratorBasis::Founding,
+            member_basis,
         });
         sign_at(by, Some(c), body, at)
     }
@@ -1379,48 +1403,145 @@ mod tests {
         same_as_rebuild(&db, &c, day(17));
     }
 
-    /// Whether a recognition counts is read from its moderator's standing
-    /// at its date. Alice's founding standing has ended when she recognizes
-    /// Kim: it grants nothing. Vouchers come later showing Alice a member
-    /// then; walking them marks Alice, and through her recognition, Kim,
-    /// who is a Writer from her acceptance, as a rebuild says.
+    /// A recognition names the vouchers that made its moderator a member
+    /// when they signed, and counts by those alone. Alice's founding
+    /// standing has ended when she recognizes Kim. Named on founding
+    /// standing, it's refused: that evidence had run out. Named on Bob's and
+    /// Kim's vouchers for her, it waits for them (late-arriving evidence is
+    /// pending, never refused), is kept once they're here, grants nothing
+    /// while they're walked, and then makes Kim a Writer from her
+    /// acceptance, as a rebuild says.
     #[test]
-    fn a_recognition_counts_once_its_moderator_is_shown_a_member_then() {
+    fn a_recognition_counts_once_the_basis_it_names_is_here_and_walked() {
         let (_dir, db) = open();
         let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
         let (found, c) = gardeners(&alice, &bob, &rita);
         subscribed(&db, &found, &c);
         let ends = standing::founding_until(&c, &alice.public(), T0);
+        let later = ends + 4 * DAY_MS;
+        let take = |obj: &SignedObject| db.receive_community(obj, None, later, |o| o.verify());
         let (ka, kb) = (
             voucher(&alice, c, &kim, &[], 20),
             voucher(&bob, c, &kim, &[], 21),
         );
         for v in [&ka, &kb] {
-            receive(&db, v).unwrap();
+            take(v).unwrap();
         }
         walk_all(&db, &c);
-        let rec = recognize(&alice, c, &kim, ends + 2 * DAY_MS);
-        let later = ends + 4 * DAY_MS;
-        for r in [&rec, &accept(&kim, c, &rec, ends + 3 * DAY_MS)] {
-            db.receive_community(r, None, later, |o| o.verify())
-                .unwrap();
-        }
-        assert_eq!(at(&db, &c, &kim, later).level, Level::Reader);
-        let s = at(&db, &c, &alice, later);
-        assert_eq!(
-            (s.status, s.office),
-            (Status::Lapsed { at: ends }, Some(Office::Founder))
-        );
 
-        for v in [
+        let stale = recognize(&alice, c, &kim, ends + 2 * DAY_MS);
+        let err = take(&stale).unwrap_err();
+        assert!(err.to_string().contains("no founding standing"), "{err:#}");
+
+        let (va, vb) = (
             voucher(&bob, c, &alice, &[], 22),
             voucher(&kim, c, &alice, &[&ka, &kb], 25),
-        ] {
-            receive(&db, &v).unwrap();
+        );
+        let basis = IssuerBasis::Vouchers {
+            vouchers: vec![va.id(), vb.id()],
+        };
+        let rec = recognize_on(&alice, c, &kim, ends + 2 * DAY_MS, basis);
+        let yes = accept(&kim, c, &rec, ends + 3 * DAY_MS);
+        for r in [&rec, &yes] {
+            assert!(
+                matches!(take(r).unwrap(), Received::Waiting { .. }),
+                "waits for what it names"
+            );
         }
+        take(&va).unwrap();
+        assert_eq!(take(&vb).unwrap(), Received::Stored { woke: 2 });
+        assert_eq!(at(&db, &c, &kim, later).level, Level::Reader);
         walk_all(&db, &c);
         assert_eq!(at(&db, &c, &kim, later).level, Level::Writer);
         same_as_rebuild(&db, &c, later);
+    }
+
+    /// Nothing a moderator signs later takes back a Writer they made. Alice,
+    /// a founder, recognizes Kim on day 5, and Kim accepts. Alice then
+    /// signs a membership withdrawal dated day 4, before the recognition:
+    /// her own standing ends from then, and her node can't recognize anyone
+    /// now, but Kim stays a Writer, on every node and after a rebuild.
+    #[test]
+    fn a_backdated_moderator_withdrawal_leaves_her_recognitions_standing() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita, jimmy) = (key(1), key(2), key(3), key(6), key(4));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for (who, from) in [(&kim, 2), (&jimmy, 2)] {
+            receive(&db, &voucher(&alice, c, who, &[], from)).unwrap();
+            receive(&db, &voucher(&bob, c, who, &[], from + 1)).unwrap();
+        }
+        walk_all(&db, &c);
+        let rec = recognize(&alice, c, &kim, day(5));
+        for r in [&rec, &accept(&kim, c, &rec, day(6))] {
+            receive(&db, r).unwrap();
+        }
+        assert_eq!(at(&db, &c, &kim, day(8)).level, Level::Writer);
+
+        receive(&db, &leave(&alice, c, None, day(4))).unwrap();
+        let s = at(&db, &c, &alice, day(8));
+        assert_eq!(s.status, Status::Withdrawn { since: day(4) });
+        assert_eq!(at(&db, &c, &kim, day(8)).level, Level::Writer);
+        same_as_rebuild(&db, &c, day(8));
+        // Current authority is another matter: she can't recognize now.
+        let err = db
+            .check_recognize(&c, &alice.public(), &jimmy.public(), day(8))
+            .unwrap_err();
+        assert!(err.to_string().contains("lapsed"), "{err:#}");
+    }
+
+    /// Evidence that ran out before the recognition doesn't count, and
+    /// evidence that runs out after it doesn't take it back. Alice's
+    /// vouchers from days 0 and 1 make her a member until day 30. A
+    /// recognition on day 31 naming them is refused; one on day 20 naming
+    /// them still makes Kim a Writer on day 50, once Kim's own vouchers
+    /// are renewed.
+    #[test]
+    fn expired_evidence_counts_for_nothing_and_later_expiry_takes_nothing_back() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita, sam) = (key(1), key(2), key(3), key(6), key(7));
+        // A recognition is judged by the basis it names: here Sam's and
+        // Bob's vouchers for Alice, not her founding standing.
+        let body = CommunityBody::FixtureFounding(FixtureFounding {
+            name: "Orchard".into(),
+            members: vec![sam.public(), bob.public(), alice.public()],
+            founders: vec![alice.public()],
+            writers: Vec::new(),
+            restricted: vec![rita.public()],
+            rules: String::new(),
+        });
+        let found = sign_at(&sam, None, body, T0);
+        let c = CommunityId::of_founding(found.id());
+        subscribed(&db, &found, &c);
+        let now = day(50);
+        let take = |obj: &SignedObject| db.receive_community(obj, None, now, |o| o.verify());
+        let (va, vb) = (
+            voucher(&sam, c, &alice, &[], 0),
+            voucher(&bob, c, &alice, &[], 1),
+        );
+        let kims = [
+            voucher(&sam, c, &kim, &[], 2),
+            voucher(&bob, c, &kim, &[], 3),
+            voucher(&sam, c, &kim, &[], 29),
+            voucher(&bob, c, &kim, &[], 29),
+        ];
+        for v in [&va, &vb].into_iter().chain(&kims) {
+            take(v).unwrap();
+        }
+        walk_all(&db, &c);
+        let basis = || IssuerBasis::Vouchers {
+            vouchers: vec![va.id(), vb.id()],
+        };
+        let err = take(&recognize_on(&alice, c, &kim, day(31), basis())).unwrap_err();
+        assert!(err.to_string().contains("don't show a member"), "{err:#}");
+
+        let rec = recognize_on(&alice, c, &kim, day(20), basis());
+        for r in [&rec, &accept(&kim, c, &rec, day(21))] {
+            take(r).unwrap();
+        }
+        assert_eq!(at(&db, &c, &kim, day(22)).level, Level::Writer);
+        assert_eq!(at(&db, &c, &kim, day(50)).level, Level::Writer);
+        same_as_rebuild(&db, &c, day(50));
     }
 
     /// The migration's backfill finds recognitions held before the table

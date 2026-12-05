@@ -15,12 +15,12 @@ use osp_proto::{
     community::{CommunityId, CommunityRecord},
     object::ObjectId,
     rpc::{WriterOffer, WriterSuggestion},
-    standing::{DAY_MS, Level, Status},
+    standing::{DAY_MS, IssuerBasis, Level, Status},
     writer::{self, AnswerFacts, AnswerKind, NominationFacts, RecognitionFacts},
 };
 use rusqlite::{Transaction, params};
 
-use super::{Db, community_standing};
+use super::{Db, community_standing, community_vouching};
 
 fn parsed(signed: &str) -> Result<CommunityRecord> {
     let obj: SignedObject = serde_json::from_str(signed).context("corrupt community record")?;
@@ -124,14 +124,15 @@ impl Db {
     /// Before the owner recognizes `subject` as a Writer: a founder with
     /// standing now (moderators by revision come with 7.4), and `subject`
     /// a Reader who isn't a Writer already, with no offer of the owner's
-    /// still open.
+    /// still open. Returns the member basis the recognition names: the
+    /// owner's standing now, as their vouchers would name it.
     pub(crate) fn check_recognize(
         &self,
         community: &CommunityId,
         owner: &PublicKey,
         subject: &PublicKey,
         now: i64,
-    ) -> Result<()> {
+    ) -> Result<IssuerBasis> {
         ensure!(subject != owner, "you can't recognize yourself");
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -164,8 +165,11 @@ impl Db {
             "you've already offered {} Writer there: they have 14 days to accept",
             subject.fmt_short()
         );
+        let basis = community_vouching::owner_basis(&tx, community, owner, now)?.context(
+            "the vouchers that make you a member there aren't all checked on this node yet",
+        )?;
         tx.commit()?;
-        Ok(())
+        Ok(basis)
     }
 
     /// Writer offers to `owner` in `community` they haven't answered and

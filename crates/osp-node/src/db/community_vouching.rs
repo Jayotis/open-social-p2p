@@ -223,7 +223,7 @@ impl Db {
 /// signed then would name it: founding standing, or the counted vouchers
 /// for it, valid then and strictly earlier, the latest of each issuer, from
 /// at least 2 issuers, up to 8, the most recent first. None if neither.
-fn owner_basis(
+pub(super) fn owner_basis(
     tx: &rusqlite::Transaction,
     community: &CommunityId,
     owner: &PublicKey,
