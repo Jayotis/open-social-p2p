@@ -1573,11 +1573,7 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(
-            want[10].status,
-            Status::Withdrawn { since: at(5) },
-            "day 5"
-        );
+        assert_eq!(want[10].status, Status::Withdrawn { since: at(5) }, "day 5");
         assert_eq!(
             want[15].status,
             Status::Withdrawn {
