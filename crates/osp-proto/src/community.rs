@@ -20,7 +20,7 @@ use crate::governance::{
     WithdrawalOfConsent,
 };
 use crate::object::ObjectId;
-use crate::standing::{self, MembershipVoucher};
+use crate::standing::{self, MembershipReactivation, MembershipVoucher, MembershipWithdrawal};
 
 crate::types::hex_id! {
     /// A community's ID: the object ID of its founding record.
@@ -172,6 +172,9 @@ pub enum CommunityBody {
     Revision(Revision),
     // Standing (ADR 0048 §5.2).
     MembershipVoucher(MembershipVoucher),
+    // Leaving and rejoining recognized membership (ADR 0048 §5.3).
+    MembershipWithdrawal(MembershipWithdrawal),
+    MembershipReactivation(MembershipReactivation),
     #[cfg(feature = "community-fixtures")]
     FixtureFounding(FixtureFounding),
     #[cfg(feature = "community-fixtures")]
@@ -254,6 +257,8 @@ impl CommunityBody {
             CommunityBody::Resignation(_) => "resignation",
             CommunityBody::Revision(_) => "revision",
             CommunityBody::MembershipVoucher(_) => "membership_voucher",
+            CommunityBody::MembershipWithdrawal(_) => "membership_withdrawal",
+            CommunityBody::MembershipReactivation(_) => "membership_reactivation",
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => "fixture_founding",
             #[cfg(feature = "community-fixtures")]
@@ -273,7 +278,9 @@ impl CommunityBody {
             | CommunityBody::WithdrawalOfConsent(_)
             | CommunityBody::Resignation(_)
             | CommunityBody::Revision(_)
-            | CommunityBody::MembershipVoucher(_) => false,
+            | CommunityBody::MembershipVoucher(_)
+            | CommunityBody::MembershipWithdrawal(_)
+            | CommunityBody::MembershipReactivation(_) => false,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => true,
             #[cfg(feature = "community-fixtures")]
@@ -286,7 +293,9 @@ impl CommunityBody {
             CommunityBody::Delete(d) => KindScope::SameAs(d.object),
             CommunityBody::Participation(_)
             | CommunityBody::Withdrawal(_)
-            | CommunityBody::MembershipVoucher(_) => KindScope::Is(Scope::Membership),
+            | CommunityBody::MembershipVoucher(_)
+            | CommunityBody::MembershipWithdrawal(_)
+            | CommunityBody::MembershipReactivation(_) => KindScope::Is(Scope::Membership),
             CommunityBody::Proposal(_)
             | CommunityBody::Approval(_)
             | CommunityBody::Acceptance(_)
@@ -311,7 +320,9 @@ impl CommunityBody {
             | CommunityBody::Acceptance(_)
             | CommunityBody::WithdrawalOfConsent(_)
             | CommunityBody::Resignation(_)
-            | CommunityBody::MembershipVoucher(_) => MAX_RECORD_BYTES,
+            | CommunityBody::MembershipVoucher(_)
+            | CommunityBody::MembershipWithdrawal(_)
+            | CommunityBody::MembershipReactivation(_) => MAX_RECORD_BYTES,
             CommunityBody::Revision(_) => MAX_REVISION_BYTES,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => MAX_FOUNDING_BYTES,
@@ -333,7 +344,9 @@ impl CommunityBody {
             | CommunityBody::WithdrawalOfConsent(_)
             | CommunityBody::Resignation(_)
             | CommunityBody::Revision(_)
-            | CommunityBody::MembershipVoucher(_) => {}
+            | CommunityBody::MembershipVoucher(_)
+            | CommunityBody::MembershipWithdrawal(_)
+            | CommunityBody::MembershipReactivation(_) => {}
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(f) => {
                 ensure!(!f.name.trim().is_empty(), "a community needs a name");
@@ -395,7 +408,8 @@ impl CommunityRecord {
     /// proposal, a resignation its appointment, a revision the one before
     /// and every record it binds; for a voucher, the vouchers its issuer
     /// basis names (ADR 0048 §5.2), which keeps them while it's kept. Not
-    /// the one it renews, so a renewal never keeps all those before it.
+    /// the one it renews, so a renewal never keeps all those before it. A
+    /// membership withdrawal or reactivation, the link it names (§5.3).
     ///
     /// A delete also depends on its target ([`Self::deletes`]) but doesn't
     /// wait for it: it may arrive first, and is kept so the target is never
@@ -414,6 +428,8 @@ impl CommunityRecord {
                 deps.extend(r.bound());
             }
             CommunityBody::MembershipVoucher(v) => deps.extend(v.issuer_basis.vouchers()),
+            CommunityBody::MembershipWithdrawal(w) => deps.extend(w.after),
+            CommunityBody::MembershipReactivation(r) => deps.push(r.withdrawal),
             _ => {}
         }
         let mut seen = std::collections::BTreeSet::new();

@@ -9,6 +9,13 @@
 //! back, strictly back in time, to founding. A circle of newcomers vouching
 //! for each other never gets there.
 //!
+//! Kim leaves recognized membership with a public, signed **withdrawal** and
+//! rejoins with a **reactivation** naming it (§5.3, "Leaving and
+//! rejoining"). Her links form one chain, and the chain, not the clock,
+//! gives their order. [`standing`] reads all of it, with founding standing
+//! and her vouchers, into one answer: Visitor to Founder, and if she isn't a
+//! member, why not (lapsed, withdrawn, restricted or pending).
+//!
 //! Everything here is a function of the records and a time, never of when
 //! a node heard of them or what its clock says, so two nodes holding the
 //! same vouchers reach the same verdicts (ADR 0048, aim 5). Signatures and
@@ -52,6 +59,10 @@ pub const MAX_BASIS: usize = 8;
 pub const WALK_BATCH: usize = 256;
 /// The only policy version so far.
 pub const POLICY: u32 = 0;
+/// A reactivation counts only this long after the withdrawal it names, so
+/// leaving and rejoining over and over makes at most a pair of links a day.
+/// Leaving never waits.
+pub const REJOIN_AFTER_MS: i64 = DAY_MS;
 
 /// A membership voucher: its signer's node was served useful work by the
 /// subject's node. That's all it says (choice 4): no days, files, sizes,
@@ -90,8 +101,31 @@ impl IssuerBasis {
     }
 }
 
+/// Kim leaves recognized membership in the community: her own standing ends
+/// from its `published`, never what she signed for others. It says nothing
+/// else: no reason, subscription or node.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MembershipWithdrawal {
+    /// None for Kim's first; otherwise the reactivation it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<ObjectId>,
+}
+
+/// Kim rejoins: her unexpired vouchers and founding standing count again,
+/// never a role she held.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MembershipReactivation {
+    /// The withdrawal it ends.
+    pub withdrawal: ObjectId,
+}
+
 /// Field checks that need only the record itself.
 pub(crate) fn check_record(record: &CommunityRecord) -> Result<()> {
+    if let CommunityBody::MembershipWithdrawal(_) | CommunityBody::MembershipReactivation(_) =
+        &record.body
+    {
+        crate::governance::parse_time(&record.published, "`published`")?;
+    }
     if let CommunityBody::MembershipVoucher(v) = &record.body {
         ensure!(v.policy == POLICY, "unknown voucher policy {}", v.policy);
         ensure!(v.subject != record.actor, "nobody vouches for themselves");
@@ -407,6 +441,265 @@ pub fn valid_until(
 pub fn voucher_due(work_days: usize, own_latest_ms: Option<i64>, now: i64) -> bool {
     work_days >= MIN_WORK_DAYS
         && own_latest_ms.is_none_or(|p| !valid_at(p, now) || now - p >= RENEW_AFTER_MS)
+}
+
+/// Which of Kim's links a record is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    Withdrawal,
+    Reactivation,
+}
+
+/// What the rules read of a withdrawal or reactivation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkFacts {
+    pub id: ObjectId,
+    pub author: PublicKey,
+    /// From the signed record, as for vouchers.
+    pub published_ms: i64,
+    pub kind: LinkKind,
+    /// The link it follows: none only for a withdrawal starting the chain.
+    pub names: Option<ObjectId>,
+}
+
+impl LinkFacts {
+    /// The facts of the link `record`, whose object ID is `id`, if it is
+    /// one.
+    pub fn of(id: ObjectId, record: &CommunityRecord) -> Option<Self> {
+        let (kind, names) = match &record.body {
+            CommunityBody::MembershipWithdrawal(w) => (LinkKind::Withdrawal, w.after),
+            CommunityBody::MembershipReactivation(r) => {
+                (LinkKind::Reactivation, Some(r.withdrawal))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            id,
+            author: record.actor,
+            published_ms: crate::parse_rfc3339_ms(&record.published)?,
+            kind,
+            names,
+        })
+    }
+}
+
+/// Whether `link` may follow `named`, the link it names: by the same
+/// author, of the other kind, dated later, and a reactivation at least 24
+/// hours after its withdrawal. A withdrawal never waits.
+pub fn follows(link: &LinkFacts, named: &LinkFacts) -> bool {
+    link.names == Some(named.id)
+        && link.author == named.author
+        && link.kind != named.kind
+        && link.published_ms > named.published_ms
+        && (link.kind == LinkKind::Withdrawal
+            || link.published_ms - named.published_ms >= REJOIN_AFTER_MS)
+}
+
+/// `identity`'s chain of withdrawals and reactivations among `links`, in
+/// order: a withdrawal naming nothing starts it, and each link follows the
+/// one before. Where links fork, the lowest ID is taken at each step and the
+/// others count for nothing. The same whatever order they came in.
+pub fn chain(identity: &PublicKey, links: &[LinkFacts]) -> Vec<LinkFacts> {
+    let mine: Vec<&LinkFacts> = links.iter().filter(|l| l.author == *identity).collect();
+    let first = mine
+        .iter()
+        .filter(|l| l.kind == LinkKind::Withdrawal && l.names.is_none())
+        .min_by_key(|l| l.id);
+    let mut chain: Vec<LinkFacts> = first.into_iter().map(|l| (*l).clone()).collect();
+    while let Some(last) = chain.last() {
+        let next = mine
+            .iter()
+            .filter(|l| follows(l, last))
+            .min_by_key(|l| l.id);
+        match next {
+            // Dated strictly later each step, so it can't come round.
+            Some(l) => chain.push((*l).clone()),
+            None => break,
+        }
+    }
+    chain
+}
+
+/// Since when `identity` is withdrawn at `t` by its `chain`: the last link
+/// dated at or before `t`, if it's a withdrawal.
+pub fn withdrawn_since(chain: &[LinkFacts], t: i64) -> Option<i64> {
+    chain
+        .iter()
+        .rev()
+        .find(|l| l.published_ms <= t)
+        .filter(|l| l.kind == LinkKind::Withdrawal)
+        .map(|l| l.published_ms)
+}
+
+/// Standings, each including those below it (ADR 0048 §5.3). Bob, a
+/// founder, is one identity with one vote, not four.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    Visitor,
+    /// Known only on the subscriber's own node.
+    Subscriber,
+    Reader,
+    Writer,
+    Moderator,
+    Founder,
+}
+
+/// An office held. A holder whose Reader standing lapses keeps it and
+/// can't exercise it until standing returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Office {
+    Moderator,
+    Founder,
+}
+
+/// Whether an identity is a recognized member at `t`, and if not, why not.
+/// The app and stage 7's roster read the reason, not only the level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// A recognized member until `valid_until`, unless renewed.
+    Member { valid_until: i64 },
+    /// Fewer than 2 valid vouchers and no founding standing since `at`.
+    Lapsed { at: i64 },
+    /// Left by a membership withdrawal at `since`, not yet reactivated.
+    Withdrawn { since: i64 },
+    /// Under discipline: stage 10's records, a fixture's until then.
+    Restricted,
+    /// A voucher that would count is still being walked: unknown, not
+    /// dishonest (aim 5).
+    Pending,
+    /// Never a recognized member, by the records held.
+    Never,
+}
+
+/// What [`standing`] reads of one identity in one community.
+#[derive(Clone, Debug, Default)]
+pub struct Facts<'a> {
+    /// Founding standing, `[from, until)`.
+    pub founding: Option<(i64, i64)>,
+    /// Vouchers for the identity whose walk found them valid and whose
+    /// period admits them.
+    pub vouchers: &'a [VoucherFacts],
+    /// Vouchers for the identity still being walked.
+    pub undecided: &'a [VoucherFacts],
+    /// Its chain of withdrawals and reactivations ([`chain`]).
+    pub chain: &'a [LinkFacts],
+    /// When a Writer recognition it accepted took effect.
+    pub writer_since: Option<i64>,
+    /// An office, and since when.
+    pub office: Option<(Office, i64)>,
+    pub restricted: bool,
+    /// An active subscription, known only on the subscriber's node.
+    pub subscribed: bool,
+}
+
+/// An identity's standing at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// What it may do now.
+    pub level: Level,
+    pub status: Status,
+    /// An office it holds, exercised only while it's a member.
+    pub office: Option<Office>,
+}
+
+/// `identity`'s standing at `t` from `facts` (ADR 0048 §5.3): a Reader with
+/// founding standing or 2 valid vouchers from distinct issuers, and not
+/// withdrawn; above that, a Writer recognition or an office, each ended for
+/// good by a withdrawal after it. Rejoining brings back unexpired vouchers
+/// and founding standing, never a role.
+pub fn standing(identity: &PublicKey, t: i64, facts: &Facts) -> Standing {
+    let withdrawn = withdrawn_since(facts.chain, t);
+    // A withdrawal dated from `since` to `t` ends a role held from `since`.
+    let left_after = |since: i64| {
+        facts.chain.iter().any(|l| {
+            l.kind == LinkKind::Withdrawal && since <= l.published_ms && l.published_ms <= t
+        })
+    };
+    let office = facts
+        .office
+        .filter(|(_, since)| !left_after(*since))
+        .map(|(o, _)| o);
+    let writer = facts.writer_since.is_some_and(|since| !left_after(since));
+    let basis = valid_until(identity, t, facts.founding, facts.vouchers);
+
+    let status = if let Some(since) = withdrawn {
+        Status::Withdrawn { since }
+    } else if facts.restricted {
+        Status::Restricted
+    } else if let Some(valid_until) = basis {
+        Status::Member { valid_until }
+    } else if facts
+        .undecided
+        .iter()
+        .any(|v| v.subject == *identity && valid_at(v.published_ms, t))
+    {
+        Status::Pending
+    } else {
+        match lapsed_at(identity, t, facts) {
+            Some(at) => Status::Lapsed { at },
+            None => Status::Never,
+        }
+    };
+    let level = match status {
+        Status::Member { .. } => match office {
+            Some(Office::Founder) => Level::Founder,
+            Some(Office::Moderator) => Level::Moderator,
+            None if writer => Level::Writer,
+            None => Level::Reader,
+        },
+        _ if facts.subscribed => Level::Subscriber,
+        _ => Level::Visitor,
+    };
+    Standing {
+        level,
+        status,
+        office,
+    }
+}
+
+/// When `identity` last stopped being a member, at or before `t`: the
+/// latest voucher expiry, founding end or withdrawal at which it was a
+/// member just before and not at.
+fn lapsed_at(identity: &PublicKey, t: i64, facts: &Facts) -> Option<i64> {
+    let member = |x: i64| {
+        withdrawn_since(facts.chain, x).is_none()
+            && valid_until(identity, x, facts.founding, facts.vouchers).is_some()
+    };
+    let ends = facts
+        .vouchers
+        .iter()
+        .map(|v| v.published_ms + VOUCHER_VALID_MS)
+        .chain(facts.founding.map(|(_, until)| until))
+        .chain(
+            facts
+                .chain
+                .iter()
+                .filter(|l| l.kind == LinkKind::Withdrawal)
+                .map(|l| l.published_ms),
+        );
+    ends.filter(|e| *e <= t && member(*e - 1) && !member(*e))
+        .max()
+}
+
+/// The next time after `t` at which `identity`'s standing from `facts` can
+/// change with no new record: a voucher coming into effect or expiring,
+/// founding standing starting or ending, or a link coming into effect. A
+/// node sets its timer here rather than scanning.
+pub fn next_change(t: i64, facts: &Facts) -> Option<i64> {
+    let vouchers = facts.vouchers.iter().chain(facts.undecided);
+    vouchers
+        .flat_map(|v| [v.published_ms, v.published_ms + VOUCHER_VALID_MS])
+        .chain(
+            facts
+                .founding
+                .into_iter()
+                .flat_map(|(from, until)| [from, until]),
+        )
+        .chain(facts.chain.iter().map(|l| l.published_ms))
+        .chain(facts.writer_since)
+        .chain(facts.office.map(|(_, since)| since))
+        .filter(|x| *x > t)
+        .min()
 }
 
 #[cfg(test)]
@@ -896,5 +1189,438 @@ mod tests {
         assert!(!voucher_due(2, Some(now - 25 * DAY_MS), now));
         // Expired, and the work back: a new one.
         assert!(voucher_due(3, Some(now - 40 * DAY_MS), now));
+    }
+
+    const HOUR_MS: i64 = 60 * 60 * 1000;
+
+    fn link(n: u32, author: u8, at: i64, kind: LinkKind, names: Option<u32>) -> LinkFacts {
+        LinkFacts {
+            id: id(n),
+            author: key(author).public(),
+            published_ms: at,
+            kind,
+            names: names.map(id),
+        }
+    }
+
+    fn leave(n: u32, at: i64, after: Option<u32>) -> LinkFacts {
+        link(n, KIM, at, LinkKind::Withdrawal, after)
+    }
+
+    fn rejoin(n: u32, at: i64, withdrawal: u32) -> LinkFacts {
+        link(n, KIM, at, LinkKind::Reactivation, Some(withdrawal))
+    }
+
+    fn link_record(by: &SecretKey, body: CommunityBody) -> Payload {
+        Payload::Community(CommunityRecord {
+            actor: by.public(),
+            published: "2026-12-01T12:00:00.000Z".into(),
+            community: Some(community()),
+            body,
+        })
+    }
+
+    /// Every ordering of `items`, for small slices.
+    fn orders<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+        if items.len() <= 1 {
+            return vec![items.to_vec()];
+        }
+        let mut all = Vec::new();
+        for i in 0..items.len() {
+            let mut rest = items.to_vec();
+            let first = rest.remove(i);
+            for mut tail in orders(&rest) {
+                tail.insert(0, first.clone());
+                all.push(tail);
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn withdrawals_and_reactivations_say_nothing_else_and_name_their_link() {
+        let kim = key(KIM);
+        let first = link_record(
+            &kim,
+            CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after: None }),
+        );
+        let obj = SignedObject::sign(&kim, &first).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(obj.payload_bytes()).unwrap();
+        assert_eq!(
+            json["body"],
+            serde_json::json!({ "kind": "membership_withdrawal" })
+        );
+        let Payload::Community(r) = &first else {
+            unreachable!()
+        };
+        assert_eq!(
+            r.body.scope(),
+            crate::community::KindScope::Is(crate::community::Scope::Membership)
+        );
+        assert_eq!(r.dependencies(), vec![community().founding()]);
+        let facts = LinkFacts::of(obj.id(), r).unwrap();
+        assert_eq!((facts.kind, facts.names), (LinkKind::Withdrawal, None));
+
+        let again = link_record(
+            &kim,
+            CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after: Some(id(3)) }),
+        );
+        let Payload::Community(r) = &again else {
+            unreachable!()
+        };
+        assert_eq!(r.dependencies(), vec![community().founding(), id(3)]);
+
+        let back = link_record(
+            &kim,
+            CommunityBody::MembershipReactivation(MembershipReactivation { withdrawal: id(4) }),
+        );
+        let obj = SignedObject::sign(&kim, &back).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(obj.payload_bytes()).unwrap();
+        let mut fields: Vec<&str> = json["body"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["kind", "withdrawal"]);
+        let Payload::Community(r) = &back else {
+            unreachable!()
+        };
+        assert_eq!(r.dependencies(), vec![community().founding(), id(4)]);
+        assert!(obj.payload_bytes().len() < 400, "about 300 bytes");
+    }
+
+    #[test]
+    fn a_link_follows_only_its_author_s_other_kind_dated_after_and_a_rejoin_waits_a_day() {
+        let w = leave(1, 10 * DAY_MS, None);
+        let r = rejoin(2, 11 * DAY_MS, 1);
+        assert!(follows(&r, &w));
+        // Less than 24 hours after: doesn't count.
+        assert!(!follows(&rejoin(3, 11 * DAY_MS - 1, 1), &w));
+        // By someone else.
+        assert!(!follows(
+            &link(4, 21, 12 * DAY_MS, LinkKind::Reactivation, Some(1)),
+            &w
+        ));
+        // A withdrawal naming a withdrawal.
+        assert!(!follows(&leave(5, 12 * DAY_MS, Some(1)), &w));
+        // Leaving never waits: 3 hours after rejoining counts.
+        assert!(follows(&leave(6, 11 * DAY_MS + 3 * HOUR_MS, Some(2)), &r));
+        // Not dated after the one it names.
+        assert!(!follows(&leave(7, 11 * DAY_MS, Some(2)), &r));
+        // Naming another.
+        assert!(!follows(&leave(8, 12 * DAY_MS, Some(9)), &r));
+    }
+
+    #[test]
+    fn a_chain_takes_the_lowest_id_at_each_fork_in_every_order() {
+        let kim = key(KIM).public();
+        let links = [
+            leave(5, 10 * DAY_MS, None),
+            // A second start: loses to 5.
+            leave(9, 9 * DAY_MS, None),
+            rejoin(7, 12 * DAY_MS, 5),
+            // A fork: 6 beats 7.
+            rejoin(6, 13 * DAY_MS, 5),
+            // Follows 7, which lost: counts for nothing.
+            leave(3, 14 * DAY_MS, Some(7)),
+            leave(8, 15 * DAY_MS, Some(6)),
+            // Too soon after 8.
+            rejoin(2, 15 * DAY_MS + HOUR_MS, 8),
+            // Someone else's.
+            link(1, 21, 9 * DAY_MS, LinkKind::Withdrawal, None),
+        ];
+        let want: Vec<ObjectId> = [5, 6, 8].map(id).to_vec();
+        for order in orders(&links[..6]) {
+            let mut all = order;
+            all.extend(links[6..].iter().cloned());
+            let got: Vec<ObjectId> = chain(&kim, &all).iter().map(|l| l.id).collect();
+            assert_eq!(got, want);
+        }
+        let c = chain(&kim, &links);
+        assert_eq!(withdrawn_since(&c, 10 * DAY_MS - 1), None);
+        assert_eq!(withdrawn_since(&c, 10 * DAY_MS), Some(10 * DAY_MS));
+        assert_eq!(withdrawn_since(&c, 13 * DAY_MS), None);
+        assert_eq!(withdrawn_since(&c, 20 * DAY_MS), Some(15 * DAY_MS));
+    }
+
+    /// Kim's vouchers, from Alice (1), Bob (2) and Sam (3), on these days.
+    fn kims(days: &[(u8, i64)]) -> Vec<VoucherFacts> {
+        days.iter()
+            .enumerate()
+            .map(|(i, (issuer, day))| {
+                facts(100 + i as u32, *issuer, KIM, *day, IssuerBasis::Founding)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn standing_tells_each_row_and_reason_apart() {
+        let kim = key(KIM).public();
+        let at = |day: i64| day * DAY_MS;
+        let two = kims(&[(1, 0), (2, 5)]);
+        let reader = Facts {
+            vouchers: &two,
+            ..Facts::default()
+        };
+        assert_eq!(
+            standing(&kim, at(10), &reader),
+            Standing {
+                level: Level::Reader,
+                status: Status::Member {
+                    valid_until: at(30)
+                },
+                office: None
+            }
+        );
+        // Two from one issuer: not a Reader.
+        let one = kims(&[(1, 0), (1, 5)]);
+        let s = standing(
+            &kim,
+            at(10),
+            &Facts {
+                vouchers: &one,
+                ..Facts::default()
+            },
+        );
+        assert_eq!((s.level, s.status), (Level::Visitor, Status::Never));
+        // Subscribed: known on her own node.
+        let s = standing(
+            &kim,
+            at(10),
+            &Facts {
+                vouchers: &one,
+                subscribed: true,
+                ..Facts::default()
+            },
+        );
+        assert_eq!(s.level, Level::Subscriber);
+        // Three issuers, one lapsing: still a Reader.
+        let three = kims(&[(1, 0), (2, 5), (3, 8)]);
+        let f = Facts {
+            vouchers: &three,
+            ..Facts::default()
+        };
+        assert_eq!(
+            standing(&kim, at(31), &f).status,
+            Status::Member {
+                valid_until: at(35)
+            }
+        );
+        // Lapsed when the second-latest expires, with when.
+        assert_eq!(
+            standing(&kim, at(36), &f).status,
+            Status::Lapsed { at: at(35) }
+        );
+        // Pending: a voucher that would count is being walked.
+        let walking = kims(&[(3, 34)]);
+        let f = Facts {
+            vouchers: &three,
+            undecided: &walking,
+            ..Facts::default()
+        };
+        assert_eq!(standing(&kim, at(36), &f).status, Status::Pending);
+        // Restricted.
+        let f = Facts {
+            vouchers: &two,
+            restricted: true,
+            ..Facts::default()
+        };
+        assert_eq!(standing(&kim, at(10), &f).status, Status::Restricted);
+        assert_eq!(standing(&kim, at(10), &f).level, Level::Visitor);
+        // Writer, Moderator and Founder, each including the lower.
+        let f = Facts {
+            vouchers: &two,
+            writer_since: Some(at(1)),
+            ..Facts::default()
+        };
+        assert_eq!(standing(&kim, at(10), &f).level, Level::Writer);
+        let f = Facts {
+            vouchers: &two,
+            writer_since: Some(at(1)),
+            office: Some((Office::Founder, 0)),
+            ..Facts::default()
+        };
+        assert_eq!(standing(&kim, at(10), &f).level, Level::Founder);
+        // A lapsed founder holds the office and can't act.
+        let s = standing(&kim, at(40), &f);
+        assert_eq!((s.level, s.office), (Level::Visitor, Some(Office::Founder)));
+        assert_eq!(s.status, Status::Lapsed { at: at(30) });
+        // A recognition with no standing grants nothing.
+        let s = standing(
+            &kim,
+            at(40),
+            &Facts {
+                writer_since: Some(at(1)),
+                ..Facts::default()
+            },
+        );
+        assert_eq!(s.level, Level::Visitor);
+    }
+
+    #[test]
+    fn founding_standing_ends_with_its_stagger() {
+        let kim = key(KIM).public();
+        let until = founding_until(&community(), &kim, 0);
+        let f = Facts {
+            founding: Some((0, until)),
+            ..Facts::default()
+        };
+        assert_eq!(
+            standing(&kim, 0, &f).status,
+            Status::Member { valid_until: until }
+        );
+        assert_eq!(standing(&kim, until - 1, &f).level, Level::Reader);
+        assert_eq!(
+            standing(&kim, until, &f).status,
+            Status::Lapsed { at: until }
+        );
+        assert_eq!(
+            standing(&kim, -1, &f).status,
+            Status::Never,
+            "before activation"
+        );
+    }
+
+    #[test]
+    fn leaving_ends_standing_and_roles_and_rejoining_brings_back_only_vouchers() {
+        let kim = key(KIM).public();
+        let at = |day: i64| day * DAY_MS;
+        let vouchers = kims(&[(1, 0), (2, 2)]);
+        let chain = [leave(1, at(10), None), rejoin(2, at(12), 1)];
+        let f = Facts {
+            vouchers: &vouchers,
+            chain: &chain,
+            writer_since: Some(at(1)),
+            office: Some((Office::Moderator, 0)),
+            founding: None,
+            ..Facts::default()
+        };
+        assert_eq!(standing(&kim, at(9), &f).level, Level::Moderator);
+        let s = standing(&kim, at(10), &f);
+        assert_eq!(
+            (s.level, s.status, s.office),
+            (Level::Visitor, Status::Withdrawn { since: at(10) }, None)
+        );
+        // Back on day 12: her unexpired vouchers count again; Writer and
+        // the office don't return.
+        let s = standing(&kim, at(12), &f);
+        assert_eq!(
+            (s.level, s.status, s.office),
+            (
+                Level::Reader,
+                Status::Member {
+                    valid_until: at(30)
+                },
+                None
+            )
+        );
+        // A recognition after she rejoined stands.
+        let f = Facts {
+            writer_since: Some(at(13)),
+            ..f
+        };
+        assert_eq!(standing(&kim, at(14), &f).level, Level::Writer);
+        // Lapsed at the withdrawal, when vouchers ran out while she was away.
+        let chain = [leave(1, at(10), None), rejoin(2, at(40), 1)];
+        let f = Facts {
+            vouchers: &vouchers,
+            chain: &chain,
+            ..Facts::default()
+        };
+        assert_eq!(
+            standing(&kim, at(41), &f).status,
+            Status::Lapsed { at: at(10) }
+        );
+        // A voucher signed while she was withdrawn counts once she's back.
+        let late = kims(&[(1, 0), (2, 11)]);
+        let chain = [leave(1, at(10), None), rejoin(2, at(12), 1)];
+        let f = Facts {
+            vouchers: &late,
+            chain: &chain,
+            ..Facts::default()
+        };
+        assert_eq!(
+            standing(&kim, at(11), &f).status,
+            Status::Withdrawn { since: at(10) }
+        );
+        assert_eq!(standing(&kim, at(12), &f).level, Level::Reader);
+    }
+
+    #[test]
+    fn links_in_every_order_give_the_same_standing_at_every_time() {
+        let kim = key(KIM).public();
+        let at = |day: i64| day * DAY_MS;
+        let vouchers = kims(&[(1, 0), (2, 1), (3, 20)]);
+        let links = [
+            leave(4, at(5), None),
+            rejoin(3, at(7), 4),
+            leave(2, at(7) + 3 * HOUR_MS, Some(3)),
+            rejoin(1, at(9), 2),
+        ];
+        let want: Vec<Standing> = (0..60)
+            .map(|d| {
+                let c = chain(&kim, &links);
+                standing(
+                    &kim,
+                    at(d) / 2,
+                    &Facts {
+                        vouchers: &vouchers,
+                        chain: &c,
+                        ..Facts::default()
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(
+            want[10].status,
+            Status::Withdrawn { since: at(5) },
+            "day 5"
+        );
+        assert_eq!(
+            want[15].status,
+            Status::Withdrawn {
+                since: at(7) + 3 * HOUR_MS
+            },
+            "day 7.5"
+        );
+        assert_eq!(want[18].level, Level::Reader, "day 9");
+        for order in orders(&links) {
+            let c = chain(&kim, &order);
+            let got: Vec<Standing> = (0..60)
+                .map(|d| {
+                    standing(
+                        &kim,
+                        at(d) / 2,
+                        &Facts {
+                            vouchers: &vouchers,
+                            chain: &c,
+                            ..Facts::default()
+                        },
+                    )
+                })
+                .collect();
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn the_next_change_is_the_nearest_expiry_start_or_link() {
+        let at = |day: i64| day * DAY_MS;
+        let vouchers = kims(&[(1, 0), (2, 5)]);
+        let chain = [leave(1, at(40), None)];
+        let f = Facts {
+            vouchers: &vouchers,
+            chain: &chain,
+            founding: Some((0, at(33))),
+            ..Facts::default()
+        };
+        assert_eq!(next_change(at(1), &f), Some(at(5)));
+        assert_eq!(next_change(at(5), &f), Some(at(30)));
+        assert_eq!(next_change(at(30), &f), Some(at(33)));
+        assert_eq!(next_change(at(34), &f), Some(at(35)));
+        assert_eq!(next_change(at(35), &f), Some(at(40)));
+        assert_eq!(next_change(at(40), &f), None);
     }
 }

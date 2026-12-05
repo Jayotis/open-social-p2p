@@ -17,7 +17,7 @@ use iroh::EndpointId;
 use osp_proto::{
     ObjectId, Payload, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, HeldRecord, KindScope, Scope},
-    standing::VoucherFacts,
+    standing::{self, LinkFacts, VoucherFacts},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tracing::debug;
@@ -146,7 +146,9 @@ impl Db {
             bail!("a {} isn't a community record", payload.kind());
         };
         let id = obj.id();
-        let essential = record.deletes().is_some() || record.body.is_founding();
+        let essential = record.deletes().is_some()
+            || record.body.is_founding()
+            || LinkFacts::of(id, &record).is_some();
         let no_room = Received::NoRoom { essential };
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -620,15 +622,17 @@ impl Db {
 /// deletes, which have a scope only once their target is here (§2.3). A
 /// deleted record, an early delete and another's delete are kept but never
 /// served. A membership voucher is served once its walk found it valid
-/// (ADR 0048 §5.2); declarations, moderation and the rest of
-/// administration stay closed until their stages. A delete is read as its
+/// (ADR 0048 §5.2), and a membership withdrawal or reactivation is open to
+/// anyone (§5.3); declarations, moderation and the rest of administration
+/// stay closed until their stages. A delete is read as its
 /// target is, which is never a closed kind: a declaration can't be deleted,
 /// and other closed kinds are refused on intake. While a community catches up after its
 /// records were removed (ADR 0047 §4.5), only its founding record is
 /// served, which others check theirs against and which lets nothing
 /// deleted back.
 const SERVABLE: &str =
-    "r.kind IN ('delete', 'fixture_founding', 'fixture_note', 'membership_voucher')
+    "r.kind IN ('delete', 'fixture_founding', 'fixture_note', 'membership_voucher',
+                'membership_withdrawal', 'membership_reactivation')
     AND (r.kind != 'membership_voucher'
          OR r.id IN (SELECT id FROM community_walk WHERE verdict = 'valid'))
     AND r.community IN (SELECT community FROM community_subscriptions WHERE state = 'active')
@@ -637,12 +641,23 @@ const SERVABLE: &str =
              AND (r.id IN (SELECT id FROM community_live)
                   OR (r.kind = 'delete' AND r.scope IS NOT NULL))))";
 
-/// Whether a record of `kind` can be taken back by a delete. A declaration
-/// is ended by a withdrawal, and a voucher runs to its expiry (ADR 0048
-/// §5.2): a delete of one is refused, and one that came first counts for
-/// nothing.
+/// Kinds no delete takes back: a declaration is ended by a withdrawal, a
+/// voucher runs to its expiry (ADR 0048 §5.2), and leaving and rejoining are
+/// ended only by the next link (§5.3). A delete of one is refused, and one
+/// that came first counts for nothing.
+const UNDELETABLE: [&str; 5] = [
+    "participation",
+    "withdrawal",
+    community_walk::VOUCHER,
+    MEMBERSHIP_WITHDRAWAL,
+    MEMBERSHIP_REACTIVATION,
+];
+const MEMBERSHIP_WITHDRAWAL: &str = "membership_withdrawal";
+const MEMBERSHIP_REACTIVATION: &str = "membership_reactivation";
+
+/// Whether a record of `kind` can be taken back by a delete.
 fn deletable(kind: &str) -> bool {
-    !OWN_ONLY.contains(&kind) && kind != community_walk::VOUCHER
+    !UNDELETABLE.contains(&kind)
 }
 
 /// A record let through from the pending table.
@@ -738,7 +753,8 @@ fn eligible(
                     target.kind != DELETE
                         && deletable(&target.kind)
                         && target.community != d.object.to_string(),
-                    "a founding record, a delete, a declaration or a voucher can't be deleted"
+                    "a founding record, a delete, a declaration, a voucher or a \
+                     membership withdrawal or reactivation can't be deleted"
                 );
             }
         }
@@ -760,6 +776,33 @@ fn eligible(
         // counts for nothing and isn't served (ADR 0048 §5.2). Its period's
         // admission is checked next.
         CommunityBody::MembershipVoucher(_) => {}
+        // Only Kim leaves or rejoins, about herself: a link names her own
+        // link of the other kind, dated before it, and a reactivation waits
+        // 24 hours after its withdrawal. Which links count where hers fork
+        // is read from all of them (`standing::chain`). A withdrawal by
+        // someone who never held standing changes nothing; it's kept like
+        // any record (ADR 0048, rights).
+        CommunityBody::MembershipWithdrawal(_) | CommunityBody::MembershipReactivation(_) => {
+            // Its own ID isn't read here.
+            let link = LinkFacts::of(ObjectId::from_bytes([0; 32]), record)
+                .context("a link's date can't be read")?;
+            if let Some(named) = link.names {
+                let named = stored_link(tx, &named, community)?;
+                ensure!(
+                    standing::follows(&link, &named),
+                    "a {} must name its author's {} in the community, dated before it{}",
+                    record.body.kind(),
+                    match link.kind {
+                        standing::LinkKind::Withdrawal => "reactivation",
+                        standing::LinkKind::Reactivation => "withdrawal",
+                    },
+                    match link.kind {
+                        standing::LinkKind::Withdrawal => "",
+                        standing::LinkKind::Reactivation => ", and 24 hours after it",
+                    }
+                );
+            }
+        }
         // A withdrawal names its author's own declaration in the community.
         CommunityBody::Withdrawal(w) => {
             let declared = stored(tx, &w.declaration)?.context("unreachable: checked")?;
@@ -782,6 +825,29 @@ fn eligible(
         }
     }
     Ok(())
+}
+
+/// The withdrawal or reactivation `id`, stored in `community`, as the rules
+/// read it: its date from its own signed bytes.
+fn stored_link(conn: &Connection, id: &ObjectId, community: &CommunityId) -> Result<LinkFacts> {
+    let (signed, in_community): (String, String) = conn
+        .query_row(
+            "SELECT signed, community FROM community_records WHERE id = ?1",
+            params![id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .context("unreachable: checked")?;
+    ensure!(
+        in_community == community.to_string(),
+        "the link it names is in another community"
+    );
+    let obj: SignedObject = serde_json::from_str(&signed).context("corrupt community record")?;
+    let Payload::Community(named) = obj.stored_payload()? else {
+        bail!("a stored community record isn't one");
+    };
+    LinkFacts::of(*id, &named)
+        .context("it names a record that's neither a withdrawal nor a reactivation")
 }
 
 fn is_founder(conn: &Connection, community: &CommunityId, actor: &iroh::PublicKey) -> Result<bool> {
@@ -969,14 +1035,21 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
         "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
          SELECT r.id, r.community, r.kind, r.scope, r.actor, r.published_ms, r.seq
          FROM community_records r
-         WHERE r.kind != ?1 AND (r.kind = ?2 OR (NOT EXISTS (
+         WHERE r.kind != ?1 AND (r.kind IN (?2, ?3, ?4, ?5, ?6) OR (NOT EXISTS (
              SELECT 1 FROM community_records d
              WHERE d.kind = ?1 AND d.target = r.id
                AND d.actor = r.actor AND d.community = r.community)
            AND NOT EXISTS (
              SELECT 1 FROM community_tombstones t
              WHERE t.target = r.id AND t.actor = r.actor AND t.community = r.community)))",
-        params![DELETE, community_walk::VOUCHER],
+        params![
+            DELETE,
+            UNDELETABLE[0],
+            UNDELETABLE[1],
+            UNDELETABLE[2],
+            UNDELETABLE[3],
+            UNDELETABLE[4]
+        ],
     )?;
     let foundings: Vec<(String, String, i64)> = tx
         .prepare("SELECT id, signed, published_ms FROM community_records WHERE community = id")?
