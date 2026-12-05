@@ -31,6 +31,7 @@ use osp_proto::{
     standing::{
         self, Facts, IssuerBasis, Level, LinkFacts, Office, Standing, Status, VoucherFacts,
     },
+    writer::WriterTerm,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -130,6 +131,34 @@ impl Community {
     }
 }
 
+/// Whether `identity` founded `community` by its founding record: in stage
+/// 5, one of a fixture's `founders`, who inherit Moderator (ADR 0048 §5.4).
+pub(super) fn is_founder_by_record(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<bool> {
+    Ok(Community::load(tx, community)?.founders.contains(identity))
+}
+
+/// Whether the table shows `identity` a member of `community` now, or still
+/// being walked towards it.
+pub(super) fn member_or_pending(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM community_standing
+             WHERE community = ?1 AND identity = ?2 AND status IN ('member', 'pending')",
+            params![community.to_string(), identity.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// Whether `identity` has a withdrawal or reactivation in `community`
 /// waiting for the link it names.
 pub(super) fn link_pending(
@@ -184,7 +213,7 @@ struct Known {
     undecided: Vec<VoucherFacts>,
     chain: Vec<LinkFacts>,
     link_pending: bool,
-    writer_since: Option<i64>,
+    writer: Vec<WriterTerm>,
     office: Option<(Office, i64)>,
     restricted: bool,
 }
@@ -197,7 +226,7 @@ impl Known {
             undecided: &self.undecided,
             chain: &self.chain,
             link_pending: self.link_pending,
-            writer_since: self.writer_since,
+            writer: &self.writer,
             office: self.office,
             restricted: self.restricted,
             subscribed: false,
@@ -269,7 +298,11 @@ fn known(tx: &Transaction, c: &Community, identity: &PublicKey) -> Result<Known>
         chain: standing::chain(identity, &links),
         links,
         link_pending: link_pending(tx, &c.id, identity)?,
-        writer_since: since.filter(|_| c.writers.contains(identity)),
+        writer: since
+            .filter(|_| c.writers.contains(identity))
+            .map(WriterTerm::open)
+            .into_iter()
+            .collect(),
         office: since
             .filter(|_| c.founders.contains(identity))
             .map(|s| (Office::Founder, s)),

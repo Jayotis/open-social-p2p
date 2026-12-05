@@ -1478,6 +1478,10 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX membership_departure_links_by_community
         ON membership_departure_links(community, published_ms);",
+    // Writer (ADR 0048 §5.4, part 5.4a): a nominator's nominations, read to
+    // keep them within one live per subject and 10 at once.
+    "CREATE INDEX community_records_nominations ON community_records(community, actor)
+        WHERE kind = 'nomination'",
 ];
 
 /// What the community store derives from `community_records` alone (ADR

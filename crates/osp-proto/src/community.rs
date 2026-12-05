@@ -21,6 +21,7 @@ use crate::governance::{
 };
 use crate::object::ObjectId;
 use crate::standing::{self, MembershipReactivation, MembershipVoucher, MembershipWithdrawal};
+use crate::writer::{self, Nomination, WriterAcceptance, WriterRecognition, WriterResignation};
 
 crate::types::hex_id! {
     /// A community's ID: the object ID of its founding record.
@@ -175,6 +176,11 @@ pub enum CommunityBody {
     // Leaving and rejoining recognized membership (ADR 0048 §5.3).
     MembershipWithdrawal(MembershipWithdrawal),
     MembershipReactivation(MembershipReactivation),
+    // Writer (ADR 0048 §5.4).
+    Nomination(Nomination),
+    WriterRecognition(WriterRecognition),
+    WriterAcceptance(WriterAcceptance),
+    WriterResignation(WriterResignation),
     #[cfg(feature = "community-fixtures")]
     FixtureFounding(FixtureFounding),
     #[cfg(feature = "community-fixtures")]
@@ -264,6 +270,10 @@ impl CommunityBody {
             CommunityBody::MembershipVoucher(_) => "membership_voucher",
             CommunityBody::MembershipWithdrawal(_) => "membership_withdrawal",
             CommunityBody::MembershipReactivation(_) => "membership_reactivation",
+            CommunityBody::Nomination(_) => "nomination",
+            CommunityBody::WriterRecognition(_) => "writer_recognition",
+            CommunityBody::WriterAcceptance(_) => "writer_acceptance",
+            CommunityBody::WriterResignation(_) => "writer_resignation",
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => "fixture_founding",
             #[cfg(feature = "community-fixtures")]
@@ -285,7 +295,11 @@ impl CommunityBody {
             | CommunityBody::Revision(_)
             | CommunityBody::MembershipVoucher(_)
             | CommunityBody::MembershipWithdrawal(_)
-            | CommunityBody::MembershipReactivation(_) => false,
+            | CommunityBody::MembershipReactivation(_)
+            | CommunityBody::Nomination(_)
+            | CommunityBody::WriterRecognition(_)
+            | CommunityBody::WriterAcceptance(_)
+            | CommunityBody::WriterResignation(_) => false,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => true,
             #[cfg(feature = "community-fixtures")]
@@ -300,7 +314,11 @@ impl CommunityBody {
             | CommunityBody::Withdrawal(_)
             | CommunityBody::MembershipVoucher(_)
             | CommunityBody::MembershipWithdrawal(_)
-            | CommunityBody::MembershipReactivation(_) => KindScope::Is(Scope::Membership),
+            | CommunityBody::MembershipReactivation(_)
+            | CommunityBody::Nomination(_)
+            | CommunityBody::WriterRecognition(_)
+            | CommunityBody::WriterAcceptance(_)
+            | CommunityBody::WriterResignation(_) => KindScope::Is(Scope::Membership),
             CommunityBody::Proposal(_)
             | CommunityBody::Approval(_)
             | CommunityBody::Acceptance(_)
@@ -327,7 +345,11 @@ impl CommunityBody {
             | CommunityBody::Resignation(_)
             | CommunityBody::MembershipVoucher(_)
             | CommunityBody::MembershipWithdrawal(_)
-            | CommunityBody::MembershipReactivation(_) => MAX_RECORD_BYTES,
+            | CommunityBody::MembershipReactivation(_)
+            | CommunityBody::Nomination(_)
+            | CommunityBody::WriterRecognition(_)
+            | CommunityBody::WriterAcceptance(_)
+            | CommunityBody::WriterResignation(_) => MAX_RECORD_BYTES,
             CommunityBody::Revision(_) => MAX_REVISION_BYTES,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => MAX_FOUNDING_BYTES,
@@ -338,7 +360,7 @@ impl CommunityBody {
 
     fn check(&self) -> Result<()> {
         match self {
-            // Governance kinds and vouchers are checked with their author
+            // Governance kinds, vouchers and Writer kinds are checked with their author
             // and `published` date, in `CommunityRecord::check_limits`.
             CommunityBody::Delete(_)
             | CommunityBody::Participation(_)
@@ -351,7 +373,11 @@ impl CommunityBody {
             | CommunityBody::Revision(_)
             | CommunityBody::MembershipVoucher(_)
             | CommunityBody::MembershipWithdrawal(_)
-            | CommunityBody::MembershipReactivation(_) => {}
+            | CommunityBody::MembershipReactivation(_)
+            | CommunityBody::Nomination(_)
+            | CommunityBody::WriterRecognition(_)
+            | CommunityBody::WriterAcceptance(_)
+            | CommunityBody::WriterResignation(_) => {}
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(f) => {
                 ensure!(!f.name.trim().is_empty(), "a community needs a name");
@@ -421,7 +447,10 @@ impl CommunityRecord {
     /// and every record it binds; for a voucher, the vouchers its issuer
     /// basis names (ADR 0048 §5.2), which keeps them while it's kept. Not
     /// the one it renews, so a renewal never keeps all those before it. A
-    /// membership withdrawal or reactivation, the link it names (§5.3).
+    /// membership withdrawal or reactivation, the link it names (§5.3). A
+    /// Writer recognition, the revision that appointed its moderator, if
+    /// that's its basis; an acceptance or resignation, its recognition
+    /// (§5.4).
     ///
     /// A delete also depends on its target ([`Self::deletes`]) but doesn't
     /// wait for it: it may arrive first, and is kept so the target is never
@@ -442,6 +471,13 @@ impl CommunityRecord {
             CommunityBody::MembershipVoucher(v) => deps.extend(v.issuer_basis.vouchers()),
             CommunityBody::MembershipWithdrawal(w) => deps.extend(w.after),
             CommunityBody::MembershipReactivation(r) => deps.push(r.withdrawal),
+            CommunityBody::WriterRecognition(r) => {
+                if let writer::ModeratorBasis::Revision { revision } = r.moderator_basis {
+                    deps.push(revision);
+                }
+            }
+            CommunityBody::WriterAcceptance(a) => deps.push(a.recognition),
+            CommunityBody::WriterResignation(r) => deps.push(r.recognition),
             _ => {}
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -491,6 +527,7 @@ impl CommunityRecord {
         }
         self.body.check()?;
         standing::check_record(self)?;
+        writer::check_record(self)?;
         governance::check_body(&self.body, &self.published)
     }
 }
