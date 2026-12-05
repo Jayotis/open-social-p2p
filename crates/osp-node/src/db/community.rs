@@ -260,7 +260,7 @@ impl Db {
             Some(t) => stored(&tx, &t)?,
             None => None,
         };
-        eligible(&tx, &record, &community, target_row.as_ref())?;
+        eligible(&tx, &record, &community, target_row.as_ref(), now)?;
         if let Some(v) = &voucher
             && !community_walk::admit(&tx, &community, v)?
         {
@@ -333,6 +333,9 @@ impl Db {
         }
         if let Some(v) = &voucher {
             community_walk::stored(&tx, &community, v)?;
+        }
+        if let Some(r) = RecognitionFacts::of(id, &record) {
+            community_standing::keep_recognition(&tx, &community, &r)?;
         }
         // Its author's deletes that came before it now have a scope, and a
         // new `seq` in it, so a peer's cursor there doesn't pass them by.
@@ -744,6 +747,7 @@ fn eligible(
     record: &CommunityRecord,
     community: &CommunityId,
     target: Option<&Stored>,
+    now: i64,
 ) -> Result<()> {
     match &record.body {
         // Only its author may take a record back. A delete that comes before
@@ -832,9 +836,16 @@ fn eligible(
         // as a member here now, or still being walked towards it, so fresh
         // keys can't fill the store; and stay within one live nomination per
         // subject and 10 at once, against those of theirs already here.
+        // Read from the records, not the table, which may not have been
+        // refreshed since they came.
         CommunityBody::Nomination(_) => {
+            let author =
+                community_standing::StandingAt::load(tx, community)?.of(tx, &record.actor, now)?;
             ensure!(
-                community_standing::member_or_pending(tx, community, &record.actor)?,
+                matches!(
+                    author.status,
+                    standing::Status::Member { .. } | standing::Status::Pending
+                ),
                 "{} isn't a member here to nominate",
                 record.actor.fmt_short()
             );

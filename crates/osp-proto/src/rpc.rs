@@ -87,6 +87,40 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         endpoint: EndpointId,
     },
+    /// Suggests `subject` to the community's moderators (ADR 0048 §5.4): a
+    /// nomination, which grants nothing. The owner must be a member; one
+    /// live a subject, and 10 at once.
+    CommunityNominate {
+        community: crate::community::CommunityId,
+        subject: PublicKey,
+    },
+    /// Recognizes `subject`, a Reader, as a Writer: an offer until they
+    /// accept. The owner must be a founder with standing.
+    CommunityRecognizeWriter {
+        community: crate::community::CommunityId,
+        subject: PublicKey,
+    },
+    /// The Writer offers to the owner not yet answered and still open.
+    /// Answered with `WriterOffers`.
+    CommunityWriterOffers {
+        community: crate::community::CommunityId,
+    },
+    /// Accepts a Writer offer, within 14 days of it.
+    CommunityAcceptWriter {
+        community: crate::community::CommunityId,
+        recognition: ObjectId,
+    },
+    /// Gives up being a Writer: resigns every recognition the owner
+    /// accepted and hasn't resigned.
+    CommunityResignWriter {
+        community: crate::community::CommunityId,
+    },
+    /// For a moderator: Readers suggested as Writers, and Readers whose
+    /// nodes served this one. On this node only. Answered with
+    /// `WriterSuggestions`.
+    CommunityWriterSuggestions {
+        community: crate::community::CommunityId,
+    },
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -730,6 +764,12 @@ pub enum ClientResponse {
     Subscription(CommunitySubscription),
     Subscriptions {
         subscriptions: Vec<CommunitySubscription>,
+    },
+    WriterOffers {
+        offers: Vec<WriterOffer>,
+    },
+    WriterSuggestions {
+        suggestions: Vec<WriterSuggestion>,
     },
     Ok,
     Posted {
@@ -1868,6 +1908,29 @@ pub struct CommunitySubscription {
     /// What the owner should know about it, in plain words.
     #[serde(default)]
     pub problems: Vec<String>,
+}
+
+/// A moderator's offer to the owner to be a Writer (ADR 0048 §5.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriterOffer {
+    pub recognition: ObjectId,
+    pub moderator: PublicKey,
+    /// When it was made, in Unix milliseconds.
+    pub published_ms: i64,
+    /// The last moment it can be accepted.
+    pub open_until_ms: i64,
+}
+
+/// Someone a moderator might recognize as a Writer (ADR 0048 §5.4): a
+/// Reader now. Listed for the owner on their own node; no score.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriterSuggestion {
+    pub subject: PublicKey,
+    /// Distinct members with a live nomination of them, each a member when
+    /// they nominated. The list is ordered by it.
+    pub nominators: u32,
+    /// Their node has served this one in the last 30 days.
+    pub served_here: bool,
 }
 
 /// Why a subscription shows nothing yet (ADR 0047 §4.5).

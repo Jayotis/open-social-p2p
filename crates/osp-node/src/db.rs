@@ -32,6 +32,7 @@ pub(crate) mod community_peers;
 pub(crate) mod community_standing;
 pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
+pub(crate) mod community_writer;
 pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;
@@ -1482,6 +1483,59 @@ const MIGRATIONS: &[&str] = &[
     // keep them within one live per subject and 10 at once.
     "CREATE INDEX community_records_nominations ON community_records(community, actor)
         WHERE kind = 'nomination'",
+    // Writer in the standing table (ADR 0048 §5.4, part 5.4b): each Writer
+    // recognition held, by subject and by moderator, written on intake
+    // (and here from the records already held) and gone with its record. A
+    // recognition coming or going marks its subject dirty, and so does an
+    // acceptance or resignation, whose author is the subject. A moderator
+    // whose records change marks the subjects they recognized
+    // (`db::community_standing::refresh`). Every subscribed community is
+    // derived again.
+    "CREATE TABLE community_recognitions (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        moderator    TEXT NOT NULL,
+        subject      TEXT NOT NULL,
+        published_ms INTEGER NOT NULL
+    );
+    CREATE INDEX community_recognitions_by_subject ON community_recognitions(community, subject);
+    CREATE INDEX community_recognitions_by_moderator
+        ON community_recognitions(community, moderator);
+    CREATE INDEX community_records_answers ON community_records(community, actor)
+        WHERE kind IN ('writer_acceptance', 'writer_resignation');
+    CREATE TRIGGER community_recognitions_forget AFTER DELETE ON community_records
+    WHEN OLD.kind = 'writer_recognition'
+    BEGIN
+        DELETE FROM community_recognitions WHERE id = OLD.id;
+    END;
+    CREATE TRIGGER community_standing_recognition_in AFTER INSERT ON community_recognitions
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject);
+    END;
+    CREATE TRIGGER community_standing_recognition_out AFTER DELETE ON community_recognitions
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community, OLD.subject);
+    END;
+    DROP TRIGGER community_standing_record_in;
+    DROP TRIGGER community_standing_record_out;
+    CREATE TRIGGER community_standing_record_in AFTER INSERT ON community_records
+    WHEN NEW.id = NEW.community
+      OR NEW.kind IN ('membership_withdrawal', 'membership_reactivation',
+                      'writer_acceptance', 'writer_resignation')
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community,
+            CASE WHEN NEW.id = NEW.community THEN '*' ELSE NEW.actor END);
+    END;
+    CREATE TRIGGER community_standing_record_out AFTER DELETE ON community_records
+    WHEN OLD.id = OLD.community
+      OR OLD.kind IN ('membership_withdrawal', 'membership_reactivation',
+                      'writer_acceptance', 'writer_resignation')
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community,
+            CASE WHEN OLD.id = OLD.community THEN '*' ELSE OLD.actor END);
+    END;
+    INSERT OR IGNORE INTO community_standing_dirty (community, identity)
+        SELECT community, '*' FROM community_subscriptions;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -6081,6 +6135,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
         if version == 35 {
             backfill_declared_posts(&tx)?;
+        }
+        if version == 71 {
+            community_standing::backfill_recognitions(&tx)?;
         }
         tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;
