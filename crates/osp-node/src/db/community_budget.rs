@@ -84,9 +84,11 @@ const ESSENTIAL: &str = "(r.id = r.community
     OR (r.kind = 'membership_voucher'
         AND EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.verdict = 'valid')))";
 
-/// What a former subscription kept before 4.5 may keep at most: its
-/// founding record and the owner's own declarations.
-const REMAINS: &str = "(r.id = r.community OR r.kind IN ('participation', 'withdrawal'))";
+/// What a former subscription may keep at most: its founding record, the
+/// owner's own declarations and, from 5.3c, the owner's own membership
+/// withdrawals and reactivations (ADR 0047 §4.5 item 6).
+const REMAINS: &str = "(r.id = r.community OR r.kind IN ('participation', 'withdrawal')
+    OR r.id IN (SELECT id FROM membership_own))";
 
 /// Bytes of a community's records.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -233,9 +235,10 @@ impl Db {
         let keep = match declaration {
             Some(d) => format!(
                 "r.id = r.community OR r.id = '{d}'
-                 OR r.id IN (SELECT record FROM community_deps WHERE needs = '{d}')"
+                 OR r.id IN (SELECT record FROM community_deps WHERE needs = '{d}')
+                 OR r.id IN (SELECT id FROM membership_own)"
             ),
-            None => "r.id = r.community".to_string(),
+            None => "r.id = r.community OR r.id IN (SELECT id FROM membership_own)".to_string(),
         };
         let mut removed = remove_all_but(&tx, &c, &keep, true)?.is_some();
         tx.execute(

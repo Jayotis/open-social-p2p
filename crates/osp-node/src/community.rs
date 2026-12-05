@@ -36,13 +36,19 @@ use osp_proto::{
     rfc3339_from_ms,
     rpc::{CommunitySubscription, SubscriptionState},
     social::MAX_REQUEST_LEN,
+    standing::{MembershipReactivation, MembershipWithdrawal},
 };
 
 use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
-    db::{BlobHold, now_ms, partners::Way},
+    db::{
+        BlobHold,
+        membership_outbox::{Due as OutboxDue, Leave, Outcome},
+        now_ms,
+        partners::Way,
+    },
     node::{Core, Node},
     store::{Source, Sources},
 };
@@ -117,6 +123,8 @@ const PULL_EVERY: Duration = Duration::from_secs(3 * 60);
 pub(crate) struct CommunityProtocol {
     core: Arc<Core>,
     served: Arc<Semaphore>,
+    /// Endpoints with a `deliver` being answered: one at a time from each.
+    delivering: OneAtATime,
 }
 
 impl CommunityProtocol {
@@ -124,6 +132,7 @@ impl CommunityProtocol {
         Self {
             core,
             served: Arc::new(Semaphore::new(MAX_SERVED)),
+            delivering: OneAtATime::default(),
         }
     }
 }
@@ -149,11 +158,23 @@ impl ProtocolHandler for CommunityProtocol {
                         let req: CommunityRequest =
                             read_frame_max(&mut recv, MAX_REQUEST_LEN).await?;
                         let asker = conn.remote_id();
-                        self.core
-                            .answer_community(&req, &asker)
-                            .unwrap_or_else(|e| CommunityResponse::Error {
-                                message: format!("{e:#}"),
-                            })
+                        // A second delivery at once from one endpoint is
+                        // busy: a temporary failure, tried again later.
+                        let _one = match &req {
+                            CommunityRequest::Deliver { .. } => Some(self.delivering.enter(asker)),
+                            _ => None,
+                        };
+                        match _one {
+                            Some(None) => CommunityResponse::Error {
+                                message: crate::social::BUSY.to_string(),
+                            },
+                            _ => self
+                                .core
+                                .answer_community(&req, &asker)
+                                .unwrap_or_else(|e| CommunityResponse::Error {
+                                    message: format!("{e:#}"),
+                                }),
+                        }
                     }
                     Err(_) => CommunityResponse::Error {
                         message: crate::social::BUSY.to_string(),
@@ -171,6 +192,34 @@ impl ProtocolHandler for CommunityProtocol {
         // Wait for the last answer to be read.
         let _ = tokio::time::timeout(STREAM_TIMEOUT, conn.closed()).await;
         Ok(())
+    }
+}
+
+/// Who's being answered now, by endpoint: one at a time from each.
+#[derive(Clone, Default)]
+pub(crate) struct OneAtATime(Arc<std::sync::Mutex<HashSet<EndpointId>>>);
+
+/// Held while one endpoint's request is answered.
+pub(crate) struct Turn(OneAtATime, EndpointId);
+
+impl OneAtATime {
+    /// Its turn, or None if one of its requests is being answered already.
+    pub(crate) fn enter(&self, who: EndpointId) -> Option<Turn> {
+        let mut now = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        now.insert(who).then(|| Turn(self.clone(), who))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        (self.0)
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.1);
     }
 }
 
@@ -266,6 +315,9 @@ impl Core {
                 Ok(CommunityResponse::Have {
                     blobs: self.db.holds_for_community(community, blobs)?,
                 })
+            }
+            CommunityRequest::Deliver { community, record } => {
+                self.answer_deliver(community, record, asker)
             }
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
@@ -384,10 +436,17 @@ impl Core {
             // Then the standing those verdicts, new links and the clock
             // changed, and nothing else (ADR 0048 §5.3).
             self.db.refresh_standing(community, now_ms())?;
+            // Whether the owner holds membership, noted for leaving later
+            // after the vouchers that show it have gone.
+            self.db
+                .note_owner_held(community, &self.signer.identity(), now_ms())?;
+            self.rejoin_if_due(community)?;
         }
         // Once a day, the owner's vouchers due, after the walks so its own
         // standing is as known as it can be (ADR 0048 §5.2).
         self.vouch_if_due(now_ms())?;
+        // The owner's withdrawals from communities it left, pushed.
+        self.deliver_withdrawals().await?;
         // Shares by what each community wants now, with the copies just
         // counted; then each community's scarcest files in turn.
         let mut budget = self.community_budget(now_ms())?;
@@ -634,6 +693,8 @@ impl Core {
                 // A former subscription's remains: it catches up before it
                 // shows anything (§4.5).
                 self.db.subscribe_again(community)?;
+                // No reactivation until a peer's membership list is read.
+                self.db.begin_rejoining(community)?;
                 if self.db.community_founded(community)? {
                     self.activate_subscription(community)?;
                 } else {
@@ -930,10 +991,36 @@ impl Core {
                 .subscribing
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let ended = self
+            // Leaving recognized membership is public (ADR 0048, "Leaving
+            // and rejoining"): in the transaction that ends it, the
+            // withdrawal is signed, kept and queued with its delivery list,
+            // before the peers are forgotten.
+            let owner = self.signer.identity();
+            let now = now_ms();
+            let (ended, leave, peers) = self
                 .db
-                .end_subscription(community)?
+                .end_subscription_leaving(community, &owner, now, |after| {
+                    self.sign_link(
+                        community,
+                        CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after }),
+                        now,
+                    )
+                })?
                 .context("not subscribed to that community")?;
+            match leave {
+                Leave::Public { .. } => info!(
+                    %community,
+                    peers,
+                    "left as a recognized member: the withdrawal goes to the community's nodes"
+                ),
+                Leave::Undecided => info!(
+                    %community,
+                    "left; a membership record signed on another of your devices hasn't \
+                     reached this node, so whether you left as a recognized member is \
+                     settled when you subscribe again and it has"
+                ),
+                Leave::Private => {}
+            }
             // Its holds go at once; a file nothing else keeps is refused
             // from now and its bytes go (§4.3).
             let freed = self.db.release_community(community)?;
@@ -961,6 +1048,178 @@ impl Core {
         };
         self.store.let_go(&freed).await;
         info!(%community, "unsubscribed");
+        Ok(())
+    }
+
+    /// Signs a link of the owner's in `community`, dated `now`, without
+    /// storing it.
+    fn sign_link(
+        &self,
+        community: &CommunityId,
+        body: CommunityBody,
+        now: i64,
+    ) -> Result<SignedObject> {
+        self.signer.sign(&Payload::Community(CommunityRecord {
+            actor: self.signer.identity(),
+            published: rfc3339_from_ms(now as u64),
+            community: Some(*community),
+            body,
+        }))
+    }
+
+    /// Signs a link of the owner's, keeps it among their own for good, then
+    /// stores it like any record. A crash between leaves it kept, and it's
+    /// stored again the next round.
+    fn sign_own_link(&self, community: &CommunityId, body: CommunityBody) -> Result<()> {
+        let record = self.sign_link(community, body, now_ms())?;
+        self.db.keep_own_link(community, &record)?;
+        match self.receive_community(&record, None)? {
+            Received::Stored { .. } | Received::Had => Ok(()),
+            other => bail!("the record wasn't stored: {other:?}"),
+        }
+    }
+
+    /// One round of delivering the owner's withdrawals (ADR 0048,
+    /// "Delivering the withdrawal"): for each, the one peer whose turn has
+    /// come. Those 30 days old are given up, and the owner told.
+    pub(crate) async fn deliver_withdrawals(&self) -> Result<()> {
+        for community in self.db.give_up_deliveries(now_ms())? {
+            info!(
+                %community,
+                "your leaving couldn't be delivered; it'll go out if you subscribe again"
+            );
+        }
+        for due in self.db.deliveries_due(now_ms())? {
+            let outcome = match self.push_withdrawal(&due).await {
+                Ok(CommunityResponse::Held) => Outcome::Held,
+                Ok(CommunityResponse::Refused { reason }) => {
+                    info!(
+                        community = %due.community,
+                        peer = %due.peer.fmt_short(),
+                        "a node refused the withdrawal: {reason}"
+                    );
+                    Outcome::Refused
+                }
+                Ok(other) => {
+                    debug!("a withdrawal not taken now: {other:?}");
+                    Outcome::NotNow
+                }
+                Err(e) => {
+                    debug!(peer = %due.peer.fmt_short(), "delivering a withdrawal: {e:#}");
+                    Outcome::NotNow
+                }
+            };
+            if self
+                .db
+                .delivered(&due.community, &due.peer, outcome, now_ms())?
+            {
+                info!(community = %due.community, "your leaving reached the community");
+            }
+        }
+        Ok(())
+    }
+
+    /// Pushes one withdrawal to one peer, from the media endpoint: it's
+    /// one endpoint, so the peer can take one at a time from it.
+    async fn push_withdrawal(&self, due: &OutboxDue) -> Result<CommunityResponse> {
+        let media = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .context("no media endpoint to deliver from")?;
+        let conn = tokio::time::timeout(
+            network_wait(PULL_WAIT),
+            media
+                .endpoint
+                .connect(EndpointAddr::new(due.peer), COMMUNITY_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let answer = ask(
+            &conn,
+            &CommunityRequest::Deliver {
+                community: due.community,
+                record: due.record.clone(),
+            },
+        )
+        .await;
+        conn.close(0u32.into(), b"done");
+        answer
+    }
+
+    /// Takes a withdrawal pushed by `asker` (ADR 0048, "Delivering the
+    /// withdrawal"): a `membership_withdrawal` in a community this node
+    /// subscribes to, through the ordinary checks, and nothing else. Never
+    /// work: nothing about `asker` is noted.
+    fn answer_deliver(
+        &self,
+        community: &CommunityId,
+        record: &SignedObject,
+        asker: &EndpointId,
+    ) -> Result<CommunityResponse> {
+        let refused = |reason: &str| {
+            Ok(CommunityResponse::Refused {
+                reason: reason.into(),
+            })
+        };
+        let Ok(Payload::Community(r)) = record.verify() else {
+            return refused("not a signed community record");
+        };
+        if !matches!(r.body, CommunityBody::MembershipWithdrawal(_)) {
+            return refused("only a membership withdrawal is taken this way");
+        }
+        if r.community_of(record.id()) != *community {
+            return refused("the record is in another community");
+        }
+        if !self.db.subscription_active(community)? {
+            return refused("this node doesn't carry the community");
+        }
+        match self.receive_community(record, Some(*asker)) {
+            Ok(_) if self.db.community_stored(&record.id())? => Ok(CommunityResponse::Held),
+            Ok(other) => Ok(CommunityResponse::Error {
+                message: format!("not taken now: {other:?}"),
+            }),
+            Err(e) => refused(&format!("{e:#}")),
+        }
+    }
+
+    /// After a resubscription, each round: the owner's own links are stored
+    /// again, the earliest first, so pull sync carries any that didn't get
+    /// out, and a peer that never got them can't make the owner a member
+    /// again. Once the community has caught up and read its membership, a
+    /// leaving left undecided is decided, and its withdrawal signed if it was
+    /// public. Then, 24 hours after the owner's withdrawal, the reactivation
+    /// is signed and the outbox empties.
+    fn rejoin_if_due(&self, community: &CommunityId) -> Result<()> {
+        for link in self.db.own_links(community)? {
+            if !self.db.community_stored(&link.id())?
+                && let Err(e) = self.receive_community(&link, None)
+            {
+                debug!(%community, "an own link isn't taken yet: {e:#}");
+            }
+        }
+        let owner = self.signer.identity();
+        let now = now_ms();
+        if let Some(after) = self.db.departure_due(community, &owner, now)? {
+            self.sign_own_link(
+                community,
+                CommunityBody::MembershipWithdrawal(MembershipWithdrawal { after }),
+            )?;
+            info!(%community, "you'd left as a recognized member: signed the withdrawal");
+            return Ok(());
+        }
+        let Some((withdrawal, from)) = self.db.reactivation_due(community, &owner, now)? else {
+            return Ok(());
+        };
+        if now < from {
+            return Ok(());
+        }
+        self.sign_own_link(
+            community,
+            CommunityBody::MembershipReactivation(MembershipReactivation { withdrawal }),
+        )?;
+        self.db.empty_outbox(community)?;
+        info!(%community, "a recognized member again: signed the reactivation");
         Ok(())
     }
 
@@ -1112,6 +1371,9 @@ impl Pull<'_> {
                 // This peer's list read to its end: one is enough to
                 // catch up in this scope (§4.5).
                 if !more {
+                    if scope == Scope::Membership {
+                        db.membership_read(self.community)?;
+                    }
                     if db.scope_read(self.community, scope)? {
                         info!(community = %self.community.fmt_short(), "caught up");
                     }
@@ -1641,6 +1903,64 @@ impl Node {
         self.core.vouch(now_ms())
     }
 
+    /// The owner's withdrawals still being delivered, or given up on: the
+    /// owner is told "Your leaving hasn't reached other members yet", or
+    /// that it couldn't be delivered and goes out on subscribing again
+    /// (ADR 0048). The app shows them from 5.7.
+    pub fn membership_leaving(&self) -> Result<Vec<crate::Leaving>> {
+        self.core.db.leaving()
+    }
+
+    /// One round of delivering the owner's withdrawals now, as a pull round
+    /// does. For tests and `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub async fn deliver_withdrawals_now(&self) -> Result<()> {
+        self.core.deliver_withdrawals().await
+    }
+
+    /// Pushes `record` to `peer` with `deliver`, from the media endpoint,
+    /// as a withdrawal's delivery does, and returns the answer. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub async fn deliver_community_record(
+        &self,
+        peer: EndpointId,
+        community: CommunityId,
+        record: SignedObject,
+    ) -> Result<CommunityResponse> {
+        self.core
+            .push_withdrawal(&OutboxDue {
+                community,
+                peer,
+                record,
+            })
+            .await
+    }
+
+    /// Signs the owner's reactivation in `community` now if it's due, as a
+    /// pull round does. For tests and `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub fn rejoin_community_now(&self, community: &CommunityId) -> Result<()> {
+        self.core.rejoin_if_due(community)
+    }
+
+    /// `identity`'s standing in `community`, refreshed now. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_standing_now(
+        &self,
+        community: &CommunityId,
+        identity: &iroh::PublicKey,
+    ) -> Result<osp_proto::standing::Standing> {
+        self.core.db.refresh_standing(community, now_ms())?;
+        self.core.db.community_standing(community, identity)
+    }
+
+    /// Removes a former subscription's remains now, as room or the count
+    /// of former subscriptions would. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub fn remove_former_now(&self, community: &CommunityId) -> Result<()> {
+        self.core.db.remove_former(community)
+    }
+
     /// Walks one batch of `community`'s undecided vouchers now, as a pull
     /// round does. For tests and `osp-sim`.
     #[cfg(feature = "community-fixtures")]
@@ -1661,6 +1981,23 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A second `deliver` from one endpoint while its first is answered is
+    /// busy; another endpoint isn't held up, and the first's turn ends with
+    /// its answer.
+    #[test]
+    fn one_delivery_at_a_time_from_each_endpoint() {
+        let one = OneAtATime::default();
+        let (kim, bob) = (
+            iroh::SecretKey::from_bytes(&[1; 32]).public(),
+            iroh::SecretKey::from_bytes(&[2; 32]).public(),
+        );
+        let first = one.enter(kim).expect("Kim's first");
+        assert!(one.enter(kim).is_none(), "busy");
+        let _bobs = one.enter(bob).expect("Bob isn't held up");
+        drop(first);
+        assert!(one.enter(kim).is_some(), "her next, once answered");
+    }
 
     fn listed(seqs: &[u64]) -> Vec<HeldRecord> {
         seqs.iter()

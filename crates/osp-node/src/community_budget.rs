@@ -495,6 +495,9 @@ impl Core {
         if sub.history_from_ms.is_some() {
             problems.push(PARTIAL_HISTORY.to_string());
         }
+        if let Some(problem) = self.db.membership_problem(&c)? {
+            problems.push(problem);
+        }
         Ok(CommunitySubscription {
             community: c,
             state: sub.state,

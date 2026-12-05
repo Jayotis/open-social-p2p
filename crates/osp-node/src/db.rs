@@ -36,6 +36,7 @@ pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;
 mod likes;
+pub(crate) mod membership_outbox;
 mod opened;
 pub(crate) mod partners;
 mod profiles;
@@ -1412,6 +1413,71 @@ const MIGRATIONS: &[&str] = &[
     END;
     INSERT INTO community_standing_dirty (community, identity)
         SELECT community, '*' FROM community_subscriptions;",
+    // Leaving and rejoining (ADR 0048 §5.3, part 5.3c,
+    // `db::membership_outbox`). `membership_own`: every withdrawal and
+    // reactivation the owner's node signed, kept for good apart from the
+    // budget and from delivery, so a node whose remains went still knows
+    // its owner's chain. `membership_held`: the latest time the node saw its
+    // owner hold recognized membership in each community, kept after the
+    // vouchers that showed it go; private. `membership_departures`: an
+    // unsubscribe whose publicity couldn't be decided, as a link of the
+    // owner's was waiting for one the node never signed; decided on
+    // subscribing again. `membership_outbox`: delivery of the owner's
+    // withdrawal from each community it left as a recognized member, and
+    // how it ended (3 held, or 30 days without); its delivery list, each
+    // peer with its tries, when it may be tried next, and whether it
+    // answered held, until delivery ends. `membership_rejoining`: the
+    // subscriptions that haven't yet read a peer's membership list to its
+    // end, which sign no link and vouch for no one until they have.
+    "CREATE TABLE membership_own (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        published_ms INTEGER NOT NULL,
+        signed       TEXT NOT NULL
+    );
+    CREATE INDEX membership_own_by_community ON membership_own(community, published_ms);
+    CREATE TABLE membership_held (
+        community TEXT PRIMARY KEY,
+        held_ms   INTEGER NOT NULL
+    );
+    CREATE TABLE membership_departures (
+        community   TEXT PRIMARY KEY,
+        departed_ms INTEGER NOT NULL
+    );
+    CREATE TABLE membership_outbox (
+        community TEXT PRIMARY KEY,
+        record    TEXT NOT NULL REFERENCES membership_own(id),
+        queued_ms INTEGER NOT NULL,
+        state     TEXT NOT NULL DEFAULT 'delivering'
+                      CHECK (state IN ('delivering', 'delivered', 'gave_up')),
+        held      INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE membership_outbox_peers (
+        community TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        tries     INTEGER NOT NULL DEFAULT 0,
+        next_ms   INTEGER NOT NULL,
+        held      INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (community, peer)
+    );
+    CREATE TABLE membership_rejoining (
+        community TEXT PRIMARY KEY
+    );",
+    // Leaving and rejoining, the review's safeguards (ADR 0048 §5.3, part
+    // 5.3c, `db::membership_outbox`): an undecided leaving keeps the owner's
+    // signed links it held then, stored or waiting, not only its time, so
+    // rejoining through a peer that lacks them can't make them disappear.
+    // They're stored again on rejoining, and the leaving is decided only
+    // once every one of them is held; until then the node signs and vouches
+    // for nothing there.
+    "CREATE TABLE membership_departure_links (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        published_ms INTEGER NOT NULL,
+        signed       TEXT NOT NULL
+    );
+    CREATE INDEX membership_departure_links_by_community
+        ON membership_departure_links(community, published_ms);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8892,6 +8958,10 @@ pub(crate) mod tests {
                      DROP TABLE community_work_days; DROP TABLE community_vouching;
                      DROP TABLE community_standing; DROP TABLE community_standing_dirty;
                      DROP TABLE community_pending_links;
+                     DROP TABLE membership_outbox; DROP TABLE membership_outbox_peers;
+                     DROP TABLE membership_own; DROP TABLE membership_held;
+                     DROP TABLE membership_departures;
+                     DROP TABLE membership_rejoining; DROP TABLE membership_departure_links;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;
