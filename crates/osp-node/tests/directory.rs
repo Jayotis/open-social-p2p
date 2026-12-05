@@ -72,6 +72,11 @@ fn sim(net: &SimNet) -> SimSettings {
     SimSettings {
         network: Some(net.link(Link::default())),
         machine_names: true,
+        // Each test asks to be listed once it has what it wants listed. A
+        // node's own ask, at a random time in its first 5 minutes, could
+        // come first and be read with nothing to list; asking again then
+        // doesn't bring the next read any sooner.
+        ask_listing_wait: Duration::from_secs(3600),
         ..SimSettings::default()
     }
 }
@@ -2159,8 +2164,14 @@ async fn asking_again_doesnt_make_a_directory_read_any_sooner() {
     post(&alice, "The second").await;
     assert!(alice.ask_to_be_listed().await);
     tokio::time::sleep(SOON * 5).await;
+    // Her machine may be listed meanwhile, as it greets the directory; she
+    // isn't listed again.
     let (entries, _) = read_lists(&net, &directory, first.seq).await;
-    assert!(entries.is_empty(), "{entries:?}");
+    let again: Vec<_> = entries
+        .iter()
+        .filter_map(listing_of(alice.identity()))
+        .collect();
+    assert!(again.is_empty(), "{again:?}");
 
     for node in [alice, directory] {
         node.shutdown().await.unwrap();
