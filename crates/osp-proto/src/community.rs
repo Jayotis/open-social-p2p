@@ -544,6 +544,15 @@ pub enum CommunityRequest {
         community: CommunityId,
         blobs: Vec<crate::BlobHash>,
     },
+    /// A leaving member's node pushes its signed `membership_withdrawal`
+    /// (ADR 0048, "Delivering the withdrawal"), from its media endpoint:
+    /// unsubscribed, nobody would pull it from there. The answering node
+    /// takes nothing else this way, through its ordinary checks, one at a
+    /// time from one endpoint. It's never work.
+    Deliver {
+        community: CommunityId,
+        record: crate::SignedObject,
+    },
 }
 
 /// Most peers named in one answer to `peers`.
@@ -588,6 +597,14 @@ pub enum CommunityResponse {
     /// community while it subscribes to it, in the order asked.
     Have {
         blobs: Vec<crate::BlobHash>,
+    },
+    /// The answer to `deliver`: the record is stored here, now or before.
+    Held,
+    /// The answer to `deliver`: it failed a check, or this node doesn't
+    /// carry the community. Not worth trying this node again. Anything
+    /// temporary (busy, waiting, no room) is an `error`.
+    Refused {
+        reason: String,
     },
     Error {
         message: String,

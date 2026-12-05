@@ -27,6 +27,7 @@ use iroh::PublicKey;
 use osp_proto::{
     Payload, SignedObject,
     community::CommunityId,
+    object::ObjectId,
     standing::{
         self, Facts, IssuerBasis, Level, LinkFacts, Office, Standing, Status, VoucherFacts,
     },
@@ -174,9 +175,46 @@ struct Row {
     next_change: Option<i64>,
 }
 
-/// `identity`'s standing in `c` at `now`, or None if the records say
-/// nothing about it.
-fn derive(tx: &Transaction, c: &Community, identity: &PublicKey, now: i64) -> Result<Option<Row>> {
+/// What the rules read of one identity, owned.
+struct Known {
+    founding: Option<(i64, i64)>,
+    vouchers: Vec<VoucherFacts>,
+    undecided: Vec<VoucherFacts>,
+    chain: Vec<LinkFacts>,
+    link_pending: bool,
+    writer_since: Option<i64>,
+    office: Option<(Office, i64)>,
+    restricted: bool,
+}
+
+impl Known {
+    fn facts(&self) -> Facts<'_> {
+        Facts {
+            founding: self.founding,
+            vouchers: &self.vouchers,
+            undecided: &self.undecided,
+            chain: &self.chain,
+            link_pending: self.link_pending,
+            writer_since: self.writer_since,
+            office: self.office,
+            restricted: self.restricted,
+            subscribed: false,
+        }
+    }
+
+    /// The records say nothing about it.
+    fn is_empty(&self) -> bool {
+        self.founding.is_none()
+            && self.vouchers.is_empty()
+            && self.undecided.is_empty()
+            && self.chain.is_empty()
+            && !self.link_pending
+            && !self.restricted
+    }
+}
+
+/// Everything the records and the walk say of `identity` in `c`.
+fn known(tx: &Transaction, c: &Community, identity: &PublicKey) -> Result<Known> {
     let community = c.id.to_string();
     let who = identity.to_string();
     let mut vouchers = Vec::new();
@@ -216,42 +254,78 @@ fn derive(tx: &Transaction, c: &Community, identity: &PublicKey, now: i64) -> Re
         .into_iter()
         .filter_map(|(id, signed)| link_of(&id, &signed).transpose())
         .collect::<Result<_>>()?;
-    let chain = standing::chain(identity, &links);
-
     // Founding standing, and a fixture's roles, are its members', from
     // activation.
     let since = match c.activation {
         Some(a) if is_member(tx, &c.id, identity)? => Some(a),
         _ => None,
     };
-    let founding = since.map(|a| (a, standing::founding_until(&c.id, identity, a)));
-    let facts = Facts {
-        founding,
-        vouchers: &vouchers,
-        undecided: &undecided,
-        chain: &chain,
+    Ok(Known {
+        founding: since.map(|a| (a, standing::founding_until(&c.id, identity, a))),
+        vouchers,
+        undecided,
+        chain: standing::chain(identity, &links),
         link_pending: link_pending(tx, &c.id, identity)?,
         writer_since: since.filter(|_| c.writers.contains(identity)),
         office: since
             .filter(|_| c.founders.contains(identity))
             .map(|s| (Office::Founder, s)),
         restricted: c.restricted.contains(identity),
-        subscribed: false,
-    };
-    if facts.founding.is_none()
-        && vouchers.is_empty()
-        && undecided.is_empty()
-        && chain.is_empty()
-        && !facts.link_pending
-        && !facts.restricted
-    {
+    })
+}
+
+/// `identity`'s standing in `c` at `now`, or None if the records say
+/// nothing about it.
+fn derive(tx: &Transaction, c: &Community, identity: &PublicKey, now: i64) -> Result<Option<Row>> {
+    let k = known(tx, c, identity)?;
+    if k.is_empty() {
         return Ok(None);
     }
+    let facts = k.facts();
     Ok(Some(Row {
         standing: standing::standing(identity, now, &facts),
-        link_pending: facts.link_pending,
+        link_pending: k.link_pending,
         next_change: standing::next_change(now, &facts),
     }))
+}
+
+/// What leaving takes, for the owner of a node unsubscribing from
+/// `community` at `now` (ADR 0048, "Signed by the node, on the owner's
+/// word"): a public withdrawal if they've held recognized membership since
+/// their last, naming the link it follows (none to start the chain); None
+/// if leaving stays private.
+pub(super) fn withdrawal_due(
+    tx: &Transaction,
+    community: &CommunityId,
+    owner: &PublicKey,
+    now: i64,
+) -> Result<Option<Option<ObjectId>>> {
+    let c = Community::load(tx, community)?;
+    let k = known(tx, &c, owner)?;
+    if !standing::held_since_last_withdrawal(owner, now, &k.facts()) {
+        return Ok(None);
+    }
+    // Not withdrawn, so the chain ends with a reactivation, if anything.
+    Ok(Some(k.chain.last().map(|l| l.id)))
+}
+
+/// The owner's withdrawal a reactivation would name in `community` at
+/// `now`, and when it may be signed: the chain ends with it, and no link of
+/// the owner's waits. None if the owner isn't withdrawn.
+pub(super) fn reactivation_due(
+    tx: &Transaction,
+    community: &CommunityId,
+    owner: &PublicKey,
+) -> Result<Option<(ObjectId, i64)>> {
+    let c = Community::load(tx, community)?;
+    let k = known(tx, &c, owner)?;
+    if k.link_pending {
+        return Ok(None);
+    }
+    Ok(k.chain
+        .last()
+        .filter(|l| l.kind == standing::LinkKind::Withdrawal)
+        .map(|l| (l.id, l.published_ms + standing::REJOIN_AFTER_MS)))
 }
 
 fn status_cols(s: &Status) -> (&'static str, Option<i64>) {

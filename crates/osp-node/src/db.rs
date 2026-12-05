@@ -36,6 +36,7 @@ pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;
 mod likes;
+pub(crate) mod membership_outbox;
 mod opened;
 pub(crate) mod partners;
 mod profiles;
@@ -1412,6 +1413,32 @@ const MIGRATIONS: &[&str] = &[
     END;
     INSERT INTO community_standing_dirty (community, identity)
         SELECT community, '*' FROM community_subscriptions;",
+    // Leaving and rejoining (ADR 0048 §5.3, part 5.3c,
+    // `db::membership_outbox`): the owner's signed withdrawal from each
+    // community it left as a recognized member, until 3 nodes hold it, a
+    // reactivation empties it, or 30 days pass (`gave_up`; kept, to go out
+    // again on subscribing); its delivery list, each peer with its tries,
+    // when it may be tried next, and whether it answered held; and the
+    // subscriptions that haven't yet read a peer's membership list to its
+    // end, which sign no reactivation until they have.
+    "CREATE TABLE membership_outbox (
+        community TEXT PRIMARY KEY,
+        record    TEXT NOT NULL,
+        signed    TEXT NOT NULL,
+        queued_ms INTEGER NOT NULL,
+        gave_up   INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE membership_outbox_peers (
+        community TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        tries     INTEGER NOT NULL DEFAULT 0,
+        next_ms   INTEGER NOT NULL,
+        held      INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (community, peer)
+    );
+    CREATE TABLE membership_rejoining (
+        community TEXT PRIMARY KEY
+    );",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8892,6 +8919,8 @@ pub(crate) mod tests {
                      DROP TABLE community_work_days; DROP TABLE community_vouching;
                      DROP TABLE community_standing; DROP TABLE community_standing_dirty;
                      DROP TABLE community_pending_links;
+                     DROP TABLE membership_outbox; DROP TABLE membership_outbox_peers;
+                     DROP TABLE membership_rejoining;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;
