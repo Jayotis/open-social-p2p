@@ -14,6 +14,17 @@
 //! names are usually decided, and a step rarely goes further back. Each
 //! verdict is kept in `community_walk`, waiting ones with what they wait
 //! on, so nothing is walked twice and a restart loses nothing.
+//!
+//! **Keeping the chain** (part 5.2c). A voucher's proof reaches back through
+//! the vouchers its basis names, so a voucher a held record names is kept
+//! however old (`community_deps`), and a valid one is an essential record.
+//! Before stage 7.3 the only anchor is founding, so a community's whole
+//! chain is kept. Any other voucher goes 60 days after its `published`
+//! (valid 30, then 30 more), and isn't taken in again after that unless a
+//! held record names it. At a full budget the oldest expired vouchers go
+//! before the community would be paused (`trim_voucher_chain`), and the
+//! node is a partial history carrier from then: it doesn't take in vouchers
+//! dated at or before the newest it dropped.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -32,10 +43,10 @@ use super::{Db, community_budget::remove_record};
 /// The voucher kind's name, as stored.
 pub(crate) const VOUCHER: &str = "membership_voucher";
 
-/// How long a refused or displaced voucher's row is kept once nothing
-/// names it: as long as an unneeded voucher is (ADR 0048, "Keeping the
-/// chain": valid for 30 days, then 30 more).
-const SETTLED_KEPT_MS: i64 = 2 * standing::VOUCHER_VALID_MS;
+/// How long a voucher nothing names is kept, from its `published`, and a
+/// refused or displaced voucher's row (ADR 0048, "Keeping the chain":
+/// valid for 30 days, then 30 more).
+const KEPT_MS: i64 = 2 * standing::VOUCHER_VALID_MS;
 /// Most rows of refused and displaced vouchers kept a community, the newest
 /// by `published`, beyond those a held voucher names. Fresh keys are free,
 /// so vouchers that will be refused are too; this keeps their rows to
@@ -65,6 +76,68 @@ pub(super) fn settled(conn: &Connection, id: &ObjectId) -> Result<bool> {
         )
         .optional()?
         .is_some())
+}
+
+/// Whether a voucher arriving at `now` is wanted: not dated at or before
+/// the newest this node dropped for room, and either inside its 60 days or
+/// named by a record held here or waited for by a walk. One that isn't
+/// would only go again (ADR 0048, "Keeping the chain").
+pub(super) fn wanted(
+    tx: &Transaction,
+    community: &CommunityId,
+    v: &VoucherFacts,
+    now: i64,
+) -> Result<bool> {
+    let history_from: Option<i64> = tx
+        .query_row(
+            "SELECT history_from_ms FROM community_subscriptions WHERE community = ?1",
+            params![community.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if history_from.is_some_and(|h| v.published_ms <= h) {
+        return Ok(false);
+    }
+    if v.published_ms + KEPT_MS > now {
+        return Ok(true);
+    }
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM community_deps WHERE needs = ?1
+             UNION ALL SELECT 1 FROM community_walk_waits WHERE missing = ?1
+             LIMIT 1",
+            params![v.id.to_string()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Removes `community`'s vouchers 60 days past their `published` that no
+/// held record names, and then those only they named, and so on. Returns
+/// how many went. No new epoch: a peer that pulls one again finds it
+/// unneeded, as here.
+fn sweep_expired(tx: &Transaction, community: &CommunityId, now: i64) -> Result<usize> {
+    let c = community.to_string();
+    let mut gone = 0;
+    loop {
+        let old: Vec<String> = tx
+            .prepare(
+                "SELECT w.id FROM community_walk w JOIN community_records r ON r.id = w.id
+                 WHERE w.community = ?1 AND w.published_ms <= ?2
+                   AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = w.id)",
+            )?
+            .query_map(params![c, now - KEPT_MS], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if old.is_empty() {
+            return Ok(gone);
+        }
+        for id in old {
+            remove_record(tx, &c, &id)?;
+            gone += 1;
+        }
+    }
 }
 
 /// Step 4's admission for a voucher about to be stored (ADR 0048, "One
@@ -225,7 +298,7 @@ impl Db {
              WHERE (verdict IN ('refused', 'displaced') AND published_ms < ?1
                     AND id NOT IN (SELECT needs FROM community_deps))
                 OR community NOT IN (SELECT community FROM community_subscriptions)",
-            params![now - SETTLED_KEPT_MS],
+            params![now - KEPT_MS],
         )?;
         tx.execute(
             "DELETE FROM community_walk WHERE id IN (
@@ -241,6 +314,7 @@ impl Db {
              WHERE voucher NOT IN (SELECT id FROM community_walk)",
             [],
         )?;
+        sweep_expired(&tx, community, now)?;
         let mut held = Held::load(&tx, community)?;
         let todo: Vec<ObjectId> = tx
             .prepare(
@@ -275,6 +349,58 @@ impl Db {
         }
         tx.commit()?;
         Ok(step)
+    }
+
+    /// At a full budget, before `community` is paused for room: removes its
+    /// expired vouchers, the oldest first, until `need` bytes are freed,
+    /// chain links included (ADR 0048, "Keeping the chain"). The node then
+    /// takes in no voucher dated at or before the newest it removed: it's a
+    /// partial history carrier, and says so to its owner. It still knows
+    /// the standing it derived; it can't prove it to a newcomer. Removes
+    /// nothing, and returns None, if they wouldn't free enough. One
+    /// transaction, one new epoch.
+    pub(crate) fn trim_voucher_chain(
+        &self,
+        community: &CommunityId,
+        need: u64,
+        now: i64,
+    ) -> Result<Option<u64>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        let expired: Vec<(String, i64, i64)> = tx
+            .prepare(
+                "SELECT w.id, r.bytes, w.published_ms
+                 FROM community_walk w JOIN community_records r ON r.id = w.id
+                 WHERE w.community = ?1 AND w.published_ms <= ?2
+                 ORDER BY w.published_ms, w.id",
+            )?
+            .query_map(params![c, now - standing::VOUCHER_VALID_MS], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let all: u64 = expired.iter().map(|(_, b, _)| (*b).max(0) as u64).sum();
+        if all < need || need == 0 {
+            return Ok(None);
+        }
+        let (mut freed, mut newest) = (0u64, i64::MIN);
+        for (id, bytes, published) in expired {
+            if freed >= need {
+                break;
+            }
+            remove_record(&tx, &c, &id)?;
+            freed += bytes.max(0) as u64;
+            newest = published;
+        }
+        tx.execute(
+            "UPDATE community_subscriptions
+             SET history_from_ms = max(COALESCE(history_from_ms, ?2), ?2)
+             WHERE community = ?1",
+            params![c, newest],
+        )?;
+        super::community_budget::next_epoch(&tx)?;
+        tx.commit()?;
+        Ok(Some(freed))
     }
 
     /// A voucher's verdict as this node keeps it: `None` if it hasn't taken
@@ -424,7 +550,7 @@ impl Held {
 
 /// When `community` was activated, from its founding record's own date,
 /// and its founding members.
-fn founding(
+pub(super) fn founding(
     tx: &Transaction,
     community: &CommunityId,
 ) -> Result<Option<(i64, BTreeSet<PublicKey>)>> {
@@ -493,7 +619,7 @@ impl Evidence for Held {
 }
 
 #[cfg(all(test, feature = "community-fixtures"))]
-mod tests {
+pub(super) mod tests {
     use iroh::SecretKey;
     use osp_proto::{
         community::{CommunityBody, CommunityDelete, CommunityRecord, FixtureFounding, Scope},
@@ -504,14 +630,16 @@ mod tests {
     use super::*;
     use crate::community::Received;
 
-    /// 2027-01-15, in Unix milliseconds.
-    const T0: i64 = 1_800_000_000_000;
+    const WALK: usize = standing::WALK_BATCH;
 
-    fn key(byte: u8) -> SecretKey {
+    /// 2027-01-15, in Unix milliseconds.
+    pub(in crate::db) const T0: i64 = 1_800_000_000_000;
+
+    pub(in crate::db) fn key(byte: u8) -> SecretKey {
         SecretKey::from_bytes(&[byte; 32])
     }
 
-    fn sign_at(
+    pub(in crate::db) fn sign_at(
         by: &SecretKey,
         community: Option<CommunityId>,
         body: CommunityBody,
@@ -527,7 +655,10 @@ mod tests {
     }
 
     /// Gardeners, founded at T0 by Alice with Alice and Bob as members.
-    fn gardeners(alice: &SecretKey, bob: &SecretKey) -> (SignedObject, CommunityId) {
+    pub(in crate::db) fn gardeners(
+        alice: &SecretKey,
+        bob: &SecretKey,
+    ) -> (SignedObject, CommunityId) {
         let body = CommunityBody::FixtureFounding(FixtureFounding {
             name: "Gardeners".into(),
             members: vec![alice.public(), bob.public()],
@@ -540,7 +671,7 @@ mod tests {
         (obj, id)
     }
 
-    fn voucher(
+    pub(in crate::db) fn voucher(
         by: &SecretKey,
         c: CommunityId,
         subject: &SecretKey,
@@ -563,33 +694,33 @@ mod tests {
         sign_at(by, Some(c), body, T0 + day * DAY_MS)
     }
 
-    fn open() -> (TempDir, Db) {
+    pub(in crate::db) fn open() -> (TempDir, Db) {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         (dir, db)
     }
 
     /// Inside every test voucher's 60 days, so no row ages out.
-    const NOW: i64 = T0 + 40 * DAY_MS;
+    pub(in crate::db) const NOW: i64 = T0 + 40 * DAY_MS;
 
-    fn receive(db: &Db, obj: &SignedObject) -> Result<Received> {
+    pub(in crate::db) fn receive(db: &Db, obj: &SignedObject) -> Result<Received> {
         db.receive_community(obj, None, NOW, |o| o.verify())
     }
 
-    fn subscribed(db: &Db, found: &SignedObject, c: &CommunityId) {
+    pub(in crate::db) fn subscribed(db: &Db, found: &SignedObject, c: &CommunityId) {
         receive(db, found).unwrap();
         assert!(db.activate_subscription(c, T0).unwrap());
     }
 
-    fn walk_all(db: &Db, c: &CommunityId) -> WalkStep {
+    pub(in crate::db) fn walk_all(db: &Db, c: &CommunityId) -> WalkStep {
         db.walk_vouchers(c, standing::WALK_BATCH, NOW).unwrap()
     }
 
-    fn verdict(db: &Db, v: &SignedObject) -> Option<String> {
+    pub(in crate::db) fn verdict(db: &Db, v: &SignedObject) -> Option<String> {
         db.voucher_verdict(&v.id()).unwrap()
     }
 
-    fn served(db: &Db, c: &CommunityId, v: &SignedObject) -> bool {
+    pub(in crate::db) fn served(db: &Db, c: &CommunityId, v: &SignedObject) -> bool {
         db.community_servable(c, &v.id()).unwrap().is_some()
     }
 
@@ -878,5 +1009,148 @@ mod tests {
         assert_eq!(receive(&db, &n).unwrap(), Received::Had);
         assert_eq!(receive(&db, &m).unwrap(), Received::Stored { woke: 0 });
         assert_eq!(verdict(&db, &m).as_deref(), Some("todo"));
+    }
+
+    fn receive_at(db: &Db, obj: &SignedObject, now: i64) -> Result<Received> {
+        db.receive_community(obj, None, now, |o| o.verify())
+    }
+
+    fn held(db: &Db, v: &SignedObject) -> bool {
+        db.community_has(&v.id()).unwrap()
+    }
+
+    /// Kim's voucher for Jimmy names Alice's and Bob's for her. Past their
+    /// 60 days they're kept while Kim's is; Alice's for Jo, named by
+    /// nothing, goes at its 60 days and isn't taken in again. Once Kim's
+    /// goes, those it named go with it.
+    #[test]
+    fn an_expired_voucher_is_kept_while_a_held_one_names_it() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy, jo) = (key(1), key(2), key(3), key(4), key(7));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let x = voucher(&alice, c, &jo, &[], 5);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        for v in [&a, &b, &x, &k] {
+            receive(&db, v).unwrap();
+        }
+        let before = db.community_record_bytes(&c).unwrap();
+        assert!(before.essential < before.all, "{before:?}");
+        walk_all(&db, &c);
+        // Valid now, every one is essential.
+        let after = db.community_record_bytes(&c).unwrap();
+        assert_eq!(after.essential, after.all);
+
+        // Day 64: Alice's and Bob's for Kim are past 60 days, but named.
+        db.walk_vouchers(&c, WALK, T0 + 64 * DAY_MS).unwrap();
+        assert!([&a, &b, &x, &k].iter().all(|v| held(&db, v)));
+        // Day 66: Alice's for Jo goes, and isn't wanted again.
+        db.walk_vouchers(&c, WALK, T0 + 66 * DAY_MS).unwrap();
+        assert!(!held(&db, &x));
+        assert!([&a, &b, &k].iter().all(|v| held(&db, v)));
+        assert_eq!(
+            receive_at(&db, &x, T0 + 66 * DAY_MS).unwrap(),
+            Received::Unneeded
+        );
+        // Day 70: Kim's goes, and those it named with it.
+        db.walk_vouchers(&c, WALK, T0 + 70 * DAY_MS).unwrap();
+        assert!([&a, &b, &k].iter().all(|v| !held(&db, v)));
+        let left = db.community_record_bytes(&c).unwrap();
+        assert_eq!(left.all, left.essential, "only the founding record is left");
+    }
+
+    /// A newcomer at day 70 gets from a carrier only what it still serves:
+    /// Jimmy's current voucher for Sam, the ones it names, and the founding
+    /// members' for Kim those name, which are past their 60 days. It takes
+    /// them all in, whatever order they come in, and walks Jimmy's voucher
+    /// to valid. Alice's for Jo, which nothing named, went from the carrier
+    /// and isn't needed.
+    #[test]
+    fn a_newcomer_verifies_a_current_voucher_after_everything_else_has_gone() {
+        let (alice, bob, kim, jimmy, sam, jo) = (key(1), key(2), key(3), key(4), key(8), key(7));
+        let (found, c) = gardeners(&alice, &bob);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let x = voucher(&alice, c, &jo, &[], 5);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 25);
+        let j = voucher(&alice, c, &jimmy, &[], 26);
+        let s = voucher(&jimmy, c, &sam, &[&k, &j], 50);
+        let day70 = T0 + 70 * DAY_MS;
+
+        let (_carrier_dir, carrier) = open();
+        subscribed(&carrier, &found, &c);
+        for v in [&a, &b, &x, &k, &j, &s] {
+            receive_at(&carrier, v, T0 + 55 * DAY_MS).unwrap();
+        }
+        carrier.walk_vouchers(&c, WALK, T0 + 55 * DAY_MS).unwrap();
+        carrier.walk_vouchers(&c, WALK, day70).unwrap();
+        let served: Vec<SignedObject> = carrier
+            .community_ids(&c, Scope::Membership, 0, 100)
+            .unwrap()
+            .into_iter()
+            .filter_map(|h| carrier.community_servable(&c, &h.id).unwrap())
+            .collect();
+        let mut ids: Vec<ObjectId> = served.iter().map(|o| o.id()).collect();
+        ids.sort();
+        let mut want = vec![a.id(), b.id(), k.id(), j.id(), s.id()];
+        want.sort();
+        assert_eq!(ids, want);
+
+        let (_dir, newcomer) = open();
+        subscribed(&newcomer, &found, &c);
+        // The current one first, its deepest basis last.
+        for v in [&s, &k, &j, &b, &a] {
+            let got = receive_at(&newcomer, v, day70).unwrap();
+            assert_eq!(got, Received::Stored { woke: 0 }, "{}", v.id());
+        }
+        assert_eq!(
+            receive_at(&newcomer, &x, day70).unwrap(),
+            Received::Unneeded
+        );
+        newcomer.walk_vouchers(&c, WALK, day70).unwrap();
+        assert_eq!(verdict(&newcomer, &s).as_deref(), Some("valid"));
+    }
+
+    /// At a full budget, the oldest expired vouchers go first, chain links
+    /// included, only as many as are needed, and none if they wouldn't be
+    /// enough. The node then takes in no voucher dated at or before the
+    /// newest it removed, and a valid one isn't removed.
+    #[test]
+    fn at_a_full_budget_the_oldest_links_go_first() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy, jo) = (key(1), key(2), key(3), key(4), key(7));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let x = voucher(&alice, c, &jo, &[], 5);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 25);
+        for v in [&a, &b, &x, &k] {
+            receive(&db, v).unwrap();
+        }
+        walk_all(&db, &c);
+        let now = T0 + 50 * DAY_MS;
+        let size = |v: &SignedObject| serde_json::to_string(v).unwrap().len() as u64;
+        // Kim's is valid at day 50: the expired three aren't enough for more.
+        let expired = size(&a) + size(&b) + size(&x);
+        assert_eq!(db.trim_voucher_chain(&c, expired + 1, now).unwrap(), None);
+        assert!([&a, &b, &x, &k].iter().all(|v| held(&db, v)));
+        // Enough for one: Alice's for Kim, the oldest, though Kim's names it.
+        let gone = db.trim_voucher_chain(&c, 1, now).unwrap();
+        assert_eq!(gone, Some(size(&a)));
+        assert!(!held(&db, &a));
+        assert!([&b, &x, &k].iter().all(|v| held(&db, v)));
+        let sub = db.subscription(&c).unwrap().unwrap();
+        assert_eq!(sub.history_from_ms, Some(T0 + 3 * DAY_MS));
+        // Kim's was decided, and stays valid on this node.
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+        // It isn't taken in again, nor anything as old.
+        assert_eq!(receive_at(&db, &a, now).unwrap(), Received::Unneeded);
+        // Pausing for room takes the whole chain in again later.
+        db.pause_for_room(&c, true).unwrap();
+        let sub = db.subscription(&c).unwrap().unwrap();
+        assert_eq!(sub.history_from_ms, None);
     }
 }

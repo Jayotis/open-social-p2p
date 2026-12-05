@@ -72,10 +72,15 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 
 /// Whether `community_records r` is essential: its community's founding
 /// record, a delete, one of the owner's declarations (kinds kept only from
-/// the owner), or one a kept record depends on.
+/// the owner), one a kept record depends on, or a membership voucher its
+/// walk found valid (ADR 0048, "Keeping the chain"), which standing is
+/// derived from. Expired vouchers among those go before the community is
+/// paused for room (`trim_voucher_chain`).
 const ESSENTIAL: &str = "(r.id = r.community
     OR r.kind IN ('delete', 'participation', 'withdrawal')
-    OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id))";
+    OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
+    OR (r.kind = 'membership_voucher'
+        AND EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.verdict = 'valid')))";
 
 /// What a former subscription kept before 4.5 may keep at most: its
 /// founding record and the owner's own declarations.
@@ -168,7 +173,8 @@ impl Db {
     /// Pauses the subscription to `community` because its essential records
     /// don't fit its share, and removes all its records, all but the
     /// founding record if `keep_founding`. It shows nothing once resumed
-    /// until it has caught up. Returns the bytes freed.
+    /// until it has caught up, and takes in its whole voucher chain again
+    /// if there's room. Returns the bytes freed.
     pub(crate) fn pause_for_room(
         &self,
         community: &CommunityId,
@@ -178,7 +184,8 @@ impl Db {
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
         tx.execute(
-            "UPDATE community_subscriptions SET state = 'paused', room_paused = 1, behind = 0
+            "UPDATE community_subscriptions
+             SET state = 'paused', room_paused = 1, behind = 0, history_from_ms = NULL
              WHERE community = ?1 AND state != 'checking'",
             params![c],
         )?;

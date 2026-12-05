@@ -29,6 +29,7 @@ pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_holds;
 pub(crate) mod community_peers;
+pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod evidence;
 pub(crate) mod groups;
@@ -1303,6 +1304,28 @@ const MIGRATIONS: &[&str] = &[
             WHERE id = OLD.id AND verdict NOT IN ('refused', 'displaced');
         DELETE FROM community_walk_waits WHERE voucher = OLD.id;
     END;",
+    // Issuing vouchers and keeping their chain (ADR 0048 §5.1, §5.2, part
+    // 5.2c, `db::community_vouching`): the days each subject's node served
+    // this one qualifying work, by community (filled by `fixture_work`
+    // until 5.1 records real work); the owner's vouching switch; the date
+    // before which this node dropped chain links for room, which makes it a
+    // partial history carrier; and the node's hour of the day to vouch, at
+    // random, with the last day it did.
+    "CREATE TABLE community_work_days (
+        community TEXT NOT NULL,
+        subject   TEXT NOT NULL,
+        day       INTEGER NOT NULL,
+        PRIMARY KEY (community, subject, day)
+    );
+    ALTER TABLE community_subscriptions ADD COLUMN vouching INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE community_subscriptions ADD COLUMN history_from_ms INTEGER;
+    CREATE TABLE community_vouching (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        hour_ms   INTEGER NOT NULL,
+        last_day  INTEGER
+    );
+    INSERT INTO community_vouching (singleton, hour_ms)
+        VALUES (1, abs(random() % 86400000));",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -8754,6 +8777,7 @@ pub(crate) mod tests {
                      DROP TABLE community_founding; DROP TABLE community_members;
                      DROP TABLE community_live; DROP TABLE community_media;
                      DROP TABLE community_walk; DROP TABLE community_walk_waits;
+                     DROP TABLE community_work_days; DROP TABLE community_vouching;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;
