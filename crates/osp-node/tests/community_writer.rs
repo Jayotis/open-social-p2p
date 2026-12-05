@@ -140,6 +140,18 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
         .await;
     }
 
+    // Not before Kim's node has read the community's membership.
+    refused(
+        &kim,
+        ClientRequest::CommunityNominate {
+            community,
+            subject: j,
+        },
+        "isn't settled",
+    )
+    .await;
+    pull(&[&kim, &jimmy, &alice]).await;
+
     // Kim, a Reader, nominates Jimmy; not herself, and not twice.
     refused(
         &kim,

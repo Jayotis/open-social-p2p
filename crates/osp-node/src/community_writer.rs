@@ -29,9 +29,21 @@ impl Core {
         Ok(())
     }
 
+    /// Acting as a member waits until the owner's own membership is
+    /// settled here: their links all held again and any earlier leaving
+    /// decided (ADR 0048, "Rejoining"). Giving a role up never waits.
+    fn membership_ready(&self, community: &CommunityId) -> Result<()> {
+        self.writer_ready(community)?;
+        ensure!(
+            self.db.membership_settled(community)?,
+            "your membership there isn't settled on this node yet: `osp community list` says why"
+        );
+        Ok(())
+    }
+
     /// The owner suggests `subject` to the moderators.
     pub(crate) fn nominate(&self, community: &CommunityId, subject: PublicKey) -> Result<()> {
-        self.writer_ready(community)?;
+        self.membership_ready(community)?;
         self.db
             .check_nominate(community, &self.signer.identity(), &subject, now_ms())?;
         self.sign_community(community, CommunityBody::Nomination(Nomination { subject }))?;
@@ -45,7 +57,7 @@ impl Core {
         community: &CommunityId,
         subject: PublicKey,
     ) -> Result<ObjectId> {
-        self.writer_ready(community)?;
+        self.membership_ready(community)?;
         self.db
             .check_recognize(community, &self.signer.identity(), &subject, now_ms())?;
         let id = self.sign_community(
@@ -70,7 +82,7 @@ impl Core {
         community: &CommunityId,
         recognition: ObjectId,
     ) -> Result<()> {
-        self.writer_ready(community)?;
+        self.membership_ready(community)?;
         self.db
             .check_accept(community, &self.signer.identity(), &recognition, now_ms())?;
         self.sign_community(

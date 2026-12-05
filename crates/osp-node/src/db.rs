@@ -6136,7 +6136,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         if version == 35 {
             backfill_declared_posts(&tx)?;
         }
-        if version == 71 {
+        if version == 72 {
             community_standing::backfill_recognitions(&tx)?;
         }
         tx.pragma_update(None, "user_version", version)?;
@@ -9023,6 +9023,7 @@ pub(crate) mod tests {
                      DROP TABLE membership_own; DROP TABLE membership_held;
                      DROP TABLE membership_departures;
                      DROP TABLE membership_rejoining; DROP TABLE membership_departure_links;
+                     DROP TABLE community_recognitions;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;
