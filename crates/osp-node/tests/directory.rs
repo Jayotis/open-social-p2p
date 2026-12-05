@@ -1844,11 +1844,16 @@ async fn following_someone_found_fetches_their_found_posts_media_ahead() {
     let alice = start_with(dir.path(), "Alice", &net, alice).await;
     let photo = post_photo(&alice, dir.path(), "oak table").await;
     assert!(alice.ask_to_be_listed().await);
-    wait_for_entry(&net, &directory, 0, listing_of(alice.identity())).await;
+    // Her entry with the post, not only her profile: if the directory never
+    // lists it, this says so, with what it did list.
+    wait_for_entry(&net, &directory, 0, |entry| {
+        listing_of(alice.identity())(entry).filter(|l| l.texts == ["oak table"])
+    })
+    .await;
 
     let carol = config_knowing("Carol", &directory, false);
     let carol = start_with(dir.path(), "Carol", &net, carol).await;
-    read_directories(&carol).await;
+    assert_eq!(read_directories(&carol).await, 1, "Carol took Alice in");
     let (_, posts) = search(&carol, "oak").await;
     assert_eq!(posts.len(), 1);
     assert_eq!(carol.blob_class(&photo).unwrap(), None);
