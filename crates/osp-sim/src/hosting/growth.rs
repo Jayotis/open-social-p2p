@@ -59,6 +59,10 @@ const ROUNDS_AN_HOUR: i64 = HOUR_MS / ROUND_MS;
 const TRIAL_FILES: i64 = 3 * DAILY_FILES;
 /// Reachable peers other than Alice a newcomer should have.
 const PEERS_WANTED: usize = 3;
+/// A node's online time starts a moment after its join is recorded, while
+/// it starts up, so a newcomer online all day measures just under 24 hours.
+/// "Online for 24 hours" allows this much short of it.
+const FULL_DAY_H: f64 = 24.0 - 1.0 / 60.0;
 /// Copies of a file, elsewhere than its holder, the nodes aim for.
 const TARGET: usize = 3;
 /// Every this many subscribers, one node's home is measured on disk.
@@ -850,7 +854,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     let first_day: Vec<&Newcomer> = saved
         .newcomers
         .values()
-        .filter(|c| c.first_day_online_h >= 24.0 - 1e-6)
+        .filter(|c| c.first_day_online_h >= FULL_DAY_H)
         .collect();
     let found = first_day
         .iter()
@@ -883,7 +887,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     let apart: Vec<f64> = saved
         .newcomers
         .values()
-        .filter(|c| c.first_day_online_h < 24.0 - 1e-6)
+        .filter(|c| c.first_day_online_h < FULL_DAY_H)
         .map(|c| c.first_day_online_h)
         .collect();
     let _ = writeln!(
@@ -909,7 +913,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     let due: Vec<(usize, &Newcomer)> = saved
         .newcomers
         .iter()
-        .filter(|(_, c)| c.joined_hour < 5 * 24 && c.online_h >= 24.0)
+        .filter(|(_, c)| c.joined_hour < 5 * 24 && c.online_h >= FULL_DAY_H)
         .map(|(&n, c)| (n, c))
         .collect();
     let worked = due
