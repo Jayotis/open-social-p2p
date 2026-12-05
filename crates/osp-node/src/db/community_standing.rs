@@ -155,6 +155,21 @@ pub(super) fn office_by_record(
     Ok(c.founders.contains(identity) && !c.restricted.contains(identity))
 }
 
+/// Whether the founding record makes `identity` a founder or a Writer it
+/// doesn't restrict: the Writer basis a founding sponsorship reads (ADR
+/// 0048 §5.5).
+pub(super) fn writer_by_record(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<bool> {
+    let c = Community::load(tx, community)?;
+    Ok(
+        (c.founders.contains(identity) || c.writers.contains(identity))
+            && !c.restricted.contains(identity),
+    )
+}
+
 /// Whether `identity` has a withdrawal or reactivation in `community`
 /// waiting for the link it names.
 pub(super) fn link_pending(

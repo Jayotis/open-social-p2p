@@ -14,6 +14,7 @@ mod cluster;
 pub mod community;
 mod community_budget;
 mod community_copies;
+mod community_sponsorship;
 mod community_vouching;
 mod community_writer;
 pub mod config;

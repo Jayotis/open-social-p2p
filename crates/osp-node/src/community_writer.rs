@@ -19,7 +19,7 @@ use crate::{db::now_ms, node::Core};
 impl Core {
     /// Writer actions need the community active here, so its records are
     /// current and the record goes out.
-    fn writer_ready(&self, community: &CommunityId) -> Result<()> {
+    pub(crate) fn writer_ready(&self, community: &CommunityId) -> Result<()> {
         let state = self.db.subscription(community)?.map(|s| s.state);
         ensure!(state.is_some(), "not subscribed to that community");
         ensure!(
@@ -32,7 +32,7 @@ impl Core {
     /// Acting as a member waits until the owner's own membership is
     /// settled here: their links all held again and any earlier leaving
     /// decided (ADR 0048, "Rejoining"). Giving a role up never waits.
-    fn membership_ready(&self, community: &CommunityId) -> Result<()> {
+    pub(crate) fn membership_ready(&self, community: &CommunityId) -> Result<()> {
         self.writer_ready(community)?;
         ensure!(
             self.db.membership_settled(community)?,

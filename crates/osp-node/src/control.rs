@@ -142,6 +142,20 @@ impl Core {
                 self.resign_writer(&community)?;
                 ClientResponse::Ok
             }
+            ClientRequest::CommunitySponsor {
+                community,
+                post,
+                author,
+            } => ClientResponse::Sponsored {
+                sponsorship: self.sponsor(&community, post, author)?,
+            },
+            ClientRequest::CommunityWithdrawSponsorship {
+                community,
+                sponsorship,
+            } => {
+                self.withdraw_sponsorship(&community, sponsorship)?;
+                ClientResponse::Ok
+            }
             ClientRequest::CommunityWriterSuggestions { community } => {
                 ClientResponse::WriterSuggestions {
                     suggestions: self.writer_suggestions(&community)?,

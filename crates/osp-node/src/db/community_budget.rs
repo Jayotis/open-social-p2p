@@ -77,12 +77,14 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 /// derived from, or a membership withdrawal or reactivation, without which
 /// a leaver would count as a member again (§5.3), or a Writer
 /// recognition, acceptance or resignation, which Writer is derived from
-/// (§5.4). Expired vouchers among those go before the community is
+/// (§5.4), or a sponsorship withdrawal, without which a withdrawn
+/// sponsorship would let placements through again (§5.5; the sponsorship
+/// it names is kept with it, as a dependency). Expired vouchers among those go before the community is
 /// paused for room (`trim_voucher_chain`).
 const ESSENTIAL: &str = "(r.id = r.community
     OR r.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
                   'membership_reactivation', 'writer_recognition', 'writer_acceptance',
-                  'writer_resignation')
+                  'writer_resignation', 'sponsorship_withdrawal')
     OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
     OR (r.kind = 'membership_voucher'
         AND EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.verdict = 'valid')))";

@@ -29,6 +29,7 @@ pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_holds;
 pub(crate) mod community_peers;
+pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
 pub(crate) mod community_vouching;
 pub(crate) mod community_walk;

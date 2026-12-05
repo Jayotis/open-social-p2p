@@ -22,7 +22,7 @@ use rusqlite::{Transaction, params};
 
 use super::{Db, community_standing, community_vouching};
 
-fn parsed(signed: &str) -> Result<CommunityRecord> {
+pub(super) fn parsed(signed: &str) -> Result<CommunityRecord> {
     let obj: SignedObject = serde_json::from_str(signed).context("corrupt community record")?;
     let Payload::Community(record) = obj.stored_payload()? else {
         bail!("a stored community record isn't one");
@@ -51,7 +51,7 @@ fn read_facts<T>(
 }
 
 /// The recognitions held naming `subject`.
-fn recognitions_of(
+pub(super) fn recognitions_of(
     tx: &Transaction,
     community: &CommunityId,
     subject: &PublicKey,
@@ -67,7 +67,7 @@ fn recognitions_of(
 }
 
 /// `author`'s acceptances and resignations held.
-fn answers_by(
+pub(super) fn answers_by(
     tx: &Transaction,
     community: &CommunityId,
     author: &PublicKey,
@@ -90,7 +90,7 @@ fn is_member(s: &osp_proto::standing::Standing) -> bool {
 
 /// The owner's standing in `community` at `now`, the table brought up to
 /// then first.
-fn owner_standing(
+pub(super) fn owner_standing(
     tx: &Transaction,
     community: &CommunityId,
     owner: &PublicKey,
