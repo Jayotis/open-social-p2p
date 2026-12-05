@@ -623,7 +623,9 @@ pub(super) mod tests {
     use iroh::SecretKey;
     use osp_proto::{
         community::{CommunityBody, CommunityDelete, CommunityRecord, FixtureFounding, Scope},
-        standing::{DAY_MS, MembershipVoucher, POLICY},
+        standing::{
+            DAY_MS, MembershipReactivation, MembershipVoucher, MembershipWithdrawal, POLICY,
+        },
     };
     use tempfile::TempDir;
 
@@ -886,6 +888,119 @@ pub(super) mod tests {
         );
         let err = receive(&db, &again).unwrap_err();
         assert!(err.to_string().contains("can't be deleted"), "{err:#}");
+    }
+
+    fn leave(
+        by: &SecretKey,
+        c: CommunityId,
+        after: Option<&SignedObject>,
+        at: i64,
+    ) -> SignedObject {
+        let body = CommunityBody::MembershipWithdrawal(MembershipWithdrawal {
+            after: after.map(|a| a.id()),
+        });
+        sign_at(by, Some(c), body, at)
+    }
+
+    fn rejoin(by: &SecretKey, c: CommunityId, withdrawal: &SignedObject, at: i64) -> SignedObject {
+        let body = CommunityBody::MembershipReactivation(MembershipReactivation {
+            withdrawal: withdrawal.id(),
+        });
+        sign_at(by, Some(c), body, at)
+    }
+
+    /// Kim leaves and rejoins Gardeners, as anyone may see. Her links are
+    /// taken in from peers, served, essential and can't be deleted; a link
+    /// that doesn't follow hers is refused, and one naming a link not here
+    /// yet waits for it.
+    #[test]
+    fn kim_s_withdrawal_and_reactivation_are_public_and_checked_against_the_link_they_name() {
+        let (_dir, db) = open();
+        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let peer = Some(key(9).public());
+        let from_peer = |obj: &SignedObject| db.receive_community(obj, peer, NOW, |o| o.verify());
+
+        let w = leave(&kim, c, None, T0 + 10 * DAY_MS);
+        let r = rejoin(&kim, c, &w, T0 + 11 * DAY_MS);
+        // The reactivation first: it waits for the withdrawal it names.
+        assert_eq!(
+            from_peer(&r).unwrap(),
+            Received::Waiting {
+                missing: vec![w.id()]
+            }
+        );
+        assert_eq!(from_peer(&w).unwrap(), Received::Stored { woke: 1 });
+        for link in [&w, &r] {
+            assert!(served(&db, &c, link));
+        }
+        let listed = db.community_ids(&c, Scope::Membership, 0, 100).unwrap();
+        assert_eq!(listed.len(), 2);
+        let bytes = db.community_record_bytes(&c).unwrap();
+        assert_eq!(
+            bytes.essential, bytes.all,
+            "a leaver must never count again for room"
+        );
+
+        // Too soon after the withdrawal, by someone else, or naming one of
+        // the same kind: refused.
+        let soon = rejoin(&kim, c, &w, T0 + 11 * DAY_MS - 1);
+        let other = rejoin(&alice, c, &w, T0 + 12 * DAY_MS);
+        let same_kind = leave(&kim, c, Some(&w), T0 + 12 * DAY_MS);
+        for bad in [&soon, &other, &same_kind] {
+            let err = from_peer(bad).unwrap_err();
+            assert!(
+                err.to_string().contains("must name its author's"),
+                "{err:#}"
+            );
+        }
+        // Leaving again three hours after rejoining: taken.
+        let again = leave(&kim, c, Some(&r), T0 + 11 * DAY_MS + 3 * 60 * 60 * 1000);
+        assert_eq!(from_peer(&again).unwrap(), Received::Stored { woke: 0 });
+        // Not dated after the one it names.
+        let early = leave(&kim, c, Some(&r), T0 + 11 * DAY_MS);
+        assert!(from_peer(&early).is_err());
+
+        // A delete of one is refused, and one Bob, a member, sent before
+        // his withdrawal counts for nothing.
+        let take_back = |by: &SecretKey, target: &SignedObject, at| {
+            sign_at(
+                by,
+                Some(c),
+                CommunityBody::Delete(CommunityDelete {
+                    object: target.id(),
+                }),
+                at,
+            )
+        };
+        let err = from_peer(&take_back(&kim, &w, T0 + 20 * DAY_MS)).unwrap_err();
+        assert!(err.to_string().contains("can't be deleted"), "{err:#}");
+        let bob_leaves = leave(&bob, c, None, T0 + 21 * DAY_MS);
+        from_peer(&take_back(&bob, &bob_leaves, T0 + 20 * DAY_MS)).unwrap();
+        from_peer(&bob_leaves).unwrap();
+        assert!(served(&db, &c, &bob_leaves));
+        let views = db.community_views().unwrap();
+        db.rebuild_community_views().unwrap();
+        assert_eq!(db.community_views().unwrap(), views);
+
+        // A link naming one in another community is refused.
+        let (elsewhere, d) = {
+            let body = CommunityBody::FixtureFounding(FixtureFounding {
+                name: "Cooks".into(),
+                members: vec![alice.public()],
+                rules: String::new(),
+                founders: Vec::new(),
+                writers: Vec::new(),
+            });
+            let obj = sign_at(&alice, None, body, T0);
+            let id = CommunityId::of_founding(obj.id());
+            (obj, id)
+        };
+        subscribed(&db, &elsewhere, &d);
+        let crossed = rejoin(&kim, d, &w, T0 + 12 * DAY_MS);
+        let err = from_peer(&crossed).unwrap_err();
+        assert!(err.to_string().contains("another community"), "{err:#}");
     }
 
     /// A chain of 12 generations, each member vouched for by the two

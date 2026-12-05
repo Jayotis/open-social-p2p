@@ -72,12 +72,14 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 
 /// Whether `community_records r` is essential: its community's founding
 /// record, a delete, one of the owner's declarations (kinds kept only from
-/// the owner), one a kept record depends on, or a membership voucher its
+/// the owner), one a kept record depends on, a membership voucher its
 /// walk found valid (ADR 0048, "Keeping the chain"), which standing is
-/// derived from. Expired vouchers among those go before the community is
+/// derived from, or a membership withdrawal or reactivation, without which
+/// a leaver would count as a member again (§5.3). Expired vouchers among those go before the community is
 /// paused for room (`trim_voucher_chain`).
 const ESSENTIAL: &str = "(r.id = r.community
-    OR r.kind IN ('delete', 'participation', 'withdrawal')
+    OR r.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                  'membership_reactivation')
     OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
     OR (r.kind = 'membership_voucher'
         AND EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.verdict = 'valid')))";
