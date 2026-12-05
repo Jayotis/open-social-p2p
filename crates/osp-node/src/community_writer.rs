@@ -58,13 +58,15 @@ impl Core {
         subject: PublicKey,
     ) -> Result<ObjectId> {
         self.membership_ready(community)?;
-        self.db
-            .check_recognize(community, &self.signer.identity(), &subject, now_ms())?;
+        let member_basis =
+            self.db
+                .check_recognize(community, &self.signer.identity(), &subject, now_ms())?;
         let id = self.sign_community(
             community,
             CommunityBody::WriterRecognition(WriterRecognition {
                 subject,
                 moderator_basis: ModeratorBasis::Founding,
+                member_basis,
             }),
         )?;
         info!(%community, subject = %subject.fmt_short(), "offered Writer");

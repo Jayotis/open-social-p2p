@@ -12,8 +12,12 @@
 //!
 //! As in [`crate::standing`], everything here is a function of the records
 //! and a time. Whether Bob was a moderator with standing when he signed is
-//! read from his standing at the recognition's `published`, which the node
-//! derives ([`moderator_counts`]).
+//! read from what his recognition names: the basis of his office, and the
+//! vouchers or founding standing that made him a member then
+//! ([`recognition_check`]). Nothing Bob signs later, a withdrawal or
+//! resignation dated however he likes, takes back what he granted. Whether
+//! his node may sign one now is another question, read from his current
+//! standing ([`moderator_counts`]).
 
 use anyhow::{Result, ensure};
 use iroh_base::PublicKey;
@@ -21,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::community::{CommunityBody, CommunityRecord};
 use crate::object::ObjectId;
-use crate::standing::{DAY_MS, Office, Standing, Status};
+use crate::standing::{self, BasisCheck, DAY_MS, Evidence, IssuerBasis, Office, Standing, Status};
 
 /// An acceptance counts if signed within this long of its recognition.
 pub const ACCEPT_WITHIN_MS: i64 = 14 * DAY_MS;
@@ -54,7 +58,12 @@ pub enum ModeratorBasis {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WriterRecognition {
     pub subject: PublicKey,
+    /// Why the moderator holds the office.
     pub moderator_basis: ModeratorBasis,
+    /// Why the moderator was a recognized member when they signed, as a
+    /// voucher's issuer basis names it: founding standing, or 2 to 8 of
+    /// the vouchers for them, valid then.
+    pub member_basis: IssuerBasis,
 }
 
 /// The subject accepts a recognition, within 14 days of it.
@@ -79,6 +88,9 @@ pub(crate) fn check_record(record: &CommunityRecord) -> Result<()> {
         _ => return Ok(()),
     };
     crate::governance::parse_time(&record.published, "`published`")?;
+    if let CommunityBody::WriterRecognition(r) = &record.body {
+        standing::check_basis(&r.member_basis)?;
+    }
     if let Some(subject) = subject {
         ensure!(
             subject != record.actor,
@@ -97,6 +109,7 @@ pub struct RecognitionFacts {
     /// From the signed record, never clamped to when a node got it.
     pub published_ms: i64,
     pub basis: ModeratorBasis,
+    pub member_basis: IssuerBasis,
 }
 
 impl RecognitionFacts {
@@ -110,6 +123,7 @@ impl RecognitionFacts {
             subject: r.subject,
             published_ms: crate::parse_rfc3339_ms(&record.published)?,
             basis: r.moderator_basis.clone(),
+            member_basis: r.member_basis.clone(),
         })
     }
 }
@@ -159,15 +173,43 @@ pub fn answers(answer: &AnswerFacts, recognition: &RecognitionFacts) -> bool {
             || answer.published_ms - recognition.published_ms <= ACCEPT_WITHIN_MS)
 }
 
-/// Whether a moderator's standing at a recognition's `published` lets it
-/// count: a member then, holding an office. A moderator's later lapse or
-/// departure doesn't undo it.
-pub fn moderator_counts(at_published: &Standing) -> bool {
-    matches!(at_published.status, Status::Member { .. })
-        && matches!(
-            at_published.office,
-            Some(Office::Moderator | Office::Founder)
-        )
+/// Whether a moderator's standing lets their node sign a recognition now:
+/// a member, holding an office, with no link of their own waiting. This is
+/// current authority, read when signing. Whether a recognition counts once
+/// signed is read from what it names ([`recognition_check`]).
+pub fn moderator_counts(now: &Standing) -> bool {
+    matches!(now.status, Status::Member { .. })
+        && matches!(now.office, Some(Office::Moderator | Office::Founder))
+}
+
+/// Whether `r` counts, read from what it names alone, the same whenever
+/// it's read once those are held and walked. `office_by_record` says
+/// whether the founding record makes its moderator a founder who isn't
+/// restricted by it, for a founding basis; a revision basis waits for 7.4.
+/// Then its member basis must show the moderator a member at its
+/// `published` ([`standing::basis_check`]). The moderator's own later
+/// withdrawals, resignations and lapses aren't read: a grant made with
+/// standing stays made. **Stated limit:** the records can't show when a
+/// dishonest former moderator really signed, so one who left can still
+/// date a recognition inside the time its basis covers, as a withdrawn
+/// issuer can a voucher, until stage 7.3's certified leaves.
+pub fn recognition_check(
+    r: &RecognitionFacts,
+    office_by_record: bool,
+    evidence: &impl Evidence,
+) -> BasisCheck {
+    match r.basis {
+        ModeratorBasis::Founding if office_by_record => {}
+        ModeratorBasis::Founding => {
+            return BasisCheck::Fails(
+                "its moderator isn't a founder by the founding record".into(),
+            );
+        }
+        ModeratorBasis::Revision { .. } => {
+            return BasisCheck::Fails("moderators by revision come with 7.4".into());
+        }
+    }
+    standing::basis_check(&r.moderator, r.published_ms, &r.member_basis, evidence)
 }
 
 /// One recognition the subject accepted: Writer from `from`, the
@@ -344,6 +386,7 @@ mod tests {
                 CommunityBody::WriterRecognition(WriterRecognition {
                     subject: kim.public(),
                     moderator_basis: ModeratorBasis::Founding,
+                    member_basis: IssuerBasis::Founding,
                 }),
                 "writer_recognition",
                 vec![community().founding()],
@@ -353,9 +396,12 @@ mod tests {
                 CommunityBody::WriterRecognition(WriterRecognition {
                     subject: kim.public(),
                     moderator_basis: ModeratorBasis::Revision { revision: id(4) },
+                    member_basis: IssuerBasis::Vouchers {
+                        vouchers: vec![id(5), id(6)],
+                    },
                 }),
                 "writer_recognition",
-                vec![community().founding(), id(4)],
+                vec![community().founding(), id(4), id(5), id(6)],
             ),
             (
                 &kim,
@@ -398,6 +444,7 @@ mod tests {
             CommunityBody::WriterRecognition(WriterRecognition {
                 subject: kim.public(),
                 moderator_basis: ModeratorBasis::Founding,
+                member_basis: IssuerBasis::Founding,
             }),
         ] {
             let err = SignedObject::sign(&kim, &record(&kim, body)).unwrap_err();
@@ -412,6 +459,7 @@ mod tests {
             subject: key(subject).public(),
             published_ms: at,
             basis: ModeratorBasis::Founding,
+            member_basis: IssuerBasis::Founding,
         }
     }
 

@@ -130,21 +130,29 @@ pub(crate) fn check_record(record: &CommunityRecord) -> Result<()> {
         ensure!(v.policy == POLICY, "unknown voucher policy {}", v.policy);
         ensure!(v.subject != record.actor, "nobody vouches for themselves");
         crate::governance::parse_time(&record.published, "`published`")?;
-        if let IssuerBasis::Vouchers { vouchers } = &v.issuer_basis {
-            ensure!(
-                (MIN_ISSUERS..=MAX_BASIS).contains(&vouchers.len()),
-                "an issuer basis names {MIN_ISSUERS} to {MAX_BASIS} vouchers"
-            );
-            let distinct: BTreeSet<_> = vouchers.iter().collect();
-            ensure!(
-                distinct.len() == vouchers.len(),
-                "an issuer basis names a voucher twice"
-            );
-            ensure!(
-                v.renews.is_none_or(|r| !distinct.contains(&r)),
-                "a voucher can't renew one it rests on"
-            );
-        }
+        check_basis(&v.issuer_basis)?;
+        ensure!(
+            v.renews
+                .is_none_or(|r| !v.issuer_basis.vouchers().contains(&r)),
+            "a voucher can't renew one it rests on"
+        );
+    }
+    Ok(())
+}
+
+/// Field checks of a membership basis, wherever it's named: 2 to 8
+/// distinct vouchers, or founding.
+pub(crate) fn check_basis(basis: &IssuerBasis) -> Result<()> {
+    if let IssuerBasis::Vouchers { vouchers } = basis {
+        ensure!(
+            (MIN_ISSUERS..=MAX_BASIS).contains(&vouchers.len()),
+            "an issuer basis names {MIN_ISSUERS} to {MAX_BASIS} vouchers"
+        );
+        let distinct: BTreeSet<_> = vouchers.iter().collect();
+        ensure!(
+            distinct.len() == vouchers.len(),
+            "an issuer basis names a voucher twice"
+        );
     }
     Ok(())
 }
@@ -338,11 +346,7 @@ pub fn walk(
                     top.missing.push(b);
                     continue;
                 };
-                let fits = bf.subject == top.facts.issuer
-                    && bf.published_ms < top.facts.published_ms
-                    && valid_at(bf.published_ms, top.facts.published_ms)
-                    && evidence.admitted(&bf);
-                if !fits {
+                if !fits(&bf, &top.facts.issuer, top.facts.published_ms, evidence) {
                     continue;
                 }
                 match known(&b, &reached, &index) {
@@ -393,6 +397,80 @@ pub fn walk(
 
     let verdict = known(root, &reached, &index).expect("the root was decided");
     (Walked::Done(verdict), reached)
+}
+
+/// Whether a named basis voucher can show `identity` a member at `t`: for
+/// it, admitted in its period, strictly earlier and valid then. Whether it
+/// is itself valid is its walk's to say.
+fn fits(named: &VoucherFacts, identity: &PublicKey, t: i64, evidence: &impl Evidence) -> bool {
+    named.subject == *identity
+        && named.published_ms < t
+        && valid_at(named.published_ms, t)
+        && evidence.admitted(named)
+}
+
+/// What a named membership basis shows ([`basis_check`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BasisCheck {
+    /// It shows the identity a recognized member then.
+    Holds,
+    /// It doesn't, with everything it names known.
+    Fails(String),
+    /// It might, once these are held or walked: unknown, not invalid (aim
+    /// 5).
+    Unknown { undecided: Vec<ObjectId> },
+}
+
+/// Whether `basis` shows `identity` a recognized member at `t`, read from
+/// what it names alone, as a voucher's issuer basis is: founding standing
+/// then, or named vouchers for it, each fitting and found valid by its
+/// walk, from [`MIN_ISSUERS`] distinct issuers. It never reads the
+/// identity's own withdrawals, resignations or restrictions, so nothing it
+/// signs later, whatever date it gives it, takes back what this granted
+/// (ADR 0048: "a withdrawal ends what Kim holds, never what she gave"). A
+/// named voucher not yet held or walked leaves it unknown; one that
+/// doesn't fit or count is passed over.
+pub fn basis_check(
+    identity: &PublicKey,
+    t: i64,
+    basis: &IssuerBasis,
+    evidence: &impl Evidence,
+) -> BasisCheck {
+    let named = match basis {
+        IssuerBasis::Founding => {
+            return match evidence.founding(identity) {
+                Some((from, until)) if from <= t && t < until => BasisCheck::Holds,
+                _ => BasisCheck::Fails("no founding standing then".into()),
+            };
+        }
+        IssuerBasis::Vouchers { vouchers } => vouchers,
+    };
+    let mut issuers = BTreeSet::new();
+    let mut undecided = Vec::new();
+    for id in named {
+        let Some(v) = evidence.voucher(id) else {
+            undecided.push(*id);
+            continue;
+        };
+        if !fits(&v, identity, t, evidence) {
+            continue;
+        }
+        match evidence.kept(id) {
+            Some(Verdict::Valid) => {
+                issuers.insert(v.issuer);
+            }
+            Some(Verdict::Refused(_)) => {}
+            Some(Verdict::Waiting { .. }) | None => undecided.push(*id),
+        }
+    }
+    if issuers.len() >= MIN_ISSUERS {
+        BasisCheck::Holds
+    } else if undecided.is_empty() {
+        BasisCheck::Fails("the vouchers it names don't show a member then".into())
+    } else {
+        undecided.sort_unstable();
+        BasisCheck::Unknown { undecided }
+    }
 }
 
 /// Whether `vouchers` and founding standing make `identity` a recognized
@@ -1029,6 +1107,66 @@ mod tests {
         let (again, kept) = walk(&k, &h, 0);
         assert_eq!(again, Walked::Done(Verdict::Valid));
         assert!(kept.is_empty());
+    }
+
+    /// A basis named elsewhere (a recognition's, a sponsorship's) is read
+    /// from what it names alone: unknown until its vouchers are held and
+    /// walked, then holding while they're valid, and failing once they've
+    /// run out or for someone they aren't about.
+    #[test]
+    fn a_named_basis_is_unknown_until_walked_then_holds_while_valid() {
+        let (mut h, [a, b, _]) = gardeners();
+        let kim = key(KIM).public();
+        let basis = by(&[a, b]);
+        assert_eq!(
+            basis_check(&kim, 20 * DAY_MS, &basis, &h),
+            BasisCheck::Unknown {
+                undecided: {
+                    let mut u = vec![a, b];
+                    u.sort_unstable();
+                    u
+                }
+            }
+        );
+        h.walk_all(a);
+        h.walk_all(b);
+        assert_eq!(
+            basis_check(&kim, 20 * DAY_MS, &basis, &h),
+            BasisCheck::Holds
+        );
+        // Not strictly earlier, and after both ran out on day 40.
+        assert!(matches!(
+            basis_check(&kim, 10 * DAY_MS, &basis, &h),
+            BasisCheck::Fails(_)
+        ));
+        assert!(matches!(
+            basis_check(&kim, 40 * DAY_MS, &basis, &h),
+            BasisCheck::Fails(_)
+        ));
+        // They're about Kim, not Jimmy.
+        let jimmy = key(JIMMY).public();
+        assert!(matches!(
+            basis_check(&jimmy, 20 * DAY_MS, &basis, &h),
+            BasisCheck::Fails(_)
+        ));
+        // One not held yet leaves it unknown.
+        let missing = id(99);
+        assert_eq!(
+            basis_check(&kim, 20 * DAY_MS, &by(&[a, missing]), &h),
+            BasisCheck::Unknown {
+                undecided: vec![missing]
+            }
+        );
+        // Founding standing, at the time.
+        let alice = key(ALICE).public();
+        assert_eq!(
+            basis_check(&alice, 5 * DAY_MS, &IssuerBasis::Founding, &h),
+            BasisCheck::Holds
+        );
+        assert!(matches!(
+            basis_check(&kim, 5 * DAY_MS, &IssuerBasis::Founding, &h),
+            BasisCheck::Fails(_)
+        ));
     }
 
     #[test]

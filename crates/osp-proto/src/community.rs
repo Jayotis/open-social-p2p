@@ -449,8 +449,8 @@ impl CommunityRecord {
     /// the one it renews, so a renewal never keeps all those before it. A
     /// membership withdrawal or reactivation, the link it names (§5.3). A
     /// Writer recognition, the revision that appointed its moderator, if
-    /// that's its basis; an acceptance or resignation, its recognition
-    /// (§5.4).
+    /// that's its basis, and the vouchers its member basis names; an
+    /// acceptance or resignation, its recognition (§5.4).
     ///
     /// A delete also depends on its target ([`Self::deletes`]) but doesn't
     /// wait for it: it may arrive first, and is kept so the target is never
@@ -475,6 +475,7 @@ impl CommunityRecord {
                 if let writer::ModeratorBasis::Revision { revision } = r.moderator_basis {
                     deps.push(revision);
                 }
+                deps.extend(r.member_basis.vouchers());
             }
             CommunityBody::WriterAcceptance(a) => deps.push(a.recognition),
             CommunityBody::WriterResignation(r) => deps.push(r.recognition),
