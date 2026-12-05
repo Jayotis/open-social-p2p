@@ -1326,6 +1326,9 @@ const MIGRATIONS: &[&str] = &[
     );
     INSERT INTO community_vouching (singleton, hour_ms)
         VALUES (1, abs(random() % 86400000));",
+    // Who sent a fetch event's bytes, kept beside it so a summed event's
+    // `from_author` counts all of them (ADR 0033): never part of the event.
+    "ALTER TABLE events ADD COLUMN sources TEXT",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -4280,9 +4283,19 @@ impl Db {
     }
 
     pub fn add_event_at(&self, what: EventWhat, now: i64) -> Result<()> {
+        self.add_fetch_event_at(what, None, now)
+    }
+
+    /// Adds an event with who sent its bytes, for a fetch.
+    pub(crate) fn add_fetch_event_at(
+        &self,
+        what: EventWhat,
+        sources: Option<events::Sources>,
+        now: i64,
+    ) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        events::add(&tx, what, now)?;
+        events::add(&tx, what, sources, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -6000,7 +6013,7 @@ fn note_reshare(tx: &Connection, a: &Announce, now: i64) -> Result<()> {
             author: a.object_actor,
             post: a.object,
         };
-        events::add(tx, what, now)?;
+        events::add(tx, what, None, now)?;
     }
     Ok(())
 }
@@ -6289,6 +6302,22 @@ pub(crate) mod tests {
                 {
                     let name = rest.split_whitespace().next().unwrap();
                     later.push_str(&format!("DROP {what} IF EXISTS {name}; "));
+                }
+            }
+            // Columns later migrations added to tables from before: dropped
+            // too, unless their table already went.
+            for rest in MIGRATIONS[holds..]
+                .iter()
+                .flat_map(|m| m.split("ALTER TABLE ").skip(1))
+            {
+                let mut words = rest.split_whitespace();
+                let (table, add, column, name) =
+                    (words.next(), words.next(), words.next(), words.next());
+                if let (Some(table), Some("ADD"), Some("COLUMN"), Some(name)) =
+                    (table, add, column, name)
+                    && !later.contains(&format!("DROP TABLE IF EXISTS {table};"))
+                {
+                    later.push_str(&format!("ALTER TABLE {table} DROP COLUMN {name}; "));
                 }
             }
             db.conn()
