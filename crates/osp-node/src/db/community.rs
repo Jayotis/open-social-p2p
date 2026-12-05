@@ -18,6 +18,7 @@ use osp_proto::{
     ObjectId, Payload, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, HeldRecord, KindScope, Scope},
     standing::{self, LinkFacts, VoucherFacts},
+    writer::{self, AnswerFacts, ModeratorBasis, NominationFacts, RecognitionFacts},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tracing::debug;
@@ -25,7 +26,7 @@ use tracing::debug;
 use super::{
     COMMUNITY_VIEWS_SCHEMA, Db,
     community_budget::{Admission, Admitted, next_epoch, remove_former_in, remove_ordinary_in},
-    community_walk,
+    community_standing, community_walk,
 };
 pub use crate::community::Received;
 
@@ -148,7 +149,9 @@ impl Db {
         let id = obj.id();
         let essential = record.deletes().is_some()
             || record.body.is_founding()
-            || LinkFacts::of(id, &record).is_some();
+            || LinkFacts::of(id, &record).is_some()
+            || RecognitionFacts::of(id, &record).is_some()
+            || AnswerFacts::of(id, &record).is_some();
         let no_room = Received::NoRoom { essential };
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -257,7 +260,7 @@ impl Db {
             Some(t) => stored(&tx, &t)?,
             None => None,
         };
-        eligible(&tx, &record, &community, target_row.as_ref())?;
+        eligible(&tx, &record, &community, target_row.as_ref(), now)?;
         if let Some(v) = &voucher
             && !community_walk::admit(&tx, &community, v)?
         {
@@ -330,6 +333,9 @@ impl Db {
         }
         if let Some(v) = &voucher {
             community_walk::stored(&tx, &community, v)?;
+        }
+        if let Some(r) = RecognitionFacts::of(id, &record) {
+            community_standing::keep_recognition(&tx, &community, &r)?;
         }
         // Its author's deletes that came before it now have a scope, and a
         // new `seq` in it, so a peer's cursor there doesn't pass them by.
@@ -636,7 +642,8 @@ impl Db {
 /// deleted record, an early delete and another's delete are kept but never
 /// served. A membership voucher is served once its walk found it valid
 /// (ADR 0048 §5.2), and a membership withdrawal or reactivation is open to
-/// anyone (§5.3); declarations, moderation and the rest of administration
+/// anyone (§5.3), as are nominations and Writer recognitions, acceptances
+/// and resignations (§5.4); declarations, moderation and the rest of administration
 /// stay closed until their stages. A delete is read as its
 /// target is, which is never a closed kind: a declaration can't be deleted,
 /// and other closed kinds are refused on intake. While a community catches up after its
@@ -645,7 +652,8 @@ impl Db {
 /// deleted back.
 const SERVABLE: &str =
     "r.kind IN ('delete', 'fixture_founding', 'fixture_note', 'membership_voucher',
-                'membership_withdrawal', 'membership_reactivation')
+                'membership_withdrawal', 'membership_reactivation', 'nomination',
+                'writer_recognition', 'writer_acceptance', 'writer_resignation')
     AND (r.kind != 'membership_voucher'
          OR r.id IN (SELECT id FROM community_walk WHERE verdict = 'valid'))
     AND r.community IN (SELECT community FROM community_subscriptions WHERE state = 'active')
@@ -658,13 +666,19 @@ const SERVABLE: &str =
 /// voucher runs to its expiry (ADR 0048 §5.2), and leaving and rejoining are
 /// ended only by the next link (§5.3). A delete of one is refused, and one
 /// that came first counts for nothing.
-const UNDELETABLE: [&str; 5] = [
+/// A Writer recognition, its acceptance and resignation are ended only by
+/// what the rules say (§5.4): nobody takes back an offer, a yes or a no.
+const UNDELETABLE: [&str; 8] = [
     "participation",
     "withdrawal",
     community_walk::VOUCHER,
     MEMBERSHIP_WITHDRAWAL,
     MEMBERSHIP_REACTIVATION,
+    WRITER_RECOGNITION,
+    "writer_acceptance",
+    "writer_resignation",
 ];
+const WRITER_RECOGNITION: &str = "writer_recognition";
 const MEMBERSHIP_WITHDRAWAL: &str = "membership_withdrawal";
 const MEMBERSHIP_REACTIVATION: &str = "membership_reactivation";
 
@@ -733,6 +747,7 @@ fn eligible(
     record: &CommunityRecord,
     community: &CommunityId,
     target: Option<&Stored>,
+    now: i64,
 ) -> Result<()> {
     match &record.body {
         // Only its author may take a record back. A delete that comes before
@@ -766,8 +781,9 @@ fn eligible(
                     target.kind != DELETE
                         && deletable(&target.kind)
                         && target.community != d.object.to_string(),
-                    "a founding record, a delete, a declaration, a voucher or a \
-                     membership withdrawal or reactivation can't be deleted"
+                    "a founding record, a delete, a declaration, a voucher, a \
+                     membership withdrawal or reactivation, or a Writer \
+                     recognition, acceptance or resignation can't be deleted"
                 );
             }
         }
@@ -816,6 +832,62 @@ fn eligible(
                 );
             }
         }
+        // A nomination grants nothing (ADR 0048 §5.4). Its author must show
+        // as a member here now, or still being walked towards it, so fresh
+        // keys can't fill the store; and stay within one live nomination per
+        // subject and 10 at once, against those of theirs already here.
+        // Read from the records, not the table, which may not have been
+        // refreshed since they came.
+        CommunityBody::Nomination(_) => {
+            let author =
+                community_standing::StandingAt::load(tx, community)?.of(tx, &record.actor, now)?;
+            ensure!(
+                matches!(
+                    author.status,
+                    standing::Status::Member { .. } | standing::Status::Pending
+                ),
+                "{} isn't a member here to nominate",
+                record.actor.fmt_short()
+            );
+            let new = NominationFacts::of(ObjectId::from_bytes([0; 32]), record)
+                .context("a nomination's date can't be read")?;
+            let held = nominations_by(tx, community, &record.actor)?;
+            ensure!(
+                writer::nomination_admits(&new, &held),
+                "a nominator has one live nomination per subject and {} at once",
+                writer::MAX_LIVE_NOMINATIONS
+            );
+        }
+        // A founder, by the founding record, may recognize a Writer. Whether
+        // they were a member when they signed is read with standing, from
+        // the recognition's date: until then it grants nothing. Moderators
+        // appointed by certified revisions come with 7.4.
+        CommunityBody::WriterRecognition(r) => match r.moderator_basis {
+            ModeratorBasis::Founding => ensure!(
+                community_standing::is_founder_by_record(tx, community, &record.actor)?,
+                "{} isn't a founder, to recognize a Writer on founding",
+                record.actor.fmt_short()
+            ),
+            ModeratorBasis::Revision { .. } => {
+                bail!("this node doesn't take moderators' revisions yet (ADR 0050, part 7.4)")
+            }
+        },
+        // Only the subject answers, dated after the recognition; an
+        // acceptance within 14 days. Reads only the two records.
+        CommunityBody::WriterAcceptance(_) | CommunityBody::WriterResignation(_) => {
+            let answer = AnswerFacts::of(ObjectId::from_bytes([0; 32]), record)
+                .context("an answer's date can't be read")?;
+            let recognition = stored_recognition(tx, &answer.recognition, community)?;
+            ensure!(
+                writer::answers(&answer, &recognition),
+                "a {} must be by the recognition's subject, dated after it{}",
+                record.body.kind(),
+                match answer.kind {
+                    writer::AnswerKind::Acceptance => ", and within 14 days",
+                    writer::AnswerKind::Resignation => "",
+                }
+            );
+        }
         // A withdrawal names its author's own declaration in the community.
         CommunityBody::Withdrawal(w) => {
             let declared = stored(tx, &w.declaration)?.context("unreachable: checked")?;
@@ -843,6 +915,13 @@ fn eligible(
 /// The withdrawal or reactivation `id`, stored in `community`, as the rules
 /// read it: its date from its own signed bytes.
 fn stored_link(conn: &Connection, id: &ObjectId, community: &CommunityId) -> Result<LinkFacts> {
+    let named = stored_in(conn, id, community)?;
+    LinkFacts::of(*id, &named)
+        .context("it names a record that's neither a withdrawal nor a reactivation")
+}
+
+/// The parsed signed record `id`, stored in `community`.
+fn stored_in(conn: &Connection, id: &ObjectId, community: &CommunityId) -> Result<CommunityRecord> {
     let (signed, in_community): (String, String) = conn
         .query_row(
             "SELECT signed, community FROM community_records WHERE id = ?1",
@@ -853,14 +932,50 @@ fn stored_link(conn: &Connection, id: &ObjectId, community: &CommunityId) -> Res
         .context("unreachable: checked")?;
     ensure!(
         in_community == community.to_string(),
-        "the link it names is in another community"
+        "the record it names is in another community"
     );
     let obj: SignedObject = serde_json::from_str(&signed).context("corrupt community record")?;
     let Payload::Community(named) = obj.stored_payload()? else {
         bail!("a stored community record isn't one");
     };
-    LinkFacts::of(*id, &named)
-        .context("it names a record that's neither a withdrawal nor a reactivation")
+    Ok(named)
+}
+
+/// The Writer recognition `id`, stored in `community`.
+fn stored_recognition(
+    conn: &Connection,
+    id: &ObjectId,
+    community: &CommunityId,
+) -> Result<RecognitionFacts> {
+    let named = stored_in(conn, id, community)?;
+    RecognitionFacts::of(*id, &named).context("it names a record that isn't a Writer recognition")
+}
+
+/// `nominator`'s nominations stored in `community`.
+fn nominations_by(
+    conn: &Connection,
+    community: &CommunityId,
+    nominator: &iroh::PublicKey,
+) -> Result<Vec<NominationFacts>> {
+    let rows: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT id, signed FROM community_records
+             WHERE community = ?1 AND actor = ?2 AND kind = 'nomination'",
+        )?
+        .query_map(params![community.to_string(), nominator.to_string()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut held = Vec::new();
+    for (id, signed) in rows {
+        let obj: SignedObject =
+            serde_json::from_str(&signed).context("corrupt community record")?;
+        let Payload::Community(record) = obj.stored_payload()? else {
+            bail!("a stored community record isn't one");
+        };
+        held.extend(NominationFacts::of(id.parse()?, &record));
+    }
+    Ok(held)
 }
 
 fn is_founder(conn: &Connection, community: &CommunityId, actor: &iroh::PublicKey) -> Result<bool> {
@@ -1048,7 +1163,7 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
         "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
          SELECT r.id, r.community, r.kind, r.scope, r.actor, r.published_ms, r.seq
          FROM community_records r
-         WHERE r.kind != ?1 AND (r.kind IN (?2, ?3, ?4, ?5, ?6) OR (NOT EXISTS (
+         WHERE r.kind != ?1 AND (r.kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) OR (NOT EXISTS (
              SELECT 1 FROM community_records d
              WHERE d.kind = ?1 AND d.target = r.id
                AND d.actor = r.actor AND d.community = r.community)
@@ -1061,7 +1176,10 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
             UNDELETABLE[1],
             UNDELETABLE[2],
             UNDELETABLE[3],
-            UNDELETABLE[4]
+            UNDELETABLE[4],
+            UNDELETABLE[5],
+            UNDELETABLE[6],
+            UNDELETABLE[7]
         ],
     )?;
     let foundings: Vec<(String, String, i64)> = tx

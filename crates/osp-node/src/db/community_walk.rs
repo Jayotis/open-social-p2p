@@ -1005,6 +1005,149 @@ pub(super) mod tests {
         assert!(err.to_string().contains("another community"), "{err:#}");
     }
 
+    /// ADR 0048 §5.4 at intake. Bob, a member, nominates Kim: once a
+    /// subject in 30 days, and Kim, no member, can't nominate. Alice, a
+    /// founder, recognizes Kim; Bob, who isn't, can't, and nobody can yet on
+    /// a revision's appointment. Kim's acceptance waits for the recognition
+    /// it names, and counts only within 14 days and only from her. None of
+    /// the three can be deleted, and all are kept for room; a nomination
+    /// is an ordinary record.
+    #[test]
+    fn writer_records_are_checked_against_what_they_name() {
+        use osp_proto::writer::{
+            ModeratorBasis, Nomination, WriterAcceptance, WriterRecognition, WriterResignation,
+        };
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let found = sign_at(
+            &alice,
+            None,
+            CommunityBody::FixtureFounding(FixtureFounding {
+                name: "Gardeners".into(),
+                members: vec![alice.public(), bob.public()],
+                rules: String::new(),
+                founders: vec![alice.public()],
+                writers: Vec::new(),
+                restricted: Vec::new(),
+            }),
+            T0,
+        );
+        let c = CommunityId::of_founding(found.id());
+        subscribed(&db, &found, &c);
+        // Inside founding standing.
+        let now = T0 + 5 * DAY_MS;
+        db.refresh_standing(&c, now).unwrap();
+        let peer = Some(key(9).public());
+        let from_peer = |obj: &SignedObject| db.receive_community(obj, peer, now, |o| o.verify());
+        let at = |day: i64| T0 + day * DAY_MS;
+
+        let nominate = |by: &SecretKey, who: &SecretKey, day| {
+            let body = CommunityBody::Nomination(Nomination {
+                subject: who.public(),
+            });
+            sign_at(by, Some(c), body, at(day))
+        };
+        let n = nominate(&bob, &kim, 1);
+        assert_eq!(from_peer(&n).unwrap(), Received::Stored { woke: 0 });
+        let err = from_peer(&nominate(&bob, &kim, 2)).unwrap_err();
+        assert!(
+            err.to_string().contains("one live nomination per subject"),
+            "{err:#}"
+        );
+        from_peer(&nominate(&bob, &jimmy, 2)).unwrap();
+        let err = from_peer(&nominate(&kim, &jimmy, 2)).unwrap_err();
+        assert!(err.to_string().contains("isn't a member here"), "{err:#}");
+
+        let recognize = |by: &SecretKey, basis, day| {
+            let body = CommunityBody::WriterRecognition(WriterRecognition {
+                subject: kim.public(),
+                moderator_basis: basis,
+            });
+            sign_at(by, Some(c), body, at(day))
+        };
+        let r = recognize(&alice, ModeratorBasis::Founding, 2);
+        let accept = |by: &SecretKey, day| {
+            let body = CommunityBody::WriterAcceptance(WriterAcceptance {
+                recognition: r.id(),
+            });
+            sign_at(by, Some(c), body, at(day))
+        };
+        // Kim's acceptance first: it waits for the recognition.
+        let yes = accept(&kim, 3);
+        assert_eq!(
+            from_peer(&yes).unwrap(),
+            Received::Waiting {
+                missing: vec![r.id()]
+            }
+        );
+        assert_eq!(from_peer(&r).unwrap(), Received::Stored { woke: 1 });
+        assert!(served(&db, &c, &r) && served(&db, &c, &yes));
+
+        let err = from_peer(&recognize(&bob, ModeratorBasis::Founding, 2)).unwrap_err();
+        assert!(err.to_string().contains("isn't a founder"), "{err:#}");
+        let appointed = ModeratorBasis::Revision {
+            revision: found.id(),
+        };
+        let err = from_peer(&recognize(&alice, appointed, 2)).unwrap_err();
+        assert!(err.to_string().contains("7.4"), "{err:#}");
+        for (bad, why) in [
+            (accept(&jimmy, 3), "by Jimmy"),
+            (accept(&kim, 17), "after 14 days"),
+        ] {
+            let err = from_peer(&bad).unwrap_err();
+            assert!(
+                err.to_string().contains("recognition's subject"),
+                "{why}: {err:#}"
+            );
+        }
+        let resign = sign_at(
+            &kim,
+            Some(c),
+            CommunityBody::WriterResignation(WriterResignation {
+                recognition: r.id(),
+            }),
+            at(4),
+        );
+        from_peer(&resign).unwrap();
+
+        // Recognitions and their answers can't be taken back; a nomination
+        // can.
+        let take_back = |by: &SecretKey, target: &SignedObject| {
+            sign_at(
+                by,
+                Some(c),
+                CommunityBody::Delete(CommunityDelete {
+                    object: target.id(),
+                }),
+                at(5),
+            )
+        };
+        for (by, target) in [(&alice, &r), (&kim, &yes), (&kim, &resign)] {
+            let err = from_peer(&take_back(by, target)).unwrap_err();
+            assert!(err.to_string().contains("can't be deleted"), "{err:#}");
+        }
+        from_peer(&take_back(&bob, &n)).unwrap();
+        assert!(!served(&db, &c, &n));
+        // A delete that comes before its recognition counts for nothing.
+        let r2 = recognize(&alice, ModeratorBasis::Founding, 6);
+        from_peer(&take_back(&alice, &r2)).unwrap();
+        from_peer(&r2).unwrap();
+        assert!(served(&db, &c, &r2));
+        let views = db.community_views().unwrap();
+        db.rebuild_community_views().unwrap();
+        assert_eq!(db.community_views().unwrap(), views);
+
+        // Room: the nominations are ordinary; the rest is kept.
+        let bytes = db.community_record_bytes(&c).unwrap();
+        let nominations: u64 = [&n]
+            .iter()
+            .chain([&nominate(&bob, &jimmy, 2)].iter())
+            .map(|o| serde_json::to_string(o).unwrap().len() as u64)
+            .sum();
+        assert!(bytes.essential < bytes.all);
+        assert!(bytes.all - bytes.essential <= nominations, "{bytes:?}");
+    }
+
     /// A chain of 12 generations, each member vouched for by the two
     /// before, walked 2 records a batch: it pauses, resumes after the node
     /// restarts, and ends with every voucher valid, in no more batches than

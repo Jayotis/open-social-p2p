@@ -586,8 +586,8 @@ pub struct Facts<'a> {
     /// A link of its own waits for the one it names: the chain held may
     /// not be the whole of it.
     pub link_pending: bool,
-    /// When a Writer recognition it accepted took effect.
-    pub writer_since: Option<i64>,
+    /// Writer recognitions it accepted ([`crate::writer::writer_terms`]).
+    pub writer: &'a [crate::writer::WriterTerm],
     /// An office, and since when.
     pub office: Option<(Office, i64)>,
     pub restricted: bool,
@@ -622,7 +622,10 @@ pub fn standing(identity: &PublicKey, t: i64, facts: &Facts) -> Standing {
         .office
         .filter(|(_, since)| !left_after(*since))
         .map(|(o, _)| o);
-    let writer = facts.writer_since.is_some_and(|since| !left_after(since));
+    let writer = facts
+        .writer
+        .iter()
+        .any(|term| term.covers(t) && !left_after(term.recognized));
     let basis = valid_until(identity, t, facts.founding, facts.vouchers);
 
     // A link waiting for the one it names may change any of what the chain
@@ -725,7 +728,12 @@ pub fn next_change(t: i64, facts: &Facts) -> Option<i64> {
                 .flat_map(|(from, until)| [from, until]),
         )
         .chain(facts.chain.iter().map(|l| l.published_ms))
-        .chain(facts.writer_since)
+        .chain(
+            facts
+                .writer
+                .iter()
+                .flat_map(|term| std::iter::once(term.from).chain(term.until)),
+        )
         .chain(facts.office.map(|(_, since)| since))
         .filter(|x| *x > t)
         .min()
@@ -736,6 +744,7 @@ mod tests {
     use iroh_base::SecretKey;
 
     use super::*;
+    use crate::writer::WriterTerm;
     use crate::{Payload, SignedObject};
 
     fn key(byte: u8) -> SecretKey {
@@ -1506,13 +1515,13 @@ mod tests {
         // Writer, Moderator and Founder, each including the lower.
         let f = Facts {
             vouchers: &two,
-            writer_since: Some(at(1)),
+            writer: &[WriterTerm::open(at(1))],
             ..Facts::default()
         };
         assert_eq!(standing(&kim, at(10), &f).level, Level::Writer);
         let f = Facts {
             vouchers: &two,
-            writer_since: Some(at(1)),
+            writer: &[WriterTerm::open(at(1))],
             office: Some((Office::Founder, 0)),
             ..Facts::default()
         };
@@ -1526,7 +1535,7 @@ mod tests {
             &kim,
             at(40),
             &Facts {
-                writer_since: Some(at(1)),
+                writer: &[WriterTerm::open(at(1))],
                 ..Facts::default()
             },
         );
@@ -1566,7 +1575,7 @@ mod tests {
         let f = Facts {
             vouchers: &vouchers,
             chain: &chain,
-            writer_since: Some(at(1)),
+            writer: &[WriterTerm::open(at(1))],
             office: Some((Office::Moderator, 0)),
             founding: None,
             ..Facts::default()
@@ -1592,10 +1601,21 @@ mod tests {
         );
         // A recognition after she rejoined stands.
         let f = Facts {
-            writer_since: Some(at(13)),
+            writer: &[WriterTerm::open(at(13))],
             ..f
         };
         assert_eq!(standing(&kim, at(14), &f).level, Level::Writer);
+        // Recognized on day 9, before she left, and accepted on day 13,
+        // after she came back: the withdrawal since the recognition ends it.
+        let f = Facts {
+            writer: &[WriterTerm {
+                recognized: at(9),
+                from: at(13),
+                until: None,
+            }],
+            ..f
+        };
+        assert_eq!(standing(&kim, at(14), &f).level, Level::Reader);
         // Lapsed at the withdrawal, when vouchers ran out while she was away.
         let chain = [leave(1, at(10), None), rejoin(2, at(40), 1)];
         let f = Facts {
@@ -1692,5 +1712,39 @@ mod tests {
         assert_eq!(next_change(at(34), &f), Some(at(35)));
         assert_eq!(next_change(at(35), &f), Some(at(40)));
         assert_eq!(next_change(at(40), &f), None);
+    }
+
+    /// Decision 28: a Writer whose standing lapses can't act as one, and is
+    /// a Writer again when standing returns, with no new recognition. A
+    /// resignation ends it for good.
+    #[test]
+    fn writer_comes_back_with_standing_and_ends_at_a_resignation() {
+        let kim = key(KIM).public();
+        let at = |day: i64| day * DAY_MS;
+        // Vouchers on days 0 and 2 run out on day 30; two more on day 40.
+        let vouchers = kims(&[(ALICE, 0), (BOB, 2), (ALICE, 40), (BOB, 41)]);
+        let term = [WriterTerm::open(at(1))];
+        let f = Facts {
+            vouchers: &vouchers,
+            writer: &term,
+            ..Facts::default()
+        };
+        assert_eq!(standing(&kim, at(10), &f).level, Level::Writer);
+        let s = standing(&kim, at(35), &f);
+        assert_eq!(
+            (s.level, s.status),
+            (Level::Visitor, Status::Lapsed { at: at(30) })
+        );
+        assert_eq!(standing(&kim, at(41), &f).level, Level::Writer);
+
+        let term = [WriterTerm {
+            until: Some(at(20)),
+            ..WriterTerm::open(at(1))
+        }];
+        let f = Facts { writer: &term, ..f };
+        assert_eq!(standing(&kim, at(19), &f).level, Level::Writer);
+        assert_eq!(standing(&kim, at(20), &f).level, Level::Reader);
+        assert_eq!(standing(&kim, at(41), &f).level, Level::Reader);
+        assert_eq!(next_change(at(10), &f), Some(at(20)));
     }
 }

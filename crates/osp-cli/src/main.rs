@@ -552,6 +552,30 @@ enum CommunityCommand {
         #[arg(long)]
         mb: Option<u64>,
     },
+    /// Suggest someone to the community's moderators as a Writer. It grants
+    /// nothing; you can have one live a person, and 10 at once
+    Nominate {
+        community: osp_proto::CommunityId,
+        subject: PublicKey,
+    },
+    /// As a founder, offer a Reader to be a Writer: they have 14 days to
+    /// accept
+    Recognize {
+        community: osp_proto::CommunityId,
+        subject: PublicKey,
+    },
+    /// Writer offers made to you that you can still accept
+    Offers { community: osp_proto::CommunityId },
+    /// Accept an offer to be a Writer, by the ID `osp community offers` shows
+    Accept {
+        community: osp_proto::CommunityId,
+        recognition: osp_proto::ObjectId,
+    },
+    /// Stop being a Writer. Only a new offer you accept makes you one again
+    Resign { community: osp_proto::CommunityId },
+    /// As a moderator, Readers you might recognize as Writers: those
+    /// nominated, and those whose nodes served yours. Only on your node
+    Suggestions { community: osp_proto::CommunityId },
 }
 
 #[derive(Subcommand)]
@@ -996,6 +1020,34 @@ async fn main() -> Result<()> {
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Limit { community, mb }) => {
             ClientRequest::CommunityLimit { community, mb }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Nominate { community, subject }) => {
+            ClientRequest::CommunityNominate { community, subject }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Recognize { community, subject }) => {
+            ClientRequest::CommunityRecognizeWriter { community, subject }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Offers { community }) => {
+            ClientRequest::CommunityWriterOffers { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Accept {
+            community,
+            recognition,
+        }) => ClientRequest::CommunityAcceptWriter {
+            community,
+            recognition,
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Resign { community }) => {
+            ClientRequest::CommunityResignWriter { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Suggestions { community }) => {
+            ClientRequest::CommunityWriterSuggestions { community }
         }
         Command::Hops { answer } => {
             let yes = matches!(answer, YesNo::Yes);
@@ -2551,6 +2603,34 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
             }
             for sub in &subscriptions {
                 println!("{}", subscription_line(sub));
+            }
+        }
+        ClientResponse::WriterOffers { offers } => {
+            if offers.is_empty() {
+                println!("No Writer offers to answer.");
+            }
+            for o in &offers {
+                println!(
+                    "{}  from {}, open until {}",
+                    o.recognition,
+                    o.moderator.fmt_short(),
+                    osp_proto::rfc3339_from_ms(o.open_until_ms as u64)
+                );
+            }
+        }
+        ClientResponse::WriterSuggestions { suggestions } => {
+            if suggestions.is_empty() {
+                println!("Nobody to suggest yet.");
+            }
+            for s in &suggestions {
+                let mut why = Vec::new();
+                if s.nominators > 0 {
+                    why.push(format!("nominated by {}", s.nominators));
+                }
+                if s.served_here {
+                    why.push("their node served yours".to_string());
+                }
+                println!("{}  {}", s.subject, why.join("; "));
             }
         }
         ClientResponse::Blocked { posts, files } => {

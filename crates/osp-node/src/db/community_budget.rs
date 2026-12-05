@@ -75,11 +75,14 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 /// the owner), one a kept record depends on, a membership voucher its
 /// walk found valid (ADR 0048, "Keeping the chain"), which standing is
 /// derived from, or a membership withdrawal or reactivation, without which
-/// a leaver would count as a member again (§5.3). Expired vouchers among those go before the community is
+/// a leaver would count as a member again (§5.3), or a Writer
+/// recognition, acceptance or resignation, which Writer is derived from
+/// (§5.4). Expired vouchers among those go before the community is
 /// paused for room (`trim_voucher_chain`).
 const ESSENTIAL: &str = "(r.id = r.community
     OR r.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
-                  'membership_reactivation')
+                  'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                  'writer_resignation')
     OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
     OR (r.kind = 'membership_voucher'
         AND EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.verdict = 'valid')))";

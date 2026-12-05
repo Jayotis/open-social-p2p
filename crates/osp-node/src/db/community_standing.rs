@@ -31,6 +31,7 @@ use osp_proto::{
     standing::{
         self, Facts, IssuerBasis, Level, LinkFacts, Office, Standing, Status, VoucherFacts,
     },
+    writer::{self, AnswerFacts, RecognitionFacts, WriterTerm},
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -130,6 +131,16 @@ impl Community {
     }
 }
 
+/// Whether `identity` founded `community` by its founding record: in stage
+/// 5, one of a fixture's `founders`, who inherit Moderator (ADR 0048 §5.4).
+pub(super) fn is_founder_by_record(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<bool> {
+    Ok(Community::load(tx, community)?.founders.contains(identity))
+}
+
 /// Whether `identity` has a withdrawal or reactivation in `community`
 /// waiting for the link it names.
 pub(super) fn link_pending(
@@ -184,7 +195,7 @@ struct Known {
     undecided: Vec<VoucherFacts>,
     chain: Vec<LinkFacts>,
     link_pending: bool,
-    writer_since: Option<i64>,
+    writer: Vec<WriterTerm>,
     office: Option<(Office, i64)>,
     restricted: bool,
 }
@@ -197,7 +208,7 @@ impl Known {
             undecided: &self.undecided,
             chain: &self.chain,
             link_pending: self.link_pending,
-            writer_since: self.writer_since,
+            writer: &self.writer,
             office: self.office,
             restricted: self.restricted,
             subscribed: false,
@@ -215,8 +226,152 @@ impl Known {
     }
 }
 
+/// Reads standing at any time from the records of one community, as the
+/// rules do, rather than from the table, which holds only the last refresh.
+pub(super) struct StandingAt(Community);
+
+impl StandingAt {
+    pub(super) fn load(tx: &Transaction, community: &CommunityId) -> Result<Self> {
+        Ok(Self(Community::load(tx, community)?))
+    }
+
+    /// `identity`'s standing at `t`.
+    pub(super) fn of(&self, tx: &Transaction, identity: &PublicKey, t: i64) -> Result<Standing> {
+        let k = known(tx, &self.0, identity)?;
+        Ok(standing::standing(identity, t, &k.facts()))
+    }
+}
+
+/// Keeps a Writer recognition just stored, by subject and by moderator.
+pub(super) fn keep_recognition(
+    tx: &Transaction,
+    community: &CommunityId,
+    r: &RecognitionFacts,
+) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO community_recognitions
+         (id, community, moderator, subject, published_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            r.id.to_string(),
+            community.to_string(),
+            r.moderator.to_string(),
+            r.subject.to_string(),
+            r.published_ms
+        ],
+    )?;
+    Ok(())
+}
+
+/// Fills `community_recognitions` from the recognitions already held, when
+/// the table comes.
+pub(super) fn backfill_recognitions(tx: &Transaction) -> Result<()> {
+    let rows: Vec<(String, String, String)> = tx
+        .prepare(
+            "SELECT id, community, signed FROM community_records
+             WHERE kind = 'writer_recognition'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, community, signed) in rows {
+        let record = parsed(&signed)?;
+        if let Some(r) = RecognitionFacts::of(id.parse()?, &record) {
+            keep_recognition(tx, &community.parse()?, &r)?;
+        }
+    }
+    Ok(())
+}
+
+/// A stored community record, parsed from its signed bytes.
+fn parsed(signed: &str) -> Result<osp_proto::community::CommunityRecord> {
+    let obj: SignedObject = serde_json::from_str(signed).context("corrupt community record")?;
+    let Payload::Community(record) = obj.stored_payload()? else {
+        bail!("a stored community record isn't one");
+    };
+    Ok(record)
+}
+
+/// `subject`'s Writer terms in `c` from the recognitions and answers held: a
+/// recognition counts if its moderator was one with standing at its
+/// `published` ([`writer::moderator_counts`]), read from the moderator's
+/// own records, not from the table, so it's the same whenever it's read.
+/// A fixture's writers are open terms from activation.
+fn writer_terms(
+    tx: &Transaction,
+    c: &Community,
+    subject: &PublicKey,
+    since: Option<i64>,
+) -> Result<Vec<WriterTerm>> {
+    let community = c.id.to_string();
+    let who = subject.to_string();
+    let recognitions: Vec<RecognitionFacts> = tx
+        .prepare(
+            "SELECT r.id, r.signed FROM community_recognitions g
+             JOIN community_records r ON r.id = g.id
+             WHERE g.community = ?1 AND g.subject = ?2",
+        )?
+        .query_map(params![community, who], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(id, signed)| Ok(RecognitionFacts::of(id.parse()?, &parsed(&signed)?)))
+        .filter_map(Result::transpose)
+        .collect::<Result<_>>()?;
+    let mut terms: Vec<WriterTerm> = since
+        .filter(|_| c.writers.contains(subject))
+        .map(WriterTerm::open)
+        .into_iter()
+        .collect();
+    if recognitions.is_empty() {
+        return Ok(terms);
+    }
+    let answers: Vec<AnswerFacts> = tx
+        .prepare(
+            "SELECT id, signed FROM community_records
+             WHERE community = ?1 AND actor = ?2
+               AND kind IN ('writer_acceptance', 'writer_resignation')",
+        )?
+        .query_map(params![community, who], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|(id, signed)| Ok(AnswerFacts::of(id.parse()?, &parsed(&signed)?)))
+        .filter_map(Result::transpose)
+        .collect::<Result<_>>()?;
+    // A moderator's own Writer terms don't make them one, so they're not read.
+    let mut counts = BTreeSet::new();
+    for r in &recognitions {
+        let k = known_but_writer(tx, c, &r.moderator)?;
+        if writer::moderator_counts(&standing::standing(
+            &r.moderator,
+            r.published_ms,
+            &k.facts(),
+        )) {
+            counts.insert(r.id);
+        }
+    }
+    terms.extend(writer::writer_terms(
+        subject,
+        &recognitions,
+        &answers,
+        |r| counts.contains(&r.id),
+    ));
+    terms.sort_unstable_by_key(|t| (t.from, t.recognized, t.until));
+    Ok(terms)
+}
+
 /// Everything the records and the walk say of `identity` in `c`.
 fn known(tx: &Transaction, c: &Community, identity: &PublicKey) -> Result<Known> {
+    let mut k = known_but_writer(tx, c, identity)?;
+    let since = k.founding.map(|(a, _)| a);
+    k.writer = writer_terms(tx, c, identity, since)?;
+    Ok(k)
+}
+
+/// Everything the records and the walk say of `identity` in `c`, but its
+/// Writer terms.
+fn known_but_writer(tx: &Transaction, c: &Community, identity: &PublicKey) -> Result<Known> {
     let community = c.id.to_string();
     let who = identity.to_string();
     let mut vouchers = Vec::new();
@@ -269,7 +424,7 @@ fn known(tx: &Transaction, c: &Community, identity: &PublicKey) -> Result<Known>
         chain: standing::chain(identity, &links),
         links,
         link_pending: link_pending(tx, &c.id, identity)?,
-        writer_since: since.filter(|_| c.writers.contains(identity)),
+        writer: Vec::new(),
         office: since
             .filter(|_| c.founders.contains(identity))
             .map(|s| (Office::Founder, s)),
@@ -566,22 +721,41 @@ fn store(tx: &Transaction, c: &Community, identity: &str, now: i64) -> Result<()
 /// Nothing else is read; with nothing to do, nothing is loaded.
 pub(super) fn refresh(tx: &Transaction, community: &CommunityId, now: i64) -> Result<Refreshed> {
     let cs = community.to_string();
-    let mut who: BTreeSet<String> = tx
+    let dirty: Vec<String> = tx
+        .prepare("SELECT identity FROM community_standing_dirty WHERE community = ?1")?
+        .query_map(params![cs], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let due: Vec<String> = tx
         .prepare(
-            "SELECT identity FROM community_standing_dirty WHERE community = ?1
-             UNION ALL
-             SELECT identity FROM community_standing
+            "SELECT identity FROM community_standing
              WHERE community = ?1 AND next_change_ms <= ?2",
         )?
         .query_map(params![cs, now], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut done = Refreshed {
-        examined: who.len(),
+        examined: dirty.len() + due.len(),
         derived: 0,
     };
-    if who.is_empty() {
+    if dirty.is_empty() && due.is_empty() {
         return Ok(done);
     }
+    let mut who: BTreeSet<String> = due.into_iter().collect();
+    // A moderator's records changed: their standing when they recognized
+    // someone may have too. The clock alone changes no past standing.
+    if !dirty.iter().any(|d| d == ALL) {
+        let mut stmt = tx.prepare(
+            "SELECT subject FROM community_recognitions
+             WHERE community = ?1 AND moderator = ?2",
+        )?;
+        for moderator in &dirty {
+            let subjects: Vec<String> = stmt
+                .query_map(params![cs, moderator], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            done.examined += subjects.len();
+            who.extend(subjects);
+        }
+    }
+    who.extend(dirty);
     let c = Community::load(tx, community)?;
     if who.remove(ALL) {
         // A whole community: everyone named, and every row held, so one
@@ -706,6 +880,7 @@ mod tests {
     use osp_proto::{
         community::{CommunityBody, FixtureFounding},
         standing::{DAY_MS, MembershipReactivation, MembershipWithdrawal},
+        writer::{ModeratorBasis, WriterAcceptance, WriterRecognition, WriterResignation},
     };
 
     use super::*;
@@ -1012,7 +1187,11 @@ mod tests {
         let r = rejoin(&kim, c, &w, day(14));
         let w2 = leave(&kim, c, Some(&r), day(15));
         let bob_w = leave(&bob, c, None, day(16));
-        let records = [a, b, k, a2, w, r, w2, bob_w];
+        // Alice recognizes Jimmy, who accepts: a Writer until his vouchers
+        // run out.
+        let rec = recognize(&alice, c, &jimmy, day(12));
+        let acc = accept(&jimmy, c, &rec, day(13));
+        let records = [a, b, k, a2, w, r, w2, bob_w, rec, acc];
         let peer = Some(key(9).public());
 
         let mut first: Option<Vec<String>> = None;
@@ -1059,5 +1238,221 @@ mod tests {
             .find(|r| r.starts_with(&bob.public().to_string()))
             .unwrap();
         assert!(bob_row.contains(" withdrawn "), "{bob_row}");
+        let jimmy_row = rows
+            .iter()
+            .find(|r| r.starts_with(&jimmy.public().to_string()))
+            .unwrap();
+        assert!(jimmy_row.contains(" writer "), "{jimmy_row}");
+    }
+
+    fn recognize(by: &SecretKey, c: CommunityId, subject: &SecretKey, at: i64) -> SignedObject {
+        let body = CommunityBody::WriterRecognition(WriterRecognition {
+            subject: subject.public(),
+            moderator_basis: ModeratorBasis::Founding,
+        });
+        sign_at(by, Some(c), body, at)
+    }
+
+    fn accept(by: &SecretKey, c: CommunityId, recognition: &SignedObject, at: i64) -> SignedObject {
+        let body = CommunityBody::WriterAcceptance(WriterAcceptance {
+            recognition: recognition.id(),
+        });
+        sign_at(by, Some(c), body, at)
+    }
+
+    fn resign(by: &SecretKey, c: CommunityId, recognition: &SignedObject, at: i64) -> SignedObject {
+        let body = CommunityBody::WriterResignation(WriterResignation {
+            recognition: recognition.id(),
+        });
+        sign_at(by, Some(c), body, at)
+    }
+
+    /// The table and a rebuild from scratch at `t` agree.
+    fn same_as_rebuild(db: &Db, c: &CommunityId, t: i64) {
+        db.refresh_standing(c, t).unwrap();
+        let rows = db.standing_rows(c).unwrap();
+        db.rebuild_standing(c, t).unwrap();
+        assert_eq!(
+            db.standing_rows(c).unwrap(),
+            rows,
+            "at day {}",
+            (t - T0) / DAY_MS
+        );
+    }
+
+    /// ADR 0048 §5.4. Alice, a founder, recognizes Kim, a Reader: an offer
+    /// until Kim accepts, and the acceptance recomputes Kim alone. Kim's
+    /// vouchers run out and she can't act as a Writer; once Jimmy and Lee
+    /// vouch for her she's a Writer again, with no new recognition. She
+    /// resigns, and is a Reader.
+    #[test]
+    fn a_recognition_accepted_makes_a_writer_who_lapses_returns_and_resigns() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy, lee, rita) = (key(1), key(2), key(3), key(4), key(5), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        let (ka, kb) = (
+            voucher(&alice, c, &kim, &[], 3),
+            voucher(&bob, c, &kim, &[], 4),
+        );
+        let (ja, jb) = (
+            voucher(&alice, c, &jimmy, &[], 20),
+            voucher(&bob, c, &jimmy, &[], 21),
+        );
+        let (la, lb) = (
+            voucher(&alice, c, &lee, &[], 20),
+            voucher(&bob, c, &lee, &[], 21),
+        );
+        for v in [&ka, &kb, &ja, &jb, &la, &lb] {
+            receive(&db, v).unwrap();
+        }
+        walk_all(&db, &c);
+        db.refresh_standing(&c, day(5)).unwrap();
+
+        let rec = recognize(&alice, c, &kim, day(5));
+        receive(&db, &rec).unwrap();
+        assert_eq!(at(&db, &c, &kim, day(6)).level, Level::Reader, "an offer");
+        receive(&db, &accept(&kim, c, &rec, day(7))).unwrap();
+        assert_eq!(work(&db, &c, day(7)), (1, 1), "Kim alone");
+        assert_eq!(at(&db, &c, &kim, day(7)).level, Level::Writer);
+        assert_eq!(work(&db, &c, day(8)), (0, 0));
+        same_as_rebuild(&db, &c, day(8));
+
+        // Day 33: lapsed, and no Writer.
+        let s = at(&db, &c, &kim, day(34));
+        assert_eq!(
+            (s.level, s.status),
+            (Level::Visitor, Status::Lapsed { at: day(33) })
+        );
+        // Day 35: Jimmy and Lee, Readers, vouch for her: Writer again.
+        for v in [
+            voucher(&jimmy, c, &kim, &[&ja, &jb], 35),
+            voucher(&lee, c, &kim, &[&la, &lb], 35),
+        ] {
+            receive(&db, &v).unwrap();
+        }
+        walk_all(&db, &c);
+        assert_eq!(at(&db, &c, &kim, day(36)).level, Level::Writer);
+        same_as_rebuild(&db, &c, day(36));
+
+        receive(&db, &resign(&kim, c, &rec, day(37))).unwrap();
+        assert_eq!(at(&db, &c, &kim, day(37) - 1).level, Level::Writer);
+        assert_eq!(at(&db, &c, &kim, day(38)).level, Level::Reader);
+        same_as_rebuild(&db, &c, day(38));
+    }
+
+    /// A membership withdrawal ends Kim's recognition for good: back with
+    /// valid vouchers she's a Reader, not a Writer. A resignation naming
+    /// that older recognition does nothing to a new one she accepts.
+    #[test]
+    fn a_withdrawal_ends_a_recognition_and_an_old_resignation_ends_nothing_new() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for v in [
+            voucher(&alice, c, &kim, &[], 3),
+            voucher(&bob, c, &kim, &[], 4),
+        ] {
+            receive(&db, &v).unwrap();
+        }
+        walk_all(&db, &c);
+        let rec = recognize(&alice, c, &kim, day(5));
+        for r in [&rec, &accept(&kim, c, &rec, day(6))] {
+            receive(&db, r).unwrap();
+        }
+        assert_eq!(at(&db, &c, &kim, day(7)).level, Level::Writer);
+        let w = leave(&kim, c, None, day(10));
+        receive(&db, &w).unwrap();
+        receive(&db, &rejoin(&kim, c, &w, day(12))).unwrap();
+        assert_eq!(at(&db, &c, &kim, day(13)).level, Level::Reader);
+
+        let again = recognize(&alice, c, &kim, day(14));
+        for r in [
+            &again,
+            &accept(&kim, c, &again, day(15)),
+            &resign(&kim, c, &rec, day(16)),
+        ] {
+            receive(&db, r).unwrap();
+        }
+        assert_eq!(at(&db, &c, &kim, day(17)).level, Level::Writer);
+        same_as_rebuild(&db, &c, day(17));
+    }
+
+    /// Whether a recognition counts is read from its moderator's standing
+    /// at its date. Alice's founding standing has ended when she recognizes
+    /// Kim: it grants nothing. Vouchers come later showing Alice a member
+    /// then; walking them marks Alice, and through her recognition, Kim,
+    /// who is a Writer from her acceptance, as a rebuild says.
+    #[test]
+    fn a_recognition_counts_once_its_moderator_is_shown_a_member_then() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        let ends = standing::founding_until(&c, &alice.public(), T0);
+        let (ka, kb) = (
+            voucher(&alice, c, &kim, &[], 20),
+            voucher(&bob, c, &kim, &[], 21),
+        );
+        for v in [&ka, &kb] {
+            receive(&db, v).unwrap();
+        }
+        walk_all(&db, &c);
+        let rec = recognize(&alice, c, &kim, ends + 2 * DAY_MS);
+        let later = ends + 4 * DAY_MS;
+        for r in [&rec, &accept(&kim, c, &rec, ends + 3 * DAY_MS)] {
+            db.receive_community(r, None, later, |o| o.verify())
+                .unwrap();
+        }
+        assert_eq!(at(&db, &c, &kim, later).level, Level::Reader);
+        let s = at(&db, &c, &alice, later);
+        assert_eq!(
+            (s.status, s.office),
+            (Status::Lapsed { at: ends }, Some(Office::Founder))
+        );
+
+        for v in [
+            voucher(&bob, c, &alice, &[], 22),
+            voucher(&kim, c, &alice, &[&ka, &kb], 25),
+        ] {
+            receive(&db, &v).unwrap();
+        }
+        walk_all(&db, &c);
+        assert_eq!(at(&db, &c, &kim, later).level, Level::Writer);
+        same_as_rebuild(&db, &c, later);
+    }
+
+    /// The migration's backfill finds recognitions held before the table
+    /// came, and the subject they make a Writer.
+    #[test]
+    fn recognitions_held_before_the_table_are_found() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, rita) = (key(1), key(2), key(3), key(6));
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for v in [
+            voucher(&alice, c, &kim, &[], 3),
+            voucher(&bob, c, &kim, &[], 4),
+        ] {
+            receive(&db, &v).unwrap();
+        }
+        walk_all(&db, &c);
+        let rec = recognize(&alice, c, &kim, day(5));
+        for r in [&rec, &accept(&kim, c, &rec, day(6))] {
+            receive(&db, r).unwrap();
+        }
+        assert_eq!(at(&db, &c, &kim, day(7)).level, Level::Writer);
+        {
+            let conn = db.conn();
+            let tx = conn.unchecked_transaction().unwrap();
+            tx.execute("DELETE FROM community_recognitions", [])
+                .unwrap();
+            refresh(&tx, &c, day(7)).unwrap();
+            assert_eq!(read(&tx, &c, &kim.public()).unwrap().level, Level::Reader);
+            backfill_recognitions(&tx).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(at(&db, &c, &kim, day(7)).level, Level::Writer);
     }
 }
