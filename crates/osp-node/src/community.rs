@@ -195,6 +195,7 @@ impl Core {
                 rules: String::new(),
                 founders: Vec::new(),
                 writers: Vec::new(),
+                restricted: Vec::new(),
             }),
         }))?;
         match self.receive_community(&founding, None)? {
@@ -380,6 +381,9 @@ impl Core {
                     "walked membership vouchers"
                 );
             }
+            // Then the standing those verdicts, new links and the clock
+            // changed, and nothing else (ADR 0048 §5.3).
+            self.db.refresh_standing(community, now_ms())?;
         }
         // Once a day, the owner's vouchers due, after the walks so its own
         // standing is as known as it can be (ADR 0048 §5.2).

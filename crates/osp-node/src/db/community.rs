@@ -1180,6 +1180,7 @@ mod tests {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         });
         let obj = sign(by, None, body);
         let id = CommunityId::of_founding(obj.id());

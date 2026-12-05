@@ -667,6 +667,7 @@ pub(super) mod tests {
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
+            restricted: Vec::new(),
         });
         let obj = sign_at(alice, None, body, T0);
         let id = CommunityId::of_founding(obj.id());
@@ -992,6 +993,7 @@ pub(super) mod tests {
                 rules: String::new(),
                 founders: Vec::new(),
                 writers: Vec::new(),
+                restricted: Vec::new(),
             });
             let obj = sign_at(&alice, None, body, T0);
             let id = CommunityId::of_founding(obj.id());
@@ -1226,6 +1228,64 @@ pub(super) mod tests {
         );
         newcomer.walk_vouchers(&c, WALK, day70).unwrap();
         assert_eq!(verdict(&newcomer, &s).as_deref(), Some("valid"));
+    }
+
+    /// Fresh keys are free, so refused vouchers are too: past the newest
+    /// 10,000 refused and displaced rows a community, the oldest go at the
+    /// next walk, and one a held voucher names stays whatever its age.
+    #[test]
+    fn refused_rows_are_kept_to_the_newest_10000() {
+        let (_dir, db) = open();
+        let (alice, bob) = (key(1), key(2));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let row_id = |n: i64| {
+            let mut b = [0u8; 32];
+            b[..8].copy_from_slice(&n.to_be_bytes());
+            ObjectId::from_bytes(b).to_string()
+        };
+        let extra = 5;
+        {
+            let conn = db.conn();
+            let tx = conn.unchecked_transaction().unwrap();
+            for n in 0..MAX_SETTLED + extra {
+                let verdict = if n % 2 == 0 { "refused" } else { "displaced" };
+                tx.execute(
+                    "INSERT INTO community_walk
+                     (id, community, issuer, subject, period, published_ms, basis, verdict, reason)
+                     VALUES (?1, ?2, ?3, ?4, 0, ?5, '{\"basis\":\"founding\"}', ?6, 'test')",
+                    params![
+                        row_id(n),
+                        c.to_string(),
+                        alice.public().to_string(),
+                        bob.public().to_string(),
+                        T0 + n,
+                        verdict
+                    ],
+                )
+                .unwrap();
+            }
+            // The oldest is named by a held record.
+            tx.execute(
+                "INSERT INTO community_deps (record, needs) VALUES (?1, ?2)",
+                params![row_id(-1), row_id(0)],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        walk_all(&db, &c);
+        let kept: Vec<i64> = db
+            .conn()
+            .prepare("SELECT published_ms - ?1 FROM community_walk ORDER BY published_ms")
+            .unwrap()
+            .query_map(params![T0], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(kept.len() as i64, MAX_SETTLED + 1);
+        assert_eq!(kept[0], 0, "named by a held record: kept");
+        assert_eq!(kept[1], extra, "the oldest others went");
+        assert_eq!(*kept.last().unwrap(), MAX_SETTLED + extra - 1);
     }
 
     /// At a full budget, the oldest expired vouchers go first, chain links

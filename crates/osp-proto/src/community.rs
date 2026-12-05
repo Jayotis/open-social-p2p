@@ -220,6 +220,11 @@ pub struct FixtureFounding {
     /// recognitions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writers: Vec<PublicKey>,
+    /// Identities under discipline, standing in for stage 10's records
+    /// (ADR 0048 §5.3): restricted for the community's life. Any identity,
+    /// not only members: one can be a member by vouchers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restricted: Vec<PublicKey>,
     /// Free text standing in for a real founding record's rules.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rules: String,
@@ -371,6 +376,13 @@ impl CommunityBody {
                             "a fixture's {what} must be one of its members"
                         );
                     }
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                for who in &f.restricted {
+                    ensure!(
+                        seen.insert(who),
+                        "a fixture lists the same restricted identity twice"
+                    );
                 }
             }
             #[cfg(feature = "community-fixtures")]
@@ -815,6 +827,7 @@ mod tests {
                 rules,
                 founders: Vec::new(),
                 writers: Vec::new(),
+                restricted: Vec::new(),
             })
         }
 

@@ -3869,6 +3869,7 @@ mod tests {
                 rules: String::new(),
                 founders: Vec::new(),
                 writers: Vec::new(),
+                restricted: Vec::new(),
             }),
         );
         let c = CommunityId::of_founding(founded.id());

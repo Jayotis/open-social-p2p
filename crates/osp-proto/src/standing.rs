@@ -583,6 +583,9 @@ pub struct Facts<'a> {
     pub undecided: &'a [VoucherFacts],
     /// Its chain of withdrawals and reactivations ([`chain`]).
     pub chain: &'a [LinkFacts],
+    /// A link of its own waits for the one it names: the chain held may
+    /// not be the whole of it.
+    pub link_pending: bool,
     /// When a Writer recognition it accepted took effect.
     pub writer_since: Option<i64>,
     /// An office, and since when.
@@ -622,7 +625,11 @@ pub fn standing(identity: &PublicKey, t: i64, facts: &Facts) -> Standing {
     let writer = facts.writer_since.is_some_and(|since| !left_after(since));
     let basis = valid_until(identity, t, facts.founding, facts.vouchers);
 
-    let status = if let Some(since) = withdrawn {
+    // A link waiting for the one it names may change any of what the chain
+    // held says, so nothing is known until it comes (aim 5).
+    let status = if facts.link_pending {
+        Status::Pending
+    } else if let Some(since) = withdrawn {
         Status::Withdrawn { since }
     } else if facts.restricted {
         Status::Restricted
@@ -1421,6 +1428,19 @@ mod tests {
             ..Facts::default()
         };
         assert_eq!(standing(&kim, at(36), &f).status, Status::Pending);
+        // Pending too, as a member or withdrawn, while a link of hers waits
+        // for the one it names: the chain held may not be all of it.
+        let gone = [leave(1, at(5), None)];
+        for chain in [&[][..], &gone[..]] {
+            let f = Facts {
+                vouchers: &two,
+                chain,
+                link_pending: true,
+                ..Facts::default()
+            };
+            assert_eq!(standing(&kim, at(10), &f).status, Status::Pending);
+            assert_eq!(standing(&kim, at(10), &f).level, Level::Visitor);
+        }
         // Restricted.
         let f = Facts {
             vouchers: &two,

@@ -718,6 +718,7 @@ mod tests {
                 members: vec![pk(ALICE), pk(BOB), pk(CAROL), pk(KIM), pk(DAVE)],
                 founders: vec![pk(ALICE), pk(BOB), pk(CAROL)],
                 writers: vec![pk(KIM), pk(DAVE)],
+                restricted: Vec::new(),
                 rules: String::new(),
             };
             let founding = CommunityRecord {
@@ -1112,6 +1113,7 @@ mod tests {
                         members: vec![key(ALICE).public(), key(BOB).public()],
                         founders,
                         writers,
+                        restricted: Vec::new(),
                         rules: String::new(),
                     }),
                 }
