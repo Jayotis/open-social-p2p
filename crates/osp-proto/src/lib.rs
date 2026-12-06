@@ -24,6 +24,7 @@ pub mod tags;
 pub mod ticket;
 pub mod types;
 pub mod universe;
+pub mod work;
 pub mod writer;
 
 use std::time::SystemTime;

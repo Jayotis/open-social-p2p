@@ -347,6 +347,10 @@ impl Core {
             CommunityRequest::Deliver { community, record } => {
                 self.answer_deliver(community, record, asker)
             }
+            // Answered from part 5.1b.
+            CommunityRequest::Worker { .. } => Ok(CommunityResponse::Error {
+                message: "this node doesn't answer for its work yet".into(),
+            }),
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
                 self.community_diag.introduction(taken);
