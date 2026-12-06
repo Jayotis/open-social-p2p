@@ -62,6 +62,7 @@ impl Db {
         subject: &PublicKey,
         at: i64,
     ) -> Result<()> {
+        let mut log = self.standing_log().batch();
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         super::community_work::credit(
@@ -70,8 +71,11 @@ impl Db {
             subject,
             day_of(at),
             super::community_work::FIXTURE_SOURCE,
+            &mut log,
         )?;
         tx.commit()?;
+        drop(conn);
+        self.standing_log().keep(log);
         Ok(())
     }
 

@@ -4,6 +4,10 @@
 //! endpoint whose work that was, credits Kim, and on the third day signs
 //! her a voucher on its own.
 //!
+//! Alice's node keeps the standing event log (ADR 0048 §5.6), and the log
+//! is checked against what happened: every step from asking Kim's node for
+//! Jimmy's notes to the voucher, and nothing taken away.
+//!
 //! It moves the clock a day at a time, so it's a test file of its own.
 
 use std::{
@@ -14,13 +18,14 @@ use std::{
 use iroh::EndpointId;
 use osp_node::{
     Config, Node, SimSettings,
-    community::Received,
+    community::{CameAs, Noted, Received, StandingEvent, TakenAs},
     simnet::{Link, SimNet},
 };
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, SecretKey, SignedObject,
     community::FixtureNote,
     rpc::{ClientRequest, ClientResponse},
+    standing::IssuerBasis,
     work::day_of,
 };
 
@@ -28,12 +33,13 @@ fn home(root: &Path, name: &str) -> PathBuf {
     root.join(name.to_lowercase())
 }
 
-async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
+async fn start(root: &Path, net: &SimNet, name: &str, log: bool) -> Node {
     let mut config = Config::local_test(name);
     config.endpoints.enabled = true;
     Node::init(&home(root, name), &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
+        record_standing_events: log,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
@@ -78,8 +84,8 @@ fn voucher_subjects(node: &Node, community: &CommunityId) -> Vec<osp_proto::Publ
 async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(79);
-    let alices_node = start(dir.path(), &net, "Alice").await;
-    let kim = start(dir.path(), &net, "Kim").await;
+    let alices_node = start(dir.path(), &net, "Alice", true).await;
+    let kim = start(dir.path(), &net, "Kim", false).await;
     // Jimmy, a founding member, writes notes; only Kim's node has them.
     let jimmy = SecretKey::generate();
     let ClientResponse::Community { id: gardeners } = alices_node
@@ -105,6 +111,7 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
     assert!(matches!(added, ClientResponse::Ok), "{added:?}");
 
     let mut days = Vec::new();
+    let mut notes = Vec::new();
     for d in 0..3 {
         let today = day_of(osp_proto::clock::now_ms());
         days.push(today);
@@ -112,6 +119,7 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
         assert_eq!(alices_node.community_vouch_now().unwrap(), 0, "day {d}");
         assert_eq!(voucher_subjects(&alices_node, &gardeners), [], "day {d}");
         let obj = note(&jimmy, gardeners, &format!("Day {d}: the beans are up"));
+        notes.push(obj.id());
         assert!(matches!(
             kim.receive_community(&obj, None).unwrap(),
             Received::Stored { .. }
@@ -145,5 +153,152 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
     assert_eq!(
         diag.work.conflicts + diag.work.refused + diag.work.declined,
         0
+    );
+
+    // The log, from asking to the voucher.
+    let kims_endpoint = media(&kim).await;
+    let log = alices_node.take_standing_events();
+    for id in &notes {
+        assert!(
+            log.iter()
+                .any(|e| matches!(e, StandingEvent::Asked { peer, ids, .. }
+                if *peer == kims_endpoint && ids.contains(id))),
+            "Alice's node asked Kim's for each note"
+        );
+        assert!(
+            log.iter().any(|e| matches!(e, StandingEvent::Came { peer, id: came, author, came_as: CameAs::Stored { .. }, .. }
+                if *peer == kims_endpoint && came == id && *author == jimmy.public())),
+            "and each came from it, Jimmy's, and was stored"
+        );
+    }
+    let noted: Vec<_> = log
+        .iter()
+        .filter_map(|e| match e {
+            StandingEvent::WorkNoted {
+                endpoint,
+                day,
+                authors,
+                noted,
+                ..
+            } => {
+                assert_eq!(*endpoint, kims_endpoint);
+                assert_eq!(authors, &[jimmy.public()]);
+                Some((*day, *noted))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        noted,
+        days.iter()
+            .map(|d| (*d, Noted::Waiting))
+            .collect::<Vec<_>>(),
+        "each day's note waited for the day's worker"
+    );
+    let taken: Vec<_> = log
+        .iter()
+        .filter_map(|e| match e {
+            StandingEvent::WorkerTaken {
+                endpoint,
+                day,
+                worker,
+                taken_as,
+                ..
+            } => {
+                assert_eq!((*endpoint, *worker), (kims_endpoint, kim.identity()));
+                Some((*day, *taken_as))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        taken,
+        days.iter()
+            .map(|d| (*d, TakenAs::Kept { credited: true }))
+            .collect::<Vec<_>>()
+    );
+    let asked = log
+        .iter()
+        .filter(|e| matches!(e, StandingEvent::WorkerAsked { .. }))
+        .count();
+    assert_eq!(asked, 3, "one question a day");
+    let credited: Vec<_> = log
+        .iter()
+        .filter_map(|e| match e {
+            StandingEvent::Credited {
+                subject,
+                day,
+                endpoint,
+                new_day,
+                source_kept,
+                ..
+            } => {
+                assert_eq!(
+                    (*subject, endpoint.as_str(), *new_day, *source_kept),
+                    (
+                        kim.identity(),
+                        kims_endpoint.to_string().as_str(),
+                        true,
+                        true
+                    )
+                );
+                Some(*day)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(credited, days);
+    let signed: Vec<_> = log
+        .iter()
+        .filter_map(|e| match e {
+            StandingEvent::VoucherSigned {
+                id,
+                subject,
+                renews,
+                issuer_basis,
+                ..
+            } => Some((*id, *subject, *renews, issuer_basis.clone())),
+            _ => None,
+        })
+        .collect();
+    let [(voucher, subject, renews, basis)] = &signed[..] else {
+        panic!("one voucher signed: {signed:?}");
+    };
+    assert_eq!(
+        (*subject, *renews, basis),
+        (kim.identity(), None, &IssuerBasis::Founding),
+        "for Kim, on Alice's founding standing"
+    );
+    assert!(
+        log.iter().any(|e| matches!(e, StandingEvent::StandingChanged { identity, before: None, after: Some(_), .. }
+            if *identity == alices_node.identity().to_string())),
+        "Alice's own founding standing, logged when first derived"
+    );
+    assert!(
+        !log.iter().any(|e| matches!(
+            e,
+            StandingEvent::Removed { .. }
+                | StandingEvent::Blocked { .. }
+                | StandingEvent::Expired { .. }
+                | StandingEvent::Displaced { .. }
+                | StandingEvent::WorkerFailed { .. }
+        )),
+        "nothing taken away, expired or failed"
+    );
+    // Its walk finds the voucher valid, with each verdict logged; nothing
+    // taken before comes again.
+    alices_node.walk_community_vouchers(&gardeners).unwrap();
+    let after = alices_node.take_standing_events();
+    assert!(
+        after.iter().any(|e| matches!(e, StandingEvent::Walked { verdicts, .. }
+            if verdicts.iter().any(|(id, v, why)| id == voucher && *v == "valid" && why.is_none()))),
+        "{after:?}"
+    );
+    assert!(
+        !after.iter().any(|e| matches!(
+            e,
+            StandingEvent::Credited { .. } | StandingEvent::VoucherSigned { .. }
+        )),
+        "taken once"
     );
 }

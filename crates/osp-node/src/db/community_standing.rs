@@ -875,6 +875,37 @@ impl Db {
         read(&self.conn(), community, identity)
     }
 
+    /// Every identity's row of `community`'s standing, as `level status
+    /// status_ms office link_pending next_change_ms`, for the standing
+    /// event log (ADR 0048 §5.6).
+    pub(crate) fn standing_snapshot(
+        &self,
+        community: &CommunityId,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        let conn = self.conn();
+        let rows = conn
+            .prepare(
+                "SELECT identity, level, status, status_ms, office, link_pending, next_change_ms
+                 FROM community_standing WHERE community = ?1",
+            )?
+            .query_map(params![community.to_string()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    format!(
+                        "{} {} {:?} {:?} {} {:?}",
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, bool>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                    ),
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     /// Every row of `community`'s standing, sorted, to compare.
     #[cfg(test)]
     pub(crate) fn standing_rows(&self, community: &CommunityId) -> Result<Vec<String>> {

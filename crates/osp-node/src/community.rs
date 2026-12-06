@@ -21,6 +21,7 @@ use std::{
 pub use crate::community_copies::{CommunityDecision, FileEstimate};
 pub use crate::community_diag::{ByReferral, CommunityDiag, Exclusion, Phase, Place, TryFailure};
 pub use crate::community_traffic::CommunityTraffic;
+pub use crate::standing_events::{CameAs, Noted, Removal, StandingEvent, TakenAs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
@@ -284,6 +285,18 @@ impl Core {
         obj: &SignedObject,
         from: Option<EndpointId>,
     ) -> Result<Received> {
+        let received = self.receive_community_unlogged(obj, from);
+        if let Some(peer) = from {
+            self.log_came(peer, obj, &received);
+        }
+        received
+    }
+
+    fn receive_community_unlogged(
+        &self,
+        obj: &SignedObject,
+        from: Option<EndpointId>,
+    ) -> Result<Received> {
         // Every record, the owner's own too, comes in only within its
         // community's room (§4.5), taken before it's checked; anything
         // removed for it goes only once it has passed its checks.
@@ -484,9 +497,7 @@ impl Core {
             // One batch of its vouchers' walks a round, so a long walk
             // takes turns with sync and never crowds it out (ADR 0048,
             // "Issuer basis").
-            let walked =
-                self.db
-                    .walk_vouchers(community, osp_proto::standing::WALK_BATCH, now_ms())?;
+            let walked = self.walk_logged(community)?;
             if walked.decided > 0 {
                 debug!(
                     community = %community.fmt_short(),
@@ -496,7 +507,7 @@ impl Core {
             }
             // Then the standing those verdicts, new links and the clock
             // changed, and nothing else (ADR 0048 §5.3).
-            self.db.refresh_standing(community, now_ms())?;
+            self.refresh_logged(community)?;
             // Whether the owner holds membership, noted for leaving later
             // after the vouchers that show it have gone.
             self.db
@@ -937,6 +948,7 @@ impl Core {
         peer: EndpointId,
     ) -> Result<Option<SignedObject>> {
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
+        self.log_asked(community, peer, &[community.founding()]);
         let found = founding_over(&conn, community).await;
         conn.close(0u32.into(), b"done");
         found
@@ -1425,6 +1437,7 @@ impl Core {
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
         let mut served = false;
         if self.db.needs_check(community, &peer, now_ms())? {
+            self.log_asked(community, peer, &[community.founding()]);
             match founding_over(&conn, community).await {
                 Ok(Some(obj)) => {
                     let stored = self.store_founding(community, &obj, peer);
@@ -1696,6 +1709,7 @@ impl Pull<'_> {
                 community: *self.community,
                 ids: asked.to_vec(),
             };
+            self.core.log_asked(self.community, self.peer, asked);
             let records = match self.ask(&req).await {
                 Ok(CommunityResponse::Records { records }) => Ok(records),
                 Ok(_) => Err(anyhow!("it answered `get` with something else")),
@@ -2085,6 +2099,12 @@ impl Node {
         Ok(())
     }
 
+    /// The standing events logged since the last call, with
+    /// `SimSettings::record_standing_events` (ADR 0048 §5.6). For `osp-sim`.
+    pub fn take_standing_events(&self) -> Vec<StandingEvent> {
+        self.core.db.standing_log().take()
+    }
+
     /// The community decisions recorded since the last call, with
     /// `SimSettings::record_community_decisions`. For `osp-sim`.
     pub fn take_community_decisions(&self) -> Vec<CommunityDecision> {
@@ -2228,7 +2248,7 @@ impl Node {
         community: &CommunityId,
         identity: &iroh::PublicKey,
     ) -> Result<osp_proto::standing::Standing> {
-        self.core.db.refresh_standing(community, now_ms())?;
+        self.core.refresh_logged(community)?;
         self.core.db.community_standing(community, identity)
     }
 
@@ -2243,9 +2263,7 @@ impl Node {
     /// round does. For tests and `osp-sim`.
     #[cfg(feature = "community-fixtures")]
     pub fn walk_community_vouchers(&self, community: &CommunityId) -> Result<()> {
-        self.core
-            .db
-            .walk_vouchers(community, osp_proto::standing::WALK_BATCH, now_ms())?;
+        self.core.walk_logged(community)?;
         Ok(())
     }
 

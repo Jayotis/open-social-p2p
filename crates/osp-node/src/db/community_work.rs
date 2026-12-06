@@ -34,7 +34,8 @@ use osp_proto::{
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::{Db, community_vouching::MAX_WORK_SUBJECTS};
+use super::{Db, community_vouching::MAX_WORK_SUBJECTS, now_ms};
+use crate::standing_events::{Batch, Noted, Removal, StandingEvent};
 
 /// Author sets kept for one waiting endpoint, community and day. More can
 /// only miss a day, never credit a wrong one.
@@ -150,14 +151,15 @@ pub(super) fn credit(
     subject: &PublicKey,
     day: i64,
     endpoint: &str,
+    log: &mut Batch,
 ) -> Result<()> {
     let c = community.to_string();
     let s = subject.to_string();
-    tx.execute(
+    let new_day = tx.execute(
         "INSERT OR IGNORE INTO community_work_days (community, subject, day)
          VALUES (?1, ?2, ?3)",
         params![c, s, day],
-    )?;
+    )? > 0;
     tx.execute(
         "INSERT OR IGNORE INTO community_work_sources (community, subject, day, endpoint)
          SELECT ?1, ?2, ?3, ?4
@@ -165,27 +167,122 @@ pub(super) fn credit(
                 WHERE community = ?1 AND subject = ?2 AND day = ?3) < ?5",
         params![c, s, day, endpoint, MAX_SOURCES_A_ROW],
     )?;
+    if log.on {
+        let source_kept = tx
+            .query_row(
+                "SELECT 1 FROM community_work_sources
+                 WHERE community = ?1 AND subject = ?2 AND day = ?3 AND endpoint = ?4",
+                params![c, s, day, endpoint],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        log.push(|| StandingEvent::Credited {
+            community: *community,
+            subject: *subject,
+            day,
+            endpoint: endpoint.to_string(),
+            new_day,
+            source_kept,
+            at_ms: now_ms(),
+        });
+        log_removed(
+            tx,
+            "SELECT community, subject, day FROM community_work_days WHERE day <= ?1",
+            params![day - WORK_WINDOW_DAYS],
+            Removal::Age,
+            log,
+        )?;
+    }
     tx.execute(
         "DELETE FROM community_work_days WHERE day <= ?1",
         params![day - WORK_WINDOW_DAYS],
     )?;
-    tx.execute(
-        "DELETE FROM community_work_days WHERE community = ?1 AND subject IN (
-             SELECT subject FROM community_work_days WHERE community = ?1
+    const OVER_BOUND: &str = "SELECT subject FROM community_work_days WHERE community = ?1
              GROUP BY subject
              ORDER BY COUNT(*) DESC, MAX(day) DESC, subject
-             LIMIT -1 OFFSET ?2)",
+             LIMIT -1 OFFSET ?2";
+    if log.on {
+        log_removed(
+            tx,
+            &format!(
+                "SELECT community, subject, day FROM community_work_days
+                 WHERE community = ?1 AND subject IN ({OVER_BOUND})"
+            ),
+            params![c, MAX_WORK_SUBJECTS],
+            Removal::Bound,
+            log,
+        )?;
+    }
+    tx.execute(
+        &format!(
+            "DELETE FROM community_work_days WHERE community = ?1 AND subject IN ({OVER_BOUND})"
+        ),
         params![c, MAX_WORK_SUBJECTS],
     )?;
+    Ok(())
+}
+
+/// Logs, as gone for `removal`, the work rows `query` reads: `community,
+/// subject, day`. Called just before the same rows are deleted.
+fn log_removed(
+    tx: &Transaction,
+    query: &str,
+    args: impl rusqlite::Params,
+    removal: Removal,
+    log: &mut Batch,
+) -> Result<()> {
+    let rows: Vec<(String, String, i64)> = tx
+        .prepare(query)?
+        .query_map(args, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let at_ms = now_ms();
+    for (c, s, day) in rows {
+        let (Ok(community), Ok(subject)) = (c.parse(), s.parse()) else {
+            continue;
+        };
+        log.push(|| StandingEvent::Removed {
+            community,
+            subject,
+            day,
+            removal,
+            at_ms,
+        });
+    }
     Ok(())
 }
 
 /// Takes away what `endpoint`'s work credited in `community`, on `day` or,
 /// with None, on every day: its sources go, and each work row left with no
 /// source goes with them. Rows other endpoints also earned stay.
-fn uncredit(tx: &Transaction, community: &str, endpoint: &str, day: Option<i64>) -> Result<()> {
+fn uncredit(
+    tx: &Transaction,
+    community: &str,
+    endpoint: &str,
+    day: Option<i64>,
+    removal: Removal,
+    log: &mut Batch,
+) -> Result<()> {
     // Rows only this endpoint is a source of go, and their sources with
     // them (a trigger); then the endpoint's other sources.
+    const ONLY_THIS: &str = "community = ?1 AND (?3 IS NULL OR day = ?3)
+           AND EXISTS (SELECT 1 FROM community_work_sources s
+                       WHERE s.community = community_work_days.community
+                         AND s.subject = community_work_days.subject
+                         AND s.day = community_work_days.day AND s.endpoint = ?2)
+           AND NOT EXISTS (SELECT 1 FROM community_work_sources s
+                           WHERE s.community = community_work_days.community
+                             AND s.subject = community_work_days.subject
+                             AND s.day = community_work_days.day AND s.endpoint != ?2)";
+    if log.on {
+        log_removed(
+            tx,
+            &format!("SELECT community, subject, day FROM community_work_days WHERE {ONLY_THIS}"),
+            params![community, endpoint, day],
+            removal,
+            log,
+        )?;
+    }
     tx.execute(
         "DELETE FROM community_work_days
          WHERE community = ?1 AND (?3 IS NULL OR day = ?3)
@@ -209,7 +306,14 @@ fn uncredit(tx: &Transaction, community: &str, endpoint: &str, day: Option<i64>)
 
 /// `endpoint`'s work in `community` doesn't count until 30 days from `now`,
 /// and its waiting items go. Within the bounds on blocks.
-fn block(tx: &Transaction, community: &str, endpoint: &str, now: i64) -> Result<()> {
+fn block(
+    tx: &Transaction,
+    community: &str,
+    endpoint: &str,
+    now: i64,
+    removal: Removal,
+    log: &mut Batch,
+) -> Result<()> {
     tx.execute(
         "INSERT INTO community_work_blocks (community, endpoint, until_ms)
          VALUES (?1, ?2, ?3)
@@ -217,6 +321,22 @@ fn block(tx: &Transaction, community: &str, endpoint: &str, now: i64) -> Result<
              SET until_ms = max(until_ms, excluded.until_ms)",
         params![community, endpoint, now + KEPT_MS],
     )?;
+    if log.on
+        && let (Ok(c), Ok(e)) = (community.parse(), endpoint.parse())
+    {
+        let until_ms: i64 = tx.query_row(
+            "SELECT until_ms FROM community_work_blocks WHERE community = ?1 AND endpoint = ?2",
+            params![community, endpoint],
+            |r| r.get(0),
+        )?;
+        log.push(|| StandingEvent::Blocked {
+            community: c,
+            endpoint: e,
+            until_ms,
+            removal,
+            at_ms: now,
+        });
+    }
     tx.execute(
         "DELETE FROM community_work_pending WHERE community = ?1 AND endpoint = ?2",
         params![community, endpoint],
@@ -242,7 +362,7 @@ fn block(tx: &Transaction, community: &str, endpoint: &str, now: i64) -> Result<
 
 /// Credits the day if some waiting item of the endpoint-day has no author
 /// who is `worker`, then lets the endpoint-day's items go. True if it did.
-fn settle(tx: &Transaction, w: &Waiting, worker: &PublicKey) -> Result<bool> {
+fn settle(tx: &Transaction, w: &Waiting, worker: &PublicKey, log: &mut Batch) -> Result<bool> {
     let c = w.community.to_string();
     let e = w.endpoint.to_string();
     let sets: Vec<String> = tx
@@ -257,7 +377,7 @@ fn settle(tx: &Transaction, w: &Waiting, worker: &PublicKey) -> Result<bool> {
         .iter()
         .any(|set| set != ANY_AUTHOR && !set.split(',').any(|a| a == me));
     if credited {
-        credit(tx, &w.community, worker, w.day, &e)?;
+        credit(tx, &w.community, worker, w.day, &e, log)?;
     }
     tx.execute(
         "DELETE FROM community_work_pending
@@ -286,46 +406,95 @@ impl Db {
             return Ok(());
         }
         let held = self.held_assignment(community, endpoint, day)?;
+        let mut log = self.standing_log().batch();
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
         let e = endpoint.to_string();
-        if blocked(&tx, &c, &e, now)? {
-            return Ok(());
-        }
-        match held {
-            Some(h) if h.state != KEPT => {}
-            // The whole set is here: checked exactly, never truncated.
-            Some(h) => {
-                if !authors.iter().any(|a| a.to_string() == h.identity) {
-                    credit(&tx, community, &h.identity.parse()?, day, &e)?;
+        let noted = if blocked(&tx, &c, &e, now)? {
+            Noted::Blocked
+        } else {
+            match held {
+                Some(h) if h.state != KEPT => Noted::Stopped,
+                // The whole set is here: checked exactly, never truncated.
+                Some(h) => {
+                    if !authors.iter().any(|a| a.to_string() == h.identity) {
+                        credit(&tx, community, &h.identity.parse()?, day, &e, &mut log)?;
+                        Noted::Credited
+                    } else {
+                        Noted::OwnWork
+                    }
                 }
-            }
-            None => {
-                tx.execute(
-                    "INSERT OR IGNORE INTO community_work_pending
-                         (community, endpoint, day, authors, noted_ms)
-                     SELECT ?1, ?2, ?3, ?4, ?5
-                     WHERE (SELECT COUNT(*) FROM community_work_pending
-                            WHERE community = ?1 AND endpoint = ?2 AND day = ?3) < ?6",
-                    params![c, e, day, authors_key(authors), now, MAX_AUTHOR_SETS],
-                )?;
-                // The bounds, on endpoint-days: the oldest day goes first.
-                for (limit, scope) in [(MAX_PENDING, Some(&c)), (MAX_PENDING_ON_NODE, None)] {
-                    tx.execute(
-                        "DELETE FROM community_work_pending
-                         WHERE (community, endpoint, day) IN (
-                             SELECT community, endpoint, day FROM community_work_pending
+                None => {
+                    let key = authors_key(authors);
+                    let added = tx.execute(
+                        "INSERT OR IGNORE INTO community_work_pending
+                             (community, endpoint, day, authors, noted_ms)
+                         SELECT ?1, ?2, ?3, ?4, ?5
+                         WHERE (SELECT COUNT(*) FROM community_work_pending
+                                WHERE community = ?1 AND endpoint = ?2 AND day = ?3) < ?6",
+                        params![c, e, day, key, now, MAX_AUTHOR_SETS],
+                    )? > 0;
+                    let had = added
+                        || tx
+                            .query_row(
+                                "SELECT 1 FROM community_work_pending
+                                 WHERE community = ?1 AND endpoint = ?2 AND day = ?3
+                                   AND authors = ?4",
+                                params![c, e, day, key],
+                                |_| Ok(()),
+                            )
+                            .optional()?
+                            .is_some();
+                    // The bounds, on endpoint-days: the oldest day goes first.
+                    for (limit, scope) in [(MAX_PENDING, Some(&c)), (MAX_PENDING_ON_NODE, None)] {
+                        const OVER: &str = "SELECT community, endpoint, day
+                             FROM community_work_pending
                              WHERE ?1 IS NULL OR community = ?1
                              GROUP BY community, endpoint, day
                              ORDER BY day DESC, MIN(noted_ms) DESC, community, endpoint
-                             LIMIT -1 OFFSET ?2)",
-                        params![scope, limit],
-                    )?;
+                             LIMIT -1 OFFSET ?2";
+                        if log.on {
+                            let gone: Vec<(String, String, i64)> = tx
+                                .prepare(OVER)?
+                                .query_map(params![scope, limit], |r| {
+                                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                                })?
+                                .collect::<rusqlite::Result<_>>()?;
+                            for (gc, ge, gday) in gone {
+                                if let Ok(gc) = gc.parse() {
+                                    log.push(|| StandingEvent::Displaced {
+                                        community: gc,
+                                        endpoint: ge,
+                                        day: gday,
+                                        at_ms: now,
+                                    });
+                                }
+                            }
+                        }
+                        tx.execute(
+                            &format!(
+                                "DELETE FROM community_work_pending
+                                 WHERE (community, endpoint, day) IN ({OVER})"
+                            ),
+                            params![scope, limit],
+                        )?;
+                    }
+                    if had { Noted::Waiting } else { Noted::SetsFull }
                 }
             }
-        }
+        };
+        log.push(|| StandingEvent::WorkNoted {
+            community: *community,
+            endpoint: *endpoint,
+            day,
+            authors: authors.iter().copied().collect(),
+            noted,
+            at_ms: now,
+        });
         tx.commit()?;
+        drop(conn);
+        self.standing_log().keep(log);
         Ok(())
     }
 
@@ -404,8 +573,30 @@ impl Db {
     /// first. Those whose day is 2 days past go first, uncredited, and how
     /// many did is returned with them.
     pub(crate) fn work_to_ask(&self, now: i64, limit: usize) -> Result<(Vec<Waiting>, usize)> {
+        let mut log = self.standing_log().batch();
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
+        if log.on {
+            let gone: Vec<(String, String, i64)> = tx
+                .prepare(
+                    "SELECT DISTINCT community, endpoint, day FROM community_work_pending
+                     WHERE day < ?1",
+                )?
+                .query_map(params![day_of(now) - 1], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            for (c, e, day) in gone {
+                if let Ok(c) = c.parse() {
+                    log.push(|| StandingEvent::Expired {
+                        community: c,
+                        endpoint: e,
+                        day,
+                        at_ms: now,
+                    });
+                }
+            }
+        }
         let expired: i64 = tx.query_row(
             "SELECT COUNT(*) FROM (SELECT DISTINCT community, endpoint, day
                                    FROM community_work_pending WHERE day < ?1)",
@@ -440,6 +631,8 @@ impl Db {
             })?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
+        drop(conn);
+        self.standing_log().keep(log);
         let due = rows
             .into_iter()
             .map(|(c, e, day)| {
@@ -479,6 +672,7 @@ impl Db {
         now: i64,
     ) -> Result<Taken> {
         let held = self.held_assignment(&w.community, &w.endpoint, w.day)?;
+        let mut log = self.standing_log().batch();
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = w.community.to_string();
@@ -502,8 +696,8 @@ impl Db {
                      WHERE community = ?1 AND endpoint = ?2 AND day = ?3",
                     params![c, e, w.day, CONFLICTED],
                 )?;
-                uncredit(&tx, &c, &e, None)?;
-                block(&tx, &c, &e, now)?;
+                uncredit(&tx, &c, &e, None, Removal::Conflict, &mut log)?;
+                block(&tx, &c, &e, now, Removal::Conflict, &mut log)?;
                 Taken::Conflict
             }
             Some(h) if h.state == STOPPED => {
@@ -514,7 +708,7 @@ impl Db {
                 if blocked(&tx, &c, &e, now)? {
                     drop_waiting(&tx)?;
                 } else {
-                    settle(&tx, w, worker)?;
+                    settle(&tx, w, worker, &mut log)?;
                 }
                 Taken::Same
             }
@@ -541,13 +735,15 @@ impl Db {
                         drop_waiting(&tx)?;
                         false
                     } else {
-                        settle(&tx, w, worker)?
+                        settle(&tx, w, worker, &mut log)?
                     };
                     Taken::Kept { credited }
                 }
             }
         };
         tx.commit()?;
+        drop(conn);
+        self.standing_log().keep(log);
         Ok(taken)
     }
 
@@ -560,13 +756,16 @@ impl Db {
         endpoint: &EndpointId,
         now: i64,
     ) -> Result<()> {
+        let mut log = self.standing_log().batch();
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
         let e = endpoint.to_string();
-        uncredit(&tx, &c, &e, None)?;
-        block(&tx, &c, &e, now)?;
+        uncredit(&tx, &c, &e, None, Removal::BadData, &mut log)?;
+        block(&tx, &c, &e, now, Removal::BadData, &mut log)?;
         tx.commit()?;
+        drop(conn);
+        self.standing_log().keep(log);
         Ok(())
     }
 
@@ -917,6 +1116,148 @@ mod tests {
             db.take_assignment(&waiting(20, day), &ans(4), T).unwrap(),
             Taken::Conflict
         );
+    }
+
+    /// With the standing event log on (ADR 0048 §5.6), every day credited
+    /// and every one taken away is logged with why, exactly the rows that
+    /// changed, and only once the write is committed.
+    #[test]
+    fn the_event_log_names_each_day_credited_and_taken_away_and_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        db.standing_log().set(true);
+        let c = gardeners();
+        let day = day_of(T);
+        let removed_in = |log: &[StandingEvent], why: Removal| -> BTreeSet<(PublicKey, i64)> {
+            log.iter()
+                .filter_map(|e| match *e {
+                    StandingEvent::Removed {
+                        subject,
+                        day,
+                        removal,
+                        ..
+                    } if removal == why => Some((subject, day)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The conflict test's world: Bob earns from endpoints 20 and 21.
+        for (e, d) in [(20, day - 2), (20, day - 1), (21, day - 1), (21, day)] {
+            db.note_work(&c, &key(e).public(), d, &by(&[1]), T).unwrap();
+            db.take_assignment(&waiting(e, d), &ans(2), T).unwrap();
+        }
+        db.note_work(&c, &key(20).public(), day, &by(&[1]), T)
+            .unwrap();
+        db.take_assignment(&waiting(20, day), &ans(4), T).unwrap();
+        let log = db.standing_log().take();
+        let credited: Vec<_> = log
+            .iter()
+            .filter_map(|e| match e {
+                StandingEvent::Credited {
+                    subject,
+                    day,
+                    endpoint,
+                    ..
+                } => Some((*subject, *day, endpoint.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            credited,
+            [
+                (key(2).public(), day - 2, key(20).public().to_string()),
+                (key(2).public(), day - 1, key(20).public().to_string()),
+                (key(2).public(), day - 1, key(21).public().to_string()),
+                (key(2).public(), day, key(21).public().to_string()),
+                (key(4).public(), day, key(20).public().to_string()),
+            ]
+        );
+        assert!(log.iter().any(|e| matches!(e, StandingEvent::Credited { day: d, new_day: false, .. } if *d == day - 1)),
+            "Bob's day before yesterday from a second endpoint isn't a new day");
+        // The conflict: the days only endpoint 20 earned go, as Conflict.
+        assert_eq!(
+            db.take_assignment(&waiting(20, day), &ans(2), T + 5)
+                .unwrap(),
+            Taken::Conflict
+        );
+        let log = db.standing_log().take();
+        assert!(log.iter().any(|e| matches!(e, StandingEvent::Blocked { endpoint, until_ms, removal: Removal::Conflict, at_ms, .. }
+            if *endpoint == key(20).public() && *until_ms == T + 5 + KEPT_MS && *at_ms == T + 5)),
+            "blocked from the moment it was found: {log:?}");
+        assert_eq!(
+            removed_in(&log, Removal::Conflict),
+            BTreeSet::from([(key(2).public(), day - 2), (key(4).public(), day)])
+        );
+        assert_eq!(rows(&db, 2), [(day - 1, 1), (day, 1)], "as logged");
+        // Bad data from 21: Bob's days it alone earned go, as BadData.
+        db.work_bad_data(&c, &key(21).public(), T + 6).unwrap();
+        assert_eq!(
+            removed_in(&db.standing_log().take(), Removal::BadData),
+            BTreeSet::from([(key(2).public(), day - 1), (key(2).public(), day)])
+        );
+        assert_eq!(rows(&db, 2), []);
+
+        // Work from endpoint 22 that waits two days unanswered: expired.
+        db.note_work(&c, &key(22).public(), day, &by(&[1]), T)
+            .unwrap();
+        let (_, expired) = db.work_to_ask(T + 2 * DAY_MS, MAX_ASKS_A_ROUND).unwrap();
+        assert_eq!(expired, 1);
+        let log = db.standing_log().take();
+        assert!(
+            log.iter().any(
+                |e| matches!(e, StandingEvent::Expired { endpoint, day: d, .. }
+            if *endpoint == key(22).public().to_string() && *d == day)
+            ),
+            "{log:?}"
+        );
+
+        // Age: a day 30 days before a newer one goes.
+        db.note_work_day(&c, &key(5).public(), T).unwrap();
+        db.note_work_day(&c, &key(5).public(), T + WORK_WINDOW_DAYS * DAY_MS)
+            .unwrap();
+        assert_eq!(
+            removed_in(&db.standing_log().take(), Removal::Age),
+            BTreeSet::from([(key(5).public(), day)])
+        );
+
+        // The bound: with Kim's row, 1,000 more is one subject past it,
+        // which goes, as Bound, and only it.
+        let subject = |i: u16| {
+            let mut b = [9u8; 32];
+            b[..2].copy_from_slice(&i.to_be_bytes());
+            SecretKey::from_bytes(&b).public()
+        };
+        for i in 0..MAX_WORK_SUBJECTS as u16 {
+            db.note_work_day(&c, &subject(i), T + WORK_WINDOW_DAYS * DAY_MS)
+                .unwrap();
+        }
+        let gone = removed_in(&db.standing_log().take(), Removal::Bound);
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        let (who, _) = gone.first().unwrap();
+        assert_eq!(db.work_rows(&c, who).unwrap(), [], "as logged");
+
+        // Displaced: past 256 endpoint-days waiting, the oldest noted goes.
+        let later = T + 40 * DAY_MS;
+        for i in 0..MAX_PENDING as u16 + 1 {
+            db.note_work(
+                &c,
+                &subject(1000 + i),
+                day_of(later),
+                &by(&[1]),
+                later + i64::from(i),
+            )
+            .unwrap();
+        }
+        let displaced: Vec<_> = db
+            .standing_log()
+            .take()
+            .into_iter()
+            .filter_map(|e| match e {
+                StandingEvent::Displaced { endpoint, .. } => Some(endpoint),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(displaced, [subject(1000).to_string()]);
     }
 
     /// The assignment table full: older days go, today's and yesterday's

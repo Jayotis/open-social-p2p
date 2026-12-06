@@ -31,7 +31,21 @@ use crate::{
         now_ms,
     },
     node::Core,
+    standing_events::{StandingEvent, TakenAs},
 };
+
+/// The event logged for a question that got no answer, or one that didn't
+/// check out (`refused`).
+fn failed(w: &Waiting, e: &anyhow::Error, refused: bool) -> StandingEvent {
+    StandingEvent::WorkerFailed {
+        community: w.community,
+        endpoint: w.endpoint,
+        day: w.day,
+        why: format!("{e:#}"),
+        refused,
+        at_ms: now_ms(),
+    }
+}
 
 /// Questions asked at once.
 pub(crate) const ASKS_AT_ONCE: usize = 4;
@@ -60,6 +74,7 @@ impl Core {
     pub(crate) async fn ask_workers(&self) -> Result<usize> {
         let started = Instant::now();
         let diag = &self.community_diag;
+        let log = self.db.standing_log();
         let (due, expired) = self.db.work_to_ask(now_ms(), MAX_ASKS_A_ROUND)?;
         diag.work(WorkEvent::Expired, expired as u64);
         let mut credited = 0;
@@ -75,6 +90,12 @@ impl Core {
             let answers = n0_future::join_all(batch.iter().map(|w| async move {
                 self.db.work_asked(w, now_ms())?;
                 diag.work(WorkEvent::Asked, 1);
+                log.push(|| StandingEvent::WorkerAsked {
+                    community: w.community,
+                    endpoint: w.endpoint,
+                    day: w.day,
+                    at_ms: now_ms(),
+                });
                 let req = CommunityRequest::Worker {
                     community: w.community,
                     day: w.day,
@@ -87,6 +108,7 @@ impl Core {
                     Ok(answer) => answer,
                     Err(e) => {
                         diag.work(WorkEvent::Failed, 1);
+                        log.push(|| failed(w, &e, false));
                         debug!(endpoint = %w.endpoint.fmt_short(), "no day assignment: {e:#}");
                         continue;
                     }
@@ -96,11 +118,27 @@ impl Core {
                     Ok(answered) => answered,
                     Err(e) => {
                         diag.work(WorkEvent::Refused, 1);
+                        log.push(|| failed(w, &e, true));
                         debug!(endpoint = %w.endpoint.fmt_short(), "day assignment not taken: {e:#}");
                         continue;
                     }
                 };
-                match self.db.take_assignment(w, &answered, now_ms())? {
+                let taken = self.db.take_assignment(w, &answered, now_ms())?;
+                log.push(|| StandingEvent::WorkerTaken {
+                    community: w.community,
+                    endpoint: w.endpoint,
+                    day: w.day,
+                    worker: answered.worker,
+                    taken_as: match taken {
+                        Taken::Kept { credited } => TakenAs::Kept { credited },
+                        Taken::Same => TakenAs::Same,
+                        Taken::Conflict => TakenAs::Conflict,
+                        Taken::Declined => TakenAs::Declined,
+                        Taken::Stopped => TakenAs::Stopped,
+                    },
+                    at_ms: now_ms(),
+                });
+                match taken {
                     Taken::Kept { credited: c } => {
                         diag.work(WorkEvent::Kept, 1);
                         if c {

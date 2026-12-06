@@ -169,6 +169,9 @@ pub struct SimSettings {
     /// decisions, with the estimates they used, for `osp-sim`
     /// (`Node::take_community_decisions`).
     pub record_community_decisions: bool,
+    /// Keep the standing event log, for the measured run of ADR 0048 §5.6
+    /// (`Node::take_standing_events`).
+    pub record_standing_events: bool,
     /// Run a community round every few minutes of real time. `osp-sim`
     /// turns it off to run every round itself, on the test clock.
     pub own_community_rounds: bool,
@@ -222,6 +225,7 @@ impl Default for SimSettings {
             community_disk_floor: health::LOW_DISK_BYTES,
             serve_share: None,
             record_community_decisions: false,
+            record_standing_events: false,
             own_community_rounds: true,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
             #[cfg(feature = "sim")]
@@ -604,6 +608,7 @@ impl Node {
         let signer = Signer::load(&home)?;
         let node_key = keys::load(&home.node_key())?;
         let db = Arc::new(Db::open(&home.db())?);
+        db.standing_log().set(sim.record_standing_events);
         // Posts held back from the feed waited for prefetches the last run
         // planned, which are forgotten now: show them.
         db.show_all_held()?;

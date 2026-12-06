@@ -50,7 +50,19 @@ impl Core {
                     policy: POLICY,
                 });
                 match self.sign_community(&c, body) {
-                    Ok(_) => signed += 1,
+                    Ok(id) => {
+                        signed += 1;
+                        self.db.standing_log().push(|| {
+                            crate::standing_events::StandingEvent::VoucherSigned {
+                                community: c,
+                                id,
+                                subject: due.subject,
+                                renews: due.renews,
+                                issuer_basis: vouching.basis.clone(),
+                                at_ms: now,
+                            }
+                        });
+                    }
                     Err(e) => debug!(
                         community = %c.fmt_short(),
                         subject = %due.subject.fmt_short(),
