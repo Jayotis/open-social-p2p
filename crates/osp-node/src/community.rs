@@ -2330,6 +2330,36 @@ impl Node {
         self.core.rejoin_if_due(community)
     }
 
+    /// Signs a note in `community` as the node's owner, naming `media`
+    /// (files already imported for it), and stores it through the checking
+    /// path, as the owner's app will post one. For tests and `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub fn post_community_note(
+        &self,
+        community: &CommunityId,
+        text: &str,
+        media: Vec<osp_proto::community::CommunityMedia>,
+    ) -> Result<ObjectId> {
+        let body = CommunityBody::FixtureNote(osp_proto::community::FixtureNote {
+            content: text.into(),
+            media,
+        });
+        self.core.sign_community(community, body)
+    }
+
+    /// Every identity's standing row in `community` as the node last
+    /// derived it, without bringing it up to now, as `level status
+    /// status_ms office link_pending next_change_ms`. For `osp-sim`'s
+    /// end-of-day lines (ADR 0048 §5.6), which mustn't change what they
+    /// read.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_standing_rows(
+        &self,
+        community: &CommunityId,
+    ) -> Result<std::collections::BTreeMap<String, String>> {
+        self.core.db.standing_snapshot(community)
+    }
+
     /// `identity`'s standing in `community`, refreshed now. For tests.
     #[cfg(feature = "community-fixtures")]
     pub fn community_standing_now(
