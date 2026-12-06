@@ -646,6 +646,35 @@ impl Db {
         Ok((due, expired.max(0) as usize))
     }
 
+    /// Puts `endpoint`'s day `day` in `community` back among those waiting,
+    /// due a question now, though its assignment is kept: for `osp-sim`'s
+    /// changed answer (ADR 0048 §5.6, part 4). Its item is [`ANY_AUTHOR`],
+    /// which never credits a day.
+    #[cfg(feature = "sim")]
+    pub(crate) fn ask_again(
+        &self,
+        community: &CommunityId,
+        endpoint: &EndpointId,
+        day: i64,
+        now: i64,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, e) = (community.to_string(), endpoint.to_string());
+        tx.execute(
+            "INSERT OR IGNORE INTO community_work_pending
+                 (community, endpoint, day, authors, noted_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![c, e, day, ANY_AUTHOR, now],
+        )?;
+        tx.execute(
+            "DELETE FROM community_work_asks WHERE community = ?1 AND endpoint = ?2 AND day = ?3",
+            params![c, e, day],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Notes that `w` was asked at `now`, so it isn't asked again for an
     /// hour, whatever the answer.
     pub(crate) fn work_asked(&self, w: &Waiting, now: i64) -> Result<()> {
@@ -770,14 +799,18 @@ impl Db {
     }
 
     /// The day's worker this node gives `community` on `day`, fixed the
-    /// first time it's read and never changed (ADR 0048, "A shared node").
-    /// A node carries one identity, its owner, so for now that's who it
-    /// is; the rule is `day_worker`'s, with the days given lately.
+    /// first time it's read and never changed (ADR 0048, "A shared node"):
+    /// the rule is `day_worker`'s among `candidates`, the identities the
+    /// node carries the community for, with the days given lately. Who the
+    /// candidates are is read only when a day is fixed, so a change of
+    /// allocation applies from the first day not yet fixed, and a fixed day
+    /// stays as it is. A node carries one identity, its owner, outside
+    /// `osp-sim`.
     pub(crate) fn day_worker(
         &self,
         community: &CommunityId,
         day: i64,
-        owner: &PublicKey,
+        candidates: &[PublicKey],
         now: i64,
     ) -> Result<PublicKey> {
         let conn = self.conn();
@@ -793,23 +826,27 @@ impl Db {
         let worker = match fixed {
             Some(w) => w.parse()?,
             None => {
-                let recent: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM community_day_workers
-                     WHERE community = ?1 AND identity = ?2 AND day < ?3 AND day >= ?3 - 30",
-                    params![c, owner.to_string(), day],
-                    |r| r.get(0),
-                )?;
-                let standing = super::community_standing::read(&tx, community, owner)?;
-                let standing_until = match standing.status {
-                    osp_proto::standing::Status::Member { valid_until } => Some(valid_until),
-                    _ => None,
-                };
-                let worker = day_worker(&[Candidate {
-                    identity: *owner,
-                    standing_until,
-                    recent_days: recent.clamp(0, 30) as u32,
-                }])
-                .unwrap_or(*owner);
+                anyhow::ensure!(!candidates.is_empty(), "no identity to give the day to");
+                let mut each = Vec::with_capacity(candidates.len());
+                for who in candidates {
+                    let recent: i64 = tx.query_row(
+                        "SELECT COUNT(*) FROM community_day_workers
+                         WHERE community = ?1 AND identity = ?2 AND day < ?3 AND day >= ?3 - 30",
+                        params![c, who.to_string(), day],
+                        |r| r.get(0),
+                    )?;
+                    let standing = super::community_standing::read(&tx, community, who)?;
+                    let standing_until = match standing.status {
+                        osp_proto::standing::Status::Member { valid_until } => Some(valid_until),
+                        _ => None,
+                    };
+                    each.push(Candidate {
+                        identity: *who,
+                        standing_until,
+                        recent_days: recent.clamp(0, 30) as u32,
+                    });
+                }
+                let worker = day_worker(&each).unwrap_or(candidates[0]);
                 tx.execute(
                     "INSERT INTO community_day_workers (community, day, identity)
                      VALUES (?1, ?2, ?3)",
@@ -828,8 +865,13 @@ impl Db {
     }
 
     /// Fixes today's and tomorrow's day workers of every active
-    /// subscription, so each is set before its day starts.
-    pub(crate) fn fix_day_workers(&self, owner: &PublicKey, now: i64) -> Result<()> {
+    /// subscription, so each is set before its day starts, among the
+    /// candidates `candidates` gives for each community.
+    pub(crate) fn fix_day_workers(
+        &self,
+        candidates: impl Fn(&CommunityId) -> Vec<PublicKey>,
+        now: i64,
+    ) -> Result<()> {
         let active: Vec<CommunityId> = self
             .subscriptions()?
             .into_iter()
@@ -838,7 +880,7 @@ impl Db {
             .collect();
         for c in active {
             for day in [day_of(now), day_of(now) + 1] {
-                self.day_worker(&c, day, owner, now)?;
+                self.day_worker(&c, day, &candidates(&c), now)?;
             }
         }
         Ok(())
@@ -1570,6 +1612,49 @@ mod tests {
         assert_eq!(rows(&db, 2), [(day - 1, MAX_SOURCES_A_ROW)]);
     }
 
+    /// An allocation change applies from the first UTC day whose worker
+    /// isn't fixed yet, and a fixed day stays (ADR 0048, "A shared node"):
+    /// made before tomorrow is fixed, from tomorrow; made after, from the
+    /// day after; and the same once the database is opened again.
+    #[test]
+    fn an_allocation_change_applies_from_the_first_day_not_yet_fixed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (kim, sam) = (key(5).public(), key(4).public());
+        let day = day_of(T);
+        let (before, after) = (gardeners(), CommunityId::from_bytes([8; 32]));
+        {
+            let db = open(&dir);
+            // Before: only today is fixed when the change comes.
+            assert_eq!(db.day_worker(&before, day, &[kim], T).unwrap(), kim);
+            assert_eq!(db.day_worker(&before, day + 1, &[sam], T).unwrap(), sam);
+            // After: today and tomorrow are fixed, as a round leaves them.
+            assert_eq!(db.day_worker(&after, day, &[kim], T).unwrap(), kim);
+            assert_eq!(db.day_worker(&after, day + 1, &[kim], T).unwrap(), kim);
+            assert_eq!(db.day_worker(&after, day + 1, &[sam], T).unwrap(), kim);
+            assert_eq!(db.day_worker(&after, day + 2, &[sam], T).unwrap(), sam);
+        }
+        // Opened again with the allocation changed back: the fixed days stay.
+        let db = open(&dir);
+        for (c, d, worker) in [
+            (before, day, kim),
+            (before, day + 1, sam),
+            (after, day, kim),
+            (after, day + 1, kim),
+            (after, day + 2, sam),
+        ] {
+            assert_eq!(db.day_worker(&c, d, &[kim], T).unwrap(), worker, "day {d}");
+        }
+        assert_eq!(db.day_worker(&after, day + 3, &[kim], T).unwrap(), kim);
+        // Among several, the rule's choice is fixed the same way.
+        let shared = CommunityId::from_bytes([9; 32]);
+        let first = db.day_worker(&shared, day, &[kim, sam], T).unwrap();
+        assert_eq!(db.day_worker(&shared, day, &[sam], T).unwrap(), first);
+        assert!(
+            db.day_worker(&shared, day, &[], T).is_ok(),
+            "a fixed day needs no candidates"
+        );
+    }
+
     #[test]
     fn the_days_worker_is_fixed_once_and_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -1577,16 +1662,22 @@ mod tests {
         let day = day_of(T);
         {
             let db = open(&dir);
-            assert_eq!(db.day_worker(&gardeners(), day, &kim, T).unwrap(), kim);
+            assert_eq!(db.day_worker(&gardeners(), day, &[kim], T).unwrap(), kim);
         }
         let db = open(&dir);
         // Fixed: whoever asks, and even were the owner someone else now.
-        assert_eq!(db.day_worker(&gardeners(), day, &sam, T).unwrap(), kim);
-        assert_eq!(db.day_worker(&gardeners(), day + 1, &sam, T).unwrap(), sam);
+        assert_eq!(db.day_worker(&gardeners(), day, &[sam], T).unwrap(), kim);
+        assert_eq!(
+            db.day_worker(&gardeners(), day + 1, &[sam], T).unwrap(),
+            sam
+        );
         // Kept 30 days.
         let later = T + 31 * DAY_MS;
-        db.day_worker(&gardeners(), day_of(later), &sam, later)
+        db.day_worker(&gardeners(), day_of(later), &[sam], later)
             .unwrap();
-        assert_eq!(db.day_worker(&gardeners(), day, &sam, later).unwrap(), sam);
+        assert_eq!(
+            db.day_worker(&gardeners(), day, &[sam], later).unwrap(),
+            sam
+        );
     }
 }

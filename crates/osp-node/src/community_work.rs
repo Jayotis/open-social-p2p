@@ -66,6 +66,19 @@ impl Core {
             .note_work(community, &endpoint, day_of(now), &authors, now)
     }
 
+    /// The identities this node carries `community` for: its owner, or
+    /// those `osp-sim` set for a shared node. Read only when a day's worker
+    /// is fixed, so a change applies from the first day not yet fixed.
+    pub(crate) fn day_candidates(&self, community: &CommunityId) -> Vec<PublicKey> {
+        self.day_worker_candidates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(community)
+            .filter(|c| !c.is_empty())
+            .cloned()
+            .unwrap_or_else(|| vec![self.signer.identity()])
+    }
+
     /// Asks the endpoints of work waiting for its assignment whose it was,
     /// up to [`MAX_ASKS_A_ROUND`] a round, [`ASKS_AT_ONCE`] at a time,
     /// stopping once the round has spent [`ASK_BUDGET`] on them, so slow
@@ -192,6 +205,7 @@ impl Core {
         community: &CommunityId,
         day: i64,
         key: &SecretKey,
+        asker: &EndpointId,
     ) -> Result<CommunityResponse> {
         let now = now_ms();
         ensure!(
@@ -202,8 +216,19 @@ impl Core {
             answers_for(day, now),
             "this node answers for today and yesterday only"
         );
-        let owner = self.signer.identity();
-        let worker = self.db.day_worker(community, day, &owner, now)?;
+        let lie = self.sim.worker_answer.as_ref().and_then(|hook| {
+            (hook.0)(&crate::node::WorkerQuestion {
+                asker: *asker,
+                community: *community,
+                day,
+            })
+        });
+        let worker = match lie {
+            Some(named) => named,
+            None => self
+                .db
+                .day_worker(community, day, &self.day_candidates(community), now)?,
+        };
         let profile = self
             .db
             .profile(&worker)?
@@ -265,6 +290,84 @@ pub(crate) fn check_assignment(
         profile_ms,
         key_ms,
     })
+}
+
+/// What `osp-sim` does with work and the day's worker, for the measured
+/// run of ADR 0048 §5.6. Each goes through the node's own signing, checking
+/// and keeping; only who is a candidate, which question is asked again and
+/// which voucher is signed are the harness's choice.
+#[cfg(feature = "sim")]
+impl crate::Node {
+    /// The identities this node carries `community` for, as a shared node
+    /// would: the day's worker is chosen among them by the node's own rule.
+    /// A change applies from the first day whose worker isn't fixed yet;
+    /// a fixed day stays. Empty: the owner alone. Kept in memory only, so
+    /// it's set again after a restart.
+    pub fn set_day_worker_candidates(&self, community: CommunityId, candidates: Vec<PublicKey>) {
+        self.core
+            .day_worker_candidates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(community, candidates);
+    }
+
+    /// The day's worker this node has fixed for `community` on `day`, fixing
+    /// it now among the candidates if it isn't yet.
+    pub fn day_worker_now(&self, community: &CommunityId, day: i64) -> Result<PublicKey> {
+        self.core.db.day_worker(
+            community,
+            day,
+            &self.core.day_candidates(community),
+            now_ms(),
+        )
+    }
+
+    /// Keeps `profile`, another identity's, as a profile received would
+    /// be: a shared node's answers carry the profile of the day's worker.
+    pub fn keep_profile(&self, profile: &SignedObject) -> Result<()> {
+        let Payload::Person(person) = profile.verify()? else {
+            bail!("not a profile");
+        };
+        self.core.db.upsert_profile(&person, profile)
+    }
+
+    /// Has the next round ask `endpoint` again whose day `day` was in
+    /// `community`, though an assignment is kept for it: the receiver's
+    /// half of a changed answer (§5.6, part 4). Without it a receiver never
+    /// asks twice, so a changed answer would never reach it. The answer
+    /// goes through the same check and `take_assignment` as any.
+    pub fn ask_worker_again(
+        &self,
+        community: &CommunityId,
+        endpoint: &EndpointId,
+        day: i64,
+    ) -> Result<()> {
+        self.core.db.ask_again(community, endpoint, day, now_ms())
+    }
+
+    /// Signs a membership voucher for `subject` whatever the node's own
+    /// rules say: a circle's or a withdrawn member's (§5.6, parts 7 and 8).
+    /// It goes through the checking path, and the walk decides it, as for
+    /// any voucher.
+    pub fn sign_voucher_anyway(
+        &self,
+        community: &CommunityId,
+        subject: PublicKey,
+        renews: Option<osp_proto::ObjectId>,
+        issuer_basis: osp_proto::standing::IssuerBasis,
+    ) -> Result<osp_proto::ObjectId> {
+        self.core.sign_community(
+            community,
+            osp_proto::community::CommunityBody::MembershipVoucher(
+                osp_proto::standing::MembershipVoucher {
+                    subject,
+                    renews,
+                    issuer_basis,
+                    policy: osp_proto::standing::POLICY,
+                },
+            ),
+        )
+    }
 }
 
 #[cfg(test)]

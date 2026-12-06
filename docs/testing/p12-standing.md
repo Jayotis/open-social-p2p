@@ -84,7 +84,7 @@ Kim, Sam and Jo share one node with one endpoint, automatic allocation. Kim carr
 | --- | --- |
 | One identity an endpoint-day | At every receiver, every endpoint, community and day is credited to at most one identity: **0** exceptions |
 | The same answer everywhere | For each community and day, every receiver that asked the shared endpoint was told the same identity: **0** differences |
-| Fixed in advance | The day's worker for each community and day is the one the node stored before the day started: **0** changes, including on the day of a restart (day 30) and of an allocation change in settings (day 60, taking effect day 61) |
+| Fixed in advance | The day's worker for each community and day is the one the node stored before the day started: **0** changes, including on the day of a restart (day 30) and of allocation changes in settings. Allocation changes apply from the first UTC day whose worker assignment has not already been fixed. Previously fixed assignments remain unchanged. Two changes: one on day 60 after tomorrow's worker is fixed, taking effect day 62, with a restart on day 61; one on day 90 before tomorrow's is fixed, taking effect day 91. Each is checked against the day it was due |
 | Each earns standing | Kim in Philosophy and Sam in Gardening earn it within part 1's 30 days. In Cooking, all three have earned it by day 50, and each is a Reader, at their own node, on at least 95% of days from then to day 120 |
 | Who needed it most | **Reported:** in Cooking, the day's worker each day, beside each one's `valid_until` then. Days given to someone other than the one whose standing ended soonest: **0**, apart from settings' days |
 
