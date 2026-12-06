@@ -53,6 +53,7 @@ mod replying;
 pub mod simnet;
 mod sky;
 mod social;
+mod standing_events;
 mod store;
 mod strangers;
 mod sync;

@@ -2026,6 +2026,8 @@ pub struct SwarmMember {
 /// connection pool later.
 pub struct Db {
     conn: Mutex<Connection>,
+    /// The standing event log, off but in `osp-sim` (ADR 0048 §5.6).
+    events: crate::standing_events::EventLog,
 }
 
 /// The current time in Unix milliseconds, from the one clock (ADR 0045).
@@ -2049,7 +2051,13 @@ impl Db {
             .with_context(|| format!("building the community views of {}", path.display()))?;
         Ok(Self {
             conn: Mutex::new(conn),
+            events: Default::default(),
         })
+    }
+
+    /// The standing event log (`SimSettings::record_standing_events`).
+    pub(crate) fn standing_log(&self) -> &crate::standing_events::EventLog {
+        &self.events
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {

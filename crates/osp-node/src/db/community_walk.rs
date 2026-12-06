@@ -62,6 +62,9 @@ pub(crate) struct WalkStep {
     pub refused: usize,
     /// Undecided vouchers are left for the next batch.
     pub more: bool,
+    /// Each verdict reached, in order: the voucher, `valid`, `waiting` or
+    /// `refused`, and why if refused. For the standing event log.
+    pub verdicts: Vec<(ObjectId, &'static str, Option<String>)>,
 }
 
 /// Whether `id` is a voucher this node refused or displaced. It isn't
@@ -442,6 +445,11 @@ fn keep(
 ) -> Result<()> {
     let id_s = id.to_string();
     step.decided += 1;
+    step.verdicts.push(match verdict {
+        Verdict::Valid => (*id, "valid", None),
+        Verdict::Waiting { .. } => (*id, "waiting", None),
+        Verdict::Refused(reason) => (*id, "refused", Some(reason.to_string())),
+    });
     match verdict {
         Verdict::Valid => {
             step.valid += 1;

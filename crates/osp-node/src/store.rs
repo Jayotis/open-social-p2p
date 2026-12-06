@@ -542,6 +542,21 @@ impl ContentStore {
         tally: &Tally,
     ) -> Result<()> {
         let now = now_ms();
+        self.db.standing_log().push(|| {
+            let endpoint = |node: &EndpointId| {
+                tally
+                    .reached_at
+                    .iter()
+                    .find(|(n, _)| n == node)
+                    .map_or(*node, |(_, e)| *e)
+            };
+            crate::standing_events::StandingEvent::FileDone {
+                community: *community,
+                blob: *blob,
+                sources: tally.sent.iter().map(|(n, b)| (endpoint(n), *b)).collect(),
+                at_ms: now,
+            }
+        });
         for (node, bytes) in &tally.sent {
             if *bytes > 0 {
                 self.db.note_confirmed(community, blob, node, now)?;
@@ -1005,6 +1020,14 @@ impl ContentStore {
                 .communities_using(&to_blob_hash(hash))
                 .and_then(|communities| {
                     let now = now_ms();
+                    self.db.standing_log().push(|| {
+                        crate::standing_events::StandingEvent::BadData {
+                            endpoint: source.endpoint,
+                            blob: to_blob_hash(hash),
+                            communities: communities.clone(),
+                            at_ms: now,
+                        }
+                    });
                     for c in communities {
                         self.db
                             .bad_partner(&c, &source.node, &source.endpoint, now)?;
