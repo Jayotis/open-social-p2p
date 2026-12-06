@@ -1,0 +1,75 @@
+//! `osp-standing`: the measured run of community standing (ADR 0048 §5.6,
+//! `docs/testing/p12-standing.md`). Each part runs in its own world and
+//! writes its logs and report into `--dir`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, bail};
+use clap::{Parser, Subcommand};
+use osp_sim::standing::part1;
+
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Runs one part on one seed.
+    Part {
+        /// The part, 1 to 12. Only part 1 is built so far.
+        number: u32,
+        #[arg(long)]
+        seed: u64,
+        /// An empty directory for the nodes' homes, logs and report.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Fewer days, to try the harness. A measured run keeps 120.
+        #[arg(long, default_value_t = 120)]
+        days: i64,
+    },
+    /// The report again, from the logs a run under `--dir` wrote.
+    Table {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+}
+
+fn empty(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if std::fs::read_dir(dir)?.next().is_some() {
+        bail!("{} isn't empty", dir.display());
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .init();
+    match Cli::parse().command {
+        Command::Part {
+            number,
+            seed,
+            dir,
+            days,
+        } => {
+            if number != 1 {
+                bail!("part {number} isn't built yet");
+            }
+            empty(&dir)?;
+            let s = part1::Settings {
+                days,
+                ..part1::Settings::new(dir, seed)
+            };
+            println!("{}", part1::run(&s).await?);
+        }
+        Command::Table { dir } => println!("{}", part1::table(&dir)?),
+    }
+    Ok(())
+}

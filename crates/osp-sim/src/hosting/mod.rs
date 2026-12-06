@@ -148,6 +148,15 @@ impl Peer {
             Err(_) => bail!("{}'s node is still in use", self.name),
         }
     }
+
+    /// `shutdown`, ending the node's standing event log with `Stopped` and
+    /// handing back the events not yet taken.
+    pub async fn shutdown_taking_events(self) -> Result<Vec<osp_node::community::Logged>> {
+        match Arc::try_unwrap(self.node) {
+            Ok(node) => node.shutdown_taking_events().await,
+            Err(_) => bail!("{}'s node is still in use", self.name),
+        }
+    }
 }
 
 /// A set of node indexes, for any number of nodes.

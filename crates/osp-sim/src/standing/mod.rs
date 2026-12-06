@@ -1,0 +1,353 @@
+//! The measured run of community standing (ADR 0048 §5.6), as
+//! `docs/testing/p12-standing.md` sets it out: real nodes on the simulated
+//! network, on the test clock, a round each 3 minutes as the node's own
+//! loop does. `osp-standing` runs it.
+//!
+//! **Every mark is judged from files.** A run writes, under its directory:
+//!
+//! - `nodes.json`: each node's name, community, identity and endpoint, so
+//!   the judge can map endpoints and identities to nodes;
+//! - `nodes/<name>/events.jsonl`: the node's standing event log
+//!   (`osp_node::community::Logged`), one event a line, taken each hour and
+//!   at shutdown;
+//! - `nodes/<name>/days.jsonl`: one line at the end of each test day, the
+//!   standing the node derives for every identity, a hash of its
+//!   membership-scope records, its `CommunityDiag` for the day, its rounds
+//!   and what its log cost;
+//! - `harness.jsonl`: what the harness did (foundings, joins, posts,
+//!   outages, returns, shutdowns), each with its test time;
+//! - `run.jsonl`: each test day's wall time and the process's CPU and
+//!   memory.
+//!
+//! `report.md` is built from these only (`table`), so every mark can be
+//! rechecked from them.
+//!
+//! - `part1`: a quiet community and a busy one.
+
+pub mod part1;
+
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{BufRead, BufReader, BufWriter, Write},
+    path::Path,
+};
+
+use anyhow::{Context, Result};
+use osp_node::{
+    Node,
+    community::{CommunityDiag, Logged},
+};
+use osp_proto::{
+    ObjectId, Payload,
+    community::{CommunityId, KindScope, Scope},
+};
+use serde::{Deserialize, Serialize};
+
+/// A node of the run, as `nodes.json` lists it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeInfo {
+    pub name: String,
+    pub community: String,
+    pub identity: String,
+    /// The media endpoint: others reach it by this, and its work is noted
+    /// from it.
+    pub media: String,
+    pub founder: bool,
+    /// When it subscribed, on the test clock.
+    pub joined_ms: i64,
+}
+
+/// Something the harness did, as `harness.jsonl` lists it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Happened {
+    Founded {
+        community: String,
+        id: String,
+        by: String,
+        founders: Vec<String>,
+        at_ms: i64,
+    },
+    Joined {
+        node: String,
+        community: String,
+        contact: String,
+        founder: bool,
+        at_ms: i64,
+    },
+    Posted {
+        node: String,
+        community: String,
+        id: String,
+        text_bytes: usize,
+        /// The file the post names, and its bytes.
+        file: Option<(String, usize)>,
+        at_ms: i64,
+    },
+    /// A post the harness meant to make and couldn't.
+    NotPosted {
+        node: String,
+        community: String,
+        why: String,
+        at_ms: i64,
+    },
+    Away {
+        node: String,
+        until_ms: i64,
+        at_ms: i64,
+    },
+    Back {
+        node: String,
+        at_ms: i64,
+    },
+    Stopped {
+        node: String,
+        at_ms: i64,
+    },
+}
+
+/// One node's end of a test day, as `days.jsonl` lists it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DayLine {
+    pub day: i64,
+    pub at_ms: i64,
+    pub online: bool,
+    /// Its time online that day, on the test clock.
+    pub online_ms: i64,
+    /// Every identity's row, as the node last derived it: `level status
+    /// status_ms office link_pending next_change_ms`.
+    pub standing: BTreeMap<String, String>,
+    /// The membership-scope records it holds, and the founding record:
+    /// how many, and a hash of their sorted IDs. Two nodes with the same
+    /// hash hold the same records.
+    pub scope_records: usize,
+    pub scope_hash: String,
+    /// What its community rounds did that day.
+    pub diag: CommunityDiag,
+    /// Its rounds that day, and their wall time, together and the longest.
+    pub rounds: u64,
+    pub round_ms: u64,
+    pub round_ms_max: u64,
+    /// Its log that day: events and their bytes as written.
+    pub events: u64,
+    pub event_bytes: u64,
+    /// Its home on disk at the day's end.
+    pub disk_bytes: u64,
+}
+
+/// A test day of the run, as `run.jsonl` lists it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RunDay {
+    pub day: i64,
+    pub wall_secs: f64,
+    pub cpu_secs: f64,
+    pub peak_memory: u64,
+    pub nodes: usize,
+    pub online: usize,
+}
+
+/// Appends JSON lines to a file.
+pub struct Lines(BufWriter<File>);
+
+impl Lines {
+    pub fn create(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(Self(BufWriter::new(
+            File::create(path).with_context(|| path.display().to_string())?,
+        )))
+    }
+
+    /// Writes `value` as one line, and returns its bytes.
+    pub fn put(&mut self, value: &impl Serialize) -> Result<u64> {
+        let mut line = serde_json::to_vec(value)?;
+        line.push(b'\n');
+        self.0.write_all(&line)?;
+        Ok(line.len() as u64)
+    }
+
+    pub fn flush(&mut self) -> Result<()> {
+        Ok(self.0.flush()?)
+    }
+}
+
+/// Reads a JSON-lines file.
+pub fn read_lines<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    BufReader::new(file)
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            serde_json::from_str(&l?).with_context(|| format!("{}:{}", path.display(), i + 1))
+        })
+        .collect()
+}
+
+/// The membership-scope records `node` holds in `community`, with its
+/// founding record: how many, and a hash of their sorted IDs.
+pub fn scope_of(node: &Node, community: &CommunityId) -> Result<(usize, String)> {
+    let mut ids: Vec<ObjectId> = Vec::new();
+    for id in node.community_live(community)? {
+        let Some(obj) = node.community_record(&id)? else {
+            continue;
+        };
+        let Ok(Payload::Community(record)) = obj.stored_payload() else {
+            continue;
+        };
+        let founding = record.community.is_none();
+        let membership = matches!(record.body.scope(), KindScope::Is(Scope::Membership));
+        if founding || membership {
+            ids.push(id);
+        }
+    }
+    ids.sort_unstable();
+    let mut all = Vec::with_capacity(ids.len() * 32);
+    for id in &ids {
+        all.extend_from_slice(id.as_bytes());
+    }
+    Ok((ids.len(), ObjectId::of(&all).to_string()))
+}
+
+/// Whether a standing row is a member's: a Reader or above, recognized.
+pub fn is_member(row: &str) -> bool {
+    let mut words = row.split(' ');
+    let level = words.next().unwrap_or("");
+    let status = words.next().unwrap_or("");
+    status == "member" && matches!(level, "reader" | "writer" | "moderator" | "founder")
+}
+
+/// One node's event stream, checked for completeness: sessions numbered
+/// from 0 with no gap, each opened by `Started` and closed by `Stopped`.
+#[derive(Debug, Clone, Default)]
+pub struct Stream {
+    pub events: u64,
+    pub sessions: usize,
+    /// Each break: the line, and what was wrong.
+    pub breaks: Vec<(usize, String)>,
+}
+
+impl Stream {
+    pub fn complete(&self) -> bool {
+        self.breaks.is_empty() && self.sessions > 0
+    }
+}
+
+/// Checks the event stream in `path`. Events are read as plain JSON, so
+/// the check depends only on `seq` and each event's name.
+pub fn check_stream(path: &Path) -> Result<Stream> {
+    let mut s = Stream::default();
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    // The next number due, and whether the open session has stopped.
+    let mut next: Option<u64> = None;
+    let mut stopped = true;
+    for (i, line) in BufReader::new(file).lines().enumerate() {
+        let n = i + 1;
+        let v: serde_json::Value =
+            serde_json::from_str(&line?).with_context(|| format!("{}:{n}", path.display()))?;
+        let seq = v["seq"].as_u64();
+        let name = v["event"]
+            .as_object()
+            .and_then(|o| o.keys().next().cloned())
+            .unwrap_or_default();
+        s.events += 1;
+        let Some(seq) = seq else {
+            s.breaks.push((n, "no sequence number".into()));
+            continue;
+        };
+        if name == "Started" {
+            if !stopped {
+                s.breaks
+                    .push((n, "a session began before the last one stopped".into()));
+            }
+            if seq != 0 {
+                s.breaks
+                    .push((n, format!("a session began at {seq}, not 0")));
+            }
+            s.sessions += 1;
+            stopped = false;
+            next = Some(seq + 1);
+            continue;
+        }
+        match next {
+            None => s.breaks.push((n, "an event before any session".into())),
+            Some(_) if stopped => s.breaks.push((n, format!("{name} after `Stopped`"))),
+            Some(due) if seq != due => {
+                s.breaks.push((n, format!("{seq} where {due} was due")));
+            }
+            Some(_) => {}
+        }
+        next = Some(seq + 1);
+        if name == "Stopped" {
+            stopped = true;
+        }
+    }
+    if !stopped {
+        s.breaks.push((
+            s.events as usize,
+            "the last session has no `Stopped`".into(),
+        ));
+    }
+    Ok(s)
+}
+
+/// Writes `events` to `out`, returning how many and their bytes.
+pub fn write_events(out: &mut Lines, events: &[Logged]) -> Result<(u64, u64)> {
+    let mut bytes = 0;
+    for e in events {
+        bytes += out.put(e)?;
+    }
+    Ok((events.len() as u64, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream of `(seq, event name)` lines, checked.
+    fn check(lines: &[(u64, &str)]) -> Stream {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let text: String = lines
+            .iter()
+            .map(|(seq, name)| {
+                format!("{{\"seq\":{seq},\"event\":{{\"{name}\":{{\"at_ms\":0}}}}}}\n")
+            })
+            .collect();
+        std::fs::write(&path, text).unwrap();
+        check_stream(&path).unwrap()
+    }
+
+    #[test]
+    fn two_whole_sessions_are_complete() {
+        let s = check(&[
+            (0, "Started"),
+            (1, "Asked"),
+            (2, "Stopped"),
+            (0, "Started"),
+            (1, "Stopped"),
+        ]);
+        assert!(s.complete(), "{:?}", s.breaks);
+        assert_eq!((s.sessions, s.events), (2, 5));
+    }
+
+    #[test]
+    fn a_gap_a_lost_stop_and_an_unended_session_are_each_breaks() {
+        let gap = check(&[(0, "Started"), (2, "Asked"), (3, "Stopped")]);
+        assert_eq!(gap.breaks, [(2, "2 where 1 was due".to_string())]);
+        let restarted = check(&[(0, "Started"), (1, "Asked"), (0, "Started"), (1, "Stopped")]);
+        assert_eq!(
+            restarted.breaks,
+            [(3, "a session began before the last one stopped".to_string())]
+        );
+        let unended = check(&[(0, "Started"), (1, "Asked")]);
+        assert_eq!(
+            unended.breaks,
+            [(2, "the last session has no `Stopped`".to_string())]
+        );
+        let nothing = check(&[]);
+        assert!(!nothing.complete(), "no session isn't a complete stream");
+        let late = check(&[(0, "Started"), (1, "Stopped"), (2, "Asked")]);
+        assert_eq!(late.breaks, [(3, "Asked after `Stopped`".to_string())]);
+    }
+}
