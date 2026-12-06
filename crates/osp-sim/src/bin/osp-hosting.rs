@@ -1,11 +1,12 @@
-//! `osp-hosting`: the exploratory run of community hosting (ADR 0047 §4.6,
-//! `docs/testing/p12-hosting.md`). Each part writes its report into `--dir`.
+//! `osp-hosting`: the exploratory and measured runs of community hosting
+//! (ADR 0047 §4.6, `docs/testing/p12-hosting.md`). Each part writes its
+//! report into `--dir`.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use osp_sim::hosting::{grid, scale};
+use osp_sim::hosting::{grid, growth, scale};
 
 #[derive(Parser)]
 #[command(version)]
@@ -54,6 +55,26 @@ enum Part {
         delay: u64,
         #[arg(long, default_value_t = 10)]
         days: i64,
+    },
+    /// The measured run's part 1: one community growing to 1,000
+    /// subscribers. With `--trial-hours`, a trial that says how long the
+    /// run would take.
+    Growth {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 101)]
+        seed: u64,
+        #[arg(long, default_value_t = 1000)]
+        subscribers: usize,
+        #[arg(long, default_value_t = 6)]
+        days: i64,
+        #[arg(long)]
+        trial_hours: Option<i64>,
+    },
+    /// Part 1's report again, from what a run under `--dir` saved.
+    GrowthTable {
+        #[arg(long)]
+        dir: PathBuf,
     },
     /// The tables and the decision for every cell found under `--dir`, one
     /// level down.
@@ -143,6 +164,24 @@ async fn main() -> Result<()> {
             };
             println!("{}", scale::report(&scale::run(&s).await?));
         }
+        Part::Growth {
+            dir,
+            seed,
+            subscribers,
+            days,
+            trial_hours,
+        } => {
+            empty(&dir)?;
+            let s = growth::Settings {
+                dir,
+                seed,
+                subscribers,
+                days,
+                trial_hours,
+            };
+            println!("{}", growth::run(&s).await?);
+        }
+        Part::GrowthTable { dir } => println!("{}", growth::table(&dir)?),
         Part::Table { dir } => println!("{}", table(&dir)?),
     }
     Ok(())

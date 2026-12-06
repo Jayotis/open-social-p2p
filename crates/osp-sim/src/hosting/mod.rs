@@ -9,11 +9,20 @@
 //!   stale confirmations and one operator behind four endpoints.
 //! - `scale`: part 1b, one node's estimates with 3,000 files and the
 //!   node's daily check budget.
+//!
+//! The measured run (the same document's marks) adds a part each:
+//!
+//! - `growth`: part 1, one community growing to 1,000 subscribers.
 
 pub mod grid;
+pub mod growth;
 pub mod scale;
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use iroh::EndpointId;
@@ -55,14 +64,18 @@ pub fn clock_to(ms: i64) {
 /// A subscriber's node, which can go away and come back. Away, it's cut
 /// off the simulated network: nothing it sends or is sent arrives, and the
 /// harness runs no rounds on it, as if it were switched off with its home
-/// kept.
+/// kept. Its time online is kept on the test clock, for the marks with a
+/// deadline.
 pub struct Peer {
     pub name: String,
-    pub node: Node,
+    pub node: Arc<Node>,
     /// Its media endpoint, which others reach it by and count copies by.
     pub media: EndpointId,
+    pub home: PathBuf,
     net: SimNet,
     away: bool,
+    /// Test-clock spans online: each start, and its end once it went away.
+    spans: Vec<(i64, Option<i64>)>,
 }
 
 impl Peer {
@@ -88,10 +101,12 @@ impl Peer {
         let media = node.media_addr().await.context("no media endpoint")?.id;
         Ok(Self {
             name: name.into(),
-            node,
+            node: Arc::new(node),
             media,
+            home,
             net: net.clone(),
             away: false,
+            spans: vec![(osp_proto::clock::now_ms(), None)],
         })
     }
 
@@ -101,9 +116,130 @@ impl Peer {
 
     /// Cuts the node off, or connects it again.
     pub fn set_online(&mut self, online: bool) {
+        if online == self.online() {
+            return;
+        }
+        let now = osp_proto::clock::now_ms();
+        if online {
+            self.spans.push((now, None));
+        } else if let Some(last) = self.spans.last_mut() {
+            last.1 = Some(now);
+        }
         self.net.set_online(self.media, online);
         self.away = !online;
     }
+
+    /// Its time online, in test-clock ms, between `from` and `to`.
+    pub fn online_between(&self, from: i64, to: i64) -> i64 {
+        let now = osp_proto::clock::now_ms();
+        self.spans
+            .iter()
+            .map(|&(a, b)| {
+                let (a, b) = (a.max(from), b.unwrap_or(now).min(to));
+                (b - a).max(0)
+            })
+            .sum()
+    }
+
+    pub async fn shutdown(self) -> Result<()> {
+        match Arc::try_unwrap(self.node) {
+            Ok(node) => node.shutdown().await,
+            Err(_) => bail!("{}'s node is still in use", self.name),
+        }
+    }
+}
+
+/// A set of node indexes, for any number of nodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Bits(pub Vec<u64>);
+
+impl Bits {
+    pub fn insert(&mut self, n: usize) {
+        let w = n / 64;
+        if self.0.len() <= w {
+            self.0.resize(w + 1, 0);
+        }
+        self.0[w] |= 1 << (n % 64);
+    }
+
+    pub fn contains(&self, n: usize) -> bool {
+        self.0.get(n / 64).is_some_and(|w| w & (1 << (n % 64)) != 0)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Those in both.
+    pub fn and(&self, other: &Self) -> Self {
+        Self(self.0.iter().zip(&other.0).map(|(a, b)| a & b).collect())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().enumerate().flat_map(|(w, &bits)| {
+            (0..64)
+                .filter(move |b| bits & (1 << b) != 0)
+                .map(move |b| w * 64 + b)
+        })
+    }
+}
+
+impl FromIterator<usize> for Bits {
+    fn from_iter<I: IntoIterator<Item = usize>>(iter: I) -> Self {
+        let mut b = Self::default();
+        for n in iter {
+            b.insert(n);
+        }
+        b
+    }
+}
+
+/// The process's CPU time so far, user and system, in seconds: every node
+/// of a run shares the process.
+pub fn cpu_secs() -> f64 {
+    let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
+        return 0.0;
+    };
+    // After the command name in parentheses: utime and stime are the 12th
+    // and 13th fields.
+    let rest = stat.rsplit_once(')').map_or("", |(_, r)| r);
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    let ticks = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    (ticks(11) + ticks(12)) / 100.0
+}
+
+/// The process's peak and current resident memory, in bytes.
+pub fn memory() -> (u64, u64) {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return (0, 0);
+    };
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+            .map_or(0, |kb| kb * 1024)
+    };
+    (field("VmHWM:"), field("VmRSS:"))
+}
+
+/// The bytes of every file under `dir`.
+pub fn dir_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_bytes(&e.path()),
+            Ok(_) => e.metadata().map_or(0, |m| m.len()),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 pub async fn call(node: &Node, req: ClientRequest) -> Result<ClientResponse> {
