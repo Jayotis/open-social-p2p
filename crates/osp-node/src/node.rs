@@ -68,6 +68,30 @@ use crate::{
 /// Limits that only the simulated network harness (`osp-sim`) changes,
 /// through `Node::spawn_sim`. A real node always has the defaults: nothing
 /// in `config.toml` or the CLI sets them.
+/// A question `worker` as a dishonest endpoint sees it: who asked (the
+/// asking node's viewing endpoint, a key new every few minutes that names
+/// nobody), and for which community and day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerQuestion {
+    pub asker: EndpointId,
+    pub community: osp_proto::CommunityId,
+    pub day: i64,
+}
+
+/// What a dishonest endpoint answers a question: the identity it names,
+/// or None for the honest answer.
+pub type WorkerAnswerFn = dyn Fn(&WorkerQuestion) -> Option<iroh::PublicKey> + Send + Sync;
+
+/// `SimSettings::worker_answer`.
+#[derive(Clone)]
+pub struct WorkerAnswer(pub Arc<WorkerAnswerFn>);
+
+impl std::fmt::Debug for WorkerAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkerAnswer(..)")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SimSettings {
     /// New followers accepted per hour. The harness starts a creator with
@@ -172,6 +196,22 @@ pub struct SimSettings {
     /// Keep the standing event log, for the measured run of ADR 0048 §5.6
     /// (`Node::take_standing_events`).
     pub record_standing_events: bool,
+    /// Ask the endpoints of waiting work whose day it was. `osp-sim` turns
+    /// it off to measure what the questions cost a round (ADR 0048 §5.6,
+    /// part 5); off, no work is ever credited.
+    pub ask_workers: bool,
+    /// Bind the media endpoint in the owner's profile (ADR 0024). `osp-sim`
+    /// turns it off for an endpoint no profile binds, as a host circuit's,
+    /// whose work credits nobody (§5.6, part 6).
+    pub bind_media_endpoint: bool,
+    /// A dishonest shared endpoint (§5.6, parts 3 and 4): asked `worker`,
+    /// it names whoever this says, signed with its own key as an honest
+    /// answer is, and not the day's fixed worker. None, or the hook
+    /// answering None: the honest answer.
+    pub worker_answer: Option<WorkerAnswer>,
+    /// A dishonest Writer signing sponsorships past the issuing limits
+    /// (§5.6, part 12). Nodes don't enforce them on intake.
+    pub ignore_sponsoring_limits: bool,
     /// Run a community round every few minutes of real time. `osp-sim`
     /// turns it off to run every round itself, on the test clock.
     pub own_community_rounds: bool,
@@ -226,6 +266,10 @@ impl Default for SimSettings {
             serve_share: None,
             record_community_decisions: false,
             record_standing_events: false,
+            ask_workers: true,
+            bind_media_endpoint: true,
+            worker_answer: None,
+            ignore_sponsoring_limits: false,
             own_community_rounds: true,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
             #[cfg(feature = "sim")]
@@ -438,6 +482,10 @@ pub(crate) struct Core {
     pub community_decisions: Mutex<Vec<crate::community_copies::CommunityDecision>>,
     /// What the community rounds did, counted (P12 4.6's diagnostic).
     pub community_diag: crate::community_diag::Diag,
+    /// The identities this node carries each community for, besides its
+    /// owner's own: set only by `osp-sim`, for a shared node (ADR 0048
+    /// §5.6). Empty: the owner alone.
+    pub day_worker_candidates: Mutex<HashMap<osp_proto::CommunityId, Vec<iroh::PublicKey>>>,
     /// The Universe's tree and places, kept between snapshots (ADR 0034).
     pub atlas: crate::world::Atlas,
 }
@@ -742,7 +790,8 @@ impl Node {
         let media_binding = endpoints
             .as_ref()
             .and_then(|own| own.media.as_ref())
-            .map(|m| m.binding.clone());
+            .map(|m| m.binding.clone())
+            .filter(|_| sim.bind_media_endpoint);
         let mut fields = ProfileFields::from_config(&config);
         // A picture is our own blob; one edited into config.toml by hand
         // may not be here.
@@ -852,6 +901,7 @@ impl Node {
             who_vouched_askers: Mutex::new(Vec::new()),
             community_decisions: Mutex::new(Vec::new()),
             community_diag: Default::default(),
+            day_worker_candidates: Default::default(),
             atlas: Default::default(),
         });
 

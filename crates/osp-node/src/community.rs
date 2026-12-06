@@ -180,7 +180,7 @@ impl ProtocolHandler for CommunityProtocol {
                             },
                             (_, CommunityRequest::Worker { community, day }) => match &self.signing
                             {
-                                Some(key) => self.core.answer_worker(community, *day, key),
+                                Some(key) => self.core.answer_worker(community, *day, key, &asker),
                                 None => Err(anyhow!(
                                     "this endpoint isn't bound to anyone: its work credits nobody"
                                 )),
@@ -518,8 +518,13 @@ impl Core {
         // Work waiting for its day's worker: its endpoints asked, on new
         // connections, at most hourly each (ADR 0048 §5.1). And this node's
         // own day workers, fixed before their day starts.
-        self.db.fix_day_workers(&self.signer.identity(), now_ms())?;
-        let credited = self.ask_workers().await?;
+        self.db
+            .fix_day_workers(|c| self.day_candidates(c), now_ms())?;
+        let credited = if self.sim.ask_workers {
+            self.ask_workers().await?
+        } else {
+            0
+        };
         if credited > 0 {
             debug!(credited, "community work credited to its day's workers");
         }

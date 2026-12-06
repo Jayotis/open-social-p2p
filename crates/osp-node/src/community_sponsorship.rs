@@ -26,9 +26,13 @@ impl Core {
         author: PublicKey,
     ) -> Result<ObjectId> {
         self.membership_ready(community)?;
-        let (writer_basis, member_basis) =
-            self.db
-                .check_sponsor(community, &self.signer.identity(), &author, now_ms())?;
+        let (writer_basis, member_basis) = self.db.check_sponsor_within(
+            community,
+            &self.signer.identity(),
+            &author,
+            now_ms(),
+            !self.sim.ignore_sponsoring_limits,
+        )?;
         let id = self.sign_community(
             community,
             CommunityBody::Sponsorship(Sponsorship {

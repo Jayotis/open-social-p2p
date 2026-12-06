@@ -214,12 +214,28 @@ impl Db {
     /// issuing limits. Returns the bases it names: why they're a Writer or
     /// hold an office, and their membership now, as their vouchers would
     /// name it.
+    #[cfg(test)]
     pub(crate) fn check_sponsor(
         &self,
         community: &CommunityId,
         owner: &PublicKey,
         author: &PublicKey,
         now: i64,
+    ) -> Result<(WriterBasis, IssuerBasis)> {
+        self.check_sponsor_within(community, owner, author, now, true)
+    }
+
+    /// `check_sponsor`, with the issuing limits checked only if `limits`:
+    /// `osp-sim`'s dishonest Writer signs past them (ADR 0048 §5.6, part
+    /// 12). Nodes don't enforce the limits on intake, so what that costs
+    /// others is what the run measures.
+    pub(crate) fn check_sponsor_within(
+        &self,
+        community: &CommunityId,
+        owner: &PublicKey,
+        author: &PublicKey,
+        now: i64,
+        limits: bool,
     ) -> Result<(WriterBasis, IssuerBasis)> {
         ensure!(
             author != owner,
@@ -233,7 +249,9 @@ impl Db {
             "only a Writer, moderator or founder with standing can sponsor a post there, \
              and you aren't one now"
         );
-        if let Some(why) = sponsorship::issue_limit(now, &issued_by(&tx, community, owner)?) {
+        if limits
+            && let Some(why) = sponsorship::issue_limit(now, &issued_by(&tx, community, owner)?)
+        {
             anyhow::bail!(why);
         }
         let writer_basis = owner_writer_basis(&tx, community, owner)?
@@ -576,6 +594,18 @@ mod tests {
             .check_sponsor(&c, &bob.public(), &jimmy.public(), now)
             .unwrap_err();
         assert!(err.to_string().contains("still open"), "{err:#}");
+        // `osp-sim`'s dishonest Writer signs past them: every other check
+        // still holds (ADR 0048 §5.6, part 12).
+        assert_eq!(
+            db.check_sponsor_within(&c, &bob.public(), &jimmy.public(), now, false)
+                .unwrap(),
+            (WriterBasis::Founding, IssuerBasis::Founding)
+        );
+        assert!(
+            db.check_sponsor_within(&c, &bob.public(), &bob.public(), now, false)
+                .is_err(),
+            "not their own post, limits or not"
+        );
         assert_eq!(
             take(&by_founding(&bob, c, &kim, now), now).unwrap(),
             Received::Stored { woke: 0 },

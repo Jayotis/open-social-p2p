@@ -91,8 +91,8 @@ pub use endpoints::PeerEndpoints;
 pub use groups::probe as groups_probe;
 pub use home::Home;
 pub use meet::{Acquaintance, IntroductionCounts, MeetingTimes, Stage};
-#[cfg(feature = "sim")]
-pub use node::SimSettings;
 pub use node::{Node, Restored};
+#[cfg(feature = "sim")]
+pub use node::{SimSettings, WorkerAnswer, WorkerQuestion};
 pub use trust::plain;
 pub use vouches::Gathered;
