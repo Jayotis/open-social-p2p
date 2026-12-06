@@ -157,8 +157,28 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
 
     // The log, from asking to the voucher.
     let kims_endpoint = media(&kim).await;
-    let log = alices_node.take_standing_events();
+    let logged = alices_node.take_standing_events();
+    // One session, numbered from 0 with no gap, opened by `Started`.
+    assert!(matches!(logged[0].event, StandingEvent::Started { .. }));
+    assert!(logged.iter().enumerate().all(|(i, l)| l.seq == i as u64));
+    let log: Vec<_> = logged.into_iter().map(|l| l.event).collect();
     for id in &notes {
+        // What came is tied to the `get` that asked for it.
+        let request = log
+            .iter()
+            .find_map(|e| match e {
+                StandingEvent::Came {
+                    id: came, request, ..
+                } if came == id => Some(request.expect("came in answer to a get")),
+                _ => None,
+            })
+            .expect("came");
+        assert!(
+            log.iter()
+                .any(|e| matches!(e, StandingEvent::Asked { request: r, ids, .. }
+                if *r == request && ids.contains(id))),
+            "request {request} asked for it"
+        );
         assert!(
             log.iter()
                 .any(|e| matches!(e, StandingEvent::Asked { peer, ids, .. }
@@ -203,9 +223,22 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
                 day,
                 worker,
                 taken_as,
+                assignment,
+                profile,
                 ..
             } => {
                 assert_eq!((*endpoint, *worker), (kims_endpoint, kim.identity()));
+                // The signed evidence: the assignment, and the profile it
+                // came with, logged as evidence by its ID.
+                assert_eq!(
+                    (assignment.endpoint, assignment.identity, assignment.day),
+                    (kims_endpoint, kim.identity(), *day)
+                );
+                assert!(
+                    log.iter()
+                        .any(|e| matches!(e, StandingEvent::Evidence { id, object }
+                    if id == profile && object.signer() == kim.identity()))
+                );
                 Some((*day, *taken_as))
             }
             _ => None,
@@ -288,7 +321,11 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
     // Its walk finds the voucher valid, with each verdict logged; nothing
     // taken before comes again.
     alices_node.walk_community_vouchers(&gardeners).unwrap();
-    let after = alices_node.take_standing_events();
+    let after = alices_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
     assert!(
         after.iter().any(|e| matches!(e, StandingEvent::Walked { verdicts, .. }
             if verdicts.iter().any(|(id, v, why)| id == voucher && *v == "valid" && why.is_none()))),

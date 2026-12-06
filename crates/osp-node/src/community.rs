@@ -21,7 +21,7 @@ use std::{
 pub use crate::community_copies::{CommunityDecision, FileEstimate};
 pub use crate::community_diag::{ByReferral, CommunityDiag, Exclusion, Phase, Place, TryFailure};
 pub use crate::community_traffic::CommunityTraffic;
-pub use crate::standing_events::{CameAs, Noted, Removal, StandingEvent, TakenAs};
+pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
@@ -285,9 +285,20 @@ impl Core {
         obj: &SignedObject,
         from: Option<EndpointId>,
     ) -> Result<Received> {
+        self.receive_community_as(obj, from, None)
+    }
+
+    /// `receive_community`, for a record that came in answer to the
+    /// logged `request` (the standing event log, ADR 0048 §5.6).
+    pub(crate) fn receive_community_as(
+        &self,
+        obj: &SignedObject,
+        from: Option<EndpointId>,
+        request: Option<u64>,
+    ) -> Result<Received> {
         let received = self.receive_community_unlogged(obj, from);
         if let Some(peer) = from {
-            self.log_came(peer, obj, &received);
+            self.log_came(request, peer, obj, &received);
         }
         received
     }
@@ -420,6 +431,15 @@ impl Core {
                     }
                     bytes += size;
                     records.push(obj);
+                }
+                // `osp-sim`'s pushy peer: its founding record, unasked.
+                if self.sim.send_unasked
+                    && !ids.contains(&community.founding())
+                    && let Some(founding) = self
+                        .db
+                        .community_servable(community, &community.founding())?
+                {
+                    records.push(founding);
                 }
                 Ok(CommunityResponse::Records { records })
             }
@@ -691,11 +711,26 @@ impl Core {
         for f in self.files_to_fetch(community, budget, MAX_FILES_AT_ONCE)? {
             let (blob, size) = (f.blob, f.size);
             diag.fetch(Fetch::Picked);
+            let log = self.db.standing_log();
             if self.store.hold_if_complete(&blob, hold).await? {
                 diag.fetch(Fetch::AlreadyHeld);
+                log.push(|| crate::standing_events::StandingEvent::FileAsked {
+                    community: *community,
+                    blob,
+                    held_before: true,
+                    peers: Vec::new(),
+                    at_ms: now_ms(),
+                });
                 continue;
             }
             let peers = shuffled(self.db.reachable_ready(community, now_ms())?);
+            log.push(|| crate::standing_events::StandingEvent::FileAsked {
+                community: *community,
+                blob,
+                held_before: false,
+                peers: peers.clone(),
+                at_ms: now_ms(),
+            });
             if peers.is_empty() {
                 diag.fetch(Fetch::NoPeers);
                 break;
@@ -715,11 +750,23 @@ impl Core {
                         }
                         Err(e) => {
                             diag.fetch(Fetch::Failed);
+                            log.push(|| crate::standing_events::StandingEvent::FileNotDone {
+                                community: *community,
+                                blob,
+                                why: format!("{e:#}"),
+                                at_ms: now_ms(),
+                            });
                             debug!(blob = %blob.fmt_short(), "a community's file didn't come: {e:#}")
                         }
                     },
                     () = self.until_inactive(community) => {
                         diag.fetch(Fetch::Stopped);
+                        log.push(|| crate::standing_events::StandingEvent::FileNotDone {
+                            community: *community,
+                            blob,
+                            why: "its subscription stopped".into(),
+                            at_ms: now_ms(),
+                        });
                         debug!(blob = %blob.fmt_short(), "a community's fetch stopped with its subscription");
                     }
                 }
@@ -907,9 +954,10 @@ impl Core {
                 return Ok(());
             }
         };
+        let (answer, request) = answer;
         let checked = answer
             .context("its node doesn't have the community")
-            .and_then(|obj| Ok((self.store_founding(community, &obj, peer)?, obj)));
+            .and_then(|obj| Ok((self.store_founding(community, &obj, peer, request)?, obj)));
         match checked {
             Ok((new, obj)) => {
                 if let Err(e) = self.activate_subscription(community) {
@@ -951,12 +999,32 @@ impl Core {
         &self,
         community: &CommunityId,
         peer: EndpointId,
-    ) -> Result<Option<SignedObject>> {
+    ) -> Result<(Option<SignedObject>, Option<u64>)> {
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
-        self.log_asked(community, peer, &[community.founding()]);
-        let found = founding_over(&conn, community).await;
+        let found = self.founding_over(&conn, community, peer).await;
         conn.close(0u32.into(), b"done");
         found
+    }
+
+    /// Asks `peer` for `community`'s founding record over `conn`: the
+    /// record, if it sent it, and the request's number in the standing
+    /// event log, which also gets anything else it sent.
+    async fn founding_over(
+        &self,
+        conn: &Connection,
+        community: &CommunityId,
+        peer: EndpointId,
+    ) -> Result<(Option<SignedObject>, Option<u64>)> {
+        let request = self.log_asked(community, peer, &[community.founding()]);
+        let mut found = None;
+        for obj in founding_records(conn, community).await? {
+            if obj.id() == community.founding() && found.is_none() {
+                found = Some(obj);
+            } else {
+                self.log_unasked(request, peer, &obj);
+            }
+        }
+        Ok((found, request))
     }
 
     /// One question to `peer`'s media endpoint, through a viewing endpoint,
@@ -1035,15 +1103,23 @@ impl Core {
         community: &CommunityId,
         obj: &SignedObject,
         peer: EndpointId,
+        request: Option<u64>,
     ) -> Result<bool> {
-        let Payload::Community(record) = self.verify_received(obj)? else {
-            bail!("what it sent isn't a community record");
-        };
-        ensure!(
-            record.body.is_founding() && CommunityId::of_founding(obj.id()) == *community,
-            "what it sent doesn't found the community"
-        );
-        let new = match self.receive_community(obj, Some(peer))? {
+        let founds = self.verify_received(obj).and_then(|payload| {
+            let Payload::Community(record) = payload else {
+                bail!("what it sent isn't a community record");
+            };
+            ensure!(
+                record.body.is_founding() && CommunityId::of_founding(obj.id()) == *community,
+                "what it sent doesn't found the community"
+            );
+            Ok(())
+        });
+        if let Err(e) = founds {
+            self.log_came(request, peer, obj, &Err(anyhow!("{e:#}")));
+            return Err(e);
+        }
+        let new = match self.receive_community_as(obj, Some(peer), request)? {
             Received::Stored { .. } => true,
             Received::Had | Received::Unneeded => false,
             other => bail!("the founding record wasn't stored: {other:?}"),
@@ -1442,16 +1518,15 @@ impl Core {
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
         let mut served = false;
         if self.db.needs_check(community, &peer, now_ms())? {
-            self.log_asked(community, peer, &[community.founding()]);
-            match founding_over(&conn, community).await {
-                Ok(Some(obj)) => {
-                    let stored = self.store_founding(community, &obj, peer);
+            match self.founding_over(&conn, community, peer).await {
+                Ok((Some(obj), request)) => {
+                    let stored = self.store_founding(community, &obj, peer, request);
                     served = stored.is_ok();
                     if matches!(stored, Ok(true)) {
                         self.note_work(community, peer, BTreeSet::from([obj.signer()]))?;
                     }
                 }
-                Ok(None) => {}
+                Ok((None, _)) => {}
                 Err(e) => {
                     conn.close(0u32.into(), b"done");
                     return Err(e);
@@ -1480,7 +1555,9 @@ impl Core {
 
 /// A peer's answer to `get` the founding record of `community`, if it sent
 /// it.
-async fn founding_over(conn: &Connection, community: &CommunityId) -> Result<Option<SignedObject>> {
+/// Everything `peer` sends in answer to a `get` of `community`'s founding
+/// record over `conn`, asked or not.
+async fn founding_records(conn: &Connection, community: &CommunityId) -> Result<Vec<SignedObject>> {
     let asked = ask(
         conn,
         &CommunityRequest::Get {
@@ -1492,9 +1569,7 @@ async fn founding_over(conn: &Connection, community: &CommunityId) -> Result<Opt
     let CommunityResponse::Records { records } = asked else {
         bail!("it answered `get` with something else");
     };
-    Ok(records
-        .into_iter()
-        .find(|obj| obj.id() == community.founding()))
+    Ok(records)
 }
 
 /// Why a connection to a peer's media endpoint failed: it didn't answer
@@ -1714,7 +1789,7 @@ impl Pull<'_> {
                 community: *self.community,
                 ids: asked.to_vec(),
             };
-            self.core.log_asked(self.community, self.peer, asked);
+            let request = self.core.log_asked(self.community, self.peer, asked);
             let records = match self.ask(&req).await {
                 Ok(CommunityResponse::Records { records }) => Ok(records),
                 Ok(_) => Err(anyhow!("it answered `get` with something else")),
@@ -1723,7 +1798,13 @@ impl Pull<'_> {
             .inspect_err(|_| held_back.extend(left.iter().copied()))?;
             let mut came: HashMap<ObjectId, SignedObject> =
                 records.into_iter().map(|obj| (obj.id(), obj)).collect();
-            came.retain(|id, _| asked.contains(id));
+            came.retain(|id, obj| {
+                let wanted = asked.contains(id);
+                if !wanted {
+                    self.core.log_unasked(request, self.peer, obj);
+                }
+                wanted
+            });
             pulled.fetched += came.len();
             let mut settled = asked.len();
             if !came.is_empty() {
@@ -1739,7 +1820,10 @@ impl Pull<'_> {
             let mut authors = BTreeSet::new();
             for id in &asked[..settled] {
                 let Some(obj) = came.get(id) else { continue };
-                match self.core.receive_community(obj, Some(self.peer)) {
+                match self
+                    .core
+                    .receive_community_as(obj, Some(self.peer), request)
+                {
                     Ok(Received::Stored { woke }) => {
                         pulled.stored += 1 + woke;
                         new_bytes += serde_json::to_vec(obj)?.len() as u64;
@@ -2106,7 +2190,7 @@ impl Node {
 
     /// The standing events logged since the last call, with
     /// `SimSettings::record_standing_events` (ADR 0048 §5.6). For `osp-sim`.
-    pub fn take_standing_events(&self) -> Vec<StandingEvent> {
+    pub fn take_standing_events(&self) -> Vec<Logged> {
         self.core.db.standing_log().take()
     }
 

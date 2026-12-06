@@ -8,12 +8,20 @@
 //! its walks, and every change in the standing it derives. The harness
 //! takes them with `Node::take_standing_events`.
 //!
+//! **Complete or not, the harness can tell.** Every event has a sequence
+//! number, one after another from 0 in each run of the node (a session,
+//! opened by `Started`): events from a database write are numbered while
+//! the write still holds the database, so their order is commit order.
+//! `Node::shutdown_taking_events` ends a session with `Stopped` and hands
+//! back what's left. A gap in the numbers, or a session with no `Stopped`,
+//! is an incomplete stream, and no integrity mark may pass on one.
+//!
 //! Nothing here decides anything: a node behaves the same with the log on
 //! or off. Off, which is always so outside `osp-sim`, each place that
 //! would log costs one check of a flag.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
@@ -23,7 +31,10 @@ use std::{
 
 use anyhow::Result;
 use iroh::{EndpointId, PublicKey};
-use osp_proto::{BlobHash, ObjectId, Payload, SignedObject, community::CommunityId};
+use osp_proto::{
+    BlobHash, ObjectId, Payload, SignedObject, community::CommunityId, work::DayAssignment,
+};
+use serde::Serialize;
 
 use crate::{
     community::Received,
@@ -32,7 +43,7 @@ use crate::{
 };
 
 /// What became of a community record a peer sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum CameAs {
     /// Checked and stored, with the records it woke.
     Stored { woke: usize },
@@ -51,7 +62,7 @@ pub enum CameAs {
 }
 
 /// What became of an item of work noted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Noted {
     /// Credited at once, from the endpoint's kept assignment.
     Credited,
@@ -69,7 +80,7 @@ pub enum Noted {
 }
 
 /// What became of a day assignment that checked out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum TakenAs {
     Kept { credited: bool },
     Same,
@@ -79,7 +90,7 @@ pub enum TakenAs {
 }
 
 /// Why a credited day went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Removal {
     /// Its endpoint sent bad data in the community.
     BadData,
@@ -92,18 +103,62 @@ pub enum Removal {
 }
 
 /// One event, at `at_ms` on the test clock.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum StandingEvent {
-    /// This node asked `peer` for these records of `community`, a `get`.
+    /// A session of the log began: the node started, with the log on.
+    Started { at_ms: i64 },
+    /// The session ended: the node is shutting down. Nothing after it.
+    Stopped { at_ms: i64 },
+    /// This node asked `peer` for these records of `community`, a `get`,
+    /// numbered `request` so what came can be matched to it.
     Asked {
+        request: u64,
         community: CommunityId,
         peer: EndpointId,
         ids: Vec<ObjectId>,
         at_ms: i64,
     },
+    /// A record in the answer to `request` that it didn't ask for, before
+    /// it's filtered out: never checked, stored or counted.
+    Unasked {
+        request: u64,
+        peer: EndpointId,
+        id: ObjectId,
+        community: Option<CommunityId>,
+        kind: Option<String>,
+        author: PublicKey,
+        at_ms: i64,
+    },
+    /// A record that waited for others and was taken up when one came,
+    /// with the endpoint that sent it (None: the owner's own) and when,
+    /// and what became of it now.
+    Woke {
+        id: ObjectId,
+        community: Option<CommunityId>,
+        kind: Option<String>,
+        author: PublicKey,
+        from: Option<EndpointId>,
+        arrived_ms: i64,
+        came_as: CameAs,
+        at_ms: i64,
+    },
+    /// A record that waited 20 minutes for others and went.
+    WaitedOut {
+        id: ObjectId,
+        community: CommunityId,
+        from: Option<EndpointId>,
+        arrived_ms: i64,
+        at_ms: i64,
+    },
+    /// A signed object the events below name by ID (a worker's profile),
+    /// logged once a session, the first time it's named.
+    Evidence { id: ObjectId, object: SignedObject },
     /// A community record `peer` sent, asked for or not, and what became
     /// of it. Its community and author are as it claims, if it parses.
     Came {
+        /// The `get` it answered; None if it wasn't asked for, as a
+        /// delivered withdrawal isn't.
+        request: Option<u64>,
         peer: EndpointId,
         id: ObjectId,
         community: Option<CommunityId>,
@@ -112,12 +167,30 @@ pub enum StandingEvent {
         came_as: CameAs,
         at_ms: i64,
     },
+    /// A community file this node set out to fetch: whether it held it
+    /// whole already (then nothing is fetched), and the peers it may ask.
+    FileAsked {
+        community: CommunityId,
+        blob: BlobHash,
+        held_before: bool,
+        peers: Vec<EndpointId>,
+        at_ms: i64,
+    },
+    /// A fetch that didn't bring the file, or stopped with the
+    /// subscription.
+    FileNotDone {
+        community: CommunityId,
+        blob: BlobHash,
+        why: String,
+        at_ms: i64,
+    },
     /// A community file this node fetched, complete and checked, with the
-    /// bytes each endpoint sent.
+    /// bytes each endpoint sent and the authors of the records naming it.
     FileDone {
         community: CommunityId,
         blob: BlobHash,
         sources: Vec<(EndpointId, u64)>,
+        authors: Vec<PublicKey>,
         at_ms: i64,
     },
     /// An endpoint sent bytes of a file not matching their hash.
@@ -165,6 +238,9 @@ pub enum StandingEvent {
         day: i64,
         why: String,
         refused: bool,
+        /// A refused answer's signed assignment and its profile's ID, if
+        /// it was one.
+        answer: Option<(DayAssignment, ObjectId)>,
         at_ms: i64,
     },
     /// An answer that checked out, naming `worker`, and what became of it.
@@ -174,6 +250,10 @@ pub enum StandingEvent {
         day: i64,
         worker: PublicKey,
         taken_as: TakenAs,
+        /// The signed assignment, and the ID of the profile it came with
+        /// (an `Evidence` event).
+        assignment: DayAssignment,
+        profile: ObjectId,
         at_ms: i64,
     },
     /// A day credited to `subject`, from `endpoint` (empty for a
@@ -187,6 +267,17 @@ pub enum StandingEvent {
         endpoint: String,
         new_day: bool,
         source_kept: bool,
+        at_ms: i64,
+    },
+    /// One endpoint taken away as a source of a credited day. The day
+    /// stays if another endpoint is a source of it; a `Removed` follows if
+    /// not.
+    SourceRemoved {
+        community: CommunityId,
+        subject: PublicKey,
+        day: i64,
+        endpoint: String,
+        removal: Removal,
         at_ms: i64,
     },
     /// A credited day gone.
@@ -235,12 +326,38 @@ pub enum StandingEvent {
     },
 }
 
+/// An event with its number in the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Logged {
+    pub seq: u64,
+    pub event: StandingEvent,
+}
+
+#[derive(Debug, Default)]
+struct Kept {
+    next: u64,
+    events: Vec<Logged>,
+    /// Evidence already logged this session.
+    evidence: HashSet<ObjectId>,
+}
+
+impl Kept {
+    fn add(&mut self, event: StandingEvent) {
+        self.events.push(Logged {
+            seq: self.next,
+            event,
+        });
+        self.next += 1;
+    }
+}
+
 /// The log, kept by the node's database so the work tables' writes can
-/// add to it once they're committed.
+/// add to it as they commit.
 #[derive(Debug, Default)]
 pub(crate) struct EventLog {
     on: AtomicBool,
-    events: Mutex<Vec<StandingEvent>>,
+    kept: Mutex<Kept>,
+    requests: std::sync::atomic::AtomicU64,
     /// Each community's standing rows as last logged, to log only what
     /// changed. Empty after a restart, so a restarted node's first refresh
     /// logs every row as new.
@@ -248,8 +365,31 @@ pub(crate) struct EventLog {
 }
 
 impl EventLog {
+    /// Turns the log on, opening the session, or off.
     pub(crate) fn set(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
+        self.push(|| StandingEvent::Started { at_ms: now_ms() });
+    }
+
+    /// A number for a request this node is about to make, if logging.
+    pub(crate) fn request(&self) -> Option<u64> {
+        self.on()
+            .then(|| self.requests.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Logs `object` as evidence once a session; returns its ID.
+    pub(crate) fn evidence(&self, object: &SignedObject) -> ObjectId {
+        let id = object.id();
+        if self.on() {
+            let mut kept = self.lock();
+            if kept.evidence.insert(id) {
+                kept.add(StandingEvent::Evidence {
+                    id,
+                    object: object.clone(),
+                });
+            }
+        }
+        id
     }
 
     pub(crate) fn on(&self) -> bool {
@@ -259,19 +399,24 @@ impl EventLog {
     /// Keeps `event`, if the log is on.
     pub(crate) fn push(&self, event: impl FnOnce() -> StandingEvent) {
         if self.on() {
-            self.lock().push(event());
+            self.lock().add(event());
         }
     }
 
-    /// Keeps what one write collected, once it's committed.
+    /// Keeps what one write collected, once it's committed. Called while
+    /// the write still holds the database, so the numbers follow commit
+    /// order.
     pub(crate) fn keep(&self, batch: Batch) {
         if !batch.events.is_empty() {
-            self.lock().extend(batch.events);
+            let mut kept = self.lock();
+            for event in batch.events {
+                kept.add(event);
+            }
         }
     }
 
-    pub(crate) fn take(&self) -> Vec<StandingEvent> {
-        std::mem::take(&mut *self.lock())
+    pub(crate) fn take(&self) -> Vec<Logged> {
+        std::mem::take(&mut self.lock().events)
     }
 
     /// A batch for one write, collecting only if the log is on.
@@ -282,8 +427,8 @@ impl EventLog {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<StandingEvent>> {
-        self.events.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -303,45 +448,62 @@ impl Batch {
 }
 
 impl Core {
-    /// Logs that this node asked `peer` for `ids` of `community`.
-    pub(crate) fn log_asked(&self, community: &CommunityId, peer: EndpointId, ids: &[ObjectId]) {
-        self.db.standing_log().push(|| StandingEvent::Asked {
+    /// Logs that this node asked `peer` for `ids` of `community`, and
+    /// returns the request's number, if logging.
+    pub(crate) fn log_asked(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        ids: &[ObjectId],
+    ) -> Option<u64> {
+        let log = self.db.standing_log();
+        let request = log.request()?;
+        log.push(|| StandingEvent::Asked {
+            request,
             community: *community,
             peer,
             ids: ids.to_vec(),
             at_ms: now_ms(),
+        });
+        Some(request)
+    }
+
+    /// Logs a record in the answer to `request` that wasn't asked for,
+    /// before it's filtered out.
+    pub(crate) fn log_unasked(&self, request: Option<u64>, peer: EndpointId, obj: &SignedObject) {
+        let Some(request) = request else { return };
+        self.db.standing_log().push(|| {
+            let (community, kind) = claims(obj);
+            StandingEvent::Unasked {
+                request,
+                peer,
+                id: obj.id(),
+                community,
+                kind,
+                author: obj.signer(),
+                at_ms: now_ms(),
+            }
         });
     }
 
     /// Logs a record `peer` sent and what became of it.
     pub(crate) fn log_came(
         &self,
+        request: Option<u64>,
         peer: EndpointId,
         obj: &SignedObject,
         received: &Result<Received>,
     ) {
         self.db.standing_log().push(|| {
-            let record = match obj.stored_payload() {
-                Ok(Payload::Community(record)) => Some(record),
-                _ => None,
-            };
+            let (community, kind) = claims(obj);
             StandingEvent::Came {
+                request,
                 peer,
                 id: obj.id(),
-                community: record.as_ref().map(|r| r.community_of(obj.id())),
-                kind: record.as_ref().map(|r| r.body.kind().to_string()),
+                community,
+                kind,
                 author: obj.signer(),
-                came_as: match received {
-                    Ok(Received::Stored { woke }) => CameAs::Stored { woke: *woke },
-                    Ok(Received::Had) => CameAs::Had,
-                    Ok(Received::Waiting { .. }) => CameAs::Waiting,
-                    Ok(Received::Dropped) => CameAs::Dropped,
-                    Ok(Received::NoRoom { essential }) => CameAs::NoRoom {
-                        essential: *essential,
-                    },
-                    Ok(Received::Unneeded) => CameAs::Unneeded,
-                    Err(e) => CameAs::Refused(format!("{e:#}")),
-                },
+                came_as: came_as(received.as_ref()),
                 at_ms: now_ms(),
             }
         });
@@ -394,5 +556,31 @@ impl Core {
         }
         last.insert(*community, rows);
         Ok(done)
+    }
+}
+
+/// The community and kind a record claims, if it parses as one.
+pub(crate) fn claims(obj: &SignedObject) -> (Option<CommunityId>, Option<String>) {
+    match obj.stored_payload() {
+        Ok(Payload::Community(record)) => (
+            Some(record.community_of(obj.id())),
+            Some(record.body.kind().to_string()),
+        ),
+        _ => (None, None),
+    }
+}
+
+/// What became of a record, as logged.
+pub(crate) fn came_as(received: Result<&Received, &anyhow::Error>) -> CameAs {
+    match received {
+        Ok(Received::Stored { woke }) => CameAs::Stored { woke: *woke },
+        Ok(Received::Had) => CameAs::Had,
+        Ok(Received::Waiting { .. }) => CameAs::Waiting,
+        Ok(Received::Dropped) => CameAs::Dropped,
+        Ok(Received::NoRoom { essential }) => CameAs::NoRoom {
+            essential: *essential,
+        },
+        Ok(Received::Unneeded) => CameAs::Unneeded,
+        Err(e) => CameAs::Refused(format!("{e:#}")),
     }
 }

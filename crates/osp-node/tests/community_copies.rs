@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use iroh::EndpointId;
 use osp_node::{
     Config, Node, SimSettings,
-    community::Received,
+    community::{Received, StandingEvent},
     simnet::{Link, SimNet},
 };
 use osp_proto::{
@@ -33,6 +33,7 @@ async fn start(root: &Path, net: &SimNet, name: &str, copies: usize) -> Node {
         network: Some(net.link(Link::default())),
         community_copies: copies,
         community_release_delay: std::time::Duration::from_secs(3600),
+        record_standing_events: true,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
@@ -162,6 +163,27 @@ async fn four_holders(
         .unwrap();
     kim.pull_communities().await.unwrap();
     assert!(held(&kim, &one.blob).await, "Kim didn't fetch file 1");
+    // The standing event log (ADR 0048 §5.6): the fetch, not held before,
+    // and the file done, with Alice as the author of what names it.
+    let log: Vec<_> = kim
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect();
+    assert!(
+        log.iter().any(
+            |e| matches!(e, StandingEvent::FileAsked { blob, held_before: false, peers, .. }
+            if *blob == one.blob && !peers.is_empty())
+        ),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().any(
+            |e| matches!(e, StandingEvent::FileDone { blob, authors, sources, .. }
+            if *blob == one.blob && *authors == [gardeners.alice.public()] && !sources.is_empty())
+        ),
+        "{log:?}"
+    );
     let mut others = Vec::new();
     for name in ["Bob", "Carol", "Dan"] {
         let node = start(root, net, name, copies).await;

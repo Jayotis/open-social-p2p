@@ -130,7 +130,11 @@ async fn an_unbound_endpoint_credits_nobody_and_questions_off_ask_nothing() {
     bobs_node.pull_communities().await.unwrap();
 
     let endpoint = media(&kims_node).await;
-    let log = alices_node.take_standing_events();
+    let log = alices_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
     assert!(
         log.iter().any(|e| matches!(e, StandingEvent::Came { id, came_as: CameAs::Stored { .. }, .. } if *id == obj.id())),
         "Alice's node got the note"
@@ -150,7 +154,11 @@ async fn an_unbound_endpoint_credits_nobody_and_questions_off_ask_nothing() {
         []
     );
 
-    let log = bobs_node.take_standing_events();
+    let log = bobs_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
     assert!(
         log.iter()
             .any(|e| matches!(e, StandingEvent::WorkNoted { .. })),
@@ -186,10 +194,102 @@ async fn a_voucher_signed_anyway_is_refused_by_the_walk() {
         .unwrap();
     kims_node.take_standing_events();
     kims_node.walk_community_vouchers(&c).unwrap();
-    let log = kims_node.take_standing_events();
+    let log = kims_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
     assert!(
         log.iter().any(|e| matches!(e, StandingEvent::Walked { verdicts, .. }
             if verdicts.iter().any(|(id, v, why)| *id == voucher && *v == "refused" && why.is_some()))),
         "{log:?}"
+    );
+}
+
+/// The log's sessions: a shutdown ends one with `Stopped` and hands back
+/// what's left; the node started again opens a new one, numbered from 0.
+/// A stream with a gap or no `Stopped` can be told apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shutdown_ends_the_session_and_a_restart_opens_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(101);
+    let alices_node = start(dir.path(), &net, "Alice", SimSettings::default()).await;
+    let jimmy = SecretKey::generate();
+    gardeners(&alices_node, &jimmy).await;
+    alices_node.pull_communities().await.unwrap();
+    let first = alices_node.shutdown_taking_events().await.unwrap();
+    assert!(matches!(first[0].event, StandingEvent::Started { .. }));
+    assert!(matches!(
+        first.last().unwrap().event,
+        StandingEvent::Stopped { .. }
+    ));
+    assert!(first.iter().enumerate().all(|(i, l)| l.seq == i as u64));
+
+    let sim = SimSettings {
+        network: Some(net.link(Link::default())),
+        record_standing_events: true,
+        ..SimSettings::default()
+    };
+    let again = Node::spawn_sim(&home(dir.path(), "Alice"), sim)
+        .await
+        .unwrap();
+    let second = again.take_standing_events();
+    assert_eq!(second[0].seq, 0);
+    assert!(matches!(second[0].event, StandingEvent::Started { .. }));
+}
+
+/// Kim's node sends Alice's founding record with every answer, asked for
+/// or not. Alice's node logs it as unasked, tied to the `get` it came with,
+/// before dropping it: never checked, stored or counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_sent_unasked_is_logged_before_it_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(103);
+    let alices_node = start(dir.path(), &net, "Alice", SimSettings::default()).await;
+    let kims_node = start(
+        dir.path(),
+        &net,
+        "Kim",
+        SimSettings {
+            send_unasked: true,
+            ..SimSettings::default()
+        },
+    )
+    .await;
+    let jimmy = SecretKey::generate();
+    let c = gardeners(&alices_node, &jimmy).await;
+    kims_node
+        .subscribe_community(&c, Some(media(&alices_node).await))
+        .await
+        .unwrap();
+    kims_node.pull_communities().await.unwrap();
+    contact(&alices_node, c, &kims_node).await;
+    let obj = note(&jimmy, c, "The beans are up");
+    kims_node.receive_community(&obj, None).unwrap();
+    alices_node.take_standing_events();
+    alices_node.pull_communities().await.unwrap();
+    let log: Vec<_> = alices_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect();
+    let asked_note = log
+        .iter()
+        .find_map(|e| match e {
+            StandingEvent::Asked { request, ids, .. } if ids.contains(&obj.id()) => Some(*request),
+            _ => None,
+        })
+        .expect("asked for the note");
+    assert!(
+        log.iter()
+            .any(|e| matches!(e, StandingEvent::Unasked { request, id, .. }
+            if *request == asked_note && *id == c.founding())),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter()
+            .any(|e| matches!(e, StandingEvent::Came { id, request, .. }
+            if *id == c.founding() && *request == Some(asked_note))),
+        "dropped, not received"
     );
 }

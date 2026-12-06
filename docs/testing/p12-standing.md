@@ -29,11 +29,14 @@ This is the measured run of [ADR 0048 §5.6](../decisions/0048-community-standin
 
 ### The event log
 
-A sim-only setting, like stage 4's decision record. Each event has its test time and node:
+A sim-only setting, like stage 4's decision record (`SimSettings::record_standing_events`, built in #411 and completed at the maintainer's request on 2026-12-06). Each event has its test time and node:
 
-- **Work:** a fetch requested (community, endpoint, item), an item received and whether it passed the checking path and was kept, whether the node already held it; work noted, with the authors of what was served.
-- **Credit:** an assignment asked, answered, refused (and why), kept, found conflicting; a day credited (subject, endpoint, day) and removed (and why: bad data, a conflict, the 1,000-subject bound, age); an endpoint-day expired uncredited.
-- **Standing:** a voucher issued (with its `renews` and `issuer_basis`), taken in, refused (and why); a walk batch started and ended; every change in a derived standing or its reason.
+- **What was asked and what came:** each `get`, numbered, with the IDs asked; every record a peer sent, tied to the `get` it answered or marked as not asked for (a delivered withdrawal), with what became of it, refusals included; records in an answer that weren't asked for, logged before they're dropped; each record taken up from waiting when what it needed came, with the endpoint that first sent it, when, and what became of it; each that waited out its 20 minutes.
+- **Files:** each fetch set out, with whether the file was held whole already and the peers it may ask; each that didn't come or stopped; each done, with the bytes each endpoint sent and the authors of the records naming it.
+- **Work and credit:** work noted, with its authors and what became of it; each `worker` question asked, failed, refused or taken, with the signed assignment and the worker's profile (logged once a session as evidence, by ID); each day credited, and each removed with why (bad data, a conflict, the 1,000-subject bound, age); each endpoint taken away as a source of a day, whether the day stays through another endpoint or not; waiting endpoint-days displaced or expired, one by one; blocks, with their end.
+- **Standing:** each voucher signed, with its `renews` and `issuer_basis`; each walk batch with every verdict and its reason; every change in a derived standing.
+
+**A stream is complete or it isn't.** Every event has a sequence number, from 0 in each run of the node (a session, opened by `Started`). Events from a database write are numbered while the write still holds the database, so their order is commit order. A shutdown ends the session with `Stopped` and hands back every event not yet taken (`Node::shutdown_taking_events`), so a restart loses none. A gap in the numbers, or a session with no `Stopped` that isn't the node's last, makes that node's stream incomplete, and **an incomplete stream never yields a passing integrity mark**: the integrity marks for that node and the part are reported as inconclusive, with the gap.
 
 ### Checking the crediting
 
@@ -260,7 +263,7 @@ The integrity and owner-limit marks still apply here: no owner's budget exceeded
 
 `osp-standing` in `osp-sim`, built like `osp-hosting`: `osp-standing part <1..12> --seed <n> --dir <empty directory>`, and `table --dir` to build `report.md` from the event logs and JSON lines. Real nodes only. Nothing is written to a node's database from outside: founding is a fixture, as in stage 5's tests. The sim-only settings in the node are the event log; candidate identities and allocation settings (parts 2, 3, 4 and 7); dishonest `worker` answers, given only the asking endpoint, community and day (part 3, ways 2 and 3) and one changed answer (part 4); for part 3's oracle-assisted way only, the harness's own knowledge of which node holds each viewing key, passed to the hook from outside the node, never through the protocol; asking a held endpoint-day again (part 4); worker questions off (part 5's comparison); dishonest vouchers (parts 7 and 8); and sponsorships past the limits (part 12). Nothing else in the node changes. Runs go under `notes/run.sh`.
 
-**Size first.** 4.6 showed a run's cost growing as the world aged, with no new nodes, and here voucher chains and their dependencies grow too, so a short trial would understate it. The size trial is part 1 on seed 501, the full 120 days, with wall time recorded for each test day. It counts as part 1's first seed if the marks are frozen before it starts and neither the code it runs nor the harness's settings change after it. If the whole run would take more than about 24 hours, the parts run one at a time. Seeds are never cut for a marked part.
+**Size first.** 4.6 showed a run's cost growing as the world aged, with no new nodes, and here voucher chains and their dependencies grow too, so a short trial would understate it. The size trial is part 1 on seed 501, the full 120 days, with wall time recorded for each test day, and the log's cost: events and their bytes per node and day, and, on copies of the world at days 10, 60 and 110 run 2 days with the log on and off, the round time and CPU each adds. It counts as part 1's first seed if the marks are frozen before it starts and neither the code it runs nor the harness's settings change after it. If the whole run would take more than about 24 hours, the parts run one at a time. Seeds are never cut for a marked part.
 
 ## When it runs
 

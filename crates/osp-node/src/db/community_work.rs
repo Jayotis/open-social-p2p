@@ -275,6 +275,28 @@ fn uncredit(
                              AND s.subject = community_work_days.subject
                              AND s.day = community_work_days.day AND s.endpoint != ?2)";
     if log.on {
+        let sources: Vec<(String, i64)> = tx
+            .prepare(
+                "SELECT subject, day FROM community_work_sources
+                 WHERE community = ?1 AND endpoint = ?2 AND (?3 IS NULL OR day = ?3)",
+            )?
+            .query_map(params![community, endpoint, day], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let at_ms = now_ms();
+        for (subject, d) in sources {
+            if let (Ok(c), Ok(subject)) = (community.parse(), subject.parse()) {
+                log.push(|| StandingEvent::SourceRemoved {
+                    community: c,
+                    subject,
+                    day: d,
+                    endpoint: endpoint.to_string(),
+                    removal,
+                    at_ms,
+                });
+            }
+        }
         log_removed(
             tx,
             &format!("SELECT community, subject, day FROM community_work_days WHERE {ONLY_THIS}"),
@@ -493,7 +515,7 @@ impl Db {
             at_ms: now,
         });
         tx.commit()?;
-        drop(conn);
+        // Still holding the database: numbered in commit order.
         self.standing_log().keep(log);
         Ok(())
     }
@@ -631,7 +653,7 @@ impl Db {
             })?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
-        drop(conn);
+        // Still holding the database: numbered in commit order.
         self.standing_log().keep(log);
         let due = rows
             .into_iter()
@@ -771,7 +793,7 @@ impl Db {
             }
         };
         tx.commit()?;
-        drop(conn);
+        // Still holding the database: numbered in commit order.
         self.standing_log().keep(log);
         Ok(taken)
     }
@@ -793,7 +815,7 @@ impl Db {
         uncredit(&tx, &c, &e, None, Removal::BadData, &mut log)?;
         block(&tx, &c, &e, now, Removal::BadData, &mut log)?;
         tx.commit()?;
-        drop(conn);
+        // Still holding the database: numbered in commit order.
         self.standing_log().keep(log);
         Ok(())
     }
@@ -1191,7 +1213,12 @@ mod tests {
         db.note_work(&c, &key(20).public(), day, &by(&[1]), T)
             .unwrap();
         db.take_assignment(&waiting(20, day), &ans(4), T).unwrap();
-        let log = db.standing_log().take();
+        let log = db
+            .standing_log()
+            .take()
+            .into_iter()
+            .map(|l| l.event)
+            .collect::<Vec<_>>();
         let credited: Vec<_> = log
             .iter()
             .filter_map(|e| match e {
@@ -1222,10 +1249,39 @@ mod tests {
                 .unwrap(),
             Taken::Conflict
         );
-        let log = db.standing_log().take();
+        let log = db
+            .standing_log()
+            .take()
+            .into_iter()
+            .map(|l| l.event)
+            .collect::<Vec<_>>();
         assert!(log.iter().any(|e| matches!(e, StandingEvent::Blocked { endpoint, until_ms, removal: Removal::Conflict, at_ms, .. }
             if *endpoint == key(20).public() && *until_ms == T + 5 + KEPT_MS && *at_ms == T + 5)),
             "blocked from the moment it was found: {log:?}");
+        // Every source endpoint 20 was of goes, the day before yesterday's
+        // too, which stays through 21.
+        let sources: BTreeSet<_> = log
+            .iter()
+            .filter_map(|e| match e {
+                StandingEvent::SourceRemoved {
+                    subject,
+                    day,
+                    endpoint,
+                    removal: Removal::Conflict,
+                    ..
+                } => Some((*subject, *day, endpoint.clone())),
+                _ => None,
+            })
+            .collect();
+        let twenty = key(20).public().to_string();
+        assert_eq!(
+            sources,
+            BTreeSet::from([
+                (key(2).public(), day - 2, twenty.clone()),
+                (key(2).public(), day - 1, twenty.clone()),
+                (key(4).public(), day, twenty),
+            ])
+        );
         assert_eq!(
             removed_in(&log, Removal::Conflict),
             BTreeSet::from([(key(2).public(), day - 2), (key(4).public(), day)])
@@ -1234,7 +1290,14 @@ mod tests {
         // Bad data from 21: Bob's days it alone earned go, as BadData.
         db.work_bad_data(&c, &key(21).public(), T + 6).unwrap();
         assert_eq!(
-            removed_in(&db.standing_log().take(), Removal::BadData),
+            removed_in(
+                &db.standing_log()
+                    .take()
+                    .into_iter()
+                    .map(|l| l.event)
+                    .collect::<Vec<_>>(),
+                Removal::BadData
+            ),
             BTreeSet::from([(key(2).public(), day - 1), (key(2).public(), day)])
         );
         assert_eq!(rows(&db, 2), []);
@@ -1244,7 +1307,12 @@ mod tests {
             .unwrap();
         let (_, expired) = db.work_to_ask(T + 2 * DAY_MS, MAX_ASKS_A_ROUND).unwrap();
         assert_eq!(expired, 1);
-        let log = db.standing_log().take();
+        let log = db
+            .standing_log()
+            .take()
+            .into_iter()
+            .map(|l| l.event)
+            .collect::<Vec<_>>();
         assert!(
             log.iter().any(
                 |e| matches!(e, StandingEvent::Expired { endpoint, day: d, .. }
@@ -1258,7 +1326,14 @@ mod tests {
         db.note_work_day(&c, &key(5).public(), T + WORK_WINDOW_DAYS * DAY_MS)
             .unwrap();
         assert_eq!(
-            removed_in(&db.standing_log().take(), Removal::Age),
+            removed_in(
+                &db.standing_log()
+                    .take()
+                    .into_iter()
+                    .map(|l| l.event)
+                    .collect::<Vec<_>>(),
+                Removal::Age
+            ),
             BTreeSet::from([(key(5).public(), day)])
         );
 
@@ -1273,7 +1348,14 @@ mod tests {
             db.note_work_day(&c, &subject(i), T + WORK_WINDOW_DAYS * DAY_MS)
                 .unwrap();
         }
-        let gone = removed_in(&db.standing_log().take(), Removal::Bound);
+        let gone = removed_in(
+            &db.standing_log()
+                .take()
+                .into_iter()
+                .map(|l| l.event)
+                .collect::<Vec<_>>(),
+            Removal::Bound,
+        );
         assert_eq!(gone.len(), 1, "{gone:?}");
         let (who, _) = gone.first().unwrap();
         assert_eq!(db.work_rows(&c, who).unwrap(), [], "as logged");
@@ -1294,7 +1376,7 @@ mod tests {
             .standing_log()
             .take()
             .into_iter()
-            .filter_map(|e| match e {
+            .filter_map(|l| match l.event {
                 StandingEvent::Displaced { endpoint, .. } => Some(endpoint),
                 _ => None,
             })
