@@ -54,7 +54,7 @@ jobs:
           not_rust='^(\.github/workflows/sync-codefloe\.yml$|docs/|notes/|app/(lib|test|android|ios|icon|assets|fonts)/|app/[^/]+$|[^/]+\.md$|LICENSE$|codemagic\.yaml$|\.gitignore$|\.gitleaks\.toml$)'
           rust=$all
           grep -Evq "$not_rust" <<< "$files" && rust=true
-          # The app's Dart, not the Rust under app/rust (the rust job's).
+          # The app's Dart, not the Rust under app/rust (the rust jobs').
           flutter=$all
           awk '/^app\// && !/^app\/rust\// { f = 1 } END { exit !f }' <<< "$files" && flutter=true
           # The iPhone check is of dependencies only.
@@ -63,17 +63,56 @@ jobs:
           echo "rust=$rust flutter=$flutter ios=$ios"
           { echo "rust=$rust"; echo "flutter=$flutter"; echo "ios=$ios"; } >> "$GITHUB_OUTPUT"
 
-  rust:
+  rust-lint:
+    # Formatting, the release build's features and clippy: quick, so they
+    # run beside the tests rather than before them.
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - name: The release build has no test-only communities
+        # ADR 0045 §2.5. Reads the dependency tree only; builds nothing. Each
+        # package is printed with its features: `-e features` folds repeated
+        # packages away, and with them the feature.
+        run: |
+          if cargo tree --locked -p osp-cli -e normal,build -f '{p} {f}' | grep -F community-fixtures; then
+            echo "the release osp would have community-fixtures"; exit 1
+          fi
+      - run: cargo clippy --all-targets -- -D warnings
+
+  rust-test:
+    # Every test, split over 4 runners. The tests are bound by the 4-core
+    # runner's CPU (77 min of tests ran in 20 on one runner, 2026-12-05), so
+    # each runner builds the tests and runs a quarter of them.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      # Every shard to the end, so all failures show, as `fail-fast` does
+      # within one (.config/nextest.toml).
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      # File and line in backtraces, without the full debug info that made
+      # linking 80 test programs slow.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # One cache for the four, saved by the first: they build the same.
+          shared-key: rust-test
+          save-if: ${{ matrix.shard == 1 }}
       # The media tools' packages are kept between runs, so a slow package
       # mirror only matters when the runner image moves to newer versions.
       - name: Name the runner image
@@ -104,25 +143,17 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo fmt --all --check
-      - name: The release build has no test-only communities
-        # ADR 0045 §2.5. Reads the dependency tree only; builds nothing. Each
-        # package is printed with its features: `-e features` folds repeated
-        # packages away, and with them the feature.
-        run: |
-          if cargo tree --locked -p osp-cli -e normal,build -f '{p} {f}' | grep -F community-fixtures; then
-            echo "the release osp would have community-fixtures"; exit 1
-          fi
-      - run: cargo clippy --all-targets -- -D warnings
-      # Every test, as `cargo test` runs them, but many at once instead of
-      # one test program after another (.config/nextest.toml).
-      - run: cargo nextest run --workspace --profile ci
-      # nextest doesn't run doc tests.
-      - run: cargo test --workspace --doc
+      # The tests `cargo test` runs, many at once (.config/nextest.toml);
+      # this runner's quarter, by a hash of each test's name, so a test
+      # always runs on the same shard.
+      - run: cargo nextest run --workspace --profile ci --partition hash:${{ matrix.shard }}/4
+      # nextest doesn't run doc tests; they're quick, so one shard runs them.
+      - if: matrix.shard == 1
+        run: cargo test --workspace --doc
 
   flutter:
     # The Android app's Dart code. The Rust it calls is built and tested by
-    # the rust job (app/rust is a workspace member). No APK is built here.
+    # the rust jobs (app/rust is a workspace member). No APK is built here.
     needs: changes
     if: needs.changes.outputs.flutter == 'true'
     runs-on: ubuntu-latest
