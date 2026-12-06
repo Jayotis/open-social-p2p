@@ -150,6 +150,9 @@ async fn found_on(node: &Node, alice: &SecretKey, name: &str) -> CommunityId {
             name: name.into(),
             members: vec![alice.public()],
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     );
     let id = CommunityId::of_founding(founded.id());
@@ -847,6 +850,9 @@ async fn a_forged_delete_removes_nothing() {
             name: "Gardeners".into(),
             members: vec![alice.public(), mallory.public()],
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     );
     let id = CommunityId::of_founding(founded.id());
@@ -879,4 +885,107 @@ async fn a_forged_delete_removes_nothing() {
     for n in &held {
         assert!(kim.community_stored(&n.id()).unwrap());
     }
+}
+
+/// A record by `by` in `community` (or founding one), dated `days_ago`.
+fn signed_days_ago(
+    by: &SecretKey,
+    community: Option<CommunityId>,
+    body: CommunityBody,
+    days_ago: i64,
+) -> SignedObject {
+    let at = osp_proto::clock::now_ms() - days_ago * osp_proto::standing::DAY_MS;
+    let payload = Payload::Community(CommunityRecord {
+        actor: by.public(),
+        published: osp_proto::rfc3339_from_ms(at as u64),
+        community,
+        body,
+    });
+    SignedObject::sign(by, &payload).unwrap()
+}
+
+/// ADR 0048, "Keeping the chain", at a full budget. Gardeners was founded
+/// 50 days ago by Alice and Bob. Their vouchers for Kim, from 47 and 46
+/// days ago, have expired, and so has Kim's for Jimmy on them, from 40;
+/// Alice's for Jimmy, from 25, is valid. All are essential. Kim's budget
+/// drops just under her records: rather than pause the community, her node
+/// removes the oldest expired voucher, Alice's for Kim, though Kim's names
+/// it, stays within the budget, and tells her it keeps only recent
+/// membership history.
+#[tokio::test(flavor = "multi_thread")]
+async fn at_a_full_budget_the_oldest_vouchers_go_and_the_owner_is_told() {
+    use osp_proto::standing::{IssuerBasis, MembershipVoucher, POLICY};
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(83);
+    let node = start(dir.path(), &net, "Kim").await;
+    let (alice, bob, kim, jimmy) = (
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+    );
+    let founded = signed_days_ago(
+        &alice,
+        None,
+        CommunityBody::FixtureFounding(FixtureFounding {
+            name: "Gardeners".into(),
+            members: vec![alice.public(), bob.public()],
+            rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
+            restricted: Vec::new(),
+        }),
+        50,
+    );
+    let c = CommunityId::of_founding(founded.id());
+    let voucher = |by: &SecretKey, subject: &SecretKey, basis: &[&SignedObject], ago| {
+        let issuer_basis = match basis {
+            [] => IssuerBasis::Founding,
+            _ => IssuerBasis::Vouchers {
+                vouchers: basis.iter().map(|b| b.id()).collect(),
+            },
+        };
+        let body = CommunityBody::MembershipVoucher(MembershipVoucher {
+            subject: subject.public(),
+            renews: None,
+            issuer_basis,
+            policy: POLICY,
+        });
+        signed_days_ago(by, Some(c), body, ago)
+    };
+    let a = voucher(&alice, &kim, &[], 47);
+    let b = voucher(&bob, &kim, &[], 46);
+    let k = voucher(&kim, &jimmy, &[&a, &b], 40);
+    let j = voucher(&alice, &jimmy, &[], 25);
+    write(&node, &founded);
+    node.subscribe_community(&c, None).await.unwrap();
+    for v in [&a, &b, &k, &j] {
+        write(&node, v);
+    }
+    node.walk_community_vouchers(&c).unwrap();
+    let (all, essential) = node.community_record_bytes(&c).unwrap();
+    assert_eq!(all, essential, "every record is essential");
+
+    node.set_community_quota(all - 1).await.unwrap();
+    let (left, _) = node.community_record_bytes(&c).unwrap();
+    assert!(left < all, "{left} of {all}");
+    assert!(!node.community_stored(&a.id()).unwrap());
+    for v in [&b, &k, &j] {
+        assert!(node.community_stored(&v.id()).unwrap());
+    }
+    let shown = subscription(&node, &c);
+    assert_eq!(shown.state, SubscriptionState::Active, "{shown:?}");
+    assert!(left <= shown.share_bytes, "{left} past {shown:?}");
+    assert!(
+        shown
+            .problems
+            .iter()
+            .any(|p| p.contains("keeps only recent membership history")),
+        "{shown:?}"
+    );
+    let told = problems(&node).await;
+    assert!(
+        told.iter().any(|p| p.contains("recent membership history")),
+        "{told:?}"
+    );
 }

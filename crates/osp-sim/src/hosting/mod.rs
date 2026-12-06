@@ -294,6 +294,9 @@ pub async fn found(founder: &Node, name: &str) -> Result<Founded> {
             name: name.into(),
             members: vec![key.public()],
             rules: String::new(),
+            founders: Vec::new(),
+            writers: Vec::new(),
+            restricted: Vec::new(),
         }),
     )?;
     let id = CommunityId::of_founding(founded.id());

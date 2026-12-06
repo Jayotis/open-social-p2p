@@ -72,6 +72,11 @@ fn sim(net: &SimNet) -> SimSettings {
     SimSettings {
         network: Some(net.link(Link::default())),
         machine_names: true,
+        // Each test asks to be listed once it has what it wants listed. A
+        // node's own ask, at a random time in its first 5 minutes, could
+        // come first and be read with nothing to list; asking again then
+        // doesn't bring the next read any sooner.
+        ask_listing_wait: Duration::from_secs(3600),
         ..SimSettings::default()
     }
 }
@@ -1844,11 +1849,16 @@ async fn following_someone_found_fetches_their_found_posts_media_ahead() {
     let alice = start_with(dir.path(), "Alice", &net, alice).await;
     let photo = post_photo(&alice, dir.path(), "oak table").await;
     assert!(alice.ask_to_be_listed().await);
-    wait_for_entry(&net, &directory, 0, listing_of(alice.identity())).await;
+    // Her entry with the post, not only her profile: if the directory never
+    // lists it, this says so, with what it did list.
+    wait_for_entry(&net, &directory, 0, |entry| {
+        listing_of(alice.identity())(entry).filter(|l| l.texts == ["oak table"])
+    })
+    .await;
 
     let carol = config_knowing("Carol", &directory, false);
     let carol = start_with(dir.path(), "Carol", &net, carol).await;
-    read_directories(&carol).await;
+    assert_eq!(read_directories(&carol).await, 1, "Carol took Alice in");
     let (_, posts) = search(&carol, "oak").await;
     assert_eq!(posts.len(), 1);
     assert_eq!(carol.blob_class(&photo).unwrap(), None);
@@ -2154,8 +2164,14 @@ async fn asking_again_doesnt_make_a_directory_read_any_sooner() {
     post(&alice, "The second").await;
     assert!(alice.ask_to_be_listed().await);
     tokio::time::sleep(SOON * 5).await;
+    // Her machine may be listed meanwhile, as it greets the directory; she
+    // isn't listed again.
     let (entries, _) = read_lists(&net, &directory, first.seq).await;
-    assert!(entries.is_empty(), "{entries:?}");
+    let again: Vec<_> = entries
+        .iter()
+        .filter_map(listing_of(alice.identity()))
+        .collect();
+    assert!(again.is_empty(), "{again:?}");
 
     for node in [alice, directory] {
         node.shutdown().await.unwrap();

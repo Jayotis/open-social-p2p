@@ -120,6 +120,47 @@ impl Core {
                 self.set_community_limit(&community, mb).await?;
                 ClientResponse::Ok
             }
+            ClientRequest::CommunityNominate { community, subject } => {
+                self.nominate(&community, subject)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityRecognizeWriter { community, subject } => {
+                self.recognize_writer(&community, subject)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityWriterOffers { community } => ClientResponse::WriterOffers {
+                offers: self.writer_offers(&community)?,
+            },
+            ClientRequest::CommunityAcceptWriter {
+                community,
+                recognition,
+            } => {
+                self.accept_writer(&community, recognition)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityResignWriter { community } => {
+                self.resign_writer(&community)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunitySponsor {
+                community,
+                post,
+                author,
+            } => ClientResponse::Sponsored {
+                sponsorship: self.sponsor(&community, post, author)?,
+            },
+            ClientRequest::CommunityWithdrawSponsorship {
+                community,
+                sponsorship,
+            } => {
+                self.withdraw_sponsorship(&community, sponsorship)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityWriterSuggestions { community } => {
+                ClientResponse::WriterSuggestions {
+                    suggestions: self.writer_suggestions(&community)?,
+                }
+            }
             ClientRequest::CommunitySubscriptions => ClientResponse::Subscriptions {
                 subscriptions: self.community_subscriptions()?,
             },

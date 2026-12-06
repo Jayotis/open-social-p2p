@@ -558,8 +558,9 @@ impl ContentStore {
     }
 
     /// Notes a fetch the node made (ADR 0036 §1): whose media, how much
-    /// came, who sent most of it (the author's own node, or a hosting
-    /// resharer), and whether a copy
+    /// came, who sent most of it (the author's own nodes together, if they
+    /// sent at least as much as any other node; or a hosting resharer),
+    /// and whether a copy
     /// sent it while the author's node couldn't be reached, in this fetch
     /// or the last sync with them.
     fn note_fetched(&self, blob: &BlobHash, tally: &Tally) -> Result<()> {
@@ -579,20 +580,34 @@ impl ContentStore {
                 .as_ref()
                 .is_some_and(|a| self.db.last_sync_failed(a).unwrap_or(false));
         let kept_by_copy = from_copies().next().is_some() && author_away;
-        let most = tally.sent.iter().max_by_key(|(_, bytes)| *bytes);
-        let from_author = most.is_some_and(|(node, _)| authors.contains(node));
-        let host = match from_copies().max_by_key(|(_, bytes)| *bytes) {
+        // Who sent it, kept beside the event so that summing it with the
+        // post's other files counts all their bytes.
+        let mut sources = crate::events::Sources::default();
+        for (node, bytes) in &tally.sent {
+            if authors.contains(node) {
+                sources.author = sources.author.saturating_add(*bytes);
+            } else {
+                let b = sources.others.entry(*node).or_default();
+                *b = b.saturating_add(*bytes);
+            }
+        }
+        let from_author = sources.mostly_author();
+        // The copy that sent most; on a tie, the lowest endpoint ID, so the
+        // order the bytes came in doesn't choose.
+        let top = from_copies().max_by(|(a, x), (b, y)| x.cmp(y).then_with(|| b.cmp(a)));
+        let host = match top {
             Some((node, _)) if !from_author => self.db.hosting_resharer(blob, node)?,
             _ => None,
         };
-        self.db.add_event(EventWhat::Fetched {
+        let what = EventWhat::Fetched {
             author,
             post,
             bytes: tally.sent.iter().map(|(_, b)| b).sum(),
             host,
             kept_by_copy,
             from_author,
-        })
+        };
+        self.db.add_fetch_event_at(what, Some(sources), now_ms())
     }
 
     /// Keeps the collector off what has arrived of `hash`, as a download in
@@ -3887,6 +3902,9 @@ mod tests {
                 name: "Gardeners".into(),
                 members: vec![alice.public()],
                 rules: String::new(),
+                founders: Vec::new(),
+                writers: Vec::new(),
+                restricted: Vec::new(),
             }),
         );
         let c = CommunityId::of_founding(founded.id());

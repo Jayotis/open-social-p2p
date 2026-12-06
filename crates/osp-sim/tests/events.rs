@@ -101,8 +101,8 @@ async fn follow(follower: &Node, followed: &Node) {
 }
 
 /// Posts a photo made with ffmpeg, `width` wide so each is its own.
-/// Returns the post and the photo.
-async fn post_photo(node: &Node, dir: &Path, width: u32) -> (ObjectId, BlobHash) {
+/// Returns the post, the photo and its thumbnail.
+async fn post_photo(node: &Node, dir: &Path, width: u32) -> (ObjectId, BlobHash, BlobHash) {
     let photo = dir.join(format!("{}-{width}.png", node.identity()));
     let made = tokio::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y"])
@@ -126,7 +126,12 @@ async fn post_photo(node: &Node, dir: &Path, width: u32) -> (ObjectId, BlobHash)
     let ClientResponse::Item { item } = call(node, ClientRequest::Show { id }).await else {
         panic!("not shown")
     };
-    (id, item.attachments[0].attachment.blob)
+    let attachment = &item.attachments[0].attachment;
+    let thumbnail = attachment
+        .thumbnail
+        .as_ref()
+        .expect("a photo has a thumbnail");
+    (id, attachment.blob, thumbnail.blob)
 }
 
 async fn events(node: &Node) -> (Vec<Event>, String) {
@@ -230,7 +235,7 @@ async fn each_event_comes_from_a_real_action() {
 
     // Alice posts a photo: Kim's node fetches it ahead of time, from her,
     // and hers serves it.
-    let (first, first_photo) = post_photo(&alice, dir.path(), 320).await;
+    let (first, first_photo, _) = post_photo(&alice, dir.path(), 320).await;
     call(&kim, ClientRequest::Sync).await;
     holds(&kim, &first_photo, "Kim").await;
     let fetched = event_when(
@@ -290,13 +295,25 @@ async fn each_event_comes_from_a_real_action() {
     );
 
     // Alice posts another photo, Jimmy's node keeps it, and hers goes.
-    let (second, second_photo) = post_photo(&alice, dir.path(), 160).await;
+    // Kim's node is cut off meanwhile, so nothing of the post (its
+    // thumbnail is a file of its own) can reach her from Alice's: a post
+    // notice could otherwise have her fetch some of it first.
+    for id in kim.endpoint_ids() {
+        assert!(net.set_online(id, false));
+    }
+    let (second, second_photo, second_thumbnail) = post_photo(&alice, dir.path(), 160).await;
     call(&jimmy, ClientRequest::Sync).await;
     holds(&jimmy, &second_photo, "Jimmy").await;
+    holds(&jimmy, &second_thumbnail, "Jimmy").await;
     alice.shutdown().await.unwrap();
+    for id in kim.endpoint_ids() {
+        assert!(net.set_online(id, true));
+    }
     // Kim's node can't reach hers now.
     call(&kim, ClientRequest::Sync).await;
-    assert!(kim.blob_class(&second_photo).unwrap().is_none());
+    for blob in [&second_photo, &second_thumbnail] {
+        assert!(kim.blob_class(blob).unwrap().is_none());
+    }
     call(
         &jimmy,
         ClientRequest::Reshare {
@@ -307,6 +324,7 @@ async fn each_event_comes_from_a_real_action() {
     .await;
     call(&kim, ClientRequest::Sync).await;
     holds(&kim, &second_photo, "Kim").await;
+    holds(&kim, &second_thumbnail, "Kim").await;
     let kept = event_when(
         &kim,
         "Kim's fetch from Jimmy's copy",

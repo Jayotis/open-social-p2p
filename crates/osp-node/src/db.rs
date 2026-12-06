@@ -29,10 +29,16 @@ pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_holds;
 pub(crate) mod community_peers;
+pub(crate) mod community_sponsorship;
+pub(crate) mod community_standing;
+pub(crate) mod community_vouching;
+pub(crate) mod community_walk;
+pub(crate) mod community_writer;
 pub(crate) mod evidence;
 pub(crate) mod groups;
 mod hide;
 mod likes;
+pub(crate) mod membership_outbox;
 mod opened;
 pub(crate) mod partners;
 mod profiles;
@@ -1267,6 +1273,270 @@ const MIGRATIONS: &[&str] = &[
         SELECT DISTINCT community, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
         FROM community_records
         WHERE community NOT IN (SELECT community FROM community_subscriptions);",
+    // Membership vouchers (ADR 0048 §5.2, `db::community_walk`): each one
+    // taken in, with what the rules read of it and its walk's verdict:
+    // `todo` until walked, then `valid`, `waiting` (on the vouchers in
+    // `community_walk_waits`), `refused` or `displaced` (its period admits
+    // a lower ID). A refused or displaced voucher's record goes and its row
+    // stays, so a voucher naming it passes over it the same way on every
+    // node, and it isn't taken in again. Any other voucher's row goes with
+    // its record.
+    "CREATE TABLE community_walk (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        issuer       TEXT NOT NULL,
+        subject      TEXT NOT NULL,
+        period       INTEGER NOT NULL,
+        published_ms INTEGER NOT NULL,
+        basis        TEXT NOT NULL,
+        verdict      TEXT NOT NULL,
+        reason       TEXT
+    );
+    CREATE INDEX community_walk_by_period
+        ON community_walk(community, issuer, subject, period);
+    CREATE INDEX community_walk_by_verdict ON community_walk(community, verdict, published_ms);
+    CREATE TABLE community_walk_waits (
+        missing TEXT NOT NULL,
+        voucher TEXT NOT NULL,
+        PRIMARY KEY (missing, voucher)
+    );
+    CREATE INDEX community_walk_waits_by_voucher ON community_walk_waits(voucher);
+    CREATE TRIGGER community_walk_forget AFTER DELETE ON community_records
+    WHEN OLD.kind = 'membership_voucher'
+    BEGIN
+        DELETE FROM community_walk
+            WHERE id = OLD.id AND verdict NOT IN ('refused', 'displaced');
+        DELETE FROM community_walk_waits WHERE voucher = OLD.id;
+    END;",
+    // Issuing vouchers and keeping their chain (ADR 0048 §5.1, §5.2, part
+    // 5.2c, `db::community_vouching`): the days each subject's node served
+    // this one qualifying work, by community (filled by `fixture_work`
+    // until 5.1 records real work); the owner's vouching switch; the date
+    // before which this node dropped chain links for room, which makes it a
+    // partial history carrier; and the node's hour of the day to vouch, at
+    // random, with the last day it did.
+    "CREATE TABLE community_work_days (
+        community TEXT NOT NULL,
+        subject   TEXT NOT NULL,
+        day       INTEGER NOT NULL,
+        PRIMARY KEY (community, subject, day)
+    );
+    ALTER TABLE community_subscriptions ADD COLUMN vouching INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE community_subscriptions ADD COLUMN history_from_ms INTEGER;
+    CREATE TABLE community_vouching (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        hour_ms   INTEGER NOT NULL,
+        last_day  INTEGER
+    );
+    INSERT INTO community_vouching (singleton, hour_ms)
+        VALUES (1, abs(random() % 86400000));",
+    // Who sent a fetch event's bytes, kept beside it so a summed event's
+    // `from_author` counts all of them (ADR 0033): never part of the event.
+    "ALTER TABLE events ADD COLUMN sources TEXT",
+    // Derived standing (ADR 0048 §5.3, part 5.3b, `db::community_standing`):
+    // each identity's standing in each community, as of the last refresh,
+    // with when it next changes if no record comes. Triggers mark the
+    // identities a change names as dirty, '*' for a whole community when
+    // its founding record comes or goes, and a refresh recomputes only
+    // those and the ones whose time has come. `community_pending_links`
+    // names the author of each withdrawal or reactivation waiting in
+    // `community_pending`, written as it goes in; it marks the author when
+    // it comes and when it goes. Every subscribed community is derived in
+    // full on its first refresh. A link already waiting before this isn't
+    // named: it's stored or dropped within the pending table's 20 minutes.
+    "CREATE TABLE community_standing (
+        community      TEXT NOT NULL,
+        identity       TEXT NOT NULL,
+        status         TEXT NOT NULL CHECK (status IN
+                           ('member', 'lapsed', 'withdrawn', 'restricted', 'pending', 'never')),
+        status_ms      INTEGER,
+        level          TEXT NOT NULL,
+        office         TEXT,
+        link_pending   INTEGER NOT NULL,
+        next_change_ms INTEGER,
+        PRIMARY KEY (community, identity)
+    );
+    CREATE INDEX community_standing_by_change ON community_standing(community, next_change_ms);
+    CREATE TABLE community_standing_dirty (
+        community TEXT NOT NULL,
+        identity  TEXT NOT NULL,
+        PRIMARY KEY (community, identity)
+    );
+    CREATE INDEX community_walk_by_subject ON community_walk(community, subject);
+    CREATE INDEX community_records_links ON community_records(community, actor)
+        WHERE kind IN ('membership_withdrawal', 'membership_reactivation');
+    CREATE TRIGGER community_standing_voucher_in AFTER INSERT ON community_walk
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject);
+    END;
+    CREATE TRIGGER community_standing_voucher_verdict AFTER UPDATE OF verdict ON community_walk
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject);
+    END;
+    CREATE TRIGGER community_standing_voucher_out AFTER DELETE ON community_walk
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community, OLD.subject);
+    END;
+    CREATE TRIGGER community_standing_record_in AFTER INSERT ON community_records
+    WHEN NEW.id = NEW.community
+      OR NEW.kind IN ('membership_withdrawal', 'membership_reactivation')
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community,
+            CASE WHEN NEW.id = NEW.community THEN '*' ELSE NEW.actor END);
+    END;
+    CREATE TRIGGER community_standing_record_out AFTER DELETE ON community_records
+    WHEN OLD.id = OLD.community
+      OR OLD.kind IN ('membership_withdrawal', 'membership_reactivation')
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community,
+            CASE WHEN OLD.id = OLD.community THEN '*' ELSE OLD.actor END);
+    END;
+    CREATE TABLE community_pending_links (
+        id        TEXT PRIMARY KEY,
+        community TEXT NOT NULL,
+        author    TEXT NOT NULL
+    );
+    CREATE INDEX community_pending_links_by_author ON community_pending_links(community, author);
+    CREATE TRIGGER community_standing_link_waits AFTER INSERT ON community_pending_links
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.author);
+    END;
+    CREATE TRIGGER community_standing_link_waits_no_more AFTER DELETE ON community_pending
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty
+            SELECT community, author FROM community_pending_links WHERE id = OLD.id;
+        DELETE FROM community_pending_links WHERE id = OLD.id;
+    END;
+    CREATE TRIGGER community_standing_unsubscribed AFTER DELETE ON community_subscriptions
+    BEGIN
+        DELETE FROM community_standing WHERE community = OLD.community;
+        DELETE FROM community_standing_dirty WHERE community = OLD.community;
+        DELETE FROM community_pending_links WHERE community = OLD.community;
+    END;
+    INSERT INTO community_standing_dirty (community, identity)
+        SELECT community, '*' FROM community_subscriptions;",
+    // Leaving and rejoining (ADR 0048 §5.3, part 5.3c,
+    // `db::membership_outbox`). `membership_own`: every withdrawal and
+    // reactivation the owner's node signed, kept for good apart from the
+    // budget and from delivery, so a node whose remains went still knows
+    // its owner's chain. `membership_held`: the latest time the node saw its
+    // owner hold recognized membership in each community, kept after the
+    // vouchers that showed it go; private. `membership_departures`: an
+    // unsubscribe whose publicity couldn't be decided, as a link of the
+    // owner's was waiting for one the node never signed; decided on
+    // subscribing again. `membership_outbox`: delivery of the owner's
+    // withdrawal from each community it left as a recognized member, and
+    // how it ended (3 held, or 30 days without); its delivery list, each
+    // peer with its tries, when it may be tried next, and whether it
+    // answered held, until delivery ends. `membership_rejoining`: the
+    // subscriptions that haven't yet read a peer's membership list to its
+    // end, which sign no link and vouch for no one until they have.
+    "CREATE TABLE membership_own (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        published_ms INTEGER NOT NULL,
+        signed       TEXT NOT NULL
+    );
+    CREATE INDEX membership_own_by_community ON membership_own(community, published_ms);
+    CREATE TABLE membership_held (
+        community TEXT PRIMARY KEY,
+        held_ms   INTEGER NOT NULL
+    );
+    CREATE TABLE membership_departures (
+        community   TEXT PRIMARY KEY,
+        departed_ms INTEGER NOT NULL
+    );
+    CREATE TABLE membership_outbox (
+        community TEXT PRIMARY KEY,
+        record    TEXT NOT NULL REFERENCES membership_own(id),
+        queued_ms INTEGER NOT NULL,
+        state     TEXT NOT NULL DEFAULT 'delivering'
+                      CHECK (state IN ('delivering', 'delivered', 'gave_up')),
+        held      INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE membership_outbox_peers (
+        community TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        tries     INTEGER NOT NULL DEFAULT 0,
+        next_ms   INTEGER NOT NULL,
+        held      INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (community, peer)
+    );
+    CREATE TABLE membership_rejoining (
+        community TEXT PRIMARY KEY
+    );",
+    // Leaving and rejoining, the review's safeguards (ADR 0048 §5.3, part
+    // 5.3c, `db::membership_outbox`): an undecided leaving keeps the owner's
+    // signed links it held then, stored or waiting, not only its time, so
+    // rejoining through a peer that lacks them can't make them disappear.
+    // They're stored again on rejoining, and the leaving is decided only
+    // once every one of them is held; until then the node signs and vouches
+    // for nothing there.
+    "CREATE TABLE membership_departure_links (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        published_ms INTEGER NOT NULL,
+        signed       TEXT NOT NULL
+    );
+    CREATE INDEX membership_departure_links_by_community
+        ON membership_departure_links(community, published_ms);",
+    // Writer (ADR 0048 §5.4, part 5.4a): a nominator's nominations, read to
+    // keep them within one live per subject and 10 at once.
+    "CREATE INDEX community_records_nominations ON community_records(community, actor)
+        WHERE kind = 'nomination'",
+    // Writer in the standing table (ADR 0048 §5.4, part 5.4b): each Writer
+    // recognition held, by subject and by moderator, written on intake
+    // (and here from the records already held) and gone with its record. A
+    // recognition coming or going marks its subject dirty, and so does an
+    // acceptance or resignation, whose author is the subject. A moderator
+    // whose records change marks the subjects they recognized
+    // (`db::community_standing::refresh`). Every subscribed community is
+    // derived again.
+    "CREATE TABLE community_recognitions (
+        id           TEXT PRIMARY KEY,
+        community    TEXT NOT NULL,
+        moderator    TEXT NOT NULL,
+        subject      TEXT NOT NULL,
+        published_ms INTEGER NOT NULL
+    );
+    CREATE INDEX community_recognitions_by_subject ON community_recognitions(community, subject);
+    CREATE INDEX community_recognitions_by_moderator
+        ON community_recognitions(community, moderator);
+    CREATE INDEX community_records_answers ON community_records(community, actor)
+        WHERE kind IN ('writer_acceptance', 'writer_resignation');
+    CREATE TRIGGER community_recognitions_forget AFTER DELETE ON community_records
+    WHEN OLD.kind = 'writer_recognition'
+    BEGIN
+        DELETE FROM community_recognitions WHERE id = OLD.id;
+    END;
+    CREATE TRIGGER community_standing_recognition_in AFTER INSERT ON community_recognitions
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject);
+    END;
+    CREATE TRIGGER community_standing_recognition_out AFTER DELETE ON community_recognitions
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community, OLD.subject);
+    END;
+    DROP TRIGGER community_standing_record_in;
+    DROP TRIGGER community_standing_record_out;
+    CREATE TRIGGER community_standing_record_in AFTER INSERT ON community_records
+    WHEN NEW.id = NEW.community
+      OR NEW.kind IN ('membership_withdrawal', 'membership_reactivation',
+                      'writer_acceptance', 'writer_resignation')
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community,
+            CASE WHEN NEW.id = NEW.community THEN '*' ELSE NEW.actor END);
+    END;
+    CREATE TRIGGER community_standing_record_out AFTER DELETE ON community_records
+    WHEN OLD.id = OLD.community
+      OR OLD.kind IN ('membership_withdrawal', 'membership_reactivation',
+                      'writer_acceptance', 'writer_resignation')
+    BEGIN
+        INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community,
+            CASE WHEN OLD.id = OLD.community THEN '*' ELSE OLD.actor END);
+    END;
+    INSERT OR IGNORE INTO community_standing_dirty (community, identity)
+        SELECT community, '*' FROM community_subscriptions;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -4221,9 +4491,19 @@ impl Db {
     }
 
     pub fn add_event_at(&self, what: EventWhat, now: i64) -> Result<()> {
+        self.add_fetch_event_at(what, None, now)
+    }
+
+    /// Adds an event with who sent its bytes, for a fetch.
+    pub(crate) fn add_fetch_event_at(
+        &self,
+        what: EventWhat,
+        sources: Option<events::Sources>,
+        now: i64,
+    ) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        events::add(&tx, what, now)?;
+        events::add(&tx, what, sources, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -5857,6 +6137,9 @@ fn migrate(conn: &Connection) -> Result<()> {
         if version == 35 {
             backfill_declared_posts(&tx)?;
         }
+        if version == 72 {
+            community_standing::backfill_recognitions(&tx)?;
+        }
         tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;
     }
@@ -5941,7 +6224,7 @@ fn note_reshare(tx: &Connection, a: &Announce, now: i64) -> Result<()> {
             author: a.object_actor,
             post: a.object,
         };
-        events::add(tx, what, now)?;
+        events::add(tx, what, None, now)?;
     }
     Ok(())
 }
@@ -6230,6 +6513,22 @@ pub(crate) mod tests {
                 {
                     let name = rest.split_whitespace().next().unwrap();
                     later.push_str(&format!("DROP {what} IF EXISTS {name}; "));
+                }
+            }
+            // Columns later migrations added to tables from before: dropped
+            // too, unless their table already went.
+            for rest in MIGRATIONS[holds..]
+                .iter()
+                .flat_map(|m| m.split("ALTER TABLE ").skip(1))
+            {
+                let mut words = rest.split_whitespace();
+                let (table, add, column, name) =
+                    (words.next(), words.next(), words.next(), words.next());
+                if let (Some(table), Some("ADD"), Some("COLUMN"), Some(name)) =
+                    (table, add, column, name)
+                    && !later.contains(&format!("DROP TABLE IF EXISTS {table};"))
+                {
+                    later.push_str(&format!("ALTER TABLE {table} DROP COLUMN {name}; "));
                 }
             }
             db.conn()
@@ -8717,6 +9016,15 @@ pub(crate) mod tests {
                      DROP TABLE community_former; DROP TABLE community_tombstones;
                      DROP TABLE community_founding; DROP TABLE community_members;
                      DROP TABLE community_live; DROP TABLE community_media;
+                     DROP TABLE community_walk; DROP TABLE community_walk_waits;
+                     DROP TABLE community_work_days; DROP TABLE community_vouching;
+                     DROP TABLE community_standing; DROP TABLE community_standing_dirty;
+                     DROP TABLE community_pending_links;
+                     DROP TABLE membership_outbox; DROP TABLE membership_outbox_peers;
+                     DROP TABLE membership_own; DROP TABLE membership_held;
+                     DROP TABLE membership_departures;
+                     DROP TABLE membership_rejoining; DROP TABLE membership_departure_links;
+                     DROP TABLE community_recognitions;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;

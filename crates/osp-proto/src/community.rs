@@ -15,7 +15,14 @@ use anyhow::{Result, ensure};
 use iroh_base::PublicKey;
 use serde::{Deserialize, Serialize};
 
+use crate::governance::{
+    self, Acceptance, Approval, MAX_REVISION_BYTES, Proposal, Resignation, Revision,
+    WithdrawalOfConsent,
+};
 use crate::object::ObjectId;
+use crate::sponsorship::{self, Sponsorship, SponsorshipWithdrawal};
+use crate::standing::{self, MembershipReactivation, MembershipVoucher, MembershipWithdrawal};
+use crate::writer::{self, Nomination, WriterAcceptance, WriterRecognition, WriterResignation};
 
 crate::types::hex_id! {
     /// A community's ID: the object ID of its founding record.
@@ -158,6 +165,26 @@ pub enum CommunityBody {
     Delete(CommunityDelete),
     Participation(Participation),
     Withdrawal(Withdrawal),
+    // Governance (ADR 0050 §7.1).
+    Proposal(Proposal),
+    Approval(Approval),
+    Acceptance(Acceptance),
+    WithdrawalOfConsent(WithdrawalOfConsent),
+    Resignation(Resignation),
+    Revision(Revision),
+    // Standing (ADR 0048 §5.2).
+    MembershipVoucher(MembershipVoucher),
+    // Leaving and rejoining recognized membership (ADR 0048 §5.3).
+    MembershipWithdrawal(MembershipWithdrawal),
+    MembershipReactivation(MembershipReactivation),
+    // Writer (ADR 0048 §5.4).
+    Nomination(Nomination),
+    WriterRecognition(WriterRecognition),
+    WriterAcceptance(WriterAcceptance),
+    WriterResignation(WriterResignation),
+    // Sponsorship (ADR 0048 §5.5).
+    Sponsorship(Sponsorship),
+    SponsorshipWithdrawal(SponsorshipWithdrawal),
     #[cfg(feature = "community-fixtures")]
     FixtureFounding(FixtureFounding),
     #[cfg(feature = "community-fixtures")]
@@ -192,8 +219,22 @@ pub struct Withdrawal {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FixtureFounding {
     pub name: String,
-    /// Who may write `fixture_note`s.
+    /// Who may write `fixture_note`s, and the roster governance revisions
+    /// start from (ADR 0050 §7.3).
     pub members: Vec<PublicKey>,
+    /// The founders, among the members, standing in for stage 9's founding
+    /// election.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub founders: Vec<PublicKey>,
+    /// The Writers, among the members, standing in for stage 5's
+    /// recognitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writers: Vec<PublicKey>,
+    /// Identities under discipline, standing in for stage 10's records
+    /// (ADR 0048 §5.3): restricted for the community's life. Any identity,
+    /// not only members: one can be a member by vouchers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restricted: Vec<PublicKey>,
     /// Free text standing in for a real founding record's rules.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rules: String,
@@ -224,6 +265,21 @@ impl CommunityBody {
             CommunityBody::Delete(_) => "delete",
             CommunityBody::Participation(_) => "participation",
             CommunityBody::Withdrawal(_) => "withdrawal",
+            CommunityBody::Proposal(_) => "proposal",
+            CommunityBody::Approval(_) => "approval",
+            CommunityBody::Acceptance(_) => "acceptance",
+            CommunityBody::WithdrawalOfConsent(_) => "withdrawal_of_consent",
+            CommunityBody::Resignation(_) => "resignation",
+            CommunityBody::Revision(_) => "revision",
+            CommunityBody::MembershipVoucher(_) => "membership_voucher",
+            CommunityBody::MembershipWithdrawal(_) => "membership_withdrawal",
+            CommunityBody::MembershipReactivation(_) => "membership_reactivation",
+            CommunityBody::Nomination(_) => "nomination",
+            CommunityBody::WriterRecognition(_) => "writer_recognition",
+            CommunityBody::WriterAcceptance(_) => "writer_acceptance",
+            CommunityBody::WriterResignation(_) => "writer_resignation",
+            CommunityBody::Sponsorship(_) => "sponsorship",
+            CommunityBody::SponsorshipWithdrawal(_) => "sponsorship_withdrawal",
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => "fixture_founding",
             #[cfg(feature = "community-fixtures")]
@@ -236,7 +292,22 @@ impl CommunityBody {
         match self {
             CommunityBody::Delete(_)
             | CommunityBody::Participation(_)
-            | CommunityBody::Withdrawal(_) => false,
+            | CommunityBody::Withdrawal(_)
+            | CommunityBody::Proposal(_)
+            | CommunityBody::Approval(_)
+            | CommunityBody::Acceptance(_)
+            | CommunityBody::WithdrawalOfConsent(_)
+            | CommunityBody::Resignation(_)
+            | CommunityBody::Revision(_)
+            | CommunityBody::MembershipVoucher(_)
+            | CommunityBody::MembershipWithdrawal(_)
+            | CommunityBody::MembershipReactivation(_)
+            | CommunityBody::Nomination(_)
+            | CommunityBody::WriterRecognition(_)
+            | CommunityBody::WriterAcceptance(_)
+            | CommunityBody::WriterResignation(_)
+            | CommunityBody::Sponsorship(_)
+            | CommunityBody::SponsorshipWithdrawal(_) => false,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => true,
             #[cfg(feature = "community-fixtures")]
@@ -247,11 +318,26 @@ impl CommunityBody {
     pub fn scope(&self) -> KindScope {
         match self {
             CommunityBody::Delete(d) => KindScope::SameAs(d.object),
-            CommunityBody::Participation(_) | CommunityBody::Withdrawal(_) => {
-                KindScope::Is(Scope::Membership)
-            }
+            CommunityBody::Participation(_)
+            | CommunityBody::Withdrawal(_)
+            | CommunityBody::MembershipVoucher(_)
+            | CommunityBody::MembershipWithdrawal(_)
+            | CommunityBody::MembershipReactivation(_)
+            | CommunityBody::Nomination(_)
+            | CommunityBody::WriterRecognition(_)
+            | CommunityBody::WriterAcceptance(_)
+            | CommunityBody::WriterResignation(_) => KindScope::Is(Scope::Membership),
+            CommunityBody::Proposal(_)
+            | CommunityBody::Approval(_)
+            | CommunityBody::Acceptance(_)
+            | CommunityBody::WithdrawalOfConsent(_)
+            | CommunityBody::Resignation(_)
+            | CommunityBody::Revision(_) => KindScope::Is(Scope::Administration),
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => KindScope::Is(Scope::Administration),
+            CommunityBody::Sponsorship(_) | CommunityBody::SponsorshipWithdrawal(_) => {
+                KindScope::Is(Scope::Content)
+            }
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureNote(_) => KindScope::Is(Scope::Content),
         }
@@ -262,7 +348,22 @@ impl CommunityBody {
         match self {
             CommunityBody::Delete(_)
             | CommunityBody::Participation(_)
-            | CommunityBody::Withdrawal(_) => MAX_RECORD_BYTES,
+            | CommunityBody::Withdrawal(_)
+            | CommunityBody::Proposal(_)
+            | CommunityBody::Approval(_)
+            | CommunityBody::Acceptance(_)
+            | CommunityBody::WithdrawalOfConsent(_)
+            | CommunityBody::Resignation(_)
+            | CommunityBody::MembershipVoucher(_)
+            | CommunityBody::MembershipWithdrawal(_)
+            | CommunityBody::MembershipReactivation(_)
+            | CommunityBody::Nomination(_)
+            | CommunityBody::WriterRecognition(_)
+            | CommunityBody::WriterAcceptance(_)
+            | CommunityBody::WriterResignation(_)
+            | CommunityBody::Sponsorship(_)
+            | CommunityBody::SponsorshipWithdrawal(_) => MAX_RECORD_BYTES,
+            CommunityBody::Revision(_) => MAX_REVISION_BYTES,
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(_) => MAX_FOUNDING_BYTES,
             #[cfg(feature = "community-fixtures")]
@@ -272,9 +373,26 @@ impl CommunityBody {
 
     fn check(&self) -> Result<()> {
         match self {
+            // Governance kinds, vouchers, Writer kinds and sponsorships are checked with their author
+            // and `published` date, in `CommunityRecord::check_limits`.
             CommunityBody::Delete(_)
             | CommunityBody::Participation(_)
-            | CommunityBody::Withdrawal(_) => {}
+            | CommunityBody::Withdrawal(_)
+            | CommunityBody::Proposal(_)
+            | CommunityBody::Approval(_)
+            | CommunityBody::Acceptance(_)
+            | CommunityBody::WithdrawalOfConsent(_)
+            | CommunityBody::Resignation(_)
+            | CommunityBody::Revision(_)
+            | CommunityBody::MembershipVoucher(_)
+            | CommunityBody::MembershipWithdrawal(_)
+            | CommunityBody::MembershipReactivation(_)
+            | CommunityBody::Nomination(_)
+            | CommunityBody::WriterRecognition(_)
+            | CommunityBody::WriterAcceptance(_)
+            | CommunityBody::WriterResignation(_)
+            | CommunityBody::Sponsorship(_)
+            | CommunityBody::SponsorshipWithdrawal(_) => {}
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureFounding(f) => {
                 ensure!(!f.name.trim().is_empty(), "a community needs a name");
@@ -290,6 +408,23 @@ impl CommunityBody {
                     members.windows(2).all(|w| w[0] != w[1]),
                     "a fixture lists the same member twice"
                 );
+                for (what, list) in [("founder", &f.founders), ("writer", &f.writers)] {
+                    let mut seen = std::collections::BTreeSet::new();
+                    for who in list {
+                        ensure!(seen.insert(who), "a fixture lists the same {what} twice");
+                        ensure!(
+                            members.binary_search(who).is_ok(),
+                            "a fixture's {what} must be one of its members"
+                        );
+                    }
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                for who in &f.restricted {
+                    ensure!(
+                        seen.insert(who),
+                        "a fixture lists the same restricted identity twice"
+                    );
+                }
             }
             #[cfg(feature = "community-fixtures")]
             CommunityBody::FixtureNote(n) => {
@@ -321,16 +456,55 @@ impl CommunityRecord {
 
     /// What must already be stored before this record can be checked: the
     /// community's founding record, for everything but a founding record,
-    /// and for a withdrawal, the participation record it names.
+    /// for a withdrawal, the participation record it names, and for a
+    /// governance record, what it names: a proposal its base, consent its
+    /// proposal, a resignation its appointment, a revision the one before
+    /// and every record it binds; for a voucher, the vouchers its issuer
+    /// basis names (ADR 0048 §5.2), which keeps them while it's kept. Not
+    /// the one it renews, so a renewal never keeps all those before it. A
+    /// membership withdrawal or reactivation, the link it names (§5.3). A
+    /// Writer recognition, the revision that appointed its moderator, if
+    /// that's its basis, and the vouchers its member basis names; an
+    /// acceptance or resignation, its recognition (§5.4). A sponsorship,
+    /// the vouchers its member basis names and the records its Writer basis
+    /// names; its withdrawal, the sponsorship (§5.5).
     ///
     /// A delete also depends on its target ([`Self::deletes`]) but doesn't
     /// wait for it: it may arrive first, and is kept so the target is never
     /// shown when it comes (ADR 0045 §2.3, deletes win).
     pub fn dependencies(&self) -> Vec<ObjectId> {
         let mut deps: Vec<ObjectId> = self.community.iter().map(CommunityId::founding).collect();
-        if let CommunityBody::Withdrawal(w) = &self.body {
-            deps.push(w.declaration);
+        match &self.body {
+            CommunityBody::Withdrawal(w) => deps.push(w.declaration),
+            CommunityBody::Proposal(p) => deps.push(p.base.id),
+            CommunityBody::Approval(a) => deps.push(a.proposal),
+            CommunityBody::Acceptance(a) => deps.push(a.proposal),
+            CommunityBody::WithdrawalOfConsent(w) => deps.push(w.consent),
+            CommunityBody::Resignation(r) => deps.push(r.appointment),
+            CommunityBody::Revision(r) => {
+                deps.push(r.previous);
+                deps.extend(r.bound());
+            }
+            CommunityBody::MembershipVoucher(v) => deps.extend(v.issuer_basis.vouchers()),
+            CommunityBody::MembershipWithdrawal(w) => deps.extend(w.after),
+            CommunityBody::MembershipReactivation(r) => deps.push(r.withdrawal),
+            CommunityBody::WriterRecognition(r) => {
+                if let writer::ModeratorBasis::Revision { revision } = r.moderator_basis {
+                    deps.push(revision);
+                }
+                deps.extend(r.member_basis.vouchers());
+            }
+            CommunityBody::WriterAcceptance(a) => deps.push(a.recognition),
+            CommunityBody::WriterResignation(r) => deps.push(r.recognition),
+            CommunityBody::Sponsorship(sp) => {
+                deps.extend(sp.member_basis.vouchers());
+                deps.extend(sp.writer_basis.named());
+            }
+            CommunityBody::SponsorshipWithdrawal(w) => deps.push(w.sponsorship),
+            _ => {}
         }
+        let mut seen = std::collections::BTreeSet::new();
+        deps.retain(|d| seen.insert(*d));
         deps
     }
 
@@ -374,7 +548,11 @@ impl CommunityRecord {
                 self.body.kind()
             );
         }
-        self.body.check()
+        self.body.check()?;
+        standing::check_record(self)?;
+        writer::check_record(self)?;
+        sponsorship::check_record(self)?;
+        governance::check_body(&self.body, &self.published)
     }
 }
 
@@ -427,6 +605,15 @@ pub enum CommunityRequest {
         community: CommunityId,
         blobs: Vec<crate::BlobHash>,
     },
+    /// A leaving member's node pushes its signed `membership_withdrawal`
+    /// (ADR 0048, "Delivering the withdrawal"), from its media endpoint:
+    /// unsubscribed, nobody would pull it from there. The answering node
+    /// takes nothing else this way, through its ordinary checks, one at a
+    /// time from one endpoint. It's never work.
+    Deliver {
+        community: CommunityId,
+        record: crate::SignedObject,
+    },
 }
 
 /// Most peers named in one answer to `peers`.
@@ -471,6 +658,14 @@ pub enum CommunityResponse {
     /// community while it subscribes to it, in the order asked.
     Have {
         blobs: Vec<crate::BlobHash>,
+    },
+    /// The answer to `deliver`: the record is stored here, now or before.
+    Held,
+    /// The answer to `deliver`: it failed a check, or this node doesn't
+    /// carry the community. Not worth trying this node again. Anything
+    /// temporary (busy, waiting, no room) is an `error`.
+    Refused {
+        reason: String,
     },
     Error {
         message: String,
@@ -708,6 +903,9 @@ mod tests {
                 name: "Gardeners".into(),
                 members,
                 rules,
+                founders: Vec::new(),
+                writers: Vec::new(),
+                restricted: Vec::new(),
             })
         }
 

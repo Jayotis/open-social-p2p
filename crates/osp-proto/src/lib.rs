@@ -11,16 +11,20 @@ pub mod code;
 pub mod community;
 pub mod connected;
 pub mod framing;
+pub mod governance;
 pub mod lists;
 pub mod machine;
 pub mod object;
 pub mod rpc;
 pub mod share;
 pub mod social;
+pub mod sponsorship;
+pub mod standing;
 pub mod tags;
 pub mod ticket;
 pub mod types;
 pub mod universe;
+pub mod writer;
 
 use std::time::SystemTime;
 
