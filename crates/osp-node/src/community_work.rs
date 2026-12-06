@@ -36,13 +36,19 @@ use crate::{
 
 /// The event logged for a question that got no answer, or one that didn't
 /// check out (`refused`).
-fn failed(w: &Waiting, e: &anyhow::Error, refused: bool) -> StandingEvent {
+fn failed(
+    w: &Waiting,
+    e: &anyhow::Error,
+    refused: bool,
+    answer: Option<(DayAssignment, osp_proto::ObjectId)>,
+) -> StandingEvent {
     StandingEvent::WorkerFailed {
         community: w.community,
         endpoint: w.endpoint,
         day: w.day,
         why: format!("{e:#}"),
         refused,
+        answer,
         at_ms: now_ms(),
     }
 }
@@ -121,36 +127,51 @@ impl Core {
                     Ok(answer) => answer,
                     Err(e) => {
                         diag.work(WorkEvent::Failed, 1);
-                        log.push(|| failed(w, &e, false));
+                        log.push(|| failed(w, &e, false, None));
                         debug!(endpoint = %w.endpoint.fmt_short(), "no day assignment: {e:#}");
                         continue;
                     }
                 };
                 diag.work(WorkEvent::Answered, 1);
+                // The signed answer, kept as evidence whatever the check
+                // says: the assignment, and its profile once a session.
+                let evidence = match &answer {
+                    CommunityResponse::Worker {
+                        assignment,
+                        profile,
+                    } if log.on() => Some((assignment.clone(), log.evidence(profile))),
+                    _ => None,
+                };
                 let answered = match self.check_worker_answer(w, answer) {
                     Ok(answered) => answered,
                     Err(e) => {
                         diag.work(WorkEvent::Refused, 1);
-                        log.push(|| failed(w, &e, true));
+                        log.push(|| failed(w, &e, true, evidence.clone()));
                         debug!(endpoint = %w.endpoint.fmt_short(), "day assignment not taken: {e:#}");
                         continue;
                     }
                 };
+                // Logged after the credit its taking caused, which the
+                // write numbered as it committed.
                 let taken = self.db.take_assignment(w, &answered, now_ms())?;
-                log.push(|| StandingEvent::WorkerTaken {
-                    community: w.community,
-                    endpoint: w.endpoint,
-                    day: w.day,
-                    worker: answered.worker,
-                    taken_as: match taken {
-                        Taken::Kept { credited } => TakenAs::Kept { credited },
-                        Taken::Same => TakenAs::Same,
-                        Taken::Conflict => TakenAs::Conflict,
-                        Taken::Declined => TakenAs::Declined,
-                        Taken::Stopped => TakenAs::Stopped,
-                    },
-                    at_ms: now_ms(),
-                });
+                if let Some((assignment, profile)) = evidence {
+                    log.push(|| StandingEvent::WorkerTaken {
+                        community: w.community,
+                        endpoint: w.endpoint,
+                        day: w.day,
+                        worker: answered.worker,
+                        taken_as: match taken {
+                            Taken::Kept { credited } => TakenAs::Kept { credited },
+                            Taken::Same => TakenAs::Same,
+                            Taken::Conflict => TakenAs::Conflict,
+                            Taken::Declined => TakenAs::Declined,
+                            Taken::Stopped => TakenAs::Stopped,
+                        },
+                        assignment,
+                        profile,
+                        at_ms: now_ms(),
+                    });
+                }
                 match taken {
                     Taken::Kept { credited: c } => {
                         diag.work(WorkEvent::Kept, 1);

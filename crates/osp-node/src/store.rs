@@ -554,6 +554,11 @@ impl ContentStore {
                 community: *community,
                 blob: *blob,
                 sources: tally.sent.iter().map(|(n, b)| (endpoint(n), *b)).collect(),
+                authors: self
+                    .db
+                    .file_authors(community, blob)
+                    .map(|a| a.into_iter().collect())
+                    .unwrap_or_default(),
                 at_ms: now,
             }
         });

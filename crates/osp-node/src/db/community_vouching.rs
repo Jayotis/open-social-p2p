@@ -74,7 +74,7 @@ impl Db {
             &mut log,
         )?;
         tx.commit()?;
-        drop(conn);
+        // Still holding the database: numbered in commit order.
         self.standing_log().keep(log);
         Ok(())
     }

@@ -219,7 +219,11 @@ async fn a_shared_nodes_days_are_fixed_and_a_changed_answer_is_caught() {
         .unwrap();
     let found_after = osp_proto::clock::now_ms();
     alices_node.pull_communities().await.unwrap();
-    let log = alices_node.take_standing_events();
+    let log = alices_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
     assert!(
         log.iter().any(|e| matches!(e, StandingEvent::WorkerTaken { day, worker, taken_as: TakenAs::Conflict, .. }
             if *day == today + 2 && *worker == kim)),
@@ -272,7 +276,11 @@ async fn a_shared_nodes_days_are_fixed_and_a_changed_answer_is_caught() {
     // Its work there doesn't count now, whoever it names.
     *lie.lock().unwrap() = None;
     serve("Still two days on: the squash").await;
-    let log = alices_node.take_standing_events();
+    let log = alices_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
     assert!(
         log.iter().any(|e| matches!(
             e,

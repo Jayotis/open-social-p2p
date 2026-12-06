@@ -112,6 +112,19 @@ impl Db {
                         None,
                     )
                 });
+                self.standing_log().push(|| {
+                    let (community, kind) = crate::standing_events::claims(&ready.obj);
+                    crate::standing_events::StandingEvent::Woke {
+                        id: waiting,
+                        community,
+                        kind,
+                        author: ready.obj.signer(),
+                        from: ready.from,
+                        arrived_ms: ready.arrived_ms,
+                        came_as: crate::standing_events::came_as(result.as_ref().map(|(r, _)| r)),
+                        at_ms: now,
+                    }
+                });
                 match result.map(|(r, _)| r) {
                     Ok(Received::Stored { .. }) => {
                         woke += 1;
@@ -439,6 +452,29 @@ impl Db {
     pub(crate) fn expire_community_pending(&self, now: i64) -> Result<usize> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
+        let mut log = self.standing_log().batch();
+        if log.on {
+            let gone: Vec<(String, String, Option<String>, i64)> = tx
+                .prepare(
+                    "SELECT id, community, from_node, arrived_ms FROM community_pending
+                     WHERE arrived_ms <= ?1",
+                )?
+                .query_map(params![now - PENDING_FOR_MS], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            for (id, community, from, arrived_ms) in gone {
+                if let (Ok(id), Ok(community)) = (id.parse(), community.parse()) {
+                    log.push(|| crate::standing_events::StandingEvent::WaitedOut {
+                        id,
+                        community,
+                        from: from.and_then(|f| f.parse().ok()),
+                        arrived_ms,
+                        at_ms: now,
+                    });
+                }
+            }
+        }
         let expired = tx.execute(
             "DELETE FROM community_pending WHERE arrived_ms <= ?1",
             params![now - PENDING_FOR_MS],
@@ -451,6 +487,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
+        self.standing_log().keep(log);
         Ok(expired)
     }
 
@@ -1771,6 +1808,72 @@ mod tests {
             assert!(!db.community_pending(&obj.id()).unwrap());
         }
         assert!(db.community_record(&not_a_member.id()).unwrap().is_none());
+    }
+
+    /// With the standing event log on (ADR 0048 §5.6), each record taken up
+    /// from waiting is logged with the endpoint that sent it, when it came,
+    /// and what became of it; one that waits out its 20 minutes is logged
+    /// as gone.
+    #[test]
+    fn woken_and_waited_out_records_are_logged_with_who_sent_them() {
+        use crate::standing_events::{CameAs, StandingEvent};
+        let (_dir, db) = open();
+        db.standing_log().set(true);
+        let (alice, mallory) = (key(1), key(3));
+        let bobs_endpoint = key(20).public();
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        let hers = note(&alice, gardeners, "Tomatoes are in");
+        let not_a_member = note(&mallory, gardeners, "hi all");
+        for obj in [&hers, &not_a_member] {
+            db.receive_community(obj, Some(bobs_endpoint), T0, |o| o.verify())
+                .unwrap();
+        }
+        // Another community's record waits and never sees its founding.
+        let orphan = &orphans(9, 1)[0];
+        db.receive_community(orphan, Some(bobs_endpoint), T0, |o| o.verify())
+            .unwrap();
+        db.standing_log().take();
+        receive(&db, &founded, T0 + MINUTE).unwrap();
+        let woke: Vec<_> = db
+            .standing_log()
+            .take()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                StandingEvent::Woke {
+                    id,
+                    from,
+                    arrived_ms,
+                    came_as,
+                    ..
+                } => Some((id, from, arrived_ms, came_as)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(woke.len(), 2, "{woke:?}");
+        assert!(woke.contains(&(
+            hers.id(),
+            Some(bobs_endpoint),
+            T0,
+            CameAs::Stored { woke: 0 }
+        )));
+        assert!(
+            woke.iter()
+                .any(|(id, from, _, came_as)| *id == not_a_member.id()
+                    && *from == Some(bobs_endpoint)
+                    && matches!(came_as, CameAs::Refused(_)))
+        );
+
+        db.expire_community_pending(T0 + 20 * MINUTE).unwrap();
+        let gone: Vec<_> = db
+            .standing_log()
+            .take()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                StandingEvent::WaitedOut { id, from, .. } => Some((id, from)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gone, [(orphan.id(), Some(bobs_endpoint))]);
     }
 
     /// Records for communities whose founding records never come, each one

@@ -212,6 +212,10 @@ pub struct SimSettings {
     /// A dishonest Writer signing sponsorships past the issuing limits
     /// (§5.6, part 12). Nodes don't enforce them on intake.
     pub ignore_sponsoring_limits: bool,
+    /// A pushy peer: every `get` answer also carries the community's
+    /// founding record when it wasn't asked for. The receiver logs it as
+    /// unasked and drops it (ADR 0048 §5.6, the standing event log).
+    pub send_unasked: bool,
     /// Run a community round every few minutes of real time. `osp-sim`
     /// turns it off to run every round itself, on the test clock.
     pub own_community_rounds: bool,
@@ -270,6 +274,7 @@ impl Default for SimSettings {
             bind_media_endpoint: true,
             worker_answer: None,
             ignore_sponsoring_limits: false,
+            send_unasked: false,
             own_community_rounds: true,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
             #[cfg(feature = "sim")]
@@ -1509,6 +1514,20 @@ impl Node {
     /// `keep`, as the node does after a day. For tests.
     pub fn expire_uploads(&self, keep: Duration) -> Result<()> {
         self.core.expire_uploads(keep)
+    }
+
+    /// `shutdown`, ending the standing event log's session with `Stopped`
+    /// and handing back every event not yet taken, so a restart loses none
+    /// (ADR 0048 §5.6). For `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub async fn shutdown_taking_events(self) -> Result<Vec<crate::standing_events::Logged>> {
+        let core = self.core.clone();
+        self.shutdown().await?;
+        let log = core.db.standing_log();
+        log.push(|| crate::standing_events::StandingEvent::Stopped {
+            at_ms: crate::db::now_ms(),
+        });
+        Ok(log.take())
     }
 
     /// Stops background work, closes connections and flushes the blob store.
