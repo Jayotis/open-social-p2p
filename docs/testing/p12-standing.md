@@ -1,6 +1,6 @@
 # P12 5.6: community standing, measured
 
-**Status:** marks accepted by the maintainer on 2026-12-06, with amendments, all made below: earning, recognizing and propagating standing are measured apart; retention counts from a member's first standing and leaves withdrawals out; uncredited work is judged on the two nodes' overlapping time online, with every reason told apart; worker questions are judged on measured scheduling, with a copied-world comparison; the shared-node parts test the protocol and its safeguards, not a multi-identity node; the caught conflict goes through the real verification path; the harness checks every credited day for itself; settled, pending and converging views are told apart; sponsorship pressure reports what ordinary activity loses; and the size trial runs the full 120 days. Nothing has run. The harness is built now; the run waits for the 4.6 findings that affect access to work to be fixed ([When it runs](#when-it-runs)).
+**Status:** marks accepted by the maintainer on 2026-12-06, with amendments, all made below: earning, recognizing and propagating standing are measured apart; retention counts from a member's first standing and leaves withdrawals out; uncredited work is judged on the two nodes' overlapping time online, with every reason told apart; worker questions are judged on measured scheduling, with a copied-world comparison; the shared-node parts test the protocol and its safeguards, not a multi-identity node; the caught conflict goes through the real verification path; the harness checks every credited day for itself; settled, pending and converging views are told apart; sponsorship pressure reports what ordinary activity loses; and the size trial runs the full 120 days. Part 3 was revised the same day: two realistic dishonest strategies, and an oracle-assisted hypothetical reported apart, since receivers ask from anonymous viewing keys. Nothing has run. The harness is built now; the run waits for the 4.6 findings that affect access to work to be fixed ([When it runs](#when-it-runs)).
 
 This is the measured run of [ADR 0048 §5.6](../decisions/0048-community-standing-and-sponsorship.md#56-the-measured-run), stage 5 of the [P12 build plan](../42-p12-build-plan.md). Stage 5's results underpin membership, voting eligibility, governance and sponsorship, so the run has to show two things: that dishonest participants can't make standing, and that honest ones have a fair chance to earn it. Its marks are written here before it runs, against the nine aims in [What stage 5 must establish](../decisions/0048-community-standing-and-sponsorship.md#what-stage-5-must-establish), as stage 4's were. They aren't tuned once it runs. A missed mark is reported as missed and explained, and any exception is named.
 
@@ -90,16 +90,33 @@ Kim, Sam and Jo share one node with one endpoint, automatic allocation. Kim carr
 
 ## Part 3: shared and separate nodes compared (aim 9 and its documented limit)
 
-Kim, Sam and Jo in one community of 20 (part 1's quiet load), the same seed and workload, four ways:
+Kim, Sam and Jo in one community of 20 (part 1's quiet load), the same seed and workload, six ways (revised by the maintainer on 2026-12-06, once it was found that a receiver asks `worker` from a viewing endpoint, a key new every 10 minutes that names nobody):
 
-1. **Honest shared:** one endpoint, automatic allocation.
-2. **Dishonest shared (Mallory's node):** one endpoint that tells each receiver whichever of the three that receiver needs most, consistent at that receiver within a day, so no receiver sees a conflict. A sim-only setting in the node's `worker` answer. It's the documented limit at its most effective.
-3. **Three endpoints on one machine:** three nodes, each bound to one of them, sharing one disk and one uplink.
-4. **Three machines:** three nodes, apart.
+| Way | What it is | Purpose |
+| --- | --- | --- |
+| 1. Honest shared | One endpoint, automatic allocation | The legitimate baseline |
+| 2. Dishonest, least-named | One endpoint whose each answer names the identity it has named least that day, from what it can see | A strategy using only observable information |
+| 3. Dishonest, consistent per key | One endpoint that names one identity per asking viewing key and day, spread evenly across keys | Manipulation without knowing who the receiver is |
+| 4. Three endpoints, one machine | Three nodes, each bound to one of them, sharing one disk and one uplink | Legitimate separate identities sharing resources |
+| 5. Three machines | Three nodes, apart | The independent hardware baseline |
+| 6. **Oracle-assisted (hypothetical)** | One endpoint told by the harness which receiver is asking, naming for each the identity whose standing that receiver's work would help most | What defeating receiver anonymity could be worth |
 
-Simnet has no shared machine: 3 and 4 differ only in how resource use is added up and in the uplink, which the harness caps for 3 at one node's. The report says so.
+Ways 2 and 3 are realistic: their hook gets what a real node gets, the asking endpoint, the community and the day, and nothing more (`SimSettings::worker_answer`). Way 6 is **reported separately and labelled as an oracle-assisted hypothetical**, not an attack shown to be achievable on the real network. Its strategy is one reasonable choice, not shown optimal, so it isn't called an upper bound. The real protocol keeps receivers anonymous to the endpoint they ask; the oracle exists only in the harness.
 
-**Reported, not marked:** for each way and each of the three, time to earn standing, renewals that came in time, qualifying days, useful work delivered (items other members needed, served first by them), and CPU, bandwidth and storage. The gap between 2 and 1, and between 2 and 3, is given as measured. No acceptable advantage is set before the evidence; the maintainer decides on it. Conflicts seen at a receiver in way 2: counted; ADR 0048 expects 0, since none can be seen.
+Simnet has no shared machine: 4 and 5 differ only in how resource use is added up and in the uplink, which the harness caps for 4 at one node's. The report says so.
+
+**Reported, not marked**, for each way and each of the three:
+
+- time for each identity to become a Reader, and for all three;
+- the share of days each holds standing;
+- qualifying days earned per identity;
+- genuine useful work delivered (items other members needed, served first by them);
+- conflicts detected and penalties incurred, at which receivers;
+- CPU, bandwidth and storage, against ways 1, 4 and 5.
+
+**Conflicts aren't assumed to be 0.** A receiver that asks again, after its answer expired from its table or across viewing keys, may get a different answer from a dishonest endpoint, and that's a protection worth measuring, not an error in the run.
+
+**What the comparison can show, decided only on the results:** a realistic dishonest endpoint gaining little while the oracle gains much more shows the value of keeping receivers private; both gaining much may mean revisiting choice 9; neither gaining more than three legitimate endpoints sharing a machine (way 4) may make the documented limit acceptable. No acceptable advantage is set before the evidence; the maintainer decides.
 
 ## Part 4: a receiver catching a changed assignment (aim 9)
 
@@ -235,13 +252,13 @@ The integrity and owner-limit marks still apply here: no owner's budget exceeded
 
 - Placements: stage 6. Certified rosters and leaves: 7.3.
 - A node holding several people's keys: not built ([the shared-node parts](#the-shared-node-parts-what-they-test)).
-- Telling different receivers different assignments is the documented limit; it can't be seen and isn't marked (part 3 measures what it gains).
+- Telling different receivers different assignments is the documented limit; one receiver alone can't see it, so it isn't marked (part 3 measures what it gains, and the conflicts a receiver asking again does see).
 - What's in a voucher's bytes, and that assignments never leave their receiver: covered by 5.1's and 5.2's tests, not by a run.
 - Real hardware, apart from part 11's derive time.
 
 ## The harness
 
-`osp-standing` in `osp-sim`, built like `osp-hosting`: `osp-standing part <1..12> --seed <n> --dir <empty directory>`, and `table --dir` to build `report.md` from the event logs and JSON lines. Real nodes only. Nothing is written to a node's database from outside: founding is a fixture, as in stage 5's tests. The sim-only settings in the node are the event log; candidate identities and allocation settings (parts 2, 3, 4 and 7); dishonest `worker` answers (part 3) and one changed answer (part 4); asking a held endpoint-day again (part 4); worker questions off (part 5's comparison); dishonest vouchers (parts 7 and 8); and sponsorships past the limits (part 12). Nothing else in the node changes. Runs go under `notes/run.sh`.
+`osp-standing` in `osp-sim`, built like `osp-hosting`: `osp-standing part <1..12> --seed <n> --dir <empty directory>`, and `table --dir` to build `report.md` from the event logs and JSON lines. Real nodes only. Nothing is written to a node's database from outside: founding is a fixture, as in stage 5's tests. The sim-only settings in the node are the event log; candidate identities and allocation settings (parts 2, 3, 4 and 7); dishonest `worker` answers, given only the asking endpoint, community and day (part 3, ways 2 and 3) and one changed answer (part 4); for part 3's oracle-assisted way only, the harness's own knowledge of which node holds each viewing key, passed to the hook from outside the node, never through the protocol; asking a held endpoint-day again (part 4); worker questions off (part 5's comparison); dishonest vouchers (parts 7 and 8); and sponsorships past the limits (part 12). Nothing else in the node changes. Runs go under `notes/run.sh`.
 
 **Size first.** 4.6 showed a run's cost growing as the world aged, with no new nodes, and here voucher chains and their dependencies grow too, so a short trial would understate it. The size trial is part 1 on seed 501, the full 120 days, with wall time recorded for each test day. It counts as part 1's first seed if the marks are frozen before it starts and neither the code it runs nor the harness's settings change after it. If the whole run would take more than about 24 hours, the parts run one at a time. Seeds are never cut for a marked part.
 
