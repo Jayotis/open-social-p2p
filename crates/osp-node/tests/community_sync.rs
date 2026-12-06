@@ -704,3 +704,57 @@ async fn a_founding_members_node_vouches_after_three_days_of_work() {
         .unwrap();
     assert_eq!(alices_node.community_vouch_now().unwrap(), 1);
 }
+
+/// ADR 0048 §5.1 on real nodes. Alice founds Gardeners. Bob's node pulls
+/// it from Alice's: everything it got was Alice's own, so Alice's node is
+/// credited nothing by Bob's (choice 2). Jo's node pulls it from Bob's:
+/// Alice's records, which Jo lacked, served by Bob's endpoint. Jo's node
+/// asks that endpoint whose work it was, gets Bob, signed by the endpoint
+/// and bound by Bob's profile, and credits Bob with today, once. Pulling
+/// again changes nothing, and the assignment is reused, not asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_served_is_credited_to_the_days_worker_and_not_for_own_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(73);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let bob = start(dir.path(), &net, "Bob").await;
+    let jo = start(dir.path(), &net, "Jo").await;
+    let ClientResponse::Community { id: gardeners } = alices_node
+        .handle(ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![alices_node.identity(), bob.identity()],
+        })
+        .await
+    else {
+        panic!("no community made");
+    };
+    let today = osp_proto::work::day_of(osp_proto::clock::now_ms());
+
+    subscribe(&bob, &gardeners, Some(media(&alices_node).await)).await;
+    pull(&bob).await;
+    pull(&bob).await;
+    assert_eq!(
+        bob.community_work_rows(&gardeners, &alices_node.identity())
+            .unwrap(),
+        [],
+        "only Alice's own records came from Alice's node"
+    );
+
+    subscribe(&jo, &gardeners, Some(media(&bob).await)).await;
+    pull(&jo).await;
+    assert_eq!(
+        jo.community_work_rows(&gardeners, &bob.identity()).unwrap(),
+        [(today, 1)],
+        "Bob's endpoint served Jo's node Alice's records"
+    );
+    assert_eq!(
+        jo.community_work_rows(&gardeners, &alices_node.identity())
+            .unwrap(),
+        []
+    );
+    pull(&jo).await;
+    assert_eq!(
+        jo.community_work_rows(&gardeners, &bob.identity()).unwrap(),
+        [(today, 1)]
+    );
+}

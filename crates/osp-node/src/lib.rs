@@ -18,6 +18,7 @@ mod community_diag;
 mod community_sponsorship;
 mod community_traffic;
 mod community_vouching;
+mod community_work;
 mod community_writer;
 pub mod config;
 mod connected;

@@ -553,6 +553,13 @@ impl ContentStore {
                 .map_or(*node, |(_, e)| *e);
             self.db
                 .credit_partner(community, node, &endpoint, Way::ServedMe, *bytes, now)?;
+            // Work for vouching (ADR 0048 §5.1), from the endpoint that
+            // sent it, with the authors of the records naming the file.
+            if *bytes > 0 {
+                let authors = self.db.file_authors(community, blob)?;
+                self.db
+                    .note_work(community, &endpoint, crate::db::day_of(now), &authors, now)?;
+            }
         }
         Ok(())
     }
@@ -1002,6 +1009,8 @@ impl ContentStore {
                         self.db
                             .bad_partner(&c, &source.node, &source.endpoint, now)?;
                         self.db.doubt_claims(&c, &source.endpoint, now)?;
+                        // Its work here stops counting (ADR 0048 §5.1).
+                        self.db.work_bad_data(&c, &source.endpoint, now)?;
                     }
                     Ok(())
                 });

@@ -33,6 +33,7 @@ pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
 pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
+pub(crate) mod community_work;
 pub(crate) mod community_writer;
 pub(crate) mod evidence;
 pub(crate) mod groups;
@@ -1537,6 +1538,63 @@ const MIGRATIONS: &[&str] = &[
     END;
     INSERT OR IGNORE INTO community_standing_dirty (community, identity)
         SELECT community, '*' FROM community_subscriptions;",
+    // Real community work (ADR 0048 §5.1, part 5.1b, `db::community_work`):
+    // items waiting for their endpoint's day assignment and when each was
+    // last asked for; the assignments kept and whether one changed; which
+    // endpoints each work row came from; endpoints whose work doesn't count
+    // here for now; and this node's own day workers, fixed in advance.
+    // Fixture rows get the empty source, so no penalty touches them.
+    "CREATE TABLE community_work_pending (
+        community TEXT NOT NULL,
+        endpoint  TEXT NOT NULL,
+        day       INTEGER NOT NULL,
+        authors   TEXT NOT NULL,
+        noted_ms  INTEGER NOT NULL,
+        PRIMARY KEY (community, endpoint, day, authors)
+    );
+    CREATE TABLE community_work_asks (
+        community TEXT NOT NULL,
+        endpoint  TEXT NOT NULL,
+        day       INTEGER NOT NULL,
+        asked_ms  INTEGER NOT NULL,
+        PRIMARY KEY (community, endpoint, day)
+    );
+    CREATE TABLE community_work_assignments (
+        community  TEXT NOT NULL,
+        endpoint   TEXT NOT NULL,
+        day        INTEGER NOT NULL,
+        identity   TEXT NOT NULL,
+        conflicted INTEGER NOT NULL,
+        PRIMARY KEY (community, endpoint, day)
+    );
+    CREATE TABLE community_work_sources (
+        community TEXT NOT NULL,
+        subject   TEXT NOT NULL,
+        day       INTEGER NOT NULL,
+        endpoint  TEXT NOT NULL,
+        PRIMARY KEY (community, subject, day, endpoint)
+    );
+    CREATE INDEX community_work_sources_by_endpoint
+        ON community_work_sources(community, endpoint, day);
+    CREATE TRIGGER community_work_sources_forget AFTER DELETE ON community_work_days
+    BEGIN
+        DELETE FROM community_work_sources
+            WHERE community = OLD.community AND subject = OLD.subject AND day = OLD.day;
+    END;
+    INSERT INTO community_work_sources (community, subject, day, endpoint)
+        SELECT community, subject, day, '' FROM community_work_days;
+    CREATE TABLE community_work_blocks (
+        community TEXT NOT NULL,
+        endpoint  TEXT NOT NULL,
+        until_ms  INTEGER NOT NULL,
+        PRIMARY KEY (community, endpoint)
+    );
+    CREATE TABLE community_day_workers (
+        community TEXT NOT NULL,
+        day       INTEGER NOT NULL,
+        identity  TEXT NOT NULL,
+        PRIMARY KEY (community, day)
+    );",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9025,6 +9083,9 @@ pub(crate) mod tests {
                      DROP TABLE membership_departures;
                      DROP TABLE membership_rejoining; DROP TABLE membership_departure_links;
                      DROP TABLE community_recognitions;
+                     DROP TABLE community_work_pending; DROP TABLE community_work_asks;
+                     DROP TABLE community_work_assignments; DROP TABLE community_work_sources;
+                     DROP TABLE community_work_blocks; DROP TABLE community_day_workers;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;
