@@ -363,4 +363,11 @@ The find-peers miss comes from the node as designed, not the harness. The harnes
 
 **Piece checks that timed out against a peer online** rose from 0 on day 0 to 27,376 and 29,479 on day 5, which is 36% and 40% of that day's checks. In the exploratory run they were 2% to 4%. Over the same days, the process's CPU time for a node's round rose from 16 ms to 154 and 194 ms, and it doubled from day 3 to day 5 with the number of nodes unchanged (from 73 to 154 ms, and from 92 to 194 ms). Whether the timeouts come from the harness's 1 s wait cap on a busier process, or from nodes answering more slowly as their tables grow, isn't established: **unresolved finding.** So is why a round's CPU time keeps growing at a constant size. A timeout drops one confirmation and holds nothing against the peer.
 
-**Acceptance:** for the maintainer to decide.
+**Acceptance (the maintainer, 2026-12-06):** the run is accepted as completed. Part 1's missed marks stay missed, as unresolved findings, and the marks stay as written. Before part 1 runs again, a diagnostic establishes causes, not tuned settings. The target, the retirement delay and the peer limits stay unchanged until its evidence supports a specific amendment. It covers:
+
+- **CPU and timeouts:** why a round's CPU time grows at a constant size, and whether the timeouts come from the harness or the nodes. It starts with 300 subscribers for 6 days, with CPU profiles on days 4 and 5, and scales to 1,000 if that doesn't reproduce the behaviour. It includes a comparison that isolates the cost of the simulator's decision record.
+- **Newcomers' work:** introductions received and dropped by reason, potential-peer table occupancy, tries and their failures, and the causes of exclusions. It distinguishes temporary unreachability from dishonesty, and checks whether the 30-day exclusion falls on legitimate newcomers.
+- **Sharing:** for records and for files, who was offered each piece of work, who held it and who served it.
+- **Copies and surveys:** over-replication, fetches blocked by room, fetch decisions that moved nothing, connection attempts, and `have` traffic in both directions.
+
+ADR 0047 is to be amended so that an unsuccessful referral ask doesn't use up a newcomer's daily turn: one first ask, then up to 6 unsuccessful retries a peer in any 24 hours, at least an hour apart. Stage 5 doesn't finalize its assumptions about newcomers' access to standing until legitimate newcomers are shown to have reasonable opportunities to do useful work.
