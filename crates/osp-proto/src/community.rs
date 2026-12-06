@@ -614,6 +614,12 @@ pub enum CommunityRequest {
         community: CommunityId,
         record: crate::SignedObject,
     },
+    /// Who the answering endpoint's work in `community` counts for on
+    /// `day` (UTC, from the epoch), the day's worker (ADR 0048 §5.1). Asked
+    /// by a node about to credit that work, on a connection the answering
+    /// node has just served that community's records or file claims on;
+    /// for today or yesterday by its clock.
+    Worker { community: CommunityId, day: i64 },
 }
 
 /// Most peers named in one answer to `peers`.
@@ -666,6 +672,13 @@ pub enum CommunityResponse {
     /// temporary (busy, waiting, no room) is an `error`.
     Refused {
         reason: String,
+    },
+    /// The answer to `worker`: the day's assignment, signed by the
+    /// answering endpoint, and its worker's profile, which binds it. The
+    /// asking node never sends either on.
+    Worker {
+        assignment: crate::work::DayAssignment,
+        profile: crate::SignedObject,
     },
     Error {
         message: String,
