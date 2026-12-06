@@ -14,6 +14,7 @@
 //!
 //! - `growth`: part 1, one community growing to 1,000 subscribers.
 
+pub mod diagnostic;
 pub mod grid;
 pub mod growth;
 pub mod scale;

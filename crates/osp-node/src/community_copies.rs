@@ -676,7 +676,10 @@ impl Core {
             if files.is_empty() {
                 return Ok(());
             }
-            match self.ask_have(community, peer, files.clone()).await {
+            let answer = self.ask_have(community, peer, files.clone()).await;
+            self.community_diag
+                .have(&peer, &files, answer.as_ref().ok().map(Vec::as_slice));
+            match answer {
                 Ok(held) => self
                     .db
                     .note_claims(community, &peer, &files, &held, now_ms())?,
