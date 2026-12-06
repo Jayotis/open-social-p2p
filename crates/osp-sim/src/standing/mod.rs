@@ -24,6 +24,7 @@
 //!
 //! - `part1`: a quiet community and a busy one.
 
+pub mod judge;
 pub mod part1;
 
 use std::{
@@ -289,6 +290,21 @@ pub fn check_stream(path: &Path) -> Result<Stream> {
         ));
     }
     Ok(s)
+}
+
+/// Reads a node's events, leaving out any line that doesn't parse: the
+/// stream check already counts it as a break, so the node's integrity marks
+/// are inconclusive either way. Returns the events and the lines left out.
+pub fn read_events(path: &Path) -> Result<(Vec<Logged>, usize)> {
+    let file = File::open(path).with_context(|| path.display().to_string())?;
+    let (mut events, mut bad) = (Vec::new(), 0);
+    for line in BufReader::new(file).lines() {
+        match serde_json::from_str(&line?) {
+            Ok(e) => events.push(e),
+            Err(_) => bad += 1,
+        }
+    }
+    Ok((events, bad))
 }
 
 /// Writes `events` to `out`, returning how many and their bytes.

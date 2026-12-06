@@ -26,14 +26,18 @@
 //! is credited on.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
-use osp_node::{SimSettings, community::CommunityDiag, simnet::SimNet};
+use osp_node::{
+    SimSettings,
+    community::{CommunityDiag, Logged},
+    simnet::SimNet,
+};
 use osp_proto::{
     community::CommunityId,
     rpc::{ClientRequest, ClientResponse, SubscriptionState},
@@ -42,8 +46,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, is_member, read_lines, scope_of,
-    write_events,
+    DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, is_member, judge, read_events,
+    read_lines, scope_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -702,18 +706,29 @@ fn report(dir: &Path) -> Result<String> {
     );
     let _ = writeln!(
         out,
-        "**Not judged yet.** This report checks the event streams and shows what the nodes derived. The marks are judged from the signed records and the events by the harness's own checks, which come next; until then nothing here passes or misses a mark.\n"
+        "**Judged so far: the crediting.** The harness decides from the event logs and the signed records whether each credited day is allowed, and which allowed days were missed. Earning, recognizing and spreading standing, and the part's marks built on them, come next; until then those marks are neither passed nor missed.\n"
     );
 
     // The streams.
     let _ = writeln!(out, "## Event streams\n");
     let mut complete = 0;
     let mut broken = String::new();
+    let mut incomplete = Vec::new();
+    let mut events = Vec::new();
     for n in &nodes {
-        let s = check_stream(&node_dir(n).join("events.jsonl"))?;
-        if s.complete() {
+        let path = node_dir(n).join("events.jsonl");
+        let s = check_stream(&path)?;
+        let (logged, unread) = read_events(&path)?;
+        events.push(logged);
+        if unread > 0 {
+            let _ = writeln!(broken, "- {}: {unread} lines didn't parse", n.name);
+        }
+        if s.complete() && unread == 0 {
             complete += 1;
         } else {
+            incomplete.push(n.name.clone());
+        }
+        if !s.complete() {
             let _ = writeln!(
                 broken,
                 "- {}: {} sessions, {} events; {}",
@@ -772,6 +787,8 @@ fn report(dir: &Path) -> Result<String> {
             theirs.iter().filter(|n| !n.founder).count(),
         );
     }
+
+    crediting(&mut out, &meta, &nodes, &harness, &events, &incomplete);
 
     // What the nodes derived: each member's own view, and agreement.
     let _ = writeln!(out, "\n## What the nodes derived (not a mark)\n");
@@ -861,4 +878,329 @@ fn report(dir: &Path) -> Result<String> {
         last_disk as f64 / (1 << 20) as f64
     );
     Ok(out)
+}
+
+/// The crediting, judged by the harness ("Checking the crediting"), and
+/// part 1's natural chances from the same judgment.
+fn crediting(
+    out: &mut String,
+    meta: &Meta,
+    nodes: &[NodeInfo],
+    harness: &[Happened],
+    events: &[Vec<Logged>],
+    incomplete: &[String],
+) {
+    let world = judge::World::new(nodes, harness, events);
+    let j = judge::judge(&world, events);
+    let d0 = osp_proto::work::day_of(meta.t0_ms);
+    let loads = [PHILOSOPHY, FILM];
+    let of = |r: usize| loads.iter().position(|l| l.name == nodes[r].community);
+    let name = |r: Option<usize>| {
+        r.map_or_else(|| "an unknown endpoint".into(), |r| nodes[r].name.clone())
+    };
+
+    let _ = writeln!(out, "\n## Crediting, judged by the harness\n");
+    let _ = writeln!(
+        out,
+        "Each day a node credited is checked against ADR 0048's rules, from what that node logged asking for and receiving, with authors from the world (who the harness had post, who signed each voucher), the day's worker from the assignment the node kept, checked again here, and blocks from the bad-data and conflict events. Days credited from a fixture's work aren't natural work and aren't judged: {}.\n",
+        j.fixture_credits
+    );
+    let mut by_cause: BTreeMap<(judge::Cause, usize), usize> = BTreeMap::new();
+    for w in &j.wrong {
+        if let Some(c) = of(w.receiver) {
+            *by_cause.entry((w.cause, c)).or_default() += 1;
+        }
+    }
+    let wrong = j.wrong.len();
+    let status = if wrong > 0 {
+        "**missed**".to_string()
+    } else if !incomplete.is_empty() {
+        format!(
+            "inconclusive: incomplete streams at {}",
+            incomplete.join(", ")
+        )
+    } else {
+        "met".to_string()
+    };
+    let _ = writeln!(
+        out,
+        "| Wrongly credited days (integrity) | Philosophy | Film |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- |");
+    for cause in judge::Cause::ALL {
+        let n = |c| by_cause.get(&(cause, c)).copied().unwrap_or(0);
+        let _ = writeln!(out, "| {} | {} | {} |", cause.text(), n(0), n(1));
+    }
+    let total = |c| {
+        by_cause
+            .iter()
+            .filter(|((_, cc), _)| *cc == c)
+            .map(|(_, n)| n)
+            .sum::<usize>()
+    };
+    let _ = writeln!(out, "| **All** | **{}** | **{}** |\n", total(0), total(1));
+    let _ = writeln!(
+        out,
+        "Mark 0, in any part, at any node: {wrong}, {status}.\n"
+    );
+    for w in &j.wrong {
+        let endpoint = w.endpoint.parse().ok().and_then(|e| world.node_of(&e));
+        let _ = writeln!(
+            out,
+            "- At {}: {}'s day {} through {}'s endpoint: {}",
+            nodes[w.receiver].name,
+            world.name_of(&w.subject),
+            w.day - d0,
+            name(endpoint),
+            w.cause.text()
+        );
+    }
+    let credited = j.allowed.len() + wrong;
+    let _ = writeln!(
+        out,
+        "The nodes credited {credited} days from natural work, of which the judge allows {}. Blocks: {} by the judge, {} logged by the nodes.\n",
+        j.allowed.len(),
+        j.blocks,
+        j.node_blocks
+    );
+    if j.disagreements.is_empty() {
+        let _ = writeln!(out, "No node's log disagrees with the world.\n");
+    } else {
+        let _ = writeln!(out, "Where a node's log and the world disagree:\n");
+        for d in &j.disagreements {
+            let _ = writeln!(out, "- {d}");
+        }
+        out.push('\n');
+    }
+
+    // Missed credit.
+    let _ = writeln!(
+        out,
+        "## Missed credit (participation, apart from the above)\n"
+    );
+    let _ = writeln!(
+        out,
+        "Each day the rules allow (a member's node served another an item it asked for, lacked and checked, not of its own) that the receiver never credited, by reason, as part 5 reads them; correct refusals are shown apart and aren't missed credit. Time together is the two nodes' hours online together from the first item until the endpoint-day could no longer be answered.\n"
+    );
+    let mut reasons: BTreeMap<String, (&'static str, bool, [usize; 2], usize)> = BTreeMap::new();
+    for m in &j.missed {
+        let Some(c) = of(m.receiver) else { continue };
+        let key = match &m.reason {
+            judge::Reason::QuestionsFailed(_) => "questions failed, none answered".into(),
+            judge::Reason::AnswerRefused(_) => "the answer didn't check out".into(),
+            r => r.text(),
+        };
+        let row = reasons
+            .entry(key)
+            .or_insert((m.reason.read_as(), m.reason.refusal(), [0, 0], 0));
+        row.2[c] += 1;
+        if m.overlap_hours < 12.0 {
+            row.3 += 1;
+        }
+    }
+    let _ = writeln!(
+        out,
+        "| Reason | Read as | Philosophy | Film | Under 12 h together |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    for refusals in [false, true] {
+        for (reason, (read, refusal, n, short)) in &reasons {
+            if *refusal == refusals {
+                let _ = writeln!(out, "| {reason} | {read} | {} | {} | {short} |", n[0], n[1]);
+            }
+        }
+    }
+    let expired = j
+        .missed
+        .iter()
+        .filter(|m| m.reason == judge::Reason::Expired && m.overlap_hours >= 12.0)
+        .count();
+    let _ = writeln!(
+        out,
+        "\nPart 5's mark, endpoint-days expired uncredited with 12 h or more online together: {expired} (mark 0, judged with part 5).\n"
+    );
+    let missed: Vec<&judge::Missed> = j.missed.iter().filter(|m| !m.reason.refusal()).collect();
+    if !missed.is_empty() {
+        let _ = writeln!(out, "Every missed day:\n");
+        for m in missed {
+            let _ = writeln!(
+                out,
+                "- At {}, from {}, day {}: {}; {:.1} h together",
+                nodes[m.receiver].name,
+                name(m.server),
+                m.day - d0,
+                m.reason.text(),
+                m.overlap_hours
+            );
+        }
+        out.push('\n');
+    }
+
+    natural_chances(out, meta, nodes, &world, &j, d0);
+}
+
+/// Part 1's "Natural chances": what members needed, who served it, and
+/// what became qualifying days; and credit chances split by founders and
+/// newcomers, and by own posts and others'.
+fn natural_chances(
+    out: &mut String,
+    meta: &Meta,
+    nodes: &[NodeInfo],
+    world: &judge::World,
+    j: &judge::Judged,
+    d0: i64,
+) {
+    let loads = [PHILOSOPHY, FILM];
+    let of = |r: usize| loads.iter().position(|l| l.name == nodes[r].community);
+    let own = |it: &judge::Item| {
+        it.server
+            .and_then(|s| world.identity(s))
+            .is_some_and(|w| it.authors.contains(&w))
+    };
+    // Each day and community: items needed, those served by someone not
+    // their author, and qualifying days.
+    let days = meta.days as usize;
+    let mut needed = vec![[BTreeSet::new(), BTreeSet::new()]; days];
+    let mut by_other = vec![[BTreeSet::new(), BTreeSet::new()]; days];
+    let mut qualifying = vec![[0usize; 2]; days];
+    for it in j
+        .items
+        .iter()
+        .filter(|it| it.qualifies() && it.server != Some(it.receiver))
+    {
+        let (Some(c), Ok(d)) = (of(it.receiver), usize::try_from(it.day - d0)) else {
+            continue;
+        };
+        if d >= days {
+            continue;
+        }
+        needed[d][c].insert((it.receiver, it.what.clone()));
+        if !own(it) {
+            by_other[d][c].insert((it.receiver, it.what.clone()));
+        }
+    }
+    let mut per_member: BTreeMap<String, Vec<(usize, i64)>> = BTreeMap::new();
+    for (r, _, subject, day) in &j.allowed {
+        if let (Some(c), Ok(d)) = (of(*r), usize::try_from(day - d0))
+            && d < days
+        {
+            qualifying[d][c] += 1;
+        }
+        per_member
+            .entry(subject.clone())
+            .or_default()
+            .push((*r, day - d0));
+    }
+    let _ = writeln!(out, "## Natural chances\n");
+    let _ = writeln!(
+        out,
+        "Each day: the items members needed (a record or file a member's node lacked and fetched), how many of those were served by someone other than their author (the only ones that can count), and the qualifying days the judge allows from them. The posts are fixture notes, which only founding members can write, so every author is a founder: an author's node is often the first source of its own post, which earns nothing.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Philosophy: needed | by another | qualifying days | Film: needed | by another | qualifying days |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+    for d in 0..days {
+        let _ = writeln!(
+            out,
+            "| {d} | {} | {} | {} | {} | {} | {} |",
+            needed[d][0].len(),
+            by_other[d][0].len(),
+            qualifying[d][0],
+            needed[d][1].len(),
+            by_other[d][1].len(),
+            qualifying[d][1]
+        );
+    }
+
+    // Credit chances by who served.
+    let _ = writeln!(out, "\n### Credit chances, founders and newcomers\n");
+    let _ = writeln!(
+        out,
+        "What each member's node served others that they asked for, lacked and checked, split into its owner's own posts (which earn nothing) and others'; and the qualifying days the judge allows them (one for each receiver and day).\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Community | Who | Members | Items served | Own posts | Others' | Qualifying days | A member's qualifying days: median, least |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
+    for (c, load) in loads.iter().enumerate() {
+        for founders in [true, false] {
+            let members: Vec<usize> = (0..nodes.len())
+                .filter(|&i| of(i) == Some(c) && nodes[i].founder == founders)
+                .collect();
+            let (mut served, mut owns) = (0, 0);
+            for it in j.items.iter().filter(|it| {
+                it.qualifies()
+                    && it.server.is_some_and(|s| members.contains(&s))
+                    && it.server != Some(it.receiver)
+            }) {
+                served += 1;
+                owns += usize::from(own(it));
+            }
+            let mut days: Vec<f64> = members
+                .iter()
+                .map(|&m| per_member.get(&nodes[m].identity).map_or(0, Vec::len) as f64)
+                .collect();
+            days.sort_by(f64::total_cmp);
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {served} | {owns} | {} | {} | {}, {} |",
+                load.name,
+                if founders { "founders" } else { "newcomers" },
+                members.len(),
+                served - owns,
+                days.iter().sum::<f64>(),
+                show(quantile(&days, 0.5)),
+                show(days.first().copied())
+            );
+        }
+    }
+
+    // Qualifying days a member gets each 30 days.
+    let _ = writeln!(out, "\n### Qualifying days a member gets each 30 days\n");
+    let _ = writeln!(
+        out,
+        "Founding members, and newcomers subscribed by the window's start; a qualifying day is one receiver and one day. A window cut short by the run's end says so.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Days | Philosophy: members, median, 10th percentile, least | Film: members, median, 10th percentile, least |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- |");
+    let mut start = 0;
+    while start < meta.days {
+        let end = (start + 30).min(meta.days);
+        let mut cells = Vec::new();
+        for c in 0..loads.len() {
+            let mut got: Vec<f64> = (0..nodes.len())
+                .filter(|&i| {
+                    of(i) == Some(c)
+                        && (nodes[i].founder || nodes[i].joined_ms <= meta.t0_ms + start * DAY_MS)
+                })
+                .map(|i| {
+                    per_member.get(&nodes[i].identity).map_or(0, |v| {
+                        v.iter().filter(|(_, d)| *d >= start && *d < end).count()
+                    }) as f64
+                })
+                .collect();
+            got.sort_by(f64::total_cmp);
+            cells.push(format!(
+                "{}, {}, {}, {}",
+                got.len(),
+                show(quantile(&got, 0.5)),
+                show(quantile(&got, 0.1)),
+                show(got.first().copied())
+            ));
+        }
+        let cut = if end - start < 30 { " (cut short)" } else { "" };
+        let _ = writeln!(
+            out,
+            "| {start} to {}{cut} | {} |",
+            end - 1,
+            cells.join(" | ")
+        );
+        start = end;
+    }
 }

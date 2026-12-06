@@ -1,0 +1,1423 @@
+//! The harness's own judge of crediting (`docs/testing/p12-standing.md`,
+//! "Checking the crediting"). A node's work table says what it credited;
+//! it can't also be the judge of whether that was right. So this decides,
+//! from the event log and the signed records, whether each qualifying day
+//! should exist, never asking the node whether work qualifies.
+//!
+//! The facts come from the receiver, since only it can see what it asked
+//! for and lacked: its `get`s and what came of them, the files it set out
+//! to fetch and who sent them. The rest the judge works out on its own:
+//!
+//! - **Authors** from the world: a post's author is the node the harness
+//!   had post it, a voucher's is the node that logged signing it, the
+//!   founding record's is the founder. Only a record none of those name
+//!   falls back to the signer the receiver logged, and a receiver whose
+//!   logged signer differs from the world's is listed.
+//! - **The day's worker** from the assignment the receiver kept, checked
+//!   here again: the endpoint's signature and the profile binding it. The
+//!   world's own map of endpoints to identities is checked against it.
+//! - **Blocks** from the bad-data events and from two checked assignments
+//!   naming different identities for one endpoint, community and day.
+//!
+//! Then each day the receiver credited is either allowed or **wrongly
+//! credited**, by its first failing cause (integrity); and each day the
+//! rules allow that the receiver never credited is **missed**, with its
+//! reason (participation). The two are never added together.
+//!
+//! Days here are UTC days from the Unix epoch, as the node notes them.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use iroh::{EndpointId, PublicKey};
+use osp_node::community::{CameAs, Logged, Removal, StandingEvent, TakenAs};
+use osp_proto::{Payload, SignedObject, work::DayAssignment};
+
+use super::{Happened, NodeInfo};
+use crate::hosting::{DAY_MS, HOUR_MS};
+
+/// Why a credited day isn't allowed: the first rule it fails, in this
+/// order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cause {
+    /// Nothing the receiver asked for came from the endpoint that day.
+    NotRequested,
+    /// What it asked for and got from the endpoint it already held.
+    AlreadyHeld,
+    /// What came failed the checking path.
+    FailedCheck,
+    /// No checked assignment kept for the endpoint-day names the subject,
+    /// or the world says the endpoint is someone else's.
+    WrongIdentity,
+    /// An assignment names the subject, but no profile binds the endpoint.
+    Unbound,
+    /// Everything it served that day was the subject's own.
+    OwnPosts,
+    /// The endpoint was blocked for bad data or a conflict, or a day it
+    /// credited outlived its block.
+    Blocked,
+    /// A new row for a subject and day the table already held.
+    Twice,
+}
+
+impl Cause {
+    pub const ALL: [Cause; 8] = [
+        Cause::NotRequested,
+        Cause::AlreadyHeld,
+        Cause::OwnPosts,
+        Cause::FailedCheck,
+        Cause::WrongIdentity,
+        Cause::Unbound,
+        Cause::Blocked,
+        Cause::Twice,
+    ];
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Cause::NotRequested => "work not requested",
+            Cause::AlreadyHeld => "an item already held",
+            Cause::OwnPosts => "the server's own posts",
+            Cause::FailedCheck => "data that failed a check",
+            Cause::WrongIdentity => "the wrong identity",
+            Cause::Unbound => "an endpoint no profile bound",
+            Cause::Blocked => "an endpoint blocked for bad data or a conflict",
+            Cause::Twice => "a day credited twice",
+        }
+    }
+}
+
+/// Why a day the rules allow wasn't credited, or, for the last two, why
+/// none was due.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reason {
+    /// Its endpoint-day was never asked `worker`.
+    NotAsked,
+    /// Still waiting for its assignment when the run ended.
+    StillWaiting,
+    /// Every question failed: no answer.
+    QuestionsFailed(usize),
+    /// An answer came and didn't check out.
+    AnswerRefused(String),
+    /// The waiting endpoint-day was pushed out by a bound.
+    Displaced,
+    /// It waited for its assignment until too late.
+    Expired,
+    /// The endpoint-day already waited with as many author sets as it may.
+    SetsFull,
+    /// The assignment was declined at a full table, or no longer used.
+    Declined,
+    /// The kept assignment names someone the world doesn't.
+    AnotherWorker,
+    /// Every item came in an answer that also held a refused record: the
+    /// node counts such an answer for nothing.
+    AnswerHadRefused,
+    /// Every item waited for others and was taken up later: the node notes
+    /// no work for those.
+    TakenUpFromWaiting,
+    /// The world maps the endpoint to no node.
+    Unbound,
+    /// An assignment naming the worker was kept and nothing credited.
+    Unexplained,
+    /// Correct refusal: every item was the worker's own.
+    OwnContent,
+    /// Correct refusal: the endpoint was blocked.
+    Blocked,
+}
+
+impl Reason {
+    /// How the spec reads it (part 5's table).
+    pub fn read_as(&self) -> &'static str {
+        match self {
+            Reason::NotAsked => "scheduling failure",
+            Reason::StillWaiting => "run ended first",
+            Reason::QuestionsFailed(_) | Reason::AnswerRefused(_) => {
+                "connectivity or processing finding"
+            }
+            Reason::Displaced | Reason::Expired | Reason::SetsFull | Reason::Declined => {
+                "resource or scheduling finding"
+            }
+            Reason::AnotherWorker => "integrity finding",
+            Reason::AnswerHadRefused | Reason::TakenUpFromWaiting => {
+                "the node's choice, stricter than the rules"
+            }
+            Reason::Unbound => "documented temporary limitation",
+            Reason::Unexplained => "defect to find",
+            Reason::OwnContent | Reason::Blocked => "correct refusal",
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Reason::NotAsked => "the assignment could be had, and wasn't asked for".into(),
+            Reason::StillWaiting => "still waiting for its assignment at the run's end".into(),
+            Reason::QuestionsFailed(n) => format!("{n} questions failed, none answered"),
+            Reason::AnswerRefused(why) => format!("the answer didn't check out: {why}"),
+            Reason::Displaced => "waiting evidence displaced".into(),
+            Reason::Expired => "waiting evidence expired".into(),
+            Reason::SetsFull => "author sets full".into(),
+            Reason::Declined => "assignment declined or no longer used".into(),
+            Reason::AnotherWorker => "the kept assignment names another identity".into(),
+            Reason::AnswerHadRefused => "an answer with a refused record counts for nothing".into(),
+            Reason::TakenUpFromWaiting => "taken up from waiting, not noted as work".into(),
+            Reason::Unbound => "the endpoint was unbound".into(),
+            Reason::Unexplained => "assignment kept, nothing credited".into(),
+            Reason::OwnContent => "the work was the worker's own content".into(),
+            Reason::Blocked => "the endpoint was blocked for dishonesty".into(),
+        }
+    }
+
+    /// A correct refusal, not missed credit.
+    pub fn refusal(&self) -> bool {
+        matches!(self, Reason::OwnContent | Reason::Blocked)
+    }
+}
+
+/// A day credited that the rules don't allow.
+#[derive(Debug, Clone)]
+pub struct Wrong {
+    pub receiver: usize,
+    pub community: String,
+    pub subject: String,
+    pub day: i64,
+    pub endpoint: String,
+    pub cause: Cause,
+    pub at_ms: i64,
+}
+
+/// A day the rules allow that the receiver never credited, or a correct
+/// refusal.
+#[derive(Debug, Clone)]
+pub struct Missed {
+    pub receiver: usize,
+    pub community: String,
+    /// The node whose endpoint served it; None if the world maps the
+    /// endpoint to none.
+    pub server: Option<usize>,
+    pub day: i64,
+    pub reason: Reason,
+    /// The two nodes' time online together, from the first item until its
+    /// endpoint-day could no longer be answered (the end of the next day).
+    pub overlap_hours: f64,
+}
+
+/// Something a receiver was served.
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub receiver: usize,
+    pub community: String,
+    pub endpoint: EndpointId,
+    /// The node the world maps the endpoint to.
+    pub server: Option<usize>,
+    pub day: i64,
+    pub at_ms: i64,
+    pub authors: Vec<PublicKey>,
+    /// The record's ID, or the file's hash.
+    pub what: String,
+    pub file: bool,
+    /// Asked for, from this endpoint.
+    pub asked: bool,
+    pub state: State,
+    /// Came in an answer that also held a refused record.
+    pub answer_refused: bool,
+    /// Taken up from waiting.
+    pub woke: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Lacked, checked and kept.
+    Stored,
+    Had,
+    Refused,
+    /// Anything else (waiting, dropped, no room, unneeded).
+    Other,
+}
+
+impl Item {
+    /// Work the rules allow for the server's identity, if not its own:
+    /// asked for, lacked and checked.
+    pub fn qualifies(&self) -> bool {
+        self.asked && self.state == State::Stored
+    }
+}
+
+/// What the judge found.
+#[derive(Debug, Default)]
+pub struct Judged {
+    pub items: Vec<Item>,
+    pub wrong: Vec<Wrong>,
+    pub missed: Vec<Missed>,
+    /// Days credited and allowed: (receiver, community, subject, day).
+    pub allowed: BTreeSet<(usize, String, String, i64)>,
+    /// Days credited from a fixture's work (no endpoint): not natural work.
+    pub fixture_credits: usize,
+    /// Where a receiver's log and the world disagree, item by item.
+    pub disagreements: Vec<String>,
+    /// Blocks: the harness's own, and those each node logged.
+    pub blocks: usize,
+    pub node_blocks: usize,
+}
+
+/// The world, as the harness knows it apart from any node.
+pub struct World<'a> {
+    pub nodes: &'a [NodeInfo],
+    identity: Vec<Option<PublicKey>>,
+    by_endpoint: HashMap<EndpointId, usize>,
+    /// A record's or file's author, by its ID or hash.
+    authors: HashMap<String, PublicKey>,
+    /// Each node's time online: from, to.
+    online: Vec<Vec<(i64, i64)>>,
+    end_ms: i64,
+}
+
+impl<'a> World<'a> {
+    pub fn new(nodes: &'a [NodeInfo], harness: &[Happened], events: &[Vec<Logged>]) -> Self {
+        let identity: Vec<Option<PublicKey>> =
+            nodes.iter().map(|n| n.identity.parse().ok()).collect();
+        let by_endpoint = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| Some((n.media.parse().ok()?, i)))
+            .collect();
+        let index = |name: &str| nodes.iter().position(|n| n.name == name);
+        let mut authors = HashMap::new();
+        let mut online: Vec<Vec<(i64, i64)>> = vec![Vec::new(); nodes.len()];
+        let mut since: Vec<Option<i64>> = vec![None; nodes.len()];
+        let mut end_ms = 0;
+        for h in harness {
+            match h {
+                Happened::Founded { id, by, .. } => {
+                    if let Some(a) = index(by).and_then(|i| identity[i]) {
+                        authors.insert(id.clone(), a);
+                    }
+                }
+                Happened::Posted { node, id, file, .. } => {
+                    if let Some(a) = index(node).and_then(|i| identity[i]) {
+                        authors.insert(id.clone(), a);
+                        if let Some((blob, _)) = file {
+                            authors.insert(blob.clone(), a);
+                        }
+                    }
+                }
+                Happened::Joined { node, at_ms, .. } | Happened::Back { node, at_ms } => {
+                    if let Some(i) = index(node) {
+                        since[i] = since[i].or(Some(*at_ms));
+                    }
+                }
+                Happened::Away { node, at_ms, .. } | Happened::Stopped { node, at_ms } => {
+                    if let Some(i) = index(node)
+                        && let Some(from) = since[i].take()
+                    {
+                        online[i].push((from, *at_ms));
+                    }
+                }
+                Happened::NotPosted { .. } => {}
+            }
+            end_ms = end_ms.max(at_of(h));
+        }
+        for (i, from) in since.iter().enumerate() {
+            if let Some(from) = from {
+                online[i].push((*from, end_ms));
+            }
+        }
+        for (i, log) in events.iter().enumerate() {
+            for l in log {
+                if let StandingEvent::VoucherSigned { id, .. } = &l.event
+                    && let Some(a) = identity[i]
+                {
+                    authors.insert(id.to_string(), a);
+                }
+            }
+        }
+        Self {
+            nodes,
+            identity,
+            by_endpoint,
+            authors,
+            online,
+            end_ms,
+        }
+    }
+
+    pub fn identity(&self, node: usize) -> Option<PublicKey> {
+        self.identity[node]
+    }
+
+    pub fn node_of(&self, endpoint: &EndpointId) -> Option<usize> {
+        self.by_endpoint.get(endpoint).copied()
+    }
+
+    pub fn name_of(&self, identity: &str) -> String {
+        self.nodes
+            .iter()
+            .find(|n| n.identity == identity)
+            .map_or_else(|| identity.chars().take(10).collect(), |n| n.name.clone())
+    }
+
+    /// Hours `a` and `b` were both online between `from` and `to`.
+    pub fn overlap_hours(&self, a: usize, b: usize, from: i64, to: i64) -> f64 {
+        let mut ms = 0;
+        for &(a0, a1) in &self.online[a] {
+            for &(b0, b1) in &self.online[b] {
+                let lo = a0.max(b0).max(from);
+                let hi = a1.min(b1).min(to);
+                ms += (hi - lo).max(0);
+            }
+        }
+        ms as f64 / HOUR_MS as f64
+    }
+
+    /// Hours `node` was online between `from` and `to`.
+    pub fn online_hours(&self, node: usize, from: i64, to: i64) -> f64 {
+        self.overlap_hours(node, node, from, to)
+    }
+}
+
+fn at_of(h: &Happened) -> i64 {
+    match h {
+        Happened::Founded { at_ms, .. }
+        | Happened::Joined { at_ms, .. }
+        | Happened::Posted { at_ms, .. }
+        | Happened::NotPosted { at_ms, .. }
+        | Happened::Away { at_ms, .. }
+        | Happened::Back { at_ms, .. }
+        | Happened::Stopped { at_ms, .. } => *at_ms,
+    }
+}
+
+/// An assignment a receiver was given, checked here.
+#[derive(Debug, Clone)]
+struct Given {
+    identity: PublicKey,
+    taken_as: Option<TakenAs>,
+    /// The judge's own check: Ok, or why not, and whether only the
+    /// binding failed.
+    check: Result<(), (String, bool)>,
+    at_ms: i64,
+}
+
+/// What a receiver did about one endpoint-day.
+#[derive(Debug, Default, Clone)]
+struct History {
+    asked: usize,
+    failed: usize,
+    refused: Option<String>,
+    displaced: bool,
+    expired: bool,
+    sets_full: bool,
+    given: Vec<Given>,
+}
+
+type Key = (String, String, i64);
+
+/// Judges every receiver's crediting.
+pub fn judge(world: &World, events: &[Vec<Logged>]) -> Judged {
+    let mut j = Judged::default();
+    for (r, log) in events.iter().enumerate() {
+        judge_one(world, r, log, &mut j);
+    }
+    j
+}
+
+fn check(
+    a: &DayAssignment,
+    profile: Option<&SignedObject>,
+    endpoint: &EndpointId,
+    community: &str,
+    day: i64,
+) -> Result<(), (String, bool)> {
+    let fail = |why: &str| Err((why.to_string(), false));
+    if a.endpoint != *endpoint || a.community.to_string() != community || a.day != day {
+        return fail("it's for another endpoint, community or day");
+    }
+    let Some(profile) = profile else {
+        return fail("no profile logged with it");
+    };
+    let person = match profile.verify() {
+        Ok(Payload::Person(p)) => p,
+        Ok(_) => return fail("its profile isn't one"),
+        Err(e) => return Err((format!("its profile: {e:#}"), false)),
+    };
+    if let Err(e) = a.verify() {
+        return Err((format!("{e:#}"), false));
+    }
+    if person.actor != a.identity {
+        return fail("the profile is another identity's");
+    }
+    if !osp_proto::work::binds(&person, &a.endpoint) {
+        return Err(("the profile doesn't bind the endpoint".into(), true));
+    }
+    Ok(())
+}
+
+fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
+    let name = &world.nodes[r].name;
+    // Pass 1: the facts, as the receiver logged them.
+    let mut session = 0usize;
+    let mut asked: HashMap<(usize, u64), (EndpointId, BTreeSet<String>)> = HashMap::new();
+    let mut refused_answers: BTreeSet<(usize, u64)> = BTreeSet::new();
+    let mut waiting: HashMap<String, (EndpointId, bool)> = HashMap::new();
+    let mut files: HashMap<(String, String), bool> = HashMap::new();
+    let mut evidence: HashMap<String, SignedObject> = HashMap::new();
+    let mut history: HashMap<(String, String, i64), History> = HashMap::new();
+    let mut bad_data: Vec<(String, EndpointId, i64)> = Vec::new();
+    let first = j.items.len();
+    let mut item_answer: Vec<Option<(usize, u64)>> = Vec::new();
+    let mut credits: Vec<&StandingEvent> = Vec::new();
+    let author_of = |id: &str, logged: &[PublicKey], j: &mut Judged| -> Vec<PublicKey> {
+        match world.authors.get(id) {
+            Some(a) => {
+                if !logged.is_empty() && !logged.contains(a) {
+                    j.disagreements.push(format!(
+                        "{name}: {id} logged as by {}, the world says {}",
+                        logged
+                            .iter()
+                            .map(|a| world.name_of(&a.to_string()))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        world.name_of(&a.to_string())
+                    ));
+                }
+                vec![*a]
+            }
+            None => logged.to_vec(),
+        }
+    };
+    for l in log {
+        match &l.event {
+            StandingEvent::Started { .. } => session += 1,
+            StandingEvent::Asked {
+                request, peer, ids, ..
+            } => {
+                asked.insert(
+                    (session, *request),
+                    (*peer, ids.iter().map(|i| i.to_string()).collect()),
+                );
+            }
+            StandingEvent::Evidence { id, object } => {
+                evidence.insert(id.to_string(), object.clone());
+            }
+            StandingEvent::Came {
+                request,
+                peer,
+                id,
+                community,
+                author,
+                came_as,
+                at_ms,
+                ..
+            } => {
+                let id = id.to_string();
+                let was_asked = request.is_some_and(|q| {
+                    asked
+                        .get(&(session, q))
+                        .is_some_and(|(p, ids)| p == peer && ids.contains(&id))
+                });
+                let state = match came_as {
+                    CameAs::Stored { .. } => State::Stored,
+                    CameAs::Had => State::Had,
+                    CameAs::Refused(_) => State::Refused,
+                    CameAs::Waiting => {
+                        waiting.insert(id.clone(), (*peer, was_asked));
+                        State::Other
+                    }
+                    _ => State::Other,
+                };
+                if state == State::Refused
+                    && let Some(q) = request
+                {
+                    refused_answers.insert((session, *q));
+                }
+                let Some(community) = community else { continue };
+                let authors = author_of(&id, &[*author], j);
+                item_answer.push(request.map(|q| (session, q)));
+                j.items.push(Item {
+                    receiver: r,
+                    community: community.to_string(),
+                    endpoint: *peer,
+                    server: world.node_of(peer),
+                    day: osp_proto::work::day_of(*at_ms),
+                    at_ms: *at_ms,
+                    authors,
+                    what: id,
+                    file: false,
+                    asked: was_asked,
+                    state,
+                    answer_refused: false,
+                    woke: false,
+                });
+            }
+            StandingEvent::Woke {
+                id,
+                community: Some(community),
+                author,
+                from: Some(from),
+                arrived_ms,
+                came_as,
+                ..
+            } => {
+                let id = id.to_string();
+                let was_asked = waiting.get(&id).is_some_and(|(p, a)| p == from && *a);
+                let authors = author_of(&id, &[*author], j);
+                item_answer.push(None);
+                j.items.push(Item {
+                    receiver: r,
+                    community: community.to_string(),
+                    endpoint: *from,
+                    server: world.node_of(from),
+                    day: osp_proto::work::day_of(*arrived_ms),
+                    at_ms: *arrived_ms,
+                    authors,
+                    what: id,
+                    file: false,
+                    asked: was_asked,
+                    state: if matches!(came_as, CameAs::Stored { .. }) {
+                        State::Stored
+                    } else {
+                        State::Other
+                    },
+                    answer_refused: false,
+                    woke: true,
+                });
+            }
+            StandingEvent::FileAsked {
+                community,
+                blob,
+                held_before,
+                ..
+            } => {
+                files.insert((community.to_string(), blob.to_string()), *held_before);
+            }
+            StandingEvent::FileDone {
+                community,
+                blob,
+                sources,
+                authors,
+                at_ms,
+            } => {
+                let key = (community.to_string(), blob.to_string());
+                let held_before = files.get(&key).copied();
+                let authors = author_of(&key.1, authors, j);
+                for (endpoint, bytes) in sources {
+                    if *bytes == 0 {
+                        continue;
+                    }
+                    item_answer.push(None);
+                    j.items.push(Item {
+                        receiver: r,
+                        community: key.0.clone(),
+                        endpoint: *endpoint,
+                        server: world.node_of(endpoint),
+                        day: osp_proto::work::day_of(*at_ms),
+                        at_ms: *at_ms,
+                        authors: authors.clone(),
+                        what: key.1.clone(),
+                        file: true,
+                        asked: held_before.is_some(),
+                        state: match held_before {
+                            Some(false) => State::Stored,
+                            Some(true) => State::Had,
+                            None => State::Other,
+                        },
+                        answer_refused: false,
+                        woke: false,
+                    });
+                }
+            }
+            StandingEvent::BadData {
+                endpoint,
+                communities,
+                at_ms,
+                ..
+            } => {
+                for c in communities {
+                    bad_data.push((c.to_string(), *endpoint, *at_ms));
+                }
+            }
+            StandingEvent::WorkerAsked {
+                community,
+                endpoint,
+                day,
+                ..
+            } => {
+                history
+                    .entry((community.to_string(), endpoint.to_string(), *day))
+                    .or_default()
+                    .asked += 1;
+            }
+            StandingEvent::WorkerFailed {
+                community,
+                endpoint,
+                day,
+                why,
+                refused,
+                answer,
+                at_ms,
+            } => {
+                let h = history
+                    .entry((community.to_string(), endpoint.to_string(), *day))
+                    .or_default();
+                if *refused {
+                    h.refused = Some(why.clone());
+                } else {
+                    h.failed += 1;
+                }
+                if let Some((a, profile)) = answer {
+                    let profile = evidence.get(&profile.to_string());
+                    h.given.push(Given {
+                        identity: a.identity,
+                        taken_as: None,
+                        check: check(a, profile, endpoint, &community.to_string(), *day),
+                        at_ms: *at_ms,
+                    });
+                }
+            }
+            StandingEvent::WorkerTaken {
+                community,
+                endpoint,
+                day,
+                taken_as,
+                assignment,
+                profile,
+                at_ms,
+                ..
+            } => {
+                let profile = evidence.get(&profile.to_string());
+                let c = community.to_string();
+                let given = Given {
+                    identity: assignment.identity,
+                    taken_as: Some(*taken_as),
+                    check: check(assignment, profile, endpoint, &c, *day),
+                    at_ms: *at_ms,
+                };
+                history
+                    .entry((c, endpoint.to_string(), *day))
+                    .or_default()
+                    .given
+                    .push(given);
+            }
+            StandingEvent::Displaced {
+                community,
+                endpoint,
+                day,
+                ..
+            } => {
+                history
+                    .entry((community.to_string(), endpoint.clone(), *day))
+                    .or_default()
+                    .displaced = true;
+            }
+            StandingEvent::Expired {
+                community,
+                endpoint,
+                day,
+                ..
+            } => {
+                history
+                    .entry((community.to_string(), endpoint.clone(), *day))
+                    .or_default()
+                    .expired = true;
+            }
+            StandingEvent::WorkNoted {
+                community,
+                endpoint,
+                day,
+                noted: osp_node::community::Noted::SetsFull,
+                ..
+            } => {
+                history
+                    .entry((community.to_string(), endpoint.to_string(), *day))
+                    .or_default()
+                    .sets_full = true;
+            }
+            StandingEvent::Blocked { .. } => j.node_blocks += 1,
+            StandingEvent::Credited { .. }
+            | StandingEvent::SourceRemoved { .. }
+            | StandingEvent::Removed { .. } => credits.push(&l.event),
+            _ => {}
+        }
+    }
+    for (k, q) in item_answer.iter().enumerate() {
+        if q.is_some_and(|q| refused_answers.contains(&q)) {
+            j.items[first + k].answer_refused = true;
+        }
+    }
+
+    // The receiver's blocks, by the judge: (community, endpoint) → from.
+    let mut blocks: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
+    for (c, e, at) in &bad_data {
+        blocks
+            .entry((c.clone(), e.to_string()))
+            .or_default()
+            .push(*at);
+    }
+    for ((c, e, _), h) in &history {
+        let mut seen: Option<PublicKey> = None;
+        for g in h.given.iter().filter(|g| g.check.is_ok()) {
+            match seen {
+                Some(s) if s != g.identity => {
+                    blocks
+                        .entry((c.clone(), e.clone()))
+                        .or_default()
+                        .push(g.at_ms);
+                    break;
+                }
+                _ => seen = Some(g.identity),
+            }
+        }
+    }
+    j.blocks += blocks.values().map(Vec::len).sum::<usize>();
+    let blocked_at = |c: &str, e: &str, t: i64| {
+        blocks
+            .get(&(c.to_string(), e.to_string()))
+            .is_some_and(|from| {
+                from.iter()
+                    .any(|&f| t >= f && t < f + osp_proto::work::KEPT_MS)
+            })
+    };
+    let items: Vec<&Item> = j.items[first..].iter().collect();
+    // The kept, checked assignment for an endpoint-day.
+    let kept = |k: &(String, String, i64)| {
+        history.get(k).and_then(|h| {
+            h.given.iter().find(|g| {
+                g.check.is_ok() && matches!(g.taken_as, Some(TakenAs::Kept { .. } | TakenAs::Same))
+            })
+        })
+    };
+
+    // Pass 2: each credit, judged; the table, modelled.
+    let mut rows: BTreeMap<Key, BTreeSet<String>> = BTreeMap::new();
+    let mut credited: BTreeSet<Key> = BTreeSet::new();
+    let mut wrong: Vec<Wrong> = Vec::new();
+    let mut blocks_due: Vec<(String, String, i64)> = blocks
+        .iter()
+        .flat_map(|((c, e), from)| from.iter().map(move |f| (c.clone(), e.clone(), *f)))
+        .collect();
+    blocks_due.sort_by_key(|b| b.2);
+    let mut must_go: Vec<(Key, String, i64)> = Vec::new();
+    let mut gone: Vec<(Key, String, i64)> = Vec::new();
+    let mut due = blocks_due.iter().peekable();
+    for e in credits {
+        let at = match e {
+            StandingEvent::Credited { at_ms, .. }
+            | StandingEvent::SourceRemoved { at_ms, .. }
+            | StandingEvent::Removed { at_ms, .. } => *at_ms,
+            _ => continue,
+        };
+        // Blocks that began by now: every row the endpoint is a source of
+        // must lose it.
+        while let Some((c, ep, from)) = due.next_if(|b| b.2 <= at) {
+            for (key, sources) in &rows {
+                if &key.0 == c && sources.contains(ep) {
+                    must_go.push((key.clone(), ep.clone(), *from));
+                }
+            }
+        }
+        match e {
+            StandingEvent::Credited {
+                community,
+                subject,
+                day,
+                endpoint,
+                new_day,
+                source_kept,
+                at_ms,
+            } => {
+                let key = (community.to_string(), subject.to_string(), *day);
+                let held = rows.contains_key(&key);
+                if endpoint.is_empty() {
+                    j.fixture_credits += 1;
+                } else {
+                    let cause = if *new_day && held {
+                        Some(Cause::Twice)
+                    } else {
+                        credit_cause(
+                            &items,
+                            &key,
+                            endpoint,
+                            *at_ms,
+                            &kept,
+                            world,
+                            &history,
+                            &blocked_at,
+                        )
+                    };
+                    match cause {
+                        Some(cause) => wrong.push(Wrong {
+                            receiver: r,
+                            community: key.0.clone(),
+                            subject: key.1.clone(),
+                            day: *day,
+                            endpoint: endpoint.clone(),
+                            cause,
+                            at_ms: *at_ms,
+                        }),
+                        None => {
+                            j.allowed.insert((r, key.0.clone(), key.1.clone(), *day));
+                        }
+                    }
+                }
+                if !*new_day && !held {
+                    j.disagreements.push(format!(
+                        "{name}: {} credited for day {day} as held already, and the judge's model of its table hasn't it",
+                        world.name_of(&key.1)
+                    ));
+                }
+                credited.insert(key.clone());
+                let sources = rows.entry(key).or_default();
+                if *source_kept {
+                    sources.insert(endpoint.clone());
+                }
+            }
+            StandingEvent::SourceRemoved {
+                community,
+                subject,
+                day,
+                endpoint,
+                at_ms,
+                ..
+            } => {
+                let key = (community.to_string(), subject.to_string(), *day);
+                if let Some(s) = rows.get_mut(&key) {
+                    s.remove(endpoint);
+                }
+                gone.push((key, endpoint.clone(), *at_ms));
+            }
+            StandingEvent::Removed {
+                community,
+                subject,
+                day,
+                removal,
+                ..
+            } => {
+                let key = (community.to_string(), subject.to_string(), *day);
+                if rows.remove(&key).is_none() {
+                    j.disagreements.push(format!(
+                        "{name}: {}'s day {day} removed ({removal:?}), not in the judge's model of its table",
+                        world.name_of(&key.1)
+                    ));
+                }
+                if matches!(removal, Removal::BadData | Removal::Conflict) {
+                    credited.remove(&key);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (key, ep, from) in must_go {
+        let left = gone
+            .iter()
+            .any(|(k, e, at)| *k == key && *e == ep && *at >= from);
+        if !left {
+            wrong.push(Wrong {
+                receiver: r,
+                community: key.0.clone(),
+                subject: key.1.clone(),
+                day: key.2,
+                endpoint: ep,
+                cause: Cause::Blocked,
+                at_ms: from,
+            });
+        }
+    }
+    j.wrong.extend(wrong);
+
+    // Pass 3: each day the rules allow, credited or not.
+    let mut days: BTreeMap<(String, usize, i64), Vec<&Item>> = BTreeMap::new();
+    for it in items.iter().filter(|it| it.qualifies()) {
+        let Some(server) = it.server else {
+            j.missed.push(Missed {
+                receiver: r,
+                community: it.community.clone(),
+                server: None,
+                day: it.day,
+                reason: Reason::Unbound,
+                overlap_hours: 0.0,
+            });
+            continue;
+        };
+        if server == r {
+            continue;
+        }
+        days.entry((it.community.clone(), server, it.day))
+            .or_default()
+            .push(it);
+    }
+    for ((c, server, day), its) in days {
+        let Some(worker) = world.identity(server) else {
+            continue;
+        };
+        let key = (c.clone(), worker.to_string(), day);
+        if credited.contains(&key) {
+            continue;
+        }
+        let first_at = its.iter().map(|i| i.at_ms).min().unwrap_or(0);
+        let overlap = world.overlap_hours(r, server, first_at, (day + 2) * DAY_MS);
+        let reason = missed_reason(&its, &worker, &c, day, &history, &kept, world, &blocked_at);
+        j.missed.push(Missed {
+            receiver: r,
+            community: c,
+            server: Some(server),
+            day,
+            reason,
+            overlap_hours: overlap,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn credit_cause<'k>(
+    items: &[&Item],
+    key: &Key,
+    endpoint: &str,
+    at_ms: i64,
+    kept: &impl Fn(&(String, String, i64)) -> Option<&'k Given>,
+    world: &World,
+    history: &HashMap<(String, String, i64), History>,
+    blocked_at: &impl Fn(&str, &str, i64) -> bool,
+) -> Option<Cause> {
+    let (c, subject, day) = key;
+    let from: Vec<&&Item> = items
+        .iter()
+        .filter(|it| {
+            it.community == *c
+                && it.endpoint.to_string() == endpoint
+                && it.day == *day
+                && it.at_ms <= at_ms
+        })
+        .collect();
+    let asked: Vec<&&&Item> = from.iter().filter(|it| it.asked).collect();
+    if asked.is_empty() {
+        return Some(Cause::NotRequested);
+    }
+    let lacked: Vec<&&&Item> = asked.iter().copied().filter(|it| it.qualifies()).collect();
+    if lacked.is_empty() {
+        return Some(if asked.iter().any(|it| it.state == State::Had) {
+            Cause::AlreadyHeld
+        } else {
+            Cause::FailedCheck
+        });
+    }
+    let ed = (c.clone(), endpoint.to_string(), *day);
+    let names = |g: &Given| g.identity.to_string() == *subject;
+    let world_says = endpoint
+        .parse::<EndpointId>()
+        .ok()
+        .and_then(|e| world.node_of(&e))
+        .and_then(|n| world.identity(n))
+        .map(|i| i.to_string());
+    match kept(&ed) {
+        Some(g) if names(g) && world_says.as_deref() == Some(subject.as_str()) => {}
+        _ => {
+            let unbound = history.get(&ed).is_some_and(|h| {
+                h.given
+                    .iter()
+                    .any(|g| names(g) && matches!(g.check, Err((_, true))))
+            });
+            return Some(if unbound {
+                Cause::Unbound
+            } else {
+                Cause::WrongIdentity
+            });
+        }
+    }
+    let others: Vec<&&&Item> = lacked
+        .iter()
+        .copied()
+        .filter(|it| !it.authors.iter().any(|a| a.to_string() == *subject))
+        .collect();
+    if others.is_empty() {
+        return Some(Cause::OwnPosts);
+    }
+    if others.iter().all(|it| blocked_at(c, endpoint, it.at_ms)) {
+        return Some(Cause::Blocked);
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn missed_reason<'k>(
+    its: &[&Item],
+    worker: &PublicKey,
+    c: &str,
+    day: i64,
+    history: &HashMap<(String, String, i64), History>,
+    kept: &impl Fn(&(String, String, i64)) -> Option<&'k Given>,
+    world: &World,
+    blocked_at: &impl Fn(&str, &str, i64) -> bool,
+) -> Reason {
+    let others: Vec<&&Item> = its
+        .iter()
+        .filter(|it| !it.authors.contains(worker))
+        .collect();
+    if others.is_empty() {
+        return Reason::OwnContent;
+    }
+    let open: Vec<&&&Item> = others
+        .iter()
+        .filter(|it| !blocked_at(c, &it.endpoint.to_string(), it.at_ms))
+        .collect();
+    if open.is_empty() {
+        return Reason::Blocked;
+    }
+    let noted: Vec<&&&&Item> = open
+        .iter()
+        .filter(|it| !it.woke && !it.answer_refused)
+        .collect();
+    let Some(it) = noted.first() else {
+        return if open.iter().any(|it| it.answer_refused) {
+            Reason::AnswerHadRefused
+        } else {
+            Reason::TakenUpFromWaiting
+        };
+    };
+    let ed = (c.to_string(), it.endpoint.to_string(), day);
+    let h = history.get(&ed).cloned().unwrap_or_default();
+    if let Some(g) = kept(&ed) {
+        return if g.identity == *worker {
+            Reason::Unexplained
+        } else {
+            Reason::AnotherWorker
+        };
+    }
+    if h.sets_full {
+        return Reason::SetsFull;
+    }
+    if h.given.iter().any(|g| {
+        matches!(
+            g.taken_as,
+            Some(TakenAs::Declined | TakenAs::Stopped | TakenAs::Conflict)
+        )
+    }) {
+        return Reason::Declined;
+    }
+    if let Some(why) = h.refused {
+        return Reason::AnswerRefused(why);
+    }
+    if h.displaced {
+        return Reason::Displaced;
+    }
+    if h.expired {
+        return Reason::Expired;
+    }
+    if h.failed > 0 {
+        return Reason::QuestionsFailed(h.failed);
+    }
+    if (day + 2) * DAY_MS > world.end_ms {
+        return Reason::StillWaiting;
+    }
+    Reason::NotAsked
+}
+
+#[cfg(test)]
+mod tests {
+    use osp_proto::{
+        CommunityId, ObjectId, Person, SecretKey, community::CommunityId as C, work::DayAssignment,
+    };
+
+    use super::*;
+
+    const DAY: i64 = 20_000;
+    const T: i64 = DAY * DAY_MS + HOUR_MS;
+
+    fn key(byte: u8) -> SecretKey {
+        SecretKey::from_bytes(&[byte; 32])
+    }
+
+    fn community() -> CommunityId {
+        C::from_bytes([7; 32])
+    }
+
+    fn post() -> ObjectId {
+        ObjectId::of(b"a post")
+    }
+
+    /// Alice (key 1) writes, Bob (key 2, media endpoint key 3) serves, Kim
+    /// (key 4, media endpoint key 5) receives.
+    fn nodes() -> Vec<NodeInfo> {
+        [("Alice", 1, 11), ("Bob", 2, 3), ("Kim", 4, 5)]
+            .into_iter()
+            .map(|(name, id, media)| NodeInfo {
+                name: name.into(),
+                community: "Gardeners".into(),
+                identity: key(id).public().to_string(),
+                media: key(media).public().to_string(),
+                founder: true,
+                joined_ms: 0,
+            })
+            .collect()
+    }
+
+    /// Everyone online from the start to 10 days on; `author` posted.
+    fn harness(author: &str) -> Vec<Happened> {
+        let mut h: Vec<Happened> = ["Alice", "Bob", "Kim"]
+            .into_iter()
+            .map(|n| Happened::Joined {
+                node: n.into(),
+                community: "Gardeners".into(),
+                contact: "Alice".into(),
+                founder: true,
+                at_ms: T - HOUR_MS,
+            })
+            .collect();
+        h.push(Happened::Posted {
+            node: author.into(),
+            community: "Gardeners".into(),
+            id: post().to_string(),
+            text_bytes: 200,
+            file: None,
+            at_ms: T - HOUR_MS,
+        });
+        for n in ["Alice", "Bob", "Kim"] {
+            h.push(Happened::Stopped {
+                node: n.into(),
+                at_ms: T + 10 * DAY_MS,
+            });
+        }
+        h
+    }
+
+    /// `identity`'s profile, binding Bob's media endpoint if `binds`.
+    fn profile(identity: u8, binds: bool) -> SignedObject {
+        let person = Person {
+            actor: key(identity).public(),
+            name: "someone".into(),
+            summary: None,
+            discoverable: false,
+            nodes: if binds { vec![key(3).public()] } else { vec![] },
+            media_endpoints: vec![],
+            icon: None,
+            attachment: Vec::new(),
+            published: "2026-12-01T12:00:00.000Z".into(),
+        };
+        SignedObject::sign(&key(identity), &Payload::Person(person)).unwrap()
+    }
+
+    fn bob() -> EndpointId {
+        key(3).public()
+    }
+
+    fn asked(request: u64) -> StandingEvent {
+        StandingEvent::Asked {
+            request,
+            community: community(),
+            peer: bob(),
+            ids: vec![post()],
+            at_ms: T,
+        }
+    }
+
+    fn came(request: Option<u64>, came_as: CameAs) -> StandingEvent {
+        StandingEvent::Came {
+            request,
+            peer: bob(),
+            id: post(),
+            community: Some(community()),
+            kind: Some("note".into()),
+            author: key(1).public(),
+            came_as,
+            at_ms: T,
+        }
+    }
+
+    /// Bob's endpoint names `worker` for the day, with `worker`'s profile.
+    fn taken(worker: u8, binds: bool) -> Vec<StandingEvent> {
+        let profile = profile(worker, binds);
+        vec![
+            StandingEvent::Evidence {
+                id: profile.id(),
+                object: profile.clone(),
+            },
+            StandingEvent::WorkerTaken {
+                community: community(),
+                endpoint: bob(),
+                day: DAY,
+                worker: key(worker).public(),
+                taken_as: TakenAs::Kept { credited: true },
+                assignment: DayAssignment::sign(&key(3), community(), DAY, key(worker).public()),
+                profile: profile.id(),
+                at_ms: T + 1,
+            },
+        ]
+    }
+
+    fn credited(subject: u8, new_day: bool, at_ms: i64) -> StandingEvent {
+        StandingEvent::Credited {
+            community: community(),
+            subject: key(subject).public(),
+            day: DAY,
+            endpoint: bob().to_string(),
+            new_day,
+            source_kept: true,
+            at_ms,
+        }
+    }
+
+    /// Kim's log, judged, in a world where `author` posted.
+    fn judged(author: &str, kim: Vec<StandingEvent>) -> Judged {
+        let nodes = nodes();
+        let mut log = vec![StandingEvent::Started { at_ms: T - HOUR_MS }];
+        log.extend(kim);
+        log.push(StandingEvent::Stopped {
+            at_ms: T + 10 * DAY_MS,
+        });
+        let logs: Vec<Vec<Logged>> = vec![
+            Vec::new(),
+            Vec::new(),
+            log.into_iter()
+                .enumerate()
+                .map(|(seq, event)| Logged {
+                    seq: seq as u64,
+                    event,
+                })
+                .collect(),
+        ];
+        // Through JSON, as the report reads them.
+        let logs: Vec<Vec<Logged>> =
+            serde_json::from_str(&serde_json::to_string(&logs).unwrap()).unwrap();
+        let world = World::new(&nodes, &harness(author), &logs);
+        judge(&world, &logs)
+    }
+
+    fn causes(j: &Judged) -> Vec<Cause> {
+        j.wrong.iter().map(|w| w.cause).collect()
+    }
+
+    fn honest() -> Vec<StandingEvent> {
+        let mut e = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
+        e.extend(taken(2, true));
+        e.push(credited(2, true, T + 1));
+        e
+    }
+
+    #[test]
+    fn a_day_served_asked_lacked_and_checked_is_allowed() {
+        let j = judged("Alice", honest());
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+        assert_eq!(j.allowed.len(), 1);
+        assert!(j.missed.is_empty(), "{:?}", j.missed);
+        assert!(j.disagreements.is_empty(), "{:?}", j.disagreements);
+    }
+
+    #[test]
+    fn each_cause_is_told_apart() {
+        // Sent unasked.
+        let mut e = vec![came(None, CameAs::Stored { woke: 0 })];
+        e.extend(taken(2, true));
+        e.push(credited(2, true, T + 1));
+        assert_eq!(causes(&judged("Alice", e)), [Cause::NotRequested]);
+        // Already held.
+        let mut e = vec![asked(0), came(Some(0), CameAs::Had)];
+        e.extend(taken(2, true));
+        e.push(credited(2, true, T + 1));
+        assert_eq!(causes(&judged("Alice", e)), [Cause::AlreadyHeld]);
+        // Failed its check.
+        let mut e = vec![asked(0), came(Some(0), CameAs::Refused("bad".into()))];
+        e.extend(taken(2, true));
+        e.push(credited(2, true, T + 1));
+        assert_eq!(causes(&judged("Alice", e)), [Cause::FailedCheck]);
+        // Bob's own post: the world says so, whatever Kim logged.
+        assert_eq!(causes(&judged("Bob", honest())), [Cause::OwnPosts]);
+        // Credited to Alice, while Bob's endpoint named Bob.
+        let mut e = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
+        e.extend(taken(2, true));
+        e.push(credited(1, true, T + 1));
+        assert_eq!(causes(&judged("Kim", e)), [Cause::WrongIdentity]);
+        // Named Alice, whose profile doesn't bind Bob's endpoint.
+        let mut e = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
+        e.extend(taken(1, false));
+        e.push(credited(1, true, T + 1));
+        assert_eq!(causes(&judged("Kim", e)), [Cause::Unbound]);
+        // A new row for a day already held.
+        let mut e = honest();
+        e.push(credited(2, true, T + 2));
+        assert_eq!(causes(&judged("Alice", e)), [Cause::Twice]);
+    }
+
+    #[test]
+    fn a_block_stops_credit_and_must_take_what_its_endpoint_credited() {
+        let bad = StandingEvent::BadData {
+            endpoint: bob(),
+            blob: osp_proto::BlobHash::from_bytes([9; 32]),
+            communities: vec![community()],
+            at_ms: T - 1,
+        };
+        let mut e = vec![bad];
+        e.extend(honest());
+        assert_eq!(causes(&judged("Alice", e)), [Cause::Blocked]);
+        // Credited first, blocked after, and the day kept: wrong.
+        let mut e = honest();
+        e.push(StandingEvent::BadData {
+            endpoint: bob(),
+            blob: osp_proto::BlobHash::from_bytes([9; 32]),
+            communities: vec![community()],
+            at_ms: T + 5,
+        });
+        e.push(credited(2, false, T + 6));
+        assert_eq!(causes(&judged("Alice", e.clone())), [Cause::Blocked]);
+        // Taken away as it should be: nothing wrong.
+        e.insert(
+            e.len() - 1,
+            StandingEvent::SourceRemoved {
+                community: community(),
+                subject: key(2).public(),
+                day: DAY,
+                endpoint: bob().to_string(),
+                removal: Removal::BadData,
+                at_ms: T + 5,
+            },
+        );
+        e.pop();
+        let j = judged("Alice", e);
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+    }
+
+    #[test]
+    fn missed_days_carry_their_reason_and_refusals_stand_apart() {
+        let reasons = |author: &str, e: Vec<StandingEvent>| -> Vec<Reason> {
+            judged(author, e)
+                .missed
+                .into_iter()
+                .map(|m| m.reason)
+                .collect()
+        };
+        let served = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
+        assert_eq!(reasons("Alice", served.clone()), [Reason::NotAsked]);
+        let mut e = served.clone();
+        for _ in 0..2 {
+            e.push(StandingEvent::WorkerAsked {
+                community: community(),
+                endpoint: bob(),
+                day: DAY,
+                at_ms: T + 1,
+            });
+            e.push(StandingEvent::WorkerFailed {
+                community: community(),
+                endpoint: bob(),
+                day: DAY,
+                why: "timed out".into(),
+                refused: false,
+                answer: None,
+                at_ms: T + 2,
+            });
+        }
+        assert_eq!(reasons("Alice", e), [Reason::QuestionsFailed(2)]);
+        let mut e = served.clone();
+        e.push(StandingEvent::Expired {
+            community: community(),
+            endpoint: bob().to_string(),
+            day: DAY,
+            at_ms: T + DAY_MS,
+        });
+        let j = judged("Alice", e);
+        assert_eq!(j.missed[0].reason, Reason::Expired);
+        assert!(
+            j.missed[0].overlap_hours > 40.0,
+            "{}",
+            j.missed[0].overlap_hours
+        );
+        // Bob's own post: a refusal, not missed credit.
+        let own = reasons("Bob", served);
+        assert_eq!(own, [Reason::OwnContent]);
+        assert!(own[0].refusal());
+    }
+}

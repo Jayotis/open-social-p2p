@@ -21,6 +21,7 @@
 //! would log costs one check of a flag.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Mutex,
@@ -34,7 +35,7 @@ use iroh::{EndpointId, PublicKey};
 use osp_proto::{
     BlobHash, ObjectId, Payload, SignedObject, community::CommunityId, work::DayAssignment,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     community::Received,
@@ -43,7 +44,7 @@ use crate::{
 };
 
 /// What became of a community record a peer sent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CameAs {
     /// Checked and stored, with the records it woke.
     Stored { woke: usize },
@@ -62,7 +63,7 @@ pub enum CameAs {
 }
 
 /// What became of an item of work noted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Noted {
     /// Credited at once, from the endpoint's kept assignment.
     Credited,
@@ -80,7 +81,7 @@ pub enum Noted {
 }
 
 /// What became of a day assignment that checked out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TakenAs {
     Kept { credited: bool },
     Same,
@@ -90,7 +91,7 @@ pub enum TakenAs {
 }
 
 /// Why a credited day went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Removal {
     /// Its endpoint sent bad data in the community.
     BadData,
@@ -103,7 +104,7 @@ pub enum Removal {
 }
 
 /// One event, at `at_ms` on the test clock.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StandingEvent {
     /// A session of the log began: the node started, with the log on.
     Started { at_ms: i64 },
@@ -309,7 +310,7 @@ pub enum StandingEvent {
     /// each verdict reached, as `valid`, `waiting` or `refused` with why.
     Walked {
         community: CommunityId,
-        verdicts: Vec<(ObjectId, &'static str, Option<String>)>,
+        verdicts: Vec<(ObjectId, Cow<'static, str>, Option<String>)>,
         more: bool,
         took_ms: u64,
         at_ms: i64,
@@ -327,7 +328,7 @@ pub enum StandingEvent {
 }
 
 /// An event with its number in the session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Logged {
     pub seq: u64,
     pub event: StandingEvent,
@@ -517,7 +518,11 @@ impl Core {
             .walk_vouchers(community, osp_proto::standing::WALK_BATCH, now_ms())?;
         self.db.standing_log().push(|| StandingEvent::Walked {
             community: *community,
-            verdicts: walked.verdicts.clone(),
+            verdicts: walked
+                .verdicts
+                .iter()
+                .map(|(id, v, why)| (*id, Cow::Borrowed(*v), why.clone()))
+                .collect(),
             more: walked.more,
             took_ms: started.elapsed().as_millis() as u64,
             at_ms: now_ms(),
