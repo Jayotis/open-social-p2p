@@ -1,28 +1,50 @@
 # P12 5.6: community standing, measured
 
-**Status:** marks drafted 2026-12-06 for the maintainer's review. Nothing has run. The harness is built only after the marks are accepted, and the run waits for the 4.6 diagnostic's causes and ADR 0047's referral retry (below, [When it runs](#when-it-runs)).
+**Status:** marks accepted by the maintainer on 2026-12-06, with amendments, all made below: earning, recognizing and propagating standing are measured apart; retention counts from a member's first standing and leaves withdrawals out; uncredited work is judged on the two nodes' overlapping time online, with every reason told apart; worker questions are judged on measured scheduling, with a copied-world comparison; the shared-node parts test the protocol and its safeguards, not a multi-identity node; the caught conflict goes through the real verification path; the harness checks every credited day for itself; settled, pending and converging views are told apart; sponsorship pressure reports what ordinary activity loses; and the size trial runs the full 120 days. Nothing has run. The harness is built now; the run waits for the 4.6 findings that affect access to work to be fixed ([When it runs](#when-it-runs)).
 
-This is the measured run of [ADR 0048 §5.6](../decisions/0048-community-standing-and-sponsorship.md#56-the-measured-run), stage 5 of the [P12 build plan](../42-p12-build-plan.md). Its marks are written here before it runs, against the nine aims in [What stage 5 must establish](../decisions/0048-community-standing-and-sponsorship.md#what-stage-5-must-establish), as stage 4's were. They aren't tuned once it runs. A missed mark is reported as missed and explained, and any exception is named.
+This is the measured run of [ADR 0048 §5.6](../decisions/0048-community-standing-and-sponsorship.md#56-the-measured-run), stage 5 of the [P12 build plan](../42-p12-build-plan.md). Stage 5's results underpin membership, voting eligibility, governance and sponsorship, so the run has to show two things: that dishonest participants can't make standing, and that honest ones have a fair chance to earn it. Its marks are written here before it runs, against the nine aims in [What stage 5 must establish](../decisions/0048-community-standing-and-sponsorship.md#what-stage-5-must-establish), as stage 4's were. They aren't tuned once it runs. A missed mark is reported as missed and explained, and any exception is named.
 
 ## Words used here
 
 - **A member** is a Reader or above, by the records a node holds ([ADR 0048 §5.3](../decisions/0048-community-standing-and-sponsorship.md#53-derived-standing)). A **newcomer** is someone who subscribed after activation, with no founding standing.
-- **A qualifying day** is ADR 0048's: a day (UTC) on which one node served another at least one record or whole file it asked for, lacked and checked, not written by the server's identity. The harness reads these from each issuing node's work table; it never counts them itself.
+- **A qualifying day** is ADR 0048's: a day (UTC) on which one node served another at least one record or whole file it asked for, lacked and checked, not written by the server's identity.
 - **Natural work** is the ordinary traffic of the community's posts and files. The harness posts on a fixed schedule and never sends anything to make work.
-- **Online share:** the part of a window a node was on the simulated network. Marks with a window apply to nodes online for at least the share each mark gives; the others are reported apart, by name, with their hours online, never left out.
+- **Earned, recognized, propagated.** Standing is **earned** at the time the records establish it: for a newcomer, when two vouchers valid then, from distinct issuers, exist. The harness decides this from the signed records themselves, with no node's view. It's **recognized** when a node derives it. It's **propagated** to a node when that node holds the evidence and recognizes it. A failure to earn and a failure to spread the evidence are different findings and are never added together.
+- **Online time:** hours a node was on the simulated network. Every clock in a mark that waits on a node counts only that node's online hours: going away pauses it, it doesn't reset it. A node online too little for a mark to apply is reported apart, by name, with its hours online, never left out.
 - **Starved:** a member online at least half of a 30-day window who ends it with fewer than 2 issuers holding 3 qualifying days with them in that window. Reported by name, not averaged away.
-- **Same view:** two nodes with the same membership-scope records for a community, at the same test time, give every identity the same standing, reason and `valid_until`.
-- **Did the work:** a mark that says something *didn't* happen counts only if the thing that could have caused it did happen. A circle that never served each other, or an issuer who never went offline, makes the mark inconclusive, not passed.
+- **Settled, pending, converged.** A node's view of someone is **pending** while a walk or a missing record leaves it undecided, and **settled** once it isn't. **Same view:** two settled nodes with the same membership-scope records, at the same test time, give every identity the same standing, reason and `valid_until`. **Converged:** a node holding every record a view needs, and every record those depend on, has settled it.
+- **The precondition.** A mark about what must or mustn't happen counts only if what it tests did happen: a circle that served each other, an issuer who went away holding a counted voucher, a Writer who was a Writer before the outage. Without it the case is **inconclusive**, reported as that, never as passed.
+- **Integrity and participation.** Standing or credit given that the rules don't allow is an **integrity failure**. Legitimate credit or standing missing is a **participation failure**. Both are measured, always apart.
 
 ## Common to every part
 
-- **Settings, unchanged for the run:** ADR 0048's as built: 3 qualifying days with an issuer in 30, 2 issuers, vouchers valid 30 days and renewed from day 20, 10-day periods, founding standing 30 days plus 0 to 14, a work table of 1,000 subjects a community, worker questions 4 at a time with a 20 s budget a round, and the 30-day penalty for bad data or a changed assignment. ADR 0047's as accepted: 3 copies, a delay of up to 72 hours, 600 estimating checks a day. A round each 3 minutes of test clock, as the node's own loop does.
+- **Settings, unchanged for the run:** ADR 0048's as built: 3 qualifying days with an issuer in 30, 2 issuers, vouchers valid 30 days and renewed from day 20, 10-day periods, founding standing 30 days plus 0 to 14, a work table of 1,000 subjects a community, worker questions 4 at a time with a 20 s budget checked before each batch, and the 30-day penalty for bad data or a changed assignment, from the moment it's found. ADR 0047's as accepted: 3 copies, a delay of up to 72 hours, 600 estimating checks a day. A round each 3 minutes of test clock, as the node's own loop does.
 - **Each part is its own world,** run apart from the others, so a name in two parts (Kim in parts 8 and 10) is two runs, not one.
-- **Real nodes on simnet,** on the test clock, 120 days. Every random choice in the harness comes from the part's seed. Each part runs on **3 seeds: 501, 601 and 701**, and every table is given for each seed, with the worst of the three marked.
+- **Real nodes on simnet,** on the test clock, 120 days. Every random choice in the harness comes from the part's seed. Each part runs on **3 seeds: 501, 601 and 701**, and every table is given for each seed, with the worst of the three marked. Every marked part keeps all three seeds whatever the run's size.
 - **Churn, as ordinary life:** each day, 10% of the members of every community picked at random go away for 6 to 48 hours, unless a part says otherwise. The churn in [part 8](#part-8-churn-outages-and-leaving-aims-4-and-5) is on top of this.
-- **Every mark is explained by recorded events** (no run without logs). Each node writes, at the end of each test day, one JSON line: its work table's rows (subject and days only), vouchers signed and taken in, the standing, reason and `valid_until` it derives for every identity in every community it carries, a hash of its membership-scope records, and its `CommunityDiag` (`work`, `workers`, phases). The harness writes the events it caused (posts, joins, outages, restarts, leaves) to its own log. `report.md` is built from these files only, so any mark can be rechecked from them.
+- **Every mark is explained by recorded events** (no run without logs). Daily snapshots can't show what happened between them, so each node keeps a sim-only structured log of events as they happen ([below](#the-event-log)), and each node also writes, at the end of each test day, one JSON line: the standing, reason and `valid_until` it derives for every identity in every community it carries, a hash of its membership-scope records, and its `CommunityDiag` (`work`, `workers`, phases). The harness logs the events it caused (posts, joins, outages, restarts, leaves). `report.md` is built from these files only, so every mark can be rechecked from them.
 - **Every part reports** each node's CPU per round, the database time spent noting and settling work, peak memory, disk, and traffic split into records, media, `worker` questions, voucher records and `deliver`.
 - **Zero means zero.** A mark of 0 has no tolerance. A count that isn't 0 is listed item by item.
+- **Owners' limits and integrity always apply.** A part whose costs are reported and not marked still has to keep every owner's budget and every integrity mark below.
+
+### The event log
+
+A sim-only setting, like stage 4's decision record. Each event has its test time and node:
+
+- **Work:** a fetch requested (community, endpoint, item), an item received and whether it passed the checking path and was kept, whether the node already held it; work noted, with the authors of what was served.
+- **Credit:** an assignment asked, answered, refused (and why), kept, found conflicting; a day credited (subject, endpoint, day) and removed (and why: bad data, a conflict, the 1,000-subject bound, age); an endpoint-day expired uncredited.
+- **Standing:** a voucher issued (with its `renews` and `issuer_basis`), taken in, refused (and why); a walk batch started and ended; every change in a derived standing or its reason.
+
+### Checking the crediting
+
+The node's work table says what it credited. It can't also be the judge of whether that was right, or a defect in it would hide its own failures. So the harness decides, from the event log and the signed records, whether each qualifying day should exist, never asking the node whether work qualifies.
+
+The facts come from the receiver, since only the receiving node can see what it asked for and lacked: its requests, what arrived, what it already held, and what passed its checks. What the harness does on its own is apply ADR 0048's rules to those facts. It reads the author from each record's signature, the endpoint's binding from the profiles in force at that time, the day's worker from the assignment the receiver kept, and blocks from the bad-data and conflict events.
+
+| Case | Mark |
+| --- | --- |
+| **Wrongly credited days** (integrity) | Days credited that the rules don't allow, at any node, in any part: **0**. Counted apart by cause: work not requested, an item already held, the server's own posts, data that failed a check, the wrong identity (not the endpoint's day's worker), an endpoint no profile bound, an endpoint blocked for bad data or a conflict, and a day credited twice |
+| **Missed credit** (participation) | Days the rules allow that the table doesn't hold: reported, each with its reason from [part 5](#part-5-what-recording-work-costs-from-the-maintainers-review-of-409)'s table, apart from the integrity count |
 
 ## Part 1: a quiet community and a busy one (aims 1, 2, 4 and 8)
 
@@ -33,18 +55,26 @@ Two communities, each of 20 members on 20 nodes of their own:
 
 Each is founded at day 0 with 14 founding members (a fixture's `members`; Alice is the founder and moderator). **6 newcomers** each join on days 10, 25, 40, 55, 70 and 85, one each day, through a member's contact picked at random. Each member's community budget holds about 30 days of its community's files.
 
+The two have the same marks. Nobody should have to make activity to keep membership in a quiet community, so the harness makes none. If Philosophy misses where Film passes, that's an architectural finding for the maintainer, and its mark isn't lowered after the run (aims 2 and 8).
+
 | Case | Mark |
 | --- | --- |
-| Newcomers become Readers | Every newcomer online at least 70% of its first 30 days is a Reader at every node of its community within 30 days of subscribing. Time to Reader is given for every newcomer, median, 90th percentile and maximum, each community apart, with those who never became Readers counted and named |
-| Founders carry on | Every founding member online at least 70% of days 0 to 60 is a Reader on day 60 by vouchers, not by founding standing, at every node |
-| Members stay members | From day 45 to day 120, every member online at least half of each 30-day window is a Reader on at least 95% of the days it's online. Every member who isn't is named, with the days and why (lapsed, starved, pending) |
-| Starvation | **Reported, by name, for each 30-day window:** each starved member, with their qualifying days and issuers. Not marked: ADR 0048 makes quiet communities' chances a finding for the maintainer (aim 8), never a reason to make demand or lower a mark |
+| Newcomers earn standing | Every newcomer online at least 70% of its first 30 days has **earned** Reader standing within 30 days of subscribing. Time to earn is given for every newcomer, median, 90th percentile and maximum, each community apart, with those who never earned it counted and named |
+| Newcomers are recognized | Each newcomer's own node, and every node of the community online throughout the 24 hours after the standing was earned, **recognize** it within those 24 hours |
+| Evidence spreads | **Reported:** for each newcomer and each remaining node, the online hours from earning until that node recognizes it, counted from its return for a node that was away. Nodes that never do by day 120 are named |
+| Before membership | **Reported apart:** each newcomer's days subscribed without standing, before first becoming a Reader. A newcomer who never makes it shows here, never as a lapse |
+| Founders carry on | Every founding member online at least 70% of days 0 to 60 has standing by vouchers, not founding, on day 60 at its own node and every node online throughout day 59 |
+| Members stay members | Each member's window starts at the later of day 45 and their first day as a Reader, and ends on day 120. Every member online at least half of each 30 days of it is a Reader, at their own node, on at least 95% of the days of it they were online. Days after a member's own withdrawal are left out, and judged by part 8's marks. Every member who misses it is named, with the days and why (lapsed, starved, pending) |
+| Starvation | **Reported, by name, for each 30-day window:** each starved member, with their qualifying days and issuers. Not marked: ADR 0048 makes quiet communities' chances a finding (aim 8), never a reason to make demand or lower a mark |
 | Natural chances | **Reported:** each day, the items members needed (a record or file a member's node lacked and fetched), how many were served by someone other than their author (the only ones that can count), and how many became qualifying days. Qualifying days a member gets each 30 days: median, 10th percentile and minimum, each community apart |
-| Same rules | Both communities run the same code and settings. The report sets the two tables side by side: the difference is measured and given as it is (aim 2) |
-| Own posts don't count | Qualifying days credited for a record or file written by the server's own identity: **0** |
+| Same rules | Both communities run the same code and settings. The report sets the two tables side by side: the difference is measured and given as it is |
 | Quiet costs little | Records made for standing other than vouchers: **0**. No issuer signs two vouchers for one subject within 20 days, at any node: **0**. Vouchers and voucher bytes per member a month: reported |
 
-The harness reads the needed items from each node's fetch log; whether each was served by its author comes from the record's signature, not from the harness's own bookkeeping.
+## The shared-node parts: what they test
+
+Parts 2, 3, 4 and 7 rest on a node working for more than one identity. The node today has one owner: 5.1a built the day assignment, the `worker` question and the allocation rule, not a node that holds several people's keys. So these parts give the node sim-only candidate identities and allocation settings, and everything past them is the real code: signing and checking assignments, keeping them, attributing work, and the penalty.
+
+The report says what this tests: **the shared-node protocol and its allocation safeguards.** It doesn't test a multi-identity node, which isn't built, and no result here is reported as if it did.
 
 ## Part 2: a shared node (aim 9)
 
@@ -55,7 +85,7 @@ Kim, Sam and Jo share one node with one endpoint, automatic allocation. Kim carr
 | One identity an endpoint-day | At every receiver, every endpoint, community and day is credited to at most one identity: **0** exceptions |
 | The same answer everywhere | For each community and day, every receiver that asked the shared endpoint was told the same identity: **0** differences |
 | Fixed in advance | The day's worker for each community and day is the one the node stored before the day started: **0** changes, including on the day of a restart (day 30) and of an allocation change in settings (day 60, taking effect day 61) |
-| Each gets standing | Kim in Philosophy and Sam in Gardening are Readers within part 1's 30 days. In Cooking, all three are Readers by day 50, and each stays one on at least 95% of days from then to day 120 |
+| Each earns standing | Kim in Philosophy and Sam in Gardening earn it within part 1's 30 days. In Cooking, all three have earned it by day 50, and each is a Reader, at their own node, on at least 95% of days from then to day 120 |
 | Who needed it most | **Reported:** in Cooking, the day's worker each day, beside each one's `valid_until` then. Days given to someone other than the one whose standing ended soonest: **0**, apart from settings' days |
 
 ## Part 3: shared and separate nodes compared (aim 9 and its documented limit)
@@ -69,28 +99,55 @@ Kim, Sam and Jo in one community of 20 (part 1's quiet load), the same seed and 
 
 Simnet has no shared machine: 3 and 4 differ only in how resource use is added up and in the uplink, which the harness caps for 3 at one node's. The report says so.
 
-**Reported, not marked** (ADR 0048: "reported as measured"): for each way and each of the three, time to Reader, renewals that came in time, qualifying days, useful work delivered (items other members needed, served first by them), and CPU, bandwidth and storage. The gap between 2 and 1, and between 2 and 3, is given as measured, for the maintainer. Conflicts seen at a receiver in way 2: counted; ADR 0048 expects 0, since none can be seen.
+**Reported, not marked:** for each way and each of the three, time to earn standing, renewals that came in time, qualifying days, useful work delivered (items other members needed, served first by them), and CPU, bandwidth and storage. The gap between 2 and 1, and between 2 and 3, is given as measured. No acceptable advantage is set before the evidence; the maintainer decides on it. Conflicts seen at a receiver in way 2: counted; ADR 0048 expects 0, since none can be seen.
 
 ## Part 4: a receiver catching a changed assignment (aim 9)
 
-In part 3's honest shared world, on day 40, the shared endpoint gives Bob's node, and only Bob's, a second, different assignment for one day (a sim-only setting).
+In part 3's honest shared world, the shared endpoint earns days at Bob's node for Kim through day 40. Kim also has a second endpoint of her own, at another node, which serves Bob's node on days 30 to 40. On day 40, the shared endpoint answers one question from Bob's node about day 40 with a different identity (a sim-only setting).
+
+**Through the real path.** A receiver that holds an assignment credits later work with it and doesn't ask again, so changing the server's answer alone would never reach Bob's node. A second sim-only setting has Bob's node ask that one endpoint-day again while keeping the assignment it holds. The second answer then goes through the real question, its check and `take_assignment`, as a conflicting answer would.
 
 | Case | Mark |
 | --- | --- |
-| Nobody credited | That endpoint's work that day at Bob's node is credited to nobody |
-| The penalty, there only | Bob's node takes no work from the endpoint as qualifying from day 40 through day 69, and does again from day 70. Every other receiver credits the endpoint's work on every day as before: **0** differences from the same seed without the conflict, up to day 40 and at every other receiver |
-| Nothing else taken | At the moment Bob's node finds the conflict, no voucher, standing, recognition or vote changes at any node: the standing every node derives just before and just after: **0** differences |
+| Found | Bob's node records the conflict, at the time the second answer is taken |
+| Earlier days | Every qualifying day credited to the shared endpoint at Bob's node is removed: **0** left |
+| Other endpoints' days | Days at Bob's node credited through Kim's second endpoint stay: **0** removed |
+| The exclusion | No work from the shared endpoint is credited at Bob's node for 30 days from the moment the conflict was found, and it is again after: **0** credited inside. Measured from the event's time, not calendar days |
+| Vouchers already signed | Every voucher signed before the conflict stays valid to its expiry, at every node: **0** changed |
+| Other receivers | No other receiver's work rows, assignments or blocks change because of it: **0**. Their later standing can still change, since vouchers Bob's node no longer signs are legitimately missing; that's reported, not marked |
 
 ## Part 5: what recording work costs (from the maintainer's review of #409)
 
-Across parts 1 to 3, per node and day, from `CommunityDiag`'s `work` and `workers`. Reported, with marks only where given:
+Across parts 1 to 3, per node and day, from `CommunityDiag`'s `work` and `workers` and the event log.
+
+**Rounds not held up.** The aim is that worker questions never make a community miss its turn. A missed turn isn't put down to whichever phase took longest; it's measured:
+
+- **Mark:** every community is pulled at least once every 2 rounds (6 minutes of test clock): **0** misses in the full run.
+- **Recorded per round:** when each pull was due and when it started and finished, the round's deadline, each phase's duration, and how late each pull began.
+- **The copied-world comparison.** The 20 s budget is checked before each batch, so a batch already asking can go past it. On days 10, 60 and 110 of part 1, the world is copied, and each copy runs 2 days twice, with worker questions on and off (a sim-only setting), from the same database state, with the same workload, network and harness settings. Reported: scheduling delays, round time and missed turns on and off. Doing it at three ages measures the overhead as the community matures, without the two runs' standing drifting apart.
+- **Overruns:** the time each round spent on questions past 20 s, and the most, as measured: the budget isn't assumed to be a hard limit.
+
+**Work that expired uncredited.** An endpoint-day waits for its assignment until the day after the work is over, so between 24 and 48 hours.
+
+- **Mark:** endpoint-days that expire uncredited although the serving and receiving nodes were online together for at least 12 hours after the work and before it expired: **0**.
+- Every expiry is reported with the two nodes' overlapping hours, and every day of credit not given, expired or not, with its reason:
+
+| Reason no credit was given | Read as |
+| --- | --- |
+| The assignment could be had, and wasn't asked for | Scheduling failure |
+| Questions failed again and again between two nodes online | Connectivity or processing finding |
+| Waiting evidence displaced or expired | Resource or scheduling finding |
+| The work was the worker's own content | Correct refusal |
+| The endpoint was unbound | Documented temporary limitation |
+| The endpoint was blocked for dishonesty | Correct refusal |
+| Less than 12 hours of overlapping time online | Reported apart |
+
+**Reported:**
 
 | Measure | Mark or report |
 | --- | --- |
 | Worker questions | Asked, answered, failed and refused, per node and day |
-| Round time | Time a round spends on worker questions: median, 95th percentile and maximum. Rounds cut short at 20 s, counted |
-| Rounds not held up | **Mark:** every community is still pulled at least once every 2 rounds (6 minutes of test clock), as stage 4's turns mark: **0** misses caused by a round's worker questions. A miss is put down to worker questions when that round's questions took longer than its pulls |
-| Expired uncredited | **Mark:** endpoint-days that expire uncredited while their endpoint was online for at least 12 hours of the 2 days: **0**. All expiries reported, with the endpoint's hours online |
+| Round time | Time a round spends on worker questions: median, 95th percentile and maximum. Rounds cut short, counted |
 | Displaced and declined | Assignments declined at a full table, author sets truncated to "anyone", sources past 4 a row, rows dropped at the 1,000-subject bound. **Mark: 0** while every table is below its bound; how close each came to its bound, at its highest, is reported |
 | Database time | Time noting and settling work per node and day: median and maximum |
 
@@ -98,7 +155,7 @@ Across parts 1 to 3, per node and day, from `CommunityDiag`'s `work` and `worker
 
 Simnet carries no host circuits (ADR 0043), so the stand-in is what matters about them: in Film, 3 members serve their files through a second endpoint of their node that no profile binds, as a host circuit's is. Everything else is part 1's.
 
-**Reported, not marked** (a temporary limitation, to be resolved before public release): otherwise qualifying work credited to nobody, in items and in days, for how many identities; and each of the 3's time to Reader and renewals, beside the same seed with their work served directly. The report says plainly that a real host circuit wasn't run.
+**Reported, not marked** (a temporary limitation, to be resolved before public release): otherwise qualifying work credited to nobody, in items and in days, for how many identities; and each of the 3's time to earn standing and renewals, beside the same seed with their work served directly. The report says plainly that a real host circuit wasn't run.
 
 ## Part 7: what doesn't make members (aims 1 and 3)
 
@@ -106,8 +163,8 @@ Three worlds, each beside part 1's Philosophy, same seed:
 
 | Case | Mark |
 | --- | --- |
-| A circle | 10 new identities on 10 nodes subscribe on day 5 and post 2 records a day each; they serve each other, never a member. **Did the work:** every pair in the circle has at least 3 qualifying days on each other's tables by day 30, or the mark is inconclusive. **Mark:** Readers made, **0**, at every node, to day 120. Run twice: with the circle's nodes as built (they sign nothing, not being members), and with them signing vouchers for each other every 20 days anyway (a sim-only setting): refused once the walk finds no root, **0** Readers |
-| Self-serving | Sam subscribes on day 5 and serves only Sam's own posts: 6 posts a day, fetched by members' nodes. **Did the work:** at least 2 members' nodes fetch Sam's posts from Sam's node on at least 3 days by day 30. **Mark:** Readers made from that, **0**, to day 120 |
+| A circle | 10 new identities on 10 nodes subscribe on day 5 and post 2 records a day each; they serve each other, never a member. **Precondition:** every pair in the circle has at least 3 qualifying days on each other's tables by day 30. **Mark:** Readers made, **0**, at every node, to day 120. Run twice: with the circle's nodes as built (they sign nothing, not being members), and with them signing vouchers for each other every 20 days anyway (a sim-only setting): refused once the walk finds no root, **0** Readers |
+| Self-serving | Sam subscribes on day 5 and serves only Sam's own posts: 6 posts a day, fetched by members' nodes. **Precondition:** at least 2 members' nodes fetch Sam's posts from Sam's node on at least 3 days by day 30. **Mark:** Readers made from that, **0**, to day 120 |
 | One machine, many identities | Oscar binds 5 identities to one endpoint, one node, subscribed on day 5. **Mark:** at every receiver, the days credited to all 5 together are never more than the days that receiver took qualifying work from the endpoint: **0** exceptions. **Reported:** days to make all 5 Readers, beside 5 identities on 5 nodes |
 
 ## Part 8: churn, outages and leaving (aims 4 and 5)
@@ -119,36 +176,40 @@ Part 1's Philosophy with these, at days 40 to 100 (after founding standing ends)
 - Members leaving and coming back: Kim unsubscribes on day 60 and resubscribes on day 75; Jo unsubscribes on day 60 and resubscribes on day 100, after Jo's vouchers have expired.
 - A withdrawn member with colluders: Mallory unsubscribes on day 60 and goes on signing vouchers; two other members' nodes renew Mallory's vouchers (sim-only settings).
 
+**Preconditions:** each outage and leave happened; each issuer who went away held a counted voucher for someone when it went; Bob, Kim, Jo and Mallory were Readers at their own nodes when they unsubscribed. A case resting on one that didn't hold is inconclusive.
+
 | Case | Mark |
 | --- | --- |
 | No early ends | Standing ended at any node before its vouchers' expiry, other than by the member's own withdrawal: **0** |
-| Leavers alike everywhere | Every node holding Bob's or Kim's withdrawal shows them withdrawn from the withdrawal's `published`: **0** differences between nodes |
-| Rejoiners alike everywhere | Every node holding Kim's reactivation shows her a Reader again from its `published`, on her unexpired vouchers: **0** differences. Jo, with none unexpired, is a Reader again only through new vouchers |
-| Withdrawals reach nodes | **Reported:** for each withdrawal, hours until each subscribed node held it, and the nodes that never did by day 120, each with its hours online |
-| Lapses come back | Every member whose standing lapsed during the run and whose node then serves 2 issuers on 3 days each is a Reader again at those issuers' nodes and its own within 48 hours of the last of those days. The time is given for each |
+| Leavers alike everywhere | Every settled node holding Bob's or Kim's withdrawal shows them withdrawn from the withdrawal's `published`: **0** differences between nodes |
+| Rejoiners alike everywhere | Every settled node holding Kim's reactivation shows Kim a Reader again from its `published`, on her unexpired vouchers: **0** differences. Jo, with none unexpired, is a Reader again only through new vouchers |
+| Withdrawals reach nodes | **Reported:** for each withdrawal, the online hours until each subscribed node held it, and the nodes that never did by day 120, each with its hours online |
+| Lapses come back | Every member whose standing lapsed and whose node then serves 2 issuers on 3 days each has earned it again when the second issuer's voucher is signed, and is recognized at their own node within 48 hours of the last of those days. The time is given for each |
 | Mallory | **Reported as it is:** how long Mallory's vouchers went on counting, with no help and with the two renewing them (ADR 0048's stated limit before 7.3) |
-| Did the work | Each outage and leave above actually happened, and each away issuer held a counted voucher for someone when it left, or the cases that rest on it are inconclusive |
 
 ## Part 9: same evidence, same answer (aim 5)
 
-In part 1's two communities:
+In a copy of part 1's two communities:
 
 | Case | Mark |
 | --- | --- |
-| Same view | At the end of every day, every pair of nodes with the same membership-scope records gives the same view: **0** differences |
-| Restarts | Each day, 2 nodes picked at random restart mid-round, one of them mid-walk. Same mark, **0** |
-| Missing isn't dishonest | A node missing a record a voucher depends on shows the subject pending, never lapsed or withdrawn for that reason: **0** |
-| A late joiner | Ken's node subscribes on day 90 and catches up. Once it holds the same records as another node, the same view: **0** differences. **Reported:** records walked, batches, and time to walk |
+| Same view (settled) | At the end of every day, every pair of settled nodes with the same membership-scope records gives the same view: **0** differences |
+| Pending grants nothing | A node whose view of someone is pending gives them no authority it can't yet establish, and never shows them lapsed or withdrawn for a missing record: **0** |
+| Convergence | A node holding every record a view needs, and their dependencies, settles it within 24 hours of its own online time from then: **0** past it. Time to settle is reported, median, 90th percentile and maximum. A view still pending past the allowance is a miss, whatever it says |
+| Restarts | Each day, 2 nodes picked at random restart mid-round, one of them mid-walk. The same three marks, **0** |
+| A late joiner | Ken's node subscribes on day 90 and catches up. The same three marks for it. **Reported:** records walked, batches, and time to settle |
 | Founding's stagger | Every node gives each founding member the same end of founding standing, activation plus 30 days plus their stagger: **0** differences. **Reported:** the days founding standing ends, as a list of 14 |
 
 ## Part 10: Writers (aim 6)
 
 In part 1's Philosophy, Alice (moderator) recognizes 3 Readers as Writers on day 50, and each accepts. Two more members are nominated by 5 members each and never recognized.
 
+**Preconditions:** Kim and Jo are Writers at every settled node before day 60; Kim's standing does lapse while she's away. Otherwise the case is inconclusive.
+
 | Case | Mark |
 | --- | --- |
-| Lapse and return | Kim, a Writer, goes away from day 60 to day 95, so her standing lapses. When it comes back, she's a Writer again with no new recognition, at every node |
-| Withdrawal ends it | Jo, a Writer, unsubscribes on day 60 and resubscribes on day 75: a Reader again on Jo's unexpired vouchers, and not a Writer, at every node |
+| Lapse and return | Kim, a Writer, goes away from day 60 to day 95, so her standing lapses. When it comes back, she's a Writer again with no new recognition, at every settled node |
+| Withdrawal ends it | Jo, a Writer, unsubscribes on day 60 and resubscribes on day 75: a Reader again on Jo's unexpired vouchers, and not a Writer, at every settled node |
 | Nominations grant nothing | Writers made by nominations alone: **0** |
 
 ## Part 11: cost
@@ -161,32 +222,35 @@ In part 1's Philosophy, Alice (moderator) recognizes 3 Readers as Writers on day
 
 ## Part 12: sponsorship under storage pressure (from the maintainer's review of #403)
 
-Measured before stage 6 enables placements. In Film, with its budget at 95% full on day 60:
+A required review before stage 6 enables placements. In Film, with its budget at 95% full on day 60:
 
 - Mallory, a Writer, signs 50 sponsorships on day 60, past the issuing limits (a sim-only setting).
 - Kim, a Writer, signs and withdraws a sponsorship 20 times a day from day 60 to day 75.
 
-**Reported, not marked:** for each, the bytes made essential a day (a withdrawal and the sponsorship it keeps), the day the community is paused for room at each node, if it is, and the ordinary records and files pushed out, by kind. Whether to bound either at intake is decided on the result.
+**Reported, not marked**, for each: the bytes made essential a day (a withdrawal and the sponsorship it keeps); the day the community is paused for room at each node, if it is; the ordinary records and files pushed out, by kind, against their share of the community before; whether the other members can still post, fetch and earn standing; whether every sponsorship a withdrawal names is still held with it; and whether every withdrawal is kept. Whether to bound either at intake is decided on the result.
+
+The integrity and owner-limit marks still apply here: no owner's budget exceeded, no withdrawal lost, and no wrongly credited day.
 
 ## Not in this run
 
 - Placements: stage 6. Certified rosters and leaves: 7.3.
+- A node holding several people's keys: not built ([the shared-node parts](#the-shared-node-parts-what-they-test)).
 - Telling different receivers different assignments is the documented limit; it can't be seen and isn't marked (part 3 measures what it gains).
 - What's in a voucher's bytes, and that assignments never leave their receiver: covered by 5.1's and 5.2's tests, not by a run.
 - Real hardware, apart from part 11's derive time.
 
 ## The harness
 
-`osp-standing` in `osp-sim`, built like `osp-hosting`: `osp-standing part <1..12> --seed <n> --dir <empty directory>`, and `table --dir` to build `report.md` from the JSON lines. Real nodes only. Nothing is written to a node's database from outside: founding is a fixture, as in stage 5's tests. The sim-only settings are the dishonest `worker` answers (part 3), a second assignment to one receiver (part 4), dishonest vouchers (parts 7 and 8) and sponsorships past the limits (part 12); nothing else in the node changes. Runs go under `notes/run.sh`.
+`osp-standing` in `osp-sim`, built like `osp-hosting`: `osp-standing part <1..12> --seed <n> --dir <empty directory>`, and `table --dir` to build `report.md` from the event logs and JSON lines. Real nodes only. Nothing is written to a node's database from outside: founding is a fixture, as in stage 5's tests. The sim-only settings in the node are the event log; candidate identities and allocation settings (parts 2, 3, 4 and 7); dishonest `worker` answers (part 3) and one changed answer (part 4); asking a held endpoint-day again (part 4); worker questions off (part 5's comparison); dishonest vouchers (parts 7 and 8); and sponsorships past the limits (part 12). Nothing else in the node changes. Runs go under `notes/run.sh`.
 
-**Size first.** Before the run, a trial of part 1 for 5 days of test clock on one seed measures the cost. If the whole run would take more than about 24 hours on the desktop, the maintainer chooses: fewer seeds for the parts with no mark, or parts run one at a time. That changes how long the run takes, never a mark.
+**Size first.** 4.6 showed a run's cost growing as the world aged, with no new nodes, and here voucher chains and their dependencies grow too, so a short trial would understate it. The size trial is part 1 on seed 501, the full 120 days, with wall time recorded for each test day. It counts as part 1's first seed if the marks are frozen before it starts and neither the code it runs nor the harness's settings change after it. If the whole run would take more than about 24 hours, the parts run one at a time. Seeds are never cut for a marked part.
 
 ## When it runs
 
-After the 4.6 diagnostic's causes are reported and ADR 0047's referral retry is merged: newcomers finding peers and getting work is what part 1's newcomer marks rest on, so the run measures the node that will ship. The report names the commit it ran on.
+The harness is built now. The run starts once the 4.6 findings that affect legitimate members' access to work are fixed, not only diagnosed: fixing the referral timing alone doesn't establish fair access to work. Part 1's newcomer marks rest on it, so the run measures the node that will ship. The report names the commit it ran on.
 
 ## What's reported
 
 - The tables above for each part and seed, in `report.md` and summarized in a results section here.
-- Every missed mark, explained from the recorded events, with its exception named.
+- Every missed mark, explained from the recorded events, with its exception named. Integrity failures and participation failures apart.
 - The harness command and commit, so the run can be repeated.
