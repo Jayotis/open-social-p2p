@@ -305,3 +305,62 @@ At the maintainer's request, the run measures what stale estimates cost in decis
 - Smarter use of the estimating budget (the maintainer's decision above): an exploration of its own, after this run, using what this run reports.
 - Telling one machine's endpoints apart: P15.
 - Real hardware: the costs are measured on x86_64. The ODROID M1S, due around 2026-12-07, repeats part 2's costs when it arrives.
+
+## The measured run: results
+
+### Part 1: one community growing to 1,000 subscribers
+
+Seed 101 missed four marks, so the part ran again on seed 201, as the marks ask. Seed 101 ran on 2026-12-04 at 34e3ac4, seed 201 on 2026-12-05 at 42e412d, which changes only the analysis (a newcomer online all day measures a moment under 24 hours, and now counts as online 24 hours). Both reports are made by the analysis at 42e412d (`osp-hosting growth-table`). The command was `osp-hosting growth --dir <empty directory> --seed <seed>`, under `notes/run.sh`. Each run covered 144 hours of test clock and 120 files, in 5.8 and 7.0 hours of wall time, with peak memory of 9.7 and 9.5 GiB for 1,001 nodes.
+
+| Case | Seed 101 | Seed 201 |
+| --- | --- | --- |
+| The founder isn't the source | **Missed:** 11.3% of file bytes from Alice on day 3, then 10.0% (9.96%) and 5.5%. Records at most 1.5% | Met: at most 4.9% of file bytes, 1.1% of records |
+| The founder's upload doesn't grow | Met: 0.67× (64.2 MiB on day 5, 96.3 on day 1) | Met: 0.53× (55.1, 103.8) |
+| Newcomers find peers | **Missed:** 578 of 951 | **Missed:** 577 of 955 |
+| Newcomers get work | **Missed:** 926 of 999 | **Missed:** 915 of 999 |
+| Copies spread | Met: 100 of 100 files, each at 100% of hours | Met: 100 of 100, each at 100% |
+| Shared fairly | **Missed:** the top 1% sent 20.9% | **Missed:** 21.0% |
+
+- **Reported apart:** 49 and 45 newcomers were away for part of their first day, online 15.5 and 13.0 hours of it at the median. Those that did reach 3 peers took a median of 10 and 11 hours (90th percentile 20, longest 23).
+- **Alice's share by day** (seed 101 / seed 201). Her records fell to about 1% from day 2.
+
+| Day | Subscribers | File bytes from Alice | Alice's upload (MiB) |
+| --- | --- | --- | --- |
+| 0 | 100 | 17.8% / 18.5% | 98.4 / 103.4 |
+| 1 | 300 | 3.9% / 3.9% | 96.3 / 103.8 |
+| 2 | 1,000 | 3.3% / 2.4% | 94.5 / 56.3 |
+| 3 | 1,000 | **11.3%** / 3.4% | 154.4 / 54.3 |
+| 4 | 1,000 | 10.0% / 3.3% | 77.9 / 44.0 |
+| 5 | 1,000 | 5.5% / 4.9% | 64.2 / 55.1 |
+
+- **Copies held** were far more than the target of 3, at a median of about 405 to 425 a file on days 2 and 3, falling to 126 to 149 on days 4 and 5. That's the rule working as written: a file is fetched while the node hasn't confirmed 3 copies elsewhere, and a newcomer starts with no confirmations, so every file it lacks counts as scarce to it until checks confirm otherwise. Copies are then let go after the delay.
+- **New files:** most had a subscriber's copy within the hour they were posted. The longest wait was 6 hours on seed 101. On seed 201, one file waited 10 hours, and the last 3 files, posted 5 to 10 hours before the run ended, never got a subscriber's copy: only Alice held them. Sampled fetches found no subscriber copy online 1 time on day 4 on each seed, and 3 times on day 5 on seed 201. Every other sampled fetch succeeded: 1,384 and 1,381 over the run.
+- **Cost on day 5,** all nodes together: records 829 and 754 MiB, files 606 and 682 MiB, `have` 1,087 and 903 MiB, piece checks 53 and 47 MiB, relay 0. From day 3 the `have` bytes are more than the file bytes. The mean home on disk was 15.6 and 16.8 MiB.
+
+**Why the newcomer marks missed: how a newcomer learns of peers.** As built, and as ADR 0047 §4.2 says, Kim learns of peers like this, after joining through Bob:
+
+1. Kim's first pull from Bob passes, so Bob is reachable to her. In one connection she introduces herself to Bob and asks him for referrals. Bob takes her as a potential peer. He answers the question with nothing, because he refers only to nodes that have served him a checked record, and she hasn't yet.
+2. Kim asks a reachable peer for referrals once a day, so she asks Bob again a day later. The ADR says so: she's "told of others when she next asks, a day later".
+3. Until then, Kim gains peers only when others introduce themselves to her and then serve her a checked record. That means newcomers who join through her, or nodes Bob refers her to once he has tried her.
+
+So in her first day, Kim has 3 peers other than Alice only if at least 2 nodes find her that way. The runs show exactly that (newcomers whose contact wasn't Alice):
+
+| Later newcomers who joined through her in her first day | Met, seed 101 | Met, seed 201 |
+| --- | --- | --- |
+| None | 278 of 501 | 276 of 522 |
+| 1 | 134 of 261 | 135 of 251 |
+| 2 or more | 163 of 170 | 163 of 163 |
+
+The first 20 subscribers joined through Alice. 19 of them were online all their first day, and 3 of those met the mark on each seed, since Alice isn't counted.
+
+The newcomers that served nothing (73 and 84) are the same problem at its worst. All of them joined on day 1 or 2 and had only their contact as a peer through their first day. No subscriber named them as a reachable peer or partner at the end, so no contact made one of them reachable in 4 or 5 days of daily introductions. Their contacts were among the best-known subscribers: a median of 110 and 100 others named each one, against 21 and 23 for the contacts of newcomers that served. A well-known Bob is referred widely, so new nodes may introduce themselves to him every day. He takes at most 8 introductions a day and holds at most 32 potential peers, and a full table drops the new one. Or he took Kim and his tries of her failed: 3 failed tries exclude her for 30 days. The run kept no debug logs, so it can't say which: **unresolved finding.**
+
+The find-peers miss comes from the node as designed, not the harness. The harness picks each newcomer's contact at random among earlier subscribers online, as the marks describe. The contacts of the newcomers that served nothing had as many newcomers join through them that day as other contacts did (a median of 2). If Bob's tries of Kim failed on the timeouts below, part of the get-work miss could be the harness's.
+
+**Why the founder's share missed on seed 101.** Alice holds every file, and a node fetching a file tries its reachable peers in random order, one at a time, so Alice serves the file whenever she comes first among those holding it. On seed 101's day 3 she served 509 whole files, spread over the day (at most 75 in an hour), against 150 on seed 201's day 3. Why seed 101's day 3 differs isn't established: **unresolved finding.** The second seed met the mark.
+
+**Why sharing missed: unresolved finding.** On day 5, the top 1% of subscribers (10) sent 21% of the community's file bytes on both seeds. That day, only 393 and 404 of the 1,000 subscribers sent any file bytes at all. A subscriber's day-5 upload rises with the number of others that know it (a rank correlation of 0.6 with the number of subscribers naming it a reachable peer or partner). But the best-known 1% sent only 3.9% and 3.4%, so being well known doesn't explain the top 10. The day's file bytes include the sampled fetches, 240 files a day (60 MiB).
+
+**Piece checks that timed out against a peer online** rose from 0 on day 0 to 27,376 and 29,479 on day 5, which is 36% and 40% of that day's checks. In the exploratory run they were 2% to 4%. Over the same days, the process's CPU time for a node's round rose from 16 ms to 154 and 194 ms, and it doubled from day 3 to day 5 with the number of nodes unchanged (from 73 to 154 ms, and from 92 to 194 ms). Whether the timeouts come from the harness's 1 s wait cap on a busier process, or from nodes answering more slowly as their tables grow, isn't established: **unresolved finding.** So is why a round's CPU time keeps growing at a constant size. A timeout drops one confirmation and holds nothing against the peer.
+
+**Acceptance:** for the maintainer to decide.
