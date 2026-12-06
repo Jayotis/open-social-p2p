@@ -11,7 +11,9 @@
 //! profile binds the endpoint. A missing or late answer costs nothing; the
 //! items wait, asked again at most hourly, until their day is 2 days past.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
+
+use n0_future::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{EndpointId, PublicKey, SecretKey};
@@ -23,12 +25,18 @@ use osp_proto::{
 use tracing::debug;
 
 use crate::{
+    community_diag::{PhaseKind, WorkEvent},
     db::{
-        community_work::{MAX_ASKS_A_ROUND, Taken, Waiting},
+        community_work::{Answered, MAX_ASKS_A_ROUND, Taken, Waiting},
         now_ms,
     },
     node::Core,
 };
+
+/// Questions asked at once.
+pub(crate) const ASKS_AT_ONCE: usize = 4;
+/// A round stops asking once it has spent this long on questions.
+pub(crate) const ASK_BUDGET: Duration = Duration::from_secs(20);
 
 impl Core {
     /// Notes an item of qualifying work `endpoint` served this node in
@@ -45,46 +53,84 @@ impl Core {
     }
 
     /// Asks the endpoints of work waiting for its assignment whose it was,
-    /// up to [`MAX_ASKS_A_ROUND`] a round. Returns the days credited.
+    /// up to [`MAX_ASKS_A_ROUND`] a round, [`ASKS_AT_ONCE`] at a time,
+    /// stopping once the round has spent [`ASK_BUDGET`] on them, so slow
+    /// endpoints can't hold up the rest of the round. What isn't asked
+    /// waits for the next. Returns the days credited.
     pub(crate) async fn ask_workers(&self) -> Result<usize> {
+        let started = Instant::now();
+        let diag = &self.community_diag;
+        let (due, expired) = self.db.work_to_ask(now_ms(), MAX_ASKS_A_ROUND)?;
+        diag.work(WorkEvent::Expired, expired as u64);
         let mut credited = 0;
-        for w in self.db.work_to_ask(now_ms(), MAX_ASKS_A_ROUND)? {
-            self.db.work_asked(&w, now_ms())?;
-            let req = CommunityRequest::Worker {
-                community: w.community,
-                day: w.day,
-            };
-            let answer = match self.ask_community(w.endpoint, &req).await {
-                Ok(answer) => answer,
-                Err(e) => {
-                    debug!(endpoint = %w.endpoint.fmt_short(), "no day assignment: {e:#}");
-                    continue;
+        for (i, batch) in due.chunks(ASKS_AT_ONCE).enumerate() {
+            if started.elapsed() >= ASK_BUDGET {
+                diag.work(WorkEvent::CutShort, 1);
+                debug!(
+                    left = due.len() - i * ASKS_AT_ONCE,
+                    "worker questions wait for the next round"
+                );
+                break;
+            }
+            let answers = n0_future::join_all(batch.iter().map(|w| async move {
+                self.db.work_asked(w, now_ms())?;
+                diag.work(WorkEvent::Asked, 1);
+                let req = CommunityRequest::Worker {
+                    community: w.community,
+                    day: w.day,
+                };
+                anyhow::Ok(self.ask_community(w.endpoint, &req).await)
+            }))
+            .await;
+            for (w, answer) in batch.iter().zip(answers) {
+                let answer = match answer? {
+                    Ok(answer) => answer,
+                    Err(e) => {
+                        diag.work(WorkEvent::Failed, 1);
+                        debug!(endpoint = %w.endpoint.fmt_short(), "no day assignment: {e:#}");
+                        continue;
+                    }
+                };
+                diag.work(WorkEvent::Answered, 1);
+                let answered = match self.check_worker_answer(w, answer) {
+                    Ok(answered) => answered,
+                    Err(e) => {
+                        diag.work(WorkEvent::Refused, 1);
+                        debug!(endpoint = %w.endpoint.fmt_short(), "day assignment not taken: {e:#}");
+                        continue;
+                    }
+                };
+                match self.db.take_assignment(w, &answered, now_ms())? {
+                    Taken::Kept { credited: c } => {
+                        diag.work(WorkEvent::Kept, 1);
+                        if c {
+                            diag.work(WorkEvent::Credited, 1);
+                            credited += 1;
+                        }
+                    }
+                    Taken::Conflict => {
+                        diag.work(WorkEvent::Conflict, 1);
+                        debug!(
+                            endpoint = %w.endpoint.fmt_short(),
+                            community = %w.community.fmt_short(),
+                            "an endpoint changed its day assignment: its work here doesn't count for 30 days"
+                        );
+                    }
+                    Taken::Declined => diag.work(WorkEvent::Declined, 1),
+                    Taken::Stopped => diag.work(WorkEvent::Stopped, 1),
+                    Taken::Same => {}
                 }
-            };
-            let worker = match self.check_worker_answer(&w, answer) {
-                Ok(worker) => worker,
-                Err(e) => {
-                    debug!(endpoint = %w.endpoint.fmt_short(), "day assignment not taken: {e:#}");
-                    continue;
-                }
-            };
-            match self.db.take_assignment(&w, &worker, now_ms())? {
-                Taken::Kept { credited: true } => credited += 1,
-                Taken::Conflict => debug!(
-                    endpoint = %w.endpoint.fmt_short(),
-                    community = %w.community.fmt_short(),
-                    "an endpoint changed its day assignment: its work here doesn't count for 30 days"
-                ),
-                _ => {}
             }
         }
+        diag.phase(PhaseKind::Workers, started.elapsed());
         Ok(credited)
     }
 
     /// The day's worker an answer to `worker` names, if it checks out
-    /// against what was asked and the profile it carries; checked against
-    /// any later profile of the worker this node holds.
-    fn check_worker_answer(&self, w: &Waiting, answer: CommunityResponse) -> Result<PublicKey> {
+    /// against what was asked and the profile it carries, signed by a key
+    /// not revoked as far as this node knows, and checked against any
+    /// later profile of the worker this node holds.
+    fn check_worker_answer(&self, w: &Waiting, answer: CommunityResponse) -> Result<Answered> {
         let CommunityResponse::Worker {
             assignment,
             profile,
@@ -92,9 +138,12 @@ impl Core {
         else {
             bail!("it didn't answer with a day assignment");
         };
+        ensure!(
+            !self.db.signed_by_revoked_key(&profile)?,
+            "the worker's profile is signed by a key they revoked"
+        );
         let held = self.db.profile(&assignment.identity)?;
-        check_assignment(w, &assignment, &profile, held.as_ref())?;
-        Ok(assignment.identity)
+        check_assignment(w, &assignment, &profile, held.as_ref())
     }
 
     /// The answer to `worker` from this node's media endpoint, signed with
@@ -132,13 +181,14 @@ impl Core {
 /// names the endpoint asked, which served the work, the community and the
 /// day the work came; the endpoint signed it; the profile is the worker's,
 /// checks out and binds the endpoint; and no later profile of theirs this
-/// node holds (`held`) drops that binding.
+/// node holds (`held`) drops that binding. Returns it as taken, with when
+/// the profile was published and its signing key certified.
 pub(crate) fn check_assignment(
     w: &Waiting,
     assignment: &DayAssignment,
     profile: &SignedObject,
     held: Option<&SignedObject>,
-) -> Result<()> {
+) -> Result<Answered> {
     ensure!(
         assignment.endpoint == w.endpoint,
         "it names another endpoint than the one that served the work"
@@ -148,10 +198,20 @@ pub(crate) fn check_assignment(
         "it's for another community"
     );
     ensure!(assignment.day == w.day, "it's for another day");
-    let Payload::Person(person) = profile.verify()? else {
+    let (payload, key) = profile.verify_with_key()?;
+    let Payload::Person(person) = payload else {
         bail!("what came as the profile isn't one");
     };
     assignment.check(&person)?;
+    let profile_ms =
+        osp_proto::parse_rfc3339_ms(&person.published).context("the profile has no date")?;
+    let key_ms = match key {
+        Some(key) => Some(
+            osp_proto::parse_rfc3339_ms(&key.published)
+                .context("the key certificate has no date")?,
+        ),
+        None => None,
+    };
     if let Some(Ok(Payload::Person(later))) = held.map(SignedObject::verify)
         && later.actor == person.actor
         && osp_proto::parse_rfc3339_ms(&later.published)
@@ -162,7 +222,11 @@ pub(crate) fn check_assignment(
             "a later profile of the worker no longer binds the endpoint"
         );
     }
-    Ok(())
+    Ok(Answered {
+        worker: assignment.identity,
+        profile_ms,
+        key_ms,
+    })
 }
 
 #[cfg(test)]

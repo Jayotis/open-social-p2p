@@ -39,6 +39,12 @@ use super::{Db, community_vouching::MAX_WORK_SUBJECTS};
 /// Author sets kept for one waiting endpoint, community and day. More can
 /// only miss a day, never credit a wrong one.
 pub(crate) const MAX_AUTHOR_SETS: i64 = 8;
+/// Authors kept in one set. An item with more is kept as [`ANY_AUTHOR`],
+/// which counts as including the worker: truncating can only miss a day,
+/// never credit someone's own content. So a set is at most about 260
+/// bytes, and the table at most about 8.5 MB on the node.
+pub(crate) const MAX_SET_AUTHORS: usize = 4;
+pub(crate) const ANY_AUTHOR: &str = "*";
 /// Endpoint-days waiting for an assignment, in one community and on the
 /// node. The oldest day goes first.
 pub(crate) const MAX_PENDING: i64 = 256;
@@ -48,7 +54,10 @@ pub(crate) const ASK_EVERY_MS: i64 = 60 * 60 * 1000;
 /// Questions a round, every community together.
 pub(crate) const MAX_ASKS_A_ROUND: usize = 32;
 /// Assignments kept, in one community and on the node, within the 30 days.
-/// The oldest day goes first.
+/// Past it the oldest day goes, but never today's or yesterday's: only
+/// those can still be answered, so keeping them is what stops one endpoint,
+/// community and day crediting two identities here. With the table full of
+/// those, a new assignment is declined, and its work credits nobody.
 pub(crate) const MAX_ASSIGNMENTS: i64 = 4_096;
 pub(crate) const MAX_ASSIGNMENTS_ON_NODE: i64 = 65_536;
 /// Endpoints recorded as the source of one work row. A day is already
@@ -71,6 +80,34 @@ pub(crate) enum Taken {
     Same,
     /// Different from one already kept: the endpoint's penalty.
     Conflict,
+    /// Not kept: the table was full of assignments that mustn't go. No
+    /// credit.
+    Declined,
+    /// The same as one kept but no longer used: no credit.
+    Stopped,
+}
+
+/// A kept assignment's state.
+const KEPT: i64 = 0;
+const CONFLICTED: i64 = 1;
+const STOPPED: i64 = 2;
+
+/// A day assignment that checked out, as taken: the worker, when the
+/// profile that bound the endpoint was published, and when the key that
+/// signed that profile was certified (None for the identity key itself).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Answered {
+    pub worker: PublicKey,
+    pub profile_ms: i64,
+    pub key_ms: Option<i64>,
+}
+
+/// A kept assignment, as read back.
+struct Held {
+    identity: String,
+    state: i64,
+    profile_ms: i64,
+    key_ms: Option<i64>,
 }
 
 /// One endpoint-day waiting for its assignment.
@@ -82,6 +119,9 @@ pub(crate) struct Waiting {
 }
 
 fn authors_key(authors: &BTreeSet<PublicKey>) -> String {
+    if authors.len() > MAX_SET_AUTHORS {
+        return ANY_AUTHOR.to_string();
+    }
     authors
         .iter()
         .map(|a| a.to_string())
@@ -213,7 +253,9 @@ fn settle(tx: &Transaction, w: &Waiting, worker: &PublicKey) -> Result<bool> {
         .query_map(params![c, e, w.day], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let me = worker.to_string();
-    let credited = sets.iter().any(|set| !set.split(',').any(|a| a == me));
+    let credited = sets
+        .iter()
+        .any(|set| set != ANY_AUTHOR && !set.split(',').any(|a| a == me));
     if credited {
         credit(tx, &w.community, worker, w.day, &e)?;
     }
@@ -229,8 +271,9 @@ impl Db {
     /// Notes an item of qualifying work `endpoint` served this node in
     /// `community` on `day` (UTC, by this node's clock, when it came), with
     /// the authors of what it served. Credited at once if the endpoint's
-    /// assignment for the day is held; otherwise it waits. Nothing from an
-    /// endpoint whose work doesn't count here now, or with no authors.
+    /// assignment for the day is held and still bound; otherwise it waits.
+    /// Nothing from an endpoint whose work doesn't count here now, or with
+    /// no authors.
     pub(crate) fn note_work(
         &self,
         community: &CommunityId,
@@ -242,6 +285,7 @@ impl Db {
         if authors.is_empty() {
             return Ok(());
         }
+        let held = self.held_assignment(community, endpoint, day)?;
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
@@ -249,19 +293,12 @@ impl Db {
         if blocked(&tx, &c, &e, now)? {
             return Ok(());
         }
-        let held: Option<(String, bool)> = tx
-            .query_row(
-                "SELECT identity, conflicted FROM community_work_assignments
-                 WHERE community = ?1 AND endpoint = ?2 AND day = ?3",
-                params![c, e, day],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
         match held {
-            Some((_, true)) => {}
-            Some((worker, false)) => {
-                if !authors.iter().any(|a| a.to_string() == worker) {
-                    credit(&tx, community, &worker.parse()?, day, &e)?;
+            Some(h) if h.state != KEPT => {}
+            // The whole set is here: checked exactly, never truncated.
+            Some(h) => {
+                if !authors.iter().any(|a| a.to_string() == h.identity) {
+                    credit(&tx, community, &h.identity.parse()?, day, &e)?;
                 }
             }
             None => {
@@ -292,12 +329,89 @@ impl Db {
         Ok(())
     }
 
+    /// The assignment kept for `endpoint` in `community` on `day`. One
+    /// still in use is stopped first if what this node has learned since
+    /// it was taken shows the binding gone: a later profile of the worker
+    /// that doesn't bind the endpoint, or a revocation of the key that
+    /// signed the profile it came with. What it credited before stays,
+    /// as an honest voucher does; it credits nothing more.
+    fn held_assignment(
+        &self,
+        community: &CommunityId,
+        endpoint: &EndpointId,
+        day: i64,
+    ) -> Result<Option<Held>> {
+        let (c, e) = (community.to_string(), endpoint.to_string());
+        let held = self
+            .conn()
+            .query_row(
+                "SELECT identity, state, profile_ms, key_ms FROM community_work_assignments
+                 WHERE community = ?1 AND endpoint = ?2 AND day = ?3",
+                params![c, e, day],
+                |r| {
+                    Ok(Held {
+                        identity: r.get(0)?,
+                        state: r.get(1)?,
+                        profile_ms: r.get(2)?,
+                        key_ms: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut h) = held else {
+            return Ok(None);
+        };
+        if h.state == KEPT && self.binding_gone(&h, endpoint)? {
+            self.conn().execute(
+                "UPDATE community_work_assignments SET state = ?4
+                 WHERE community = ?1 AND endpoint = ?2 AND day = ?3",
+                params![c, e, day, STOPPED],
+            )?;
+            h.state = STOPPED;
+        }
+        Ok(Some(h))
+    }
+
+    /// Whether this node now knows the binding behind `h` is gone.
+    fn binding_gone(&self, h: &Held, endpoint: &EndpointId) -> Result<bool> {
+        let worker: PublicKey = h.identity.parse()?;
+        let revoked_before: Option<i64> = self
+            .conn()
+            .query_row(
+                "SELECT revoked_before_ms FROM identity_keys WHERE actor = ?1",
+                params![h.identity],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let (Some(key_ms), Some(before)) = (h.key_ms, revoked_before)
+            && key_ms < before
+        {
+            return Ok(true);
+        }
+        if let Some(obj) = self.profile(&worker)?
+            && let Ok(osp_proto::Payload::Person(later)) = obj.verify()
+            && osp_proto::parse_rfc3339_ms(&later.published).is_some_and(|ms| ms > h.profile_ms)
+            && !osp_proto::work::binds(&later, endpoint)
+        {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Endpoint-days waiting for their assignment that are due a question
     /// at `now`: not asked in the last hour, at most `limit`, the oldest
-    /// first. Those whose day is 2 days past go first, uncredited.
-    pub(crate) fn work_to_ask(&self, now: i64, limit: usize) -> Result<Vec<Waiting>> {
+    /// first. Those whose day is 2 days past go first, uncredited, and how
+    /// many did is returned with them.
+    pub(crate) fn work_to_ask(&self, now: i64, limit: usize) -> Result<(Vec<Waiting>, usize)> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
+        let expired: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT community, endpoint, day
+                                   FROM community_work_pending WHERE day < ?1)",
+            params![day_of(now) - 1],
+            |r| r.get(0),
+        )?;
         tx.execute(
             "DELETE FROM community_work_pending WHERE day < ?1",
             params![day_of(now) - 1],
@@ -326,7 +440,8 @@ impl Db {
             })?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
-        rows.into_iter()
+        let due = rows
+            .into_iter()
             .map(|(c, e, day)| {
                 Ok(Waiting {
                     community: c.parse()?,
@@ -334,7 +449,8 @@ impl Db {
                     day,
                 })
             })
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok((due, expired.max(0) as usize))
     }
 
     /// Notes that `w` was asked at `now`, so it isn't asked again for an
@@ -349,58 +465,86 @@ impl Db {
         Ok(())
     }
 
-    /// Takes the day assignment of `w`'s endpoint, community and day, naming
-    /// `worker`: its caller checked it names exactly those, is signed by
-    /// that endpoint, and is bound by the worker's latest profile. The
-    /// first kept for the three holds for 30 days; a different one later is
-    /// the endpoint's penalty: nothing it credited that day stays, and its
-    /// work there doesn't count for 30 days.
+    /// Takes the day assignment of `w`'s endpoint, community and day, as
+    /// `answered`: its caller checked it names exactly those, is signed by
+    /// that endpoint, and is bound by the worker's latest profile, signed
+    /// by a key not revoked. The first kept for the three holds for 30
+    /// days. A different one later is the endpoint's penalty, as for bad
+    /// data: every day its work credited here goes, and its work doesn't
+    /// count here for 30 days. Days other endpoints earned stay.
     pub(crate) fn take_assignment(
         &self,
         w: &Waiting,
-        worker: &PublicKey,
+        answered: &Answered,
         now: i64,
     ) -> Result<Taken> {
+        let held = self.held_assignment(&w.community, &w.endpoint, w.day)?;
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = w.community.to_string();
         let e = w.endpoint.to_string();
-        let held: Option<(String, bool)> = tx
-            .query_row(
-                "SELECT identity, conflicted FROM community_work_assignments
+        let worker = &answered.worker;
+        let drop_waiting = |tx: &Transaction| {
+            tx.execute(
+                "DELETE FROM community_work_pending
                  WHERE community = ?1 AND endpoint = ?2 AND day = ?3",
                 params![c, e, w.day],
-                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?;
+        };
         let taken = match held {
-            Some((_, true)) => Taken::Conflict,
-            Some((held, false)) if held != worker.to_string() => {
+            Some(h) if h.state == CONFLICTED => {
+                drop_waiting(&tx)?;
+                Taken::Conflict
+            }
+            Some(h) if h.identity != worker.to_string() => {
                 tx.execute(
-                    "UPDATE community_work_assignments SET conflicted = 1
+                    "UPDATE community_work_assignments SET state = ?4
                      WHERE community = ?1 AND endpoint = ?2 AND day = ?3",
-                    params![c, e, w.day],
+                    params![c, e, w.day, CONFLICTED],
                 )?;
-                uncredit(&tx, &c, &e, Some(w.day))?;
+                uncredit(&tx, &c, &e, None)?;
                 block(&tx, &c, &e, now)?;
                 Taken::Conflict
             }
+            Some(h) if h.state == STOPPED => {
+                drop_waiting(&tx)?;
+                Taken::Stopped
+            }
             Some(_) => {
-                if !blocked(&tx, &c, &e, now)? {
+                if blocked(&tx, &c, &e, now)? {
+                    drop_waiting(&tx)?;
+                } else {
                     settle(&tx, w, worker)?;
                 }
                 Taken::Same
             }
             None => {
-                tx.execute(
-                    "INSERT INTO community_work_assignments
-                         (community, endpoint, day, identity, conflicted)
-                     VALUES (?1, ?2, ?3, ?4, 0)",
-                    params![c, e, w.day, worker.to_string()],
-                )?;
-                prune_assignments(&tx, &c, now)?;
-                let credited = !blocked(&tx, &c, &e, now)? && settle(&tx, w, worker)?;
-                Taken::Kept { credited }
+                if prune_assignments(&tx, &c, now)? {
+                    drop_waiting(&tx)?;
+                    Taken::Declined
+                } else {
+                    tx.execute(
+                        "INSERT INTO community_work_assignments
+                             (community, endpoint, day, identity, state, profile_ms, key_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            c,
+                            e,
+                            w.day,
+                            worker.to_string(),
+                            KEPT,
+                            answered.profile_ms,
+                            answered.key_ms
+                        ],
+                    )?;
+                    let credited = if blocked(&tx, &c, &e, now)? {
+                        drop_waiting(&tx)?;
+                        false
+                    } else {
+                        settle(&tx, w, worker)?
+                    };
+                    Taken::Kept { credited }
+                }
             }
         };
         tx.commit()?;
@@ -546,25 +690,40 @@ impl Db {
     }
 }
 
-/// Assignments past the 30 days go, then past the bounds the oldest days.
-fn prune_assignments(tx: &Transaction, community: &str, now: i64) -> Result<()> {
+/// Assignments past the 30 days go, then past the bounds the oldest days,
+/// never today's or yesterday's (by `now`), which can still be answered.
+/// True if the community or the node is still full: a new one isn't kept.
+fn prune_assignments(tx: &Transaction, community: &str, now: i64) -> Result<bool> {
+    let yesterday = day_of(now) - 1;
     tx.execute(
         "DELETE FROM community_work_assignments WHERE day <= ?1",
         params![day_of(now) - KEPT_MS / DAY_MS],
     )?;
+    // One place for the one about to be kept.
     tx.execute(
-        "DELETE FROM community_work_assignments WHERE community = ?1 AND rowid IN (
-             SELECT rowid FROM community_work_assignments WHERE community = ?1
-             ORDER BY day DESC, endpoint LIMIT -1 OFFSET ?2)",
-        params![community, MAX_ASSIGNMENTS],
+        "DELETE FROM community_work_assignments WHERE rowid IN (
+             SELECT rowid FROM community_work_assignments
+             WHERE community = ?1 AND day < ?3
+             ORDER BY day, endpoint
+             LIMIT max(0, (SELECT COUNT(*) FROM community_work_assignments
+                           WHERE community = ?1) - ?2 + 1))",
+        params![community, MAX_ASSIGNMENTS, yesterday],
     )?;
     tx.execute(
         "DELETE FROM community_work_assignments WHERE rowid IN (
              SELECT rowid FROM community_work_assignments
-             ORDER BY day DESC, community, endpoint LIMIT -1 OFFSET ?1)",
-        params![MAX_ASSIGNMENTS_ON_NODE],
+             WHERE day < ?2
+             ORDER BY day, community, endpoint
+             LIMIT max(0, (SELECT COUNT(*) FROM community_work_assignments) - ?1 + 1))",
+        params![MAX_ASSIGNMENTS_ON_NODE, yesterday],
     )?;
-    Ok(())
+    let (here, all): (i64, i64) = tx.query_row(
+        "SELECT (SELECT COUNT(*) FROM community_work_assignments WHERE community = ?1),
+                (SELECT COUNT(*) FROM community_work_assignments)",
+        params![community],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(here >= MAX_ASSIGNMENTS || all >= MAX_ASSIGNMENTS_ON_NODE)
 }
 
 #[cfg(test)]
@@ -589,6 +748,16 @@ mod tests {
 
     fn by(keys: &[u8]) -> BTreeSet<PublicKey> {
         keys.iter().map(|k| key(*k).public()).collect()
+    }
+
+    /// An answer naming `worker`, from a profile at the epoch signed by
+    /// their identity key.
+    fn ans(worker: u8) -> Answered {
+        Answered {
+            worker: key(worker).public(),
+            profile_ms: 0,
+            key_ms: None,
+        }
     }
 
     fn waiting(endpoint: u8, day: i64) -> Waiting {
@@ -625,10 +794,9 @@ mod tests {
         db.note_work(&c, &key(20).public(), day, &by(&[1]), T)
             .unwrap();
         assert_eq!(rows(&db, 2), []);
-        assert_eq!(db.work_to_ask(T, 32).unwrap(), [waiting(20, day)]);
+        assert_eq!(db.work_to_ask(T, 32).unwrap().0, [waiting(20, day)]);
         assert_eq!(
-            db.take_assignment(&waiting(20, day), &key(2).public(), T)
-                .unwrap(),
+            db.take_assignment(&waiting(20, day), &ans(2), T).unwrap(),
             Taken::Kept { credited: true }
         );
         assert_eq!(rows(&db, 2), [(day, 1)]);
@@ -641,7 +809,7 @@ mod tests {
         // Only Bob's own records, from another endpoint: nothing (choice 2).
         db.note_work(&c, &key(21).public(), day + 1, &by(&[2]), T + DAY_MS)
             .unwrap();
-        db.take_assignment(&waiting(21, day + 1), &key(2).public(), T + DAY_MS)
+        db.take_assignment(&waiting(21, day + 1), &ans(2), T + DAY_MS)
             .unwrap();
         assert_eq!(rows(&db, 2), [(day, 1)]);
         // A file Bob and Sam both named is still Bob's.
@@ -670,8 +838,8 @@ mod tests {
         .unwrap();
         // Answered after midnight.
         let after = (day + 1) * DAY_MS + 5;
-        assert_eq!(db.work_to_ask(after, 32).unwrap(), [waiting(20, day)]);
-        db.take_assignment(&waiting(20, day), &key(2).public(), after)
+        assert_eq!(db.work_to_ask(after, 32).unwrap().0, [waiting(20, day)]);
+        db.take_assignment(&waiting(20, day), &ans(2), after)
             .unwrap();
         assert_eq!(rows(&db, 2), [(day, 1)]);
     }
@@ -683,17 +851,17 @@ mod tests {
         let day = day_of(T);
         db.note_work(&gardeners(), &key(20).public(), day, &by(&[1]), T)
             .unwrap();
-        let w = db.work_to_ask(T, 32).unwrap();
+        let w = db.work_to_ask(T, 32).unwrap().0;
         db.work_asked(&w[0], T).unwrap();
         // No answer: not asked again within the hour, then asked.
-        assert_eq!(db.work_to_ask(T + ASK_EVERY_MS - 1, 32).unwrap(), []);
-        assert_eq!(db.work_to_ask(T + ASK_EVERY_MS, 32).unwrap(), w);
+        assert_eq!(db.work_to_ask(T + ASK_EVERY_MS - 1, 32).unwrap().0, []);
+        assert_eq!(db.work_to_ask(T + ASK_EVERY_MS, 32).unwrap().0, w);
         // Not blocked: work from it still waits to be credited.
         db.note_work(&gardeners(), &key(20).public(), day, &by(&[4]), T + 1)
             .unwrap();
         assert_eq!(pending(&db), 1);
         // Two days past, it goes, uncredited, and nobody is blocked.
-        assert_eq!(db.work_to_ask(T + 2 * DAY_MS, 32).unwrap(), []);
+        assert_eq!(db.work_to_ask(T + 2 * DAY_MS, 32).unwrap(), (vec![], 1));
         assert_eq!(pending(&db), 0);
         db.note_work(
             &gardeners(),
@@ -703,32 +871,37 @@ mod tests {
             T + 2 * DAY_MS,
         )
         .unwrap();
-        db.take_assignment(&waiting(20, day + 2), &key(2).public(), T + 2 * DAY_MS)
+        db.take_assignment(&waiting(20, day + 2), &ans(2), T + 2 * DAY_MS)
             .unwrap();
         assert_eq!(rows(&db, 2), [(day + 2, 1)]);
     }
 
     #[test]
-    fn a_changed_assignment_costs_only_that_endpoints_day_and_30_days_of_its_work() {
+    fn a_changed_assignment_costs_every_day_that_endpoint_earned_and_30_days_of_its_work() {
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir);
         let c = gardeners();
         let day = day_of(T);
-        // Bob earns yesterday from endpoint 20, and today from both 20
-        // and 21.
-        for (e, d) in [(20, day - 1), (20, day), (21, day)] {
+        // Bob earns two days ago and yesterday from endpoint 20, and
+        // yesterday and today from 21.
+        for (e, d) in [(20, day - 2), (20, day - 1), (21, day - 1), (21, day)] {
             db.note_work(&c, &key(e).public(), d, &by(&[1]), T).unwrap();
-            db.take_assignment(&waiting(e, d), &key(2).public(), T)
-                .unwrap();
+            db.take_assignment(&waiting(e, d), &ans(2), T).unwrap();
         }
-        assert_eq!(rows(&db, 2), [(day - 1, 1), (day, 2)]);
-        // Endpoint 20 now says today was Sam's.
+        db.note_work(&c, &key(20).public(), day, &by(&[1]), T)
+            .unwrap();
+        assert_eq!(rows(&db, 2), [(day - 2, 1), (day - 1, 2), (day, 1)]);
+        // Endpoint 20 now says today was Sam's: as for bad data, every day
+        // its work credited goes; what 21 earned stays.
         assert_eq!(
-            db.take_assignment(&waiting(20, day), &key(4).public(), T)
-                .unwrap(),
+            db.take_assignment(&waiting(20, day), &ans(4), T).unwrap(),
+            Taken::Kept { credited: true },
+            "the first answer for today"
+        );
+        assert_eq!(
+            db.take_assignment(&waiting(20, day), &ans(2), T).unwrap(),
             Taken::Conflict
         );
-        // Today stays Bob's through 21; yesterday through 20 stays too.
         assert_eq!(rows(&db, 2), [(day - 1, 1), (day, 1)]);
         assert_eq!(rows(&db, 4), []);
         // Its work doesn't count here for 30 days, then does.
@@ -741,8 +914,191 @@ mod tests {
         assert_eq!(pending(&db), 1);
         // Asking the same again is still the conflict, never credit.
         assert_eq!(
-            db.take_assignment(&waiting(20, day), &key(2).public(), T)
-                .unwrap(),
+            db.take_assignment(&waiting(20, day), &ans(4), T).unwrap(),
+            Taken::Conflict
+        );
+    }
+
+    /// The assignment table full: older days go, today's and yesterday's
+    /// never do, so one endpoint, community and day can't be credited to
+    /// two identities here; a new one is declined instead.
+    #[test]
+    fn eviction_never_lets_one_endpoint_day_credit_two_identities() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        let c = gardeners();
+        let day = day_of(T);
+        let endpoint = |i: u32| {
+            let mut b = [100u8; 32];
+            b[..4].copy_from_slice(&i.to_be_bytes());
+            SecretKey::from_bytes(&b).public()
+        };
+        let take = |i: u32, d: i64, worker: u8| {
+            let w = Waiting {
+                community: c,
+                endpoint: endpoint(i),
+                day: d,
+            };
+            db.note_work(&c, &endpoint(i), d, &by(&[1]), T).unwrap();
+            db.take_assignment(&w, &ans(worker), T).unwrap()
+        };
+        let kept = |db: &Db| -> i64 {
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM community_work_assignments", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        // Ten from three days ago, then the rest today: the old ones go.
+        for i in 0..10 {
+            take(i, day - 3, 2);
+        }
+        for i in 10..MAX_ASSIGNMENTS as u32 + 10 {
+            assert!(matches!(take(i, day, 2), Taken::Kept { .. }));
+        }
+        assert_eq!(kept(&db), MAX_ASSIGNMENTS);
+        let old: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM community_work_assignments WHERE day < ?1",
+                params![day],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old, 0);
+        // Full of today's: a new endpoint's is declined, uncredited.
+        let n = MAX_ASSIGNMENTS as u32 + 20;
+        assert_eq!(take(n, day, 4), Taken::Declined);
+        assert_eq!(rows(&db, 4), []);
+        // Today's first, still kept: a different identity is the conflict,
+        // never a second credit.
+        assert_eq!(take(10, day, 4), Taken::Conflict);
+        assert_eq!(rows(&db, 4), []);
+        // Yesterday's too, the day after.
+        let tomorrow = T + DAY_MS;
+        let w = Waiting {
+            community: c,
+            endpoint: endpoint(11),
+            day,
+        };
+        db.note_work(&c, &endpoint(11), day, &by(&[1]), tomorrow)
+            .unwrap();
+        assert_eq!(
+            db.take_assignment(&w, &ans(4), tomorrow).unwrap(),
+            Taken::Conflict
+        );
+        assert_eq!(rows(&db, 4), []);
+    }
+
+    /// A file named by more authors than a set keeps can't be credited to
+    /// any of them from a waiting set; held, the whole set is checked.
+    #[test]
+    fn truncated_author_sets_never_credit_someones_own_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        let c = gardeners();
+        let day = day_of(T);
+        // Bob among 6 authors: kept as "anyone", so not credited.
+        db.note_work(&c, &key(20).public(), day, &by(&[1, 2, 3, 4, 5, 6]), T)
+            .unwrap();
+        let set: String = db
+            .conn()
+            .query_row("SELECT authors FROM community_work_pending", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(set, ANY_AUTHOR);
+        assert_eq!(
+            db.take_assignment(&waiting(20, day), &ans(2), T).unwrap(),
+            Taken::Kept { credited: false }
+        );
+        // Held: 6 authors without Bob credit him; with him, not.
+        db.note_work(&c, &key(20).public(), day, &by(&[1, 3, 4, 5, 6, 7]), T)
+            .unwrap();
+        assert_eq!(rows(&db, 2), [(day, 1)]);
+        let (d2, e2) = (day - 1, 21);
+        db.note_work(&c, &key(e2).public(), d2, &by(&[1]), T)
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO community_work_assignments
+                     (community, endpoint, day, identity, state, profile_ms)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0)",
+                params![
+                    c.to_string(),
+                    key(e2).public().to_string(),
+                    d2,
+                    key(2).public().to_string()
+                ],
+            )
+            .unwrap();
+        db.note_work(&c, &key(e2).public(), d2, &by(&[1, 2, 3, 4, 5, 6]), T)
+            .unwrap();
+        assert_eq!(rows(&db, 2), [(day, 1)]);
+    }
+
+    /// A kept assignment stops crediting once this node learns a later
+    /// profile of the worker without the binding, or a revocation of the
+    /// key that signed the one it came with. What it credited stays.
+    #[test]
+    fn a_kept_assignment_stops_when_the_binding_is_known_gone() {
+        use osp_proto::{Payload, SignedObject, types::Person};
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir);
+        let c = gardeners();
+        let day = day_of(T);
+        let bob = key(2);
+        for e in [20, 21] {
+            db.note_work(&c, &key(e).public(), day, &by(&[1]), T)
+                .unwrap();
+            let answered = Answered {
+                worker: bob.public(),
+                profile_ms: 1_000,
+                key_ms: Some(500),
+            };
+            db.take_assignment(&waiting(e, day), &answered, T).unwrap();
+        }
+        assert_eq!(rows(&db, 2), [(day, 2)]);
+        // Bob's later profile binds endpoint 21 only.
+        let later = Person {
+            actor: bob.public(),
+            name: "Bob".into(),
+            summary: None,
+            discoverable: false,
+            nodes: vec![key(21).public()],
+            media_endpoints: Vec::new(),
+            icon: None,
+            attachment: Vec::new(),
+            published: osp_proto::rfc3339_from_ms(2_000),
+        };
+        let obj = SignedObject::sign(&bob, &Payload::Person(later.clone())).unwrap();
+        db.upsert_profile(&later, &obj).unwrap();
+        db.note_work(&c, &key(20).public(), day, &by(&[4]), T)
+            .unwrap();
+        db.note_work(&c, &key(21).public(), day, &by(&[4]), T)
+            .unwrap();
+        assert_eq!(rows(&db, 2), [(day, 2)], "credited before, it stays");
+        assert_eq!(
+            db.take_assignment(&waiting(20, day), &ans(2), T).unwrap(),
+            Taken::Stopped
+        );
+        // A revocation of keys certified before 600 stops 21's too.
+        db.conn()
+            .execute(
+                "INSERT INTO identity_keys (actor, cert, cert_ms, revoked_before_ms)
+                 VALUES (?1, '{}', 600, 600)",
+                params![bob.public().to_string()],
+            )
+            .unwrap();
+        db.note_work(&c, &key(21).public(), day, &by(&[4]), T)
+            .unwrap();
+        assert_eq!(
+            db.take_assignment(&waiting(21, day), &ans(2), T).unwrap(),
+            Taken::Stopped
+        );
+        // Stopped isn't changed: a different answer is still the conflict.
+        assert_eq!(
+            db.take_assignment(&waiting(21, day), &ans(4), T).unwrap(),
             Taken::Conflict
         );
     }
@@ -755,8 +1111,7 @@ mod tests {
         let day = day_of(T);
         for (e, d) in [(20, day - 2), (20, day - 1), (21, day - 1)] {
             db.note_work(&c, &key(e).public(), d, &by(&[1]), T).unwrap();
-            db.take_assignment(&waiting(e, d), &key(2).public(), T)
-                .unwrap();
+            db.take_assignment(&waiting(e, d), &ans(2), T).unwrap();
         }
         // A fixture's day is never touched.
         db.note_work_day(&c, &key(2).public(), (day - 3) * DAY_MS)
@@ -785,11 +1140,9 @@ mod tests {
             for e in [20, 21] {
                 db.note_work(&gardeners(), &key(e).public(), day, &by(&[1]), T)
                     .unwrap();
-                db.take_assignment(&waiting(e, day), &key(2).public(), T)
-                    .unwrap();
+                db.take_assignment(&waiting(e, day), &ans(2), T).unwrap();
             }
-            db.take_assignment(&waiting(21, day), &key(4).public(), T)
-                .unwrap();
+            db.take_assignment(&waiting(21, day), &ans(4), T).unwrap();
         }
         let db = open(&dir);
         // Kept: credited at once, no question.
@@ -798,7 +1151,7 @@ mod tests {
         assert_eq!(pending(&db), 0);
         // Still a conflict, still blocked.
         assert_eq!(
-            db.take_assignment(&waiting(21, day), &key(2).public(), T + 1)
+            db.take_assignment(&waiting(21, day), &ans(2), T + 1)
                 .unwrap(),
             Taken::Conflict
         );
@@ -868,7 +1221,7 @@ mod tests {
                     endpoint: endpoint(i),
                     day: day - 1,
                 },
-                &key(2).public(),
+                &ans(2),
                 T,
             )
             .unwrap();

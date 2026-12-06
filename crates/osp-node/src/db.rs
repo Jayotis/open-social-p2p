@@ -1543,6 +1543,8 @@ const MIGRATIONS: &[&str] = &[
     // last asked for; the assignments kept and whether one changed; which
     // endpoints each work row came from; endpoints whose work doesn't count
     // here for now; and this node's own day workers, fixed in advance.
+    // An assignment keeps when its profile and that profile's key date
+    // from, so a later profile or revocation stops it being used.
     // Fixture rows get the empty source, so no penalty touches them.
     "CREATE TABLE community_work_pending (
         community TEXT NOT NULL,
@@ -1564,7 +1566,9 @@ const MIGRATIONS: &[&str] = &[
         endpoint   TEXT NOT NULL,
         day        INTEGER NOT NULL,
         identity   TEXT NOT NULL,
-        conflicted INTEGER NOT NULL,
+        state      INTEGER NOT NULL,
+        profile_ms INTEGER NOT NULL,
+        key_ms     INTEGER,
         PRIMARY KEY (community, endpoint, day)
     );
     CREATE TABLE community_work_sources (
