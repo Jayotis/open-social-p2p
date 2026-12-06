@@ -13,7 +13,7 @@
 //! deletes first. Bob never sends what wasn't asked for.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -128,14 +128,20 @@ pub(crate) struct CommunityProtocol {
     served: Arc<Semaphore>,
     /// Endpoints with a `deliver` being answered: one at a time from each.
     delivering: OneAtATime,
+    /// The key of the endpoint this answers on, which signs its day
+    /// assignments (ADR 0048 §5.1): the media endpoint's. None on a host
+    /// circuit, whose key no profile binds, so work there credits nobody
+    /// for now (a stated, temporary limit).
+    signing: Option<iroh::SecretKey>,
 }
 
 impl CommunityProtocol {
-    pub fn new(core: Arc<Core>) -> Self {
+    pub fn new(core: Arc<Core>, signing: Option<iroh::SecretKey>) -> Self {
         Self {
             core,
             served: Arc::new(Semaphore::new(MAX_SERVED)),
             delivering: OneAtATime::default(),
+            signing,
         }
     }
 }
@@ -167,10 +173,20 @@ impl ProtocolHandler for CommunityProtocol {
                             CommunityRequest::Deliver { .. } => Some(self.delivering.enter(asker)),
                             _ => None,
                         };
-                        match _one {
-                            Some(None) => CommunityResponse::Error {
+                        match (_one, &req) {
+                            (Some(None), _) => CommunityResponse::Error {
                                 message: crate::social::BUSY.to_string(),
                             },
+                            (_, CommunityRequest::Worker { community, day }) => match &self.signing
+                            {
+                                Some(key) => self.core.answer_worker(community, *day, key),
+                                None => Err(anyhow!(
+                                    "this endpoint isn't bound to anyone: its work credits nobody"
+                                )),
+                            }
+                            .unwrap_or_else(|e| CommunityResponse::Error {
+                                message: format!("{e:#}"),
+                            }),
                             _ => self
                                 .core
                                 .answer_community(&req, &asker)
@@ -347,10 +363,8 @@ impl Core {
             CommunityRequest::Deliver { community, record } => {
                 self.answer_deliver(community, record, asker)
             }
-            // Answered from part 5.1b.
-            CommunityRequest::Worker { .. } => Ok(CommunityResponse::Error {
-                message: "this node doesn't answer for its work yet".into(),
-            }),
+            // Answered with the endpoint's key, in `accept`.
+            CommunityRequest::Worker { .. } => bail!("asked on an endpoint that can't sign"),
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
                 self.community_diag.introduction(taken);
@@ -489,6 +503,14 @@ impl Core {
                 .note_owner_held(community, &self.signer.identity(), now_ms())?;
             self.rejoin_if_due(community)?;
             timer.lap(PhaseKind::Standing);
+        }
+        // Work waiting for its day's worker: its endpoints asked, on new
+        // connections, at most hourly each (ADR 0048 §5.1). And this node's
+        // own day workers, fixed before their day starts.
+        self.db.fix_day_workers(&self.signer.identity(), now_ms())?;
+        let credited = self.ask_workers().await?;
+        if credited > 0 {
+            debug!(credited, "community work credited to its day's workers");
         }
         // Once a day, the owner's vouchers due, after the walks so its own
         // standing is as known as it can be (ADR 0048 §5.2).
@@ -890,6 +912,7 @@ impl Core {
                         bytes,
                         now_ms(),
                     )?;
+                    self.note_work(community, peer, BTreeSet::from([obj.signer()]))?;
                 }
                 Ok(())
             }
@@ -1403,7 +1426,13 @@ impl Core {
         let mut served = false;
         if self.db.needs_check(community, &peer, now_ms())? {
             match founding_over(&conn, community).await {
-                Ok(Some(obj)) => served = self.store_founding(community, &obj, peer).is_ok(),
+                Ok(Some(obj)) => {
+                    let stored = self.store_founding(community, &obj, peer);
+                    served = stored.is_ok();
+                    if matches!(stored, Ok(true)) {
+                        self.note_work(community, peer, BTreeSet::from([obj.signer()]))?;
+                    }
+                }
                 Ok(None) => {}
                 Err(e) => {
                     conn.close(0u32.into(), b"done");
@@ -1688,12 +1717,14 @@ impl Pull<'_> {
             // for the partner record (ADR 0047 §4.2), as their size; an
             // answer with any that failed counts for nothing.
             let (mut new_bytes, mut refused) = (0u64, false);
+            let mut authors = BTreeSet::new();
             for id in &asked[..settled] {
                 let Some(obj) = came.get(id) else { continue };
                 match self.core.receive_community(obj, Some(self.peer)) {
                     Ok(Received::Stored { woke }) => {
                         pulled.stored += 1 + woke;
                         new_bytes += serde_json::to_vec(obj)?.len() as u64;
+                        authors.insert(obj.signer());
                     }
                     Ok(Received::Had | Received::Unneeded) => {}
                     Ok(Received::Waiting { missing: m }) => missing.extend(m),
@@ -1721,6 +1752,12 @@ impl Pull<'_> {
                     new_bytes,
                     now_ms(),
                 )?;
+                // And work for vouching (ADR 0048 §5.1): one item for
+                // each author, so one not by the day's worker credits it.
+                for author in authors {
+                    self.core
+                        .note_work(self.community, self.peer, BTreeSet::from([author]))?;
+                }
             }
             left = &left[settled..];
         }
@@ -2123,6 +2160,18 @@ impl Node {
         at_ms: i64,
     ) -> Result<()> {
         self.core.db.note_work_day(community, subject, at_ms)
+    }
+
+    /// The UTC days `subject` has in this node's work table for
+    /// `community`, each with how many endpoints it came from (ADR 0048
+    /// §5.1). For tests and `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_work_rows(
+        &self,
+        community: &CommunityId,
+        subject: &iroh::PublicKey,
+    ) -> Result<Vec<(i64, i64)>> {
+        self.core.db.work_rows(community, subject)
     }
 
     /// Signs the owner's vouchers due now, whatever the node's hour, and

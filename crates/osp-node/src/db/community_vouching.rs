@@ -10,7 +10,8 @@
 //! renewal whose work has stopped isn't signed, and is looked at again each
 //! day until the old voucher expires.
 //!
-//! Until part 5.1 records real work, `fixture_work` fills the work table.
+//! Part 5.1b records real work (`db::community_work`); `fixture_work`
+//! fills the table in tests and `osp-sim`.
 
 use std::collections::BTreeMap;
 
@@ -63,23 +64,12 @@ impl Db {
     ) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let c = community.to_string();
-        tx.execute(
-            "INSERT OR IGNORE INTO community_work_days (community, subject, day)
-             VALUES (?1, ?2, ?3)",
-            params![c, subject.to_string(), day_of(at)],
-        )?;
-        tx.execute(
-            "DELETE FROM community_work_days WHERE day <= ?1",
-            params![day_of(at) - WORK_WINDOW_DAYS],
-        )?;
-        tx.execute(
-            "DELETE FROM community_work_days WHERE community = ?1 AND subject IN (
-                 SELECT subject FROM community_work_days WHERE community = ?1
-                 GROUP BY subject
-                 ORDER BY COUNT(*) DESC, MAX(day) DESC, subject
-                 LIMIT -1 OFFSET ?2)",
-            params![c, MAX_WORK_SUBJECTS],
+        super::community_work::credit(
+            &tx,
+            community,
+            subject,
+            day_of(at),
+            super::community_work::FIXTURE_SOURCE,
         )?;
         tx.commit()?;
         Ok(())

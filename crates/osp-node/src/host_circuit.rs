@@ -200,7 +200,7 @@ impl Core {
                 .accept(iroh_blobs::ALPN, SharedBlobs(blobs.clone()))
                 .accept(MEDIA_HOSTS_ALPN, MediaHostsProtocol::new(self.clone()))
                 .accept(REPLIES_ALPN, RepliesProtocol::new(self.clone()))
-                .accept(COMMUNITY_ALPN, CommunityProtocol::new(self.clone()))
+                .accept(COMMUNITY_ALPN, CommunityProtocol::new(self.clone(), None))
                 .spawn();
             anyhow::Ok((sender, router))
         }

@@ -892,7 +892,10 @@ impl Node {
                             osp_proto::community::COMMUNITY_ALPN,
                             Limited::new(
                                 core.clone(),
-                                crate::community::CommunityProtocol::new(core.clone()),
+                                crate::community::CommunityProtocol::new(
+                                    core.clone(),
+                                    Some(media.endpoint.secret_key().clone()),
+                                ),
                             ),
                         )
                         .spawn(),

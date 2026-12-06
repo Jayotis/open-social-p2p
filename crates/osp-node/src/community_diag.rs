@@ -118,6 +118,33 @@ pub struct Haves {
     pub repeats: u64,
 }
 
+/// Community work and its `worker` questions (ADR 0048 §5.1, part 5.1b).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Work {
+    /// Questions asked, answers that came, and those that didn't.
+    pub asked: u64,
+    pub answered: u64,
+    pub failed: u64,
+    /// Answers that didn't check out: another endpoint, community or day,
+    /// a binding missing, a revoked key.
+    pub refused: u64,
+    /// Assignments kept, and of those the ones that credited a day.
+    pub kept: u64,
+    pub credited: u64,
+    /// A different assignment where one was kept: the endpoint's penalty.
+    pub conflicts: u64,
+    /// Assignments not kept because the table was full of ones that
+    /// mustn't go: no credit.
+    pub declined: u64,
+    /// Kept assignments no longer used: a later profile dropped the
+    /// binding, or the key that signed it was revoked.
+    pub stopped: u64,
+    /// Endpoint-days that waited 2 days with no answer, uncredited.
+    pub expired: u64,
+    /// Rounds whose questions stopped at the time budget.
+    pub cut_short: u64,
+}
+
 /// Connections of one kind.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conns {
@@ -170,6 +197,9 @@ pub struct Phases {
     pub releases: Phase,
     /// The whole round.
     pub round: Phase,
+    /// The `worker` questions (ADR 0048 §5.1).
+    #[serde(default)]
+    pub workers: Phase,
 }
 
 /// A copy of the counts at one moment.
@@ -185,6 +215,8 @@ pub struct CommunityDiag {
     pub places: Places,
     pub fetches: Fetches,
     pub haves: Haves,
+    #[serde(default)]
+    pub work: Work,
     pub conns: ConnsByKind,
     pub phases: Phases,
 }
@@ -220,8 +252,9 @@ pub(crate) struct Diag {
     places: [[AtomicU64; 5]; 4],
     fetches: [AtomicU64; 8],
     haves: [AtomicU64; 6],
+    work: [AtomicU64; 11],
     conns: [ConnCounters; 3],
-    phases: [PhaseCounters; 10],
+    phases: [PhaseCounters; 11],
     /// Each potential peer's failed tries since its last success.
     failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
     exclusions: Mutex<Vec<Exclusion>>,
@@ -351,6 +384,23 @@ pub(crate) enum PhaseKind {
     FetchFiles = 7,
     Releases = 8,
     Round = 9,
+    Workers = 10,
+}
+
+/// What became of community work, for `Diag::work`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkEvent {
+    Asked = 0,
+    Answered = 1,
+    Failed = 2,
+    Refused = 3,
+    Kept = 4,
+    Credited = 5,
+    Conflict = 6,
+    Declined = 7,
+    Stopped = 8,
+    Expired = 9,
+    CutShort = 10,
 }
 
 impl Diag {
@@ -492,6 +542,10 @@ impl Diag {
         }
     }
 
+    pub(crate) fn work(&self, event: WorkEvent, n: u64) {
+        self.work[event as usize].fetch_add(n, Relaxed);
+    }
+
     pub(crate) fn phase(&self, kind: PhaseKind, took: Duration) {
         let p = &self.phases[kind as usize];
         let us = took.as_micros() as u64;
@@ -519,6 +573,7 @@ impl Diag {
         };
         let f = load(&self.fetches);
         let h = load(&self.haves);
+        let w = load(&self.work);
         let conn = |k: usize| {
             let c = load(&self.conns[k].0);
             Conns {
@@ -586,6 +641,19 @@ impl Diag {
                 files_held: h[4],
                 repeats: h[5],
             },
+            work: Work {
+                asked: w[0],
+                answered: w[1],
+                failed: w[2],
+                refused: w[3],
+                kept: w[4],
+                credited: w[5],
+                conflicts: w[6],
+                declined: w[7],
+                stopped: w[8],
+                expired: w[9],
+                cut_short: w[10],
+            },
             conns: ConnsByKind {
                 pull: conn(0),
                 have: conn(1),
@@ -602,6 +670,7 @@ impl Diag {
                 fetch_files: phase(7),
                 releases: phase(8),
                 round: phase(9),
+                workers: phase(10),
             },
         }
     }
@@ -637,6 +706,7 @@ tally!(Tries { attempted, none_left, served, connect_timeout, connect_error, req
 tally!(Place { attempts, answered, failed, served, records } max {});
 tally!(Fetches { picked, already_held, no_peers, started, done, failed, stopped, sources } max {});
 tally!(Haves { asked, answered, failed, files_asked, files_held, repeats } max {});
+tally!(Work { asked, answered, failed, refused, kept, credited, conflicts, declined, stopped, expired, cut_short } max {});
 tally!(Conns { attempts, done, timed_out, errored, under_10ms, under_100ms, under_1s, over_1s, connect_ms } max { max_connect_ms });
 tally!(Phase { count, micros } max { max_micros });
 
@@ -671,7 +741,8 @@ tally_of!(Phases {
     owner,
     fetch_files,
     releases,
-    round
+    round,
+    workers
 });
 tally_of!(CommunityDiag {
     introductions,
@@ -681,6 +752,7 @@ tally_of!(CommunityDiag {
     places,
     fetches,
     haves,
+    work,
     conns,
     phases
 });

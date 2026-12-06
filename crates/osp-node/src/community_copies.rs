@@ -781,6 +781,7 @@ impl Core {
             PieceFailure::BadData => {
                 self.db.bad_partner(community, &peer, &peer, now)?;
                 self.db.doubt_claims(community, &peer, now)?;
+                self.db.work_bad_data(community, &peer, now)?;
             }
             PieceFailure::NotHeld => {
                 let fresh = self
