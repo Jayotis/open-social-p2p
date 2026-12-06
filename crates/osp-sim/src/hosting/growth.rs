@@ -35,13 +35,14 @@ use anyhow::{Context, Result};
 use iroh::EndpointId;
 use osp_node::{
     SimSettings,
-    community::{CommunityDecision, CommunityTraffic},
+    community::{CommunityDecision, CommunityDiag, CommunityTraffic},
     simnet::SimNet,
 };
 use osp_proto::BlobHash;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
+use super::diagnostic::{self, ExclusionSeen, PeerTables};
 use super::{
     Bits, DAY_MS, Founded, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs, dir_bytes,
     file_bytes, found, import, memory, pct, post, quantile, show,
@@ -65,6 +66,8 @@ const PEERS_WANTED: usize = 3;
 const FULL_DAY_H: f64 = 24.0 - 1.0 / 60.0;
 /// Copies of a file, elsewhere than its holder, the nodes aim for.
 const TARGET: usize = 3;
+/// A community's potential peers when full (ADR 0047 §4.2).
+const POTENTIAL_FULL: usize = 32;
 /// Every this many subscribers, one node's home is measured on disk.
 const DISK_SAMPLE_EVERY: usize = 100;
 /// Sampled fetches an hour, holders tried for each, and the wait for each.
@@ -82,6 +85,14 @@ pub struct Settings {
     pub days: i64,
     /// A trial of this many hours instead of the run.
     pub trial_hours: Option<i64>,
+    /// The cap on every wait for a peer that doesn't answer.
+    pub wait: Duration,
+    /// Whether nodes record their community decisions for the report's
+    /// counts of them. Off measures what recording costs.
+    pub decision_record: bool,
+    /// Hours to profile with `perf` (10 minutes of wall time from each
+    /// hour's start).
+    pub perf_hours: Vec<i64>,
 }
 
 impl Settings {
@@ -159,6 +170,12 @@ pub struct Hour {
     pub rounds: usize,
     #[serde(default)]
     pub fetches: Fetches,
+    /// What every node's community rounds did this hour, counted.
+    #[serde(default)]
+    pub diag: CommunityDiag,
+    /// The peer tables of the nodes online at the hour's end.
+    #[serde(default)]
+    pub peer_tables: PeerTables,
 }
 
 /// One hour's sampled fetches: reachability, as a node outside the
@@ -220,6 +237,12 @@ pub struct Day {
     pub disk_mean: u64,
     pub relayed_bytes: u64,
     pub net_bytes: u64,
+    /// The sampled homes' database: mean rows in each community table,
+    /// and the mean file size.
+    #[serde(default)]
+    pub db_rows: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub db_bytes: u64,
 }
 
 /// A file Alice posted.
@@ -244,17 +267,25 @@ pub struct Saved {
     /// another subscriber.
     #[serde(default)]
     pub probe_served: BTreeMap<usize, u64>,
+    /// Potential peers excluded, each as the harness saw it then.
+    #[serde(default)]
+    pub exclusions: Vec<ExclusionSeen>,
+    /// The run's settings for the diagnostic.
+    #[serde(default)]
+    pub wait_ms: u64,
+    #[serde(default)]
+    pub decision_record: bool,
 }
 
 pub async fn run(s: &Settings) -> Result<String> {
     let started = Instant::now();
     osp_proto::clock::reset();
-    osp_node::community::set_network_wait(NETWORK_WAIT);
+    osp_node::community::set_network_wait(s.wait);
     let net = SimNet::new(s.seed);
     let mut rng = Rng::new(s.seed);
     let settings = SimSettings {
         community_disk_floor: 0,
-        record_community_decisions: true,
+        record_community_decisions: s.decision_record,
         own_community_rounds: false,
         ..SimSettings::default()
     };
@@ -270,6 +301,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         subscribers: s.subscribers,
         days: s.days,
         trial_hours: s.trial_hours,
+        wait_ms: s.wait.as_millis() as u64,
+        decision_record: s.decision_record,
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -300,9 +333,16 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut decisions = Decisions::default();
     let mut last_hours: Vec<f64> = Vec::new();
     let mut sample_rng = Rng::new(s.seed ^ SAMPLE_SEED);
+    let mut diag_hour_start: Vec<CommunityDiag> = Vec::new();
+    let mut profiles = Vec::new();
 
     for hour in 0..total_hours {
         let (day, hh) = (hour / 24, hour % 24);
+        if s.perf_hours.contains(&hour)
+            && let Some(child) = diagnostic::start_perf(&s.dir, hour)
+        {
+            profiles.push((hour, child));
+        }
         let hour_began = Instant::now();
         let cpu_began = cpu_secs();
         clock_to(t0 + hour * HOUR_MS);
@@ -419,9 +459,19 @@ pub async fn run(s: &Settings) -> Result<String> {
                     warn!(hour, round = r, "{who}'s round took {took:?}");
                 }
             }
-            for p in &peers {
+            for (by, p) in peers.iter().enumerate() {
                 for d in p.node.take_community_decisions() {
                     tally(&mut decisions, d, &index, &peers);
+                }
+                for e in p.node.take_community_exclusions() {
+                    let peer = index.get(&e.peer).copied();
+                    saved.exclusions.push(ExclusionSeen {
+                        hour,
+                        by,
+                        peer,
+                        online: peer.is_some_and(|m| peers[m].online()),
+                        failures: e.failures,
+                    });
                 }
             }
         }
@@ -471,6 +521,23 @@ pub async fn run(s: &Settings) -> Result<String> {
             &mut saved.probe_served,
         )
         .await?;
+        let mut peer_tables = PeerTables::default();
+        for p in peers.iter().filter(|p| p.online()) {
+            let (reachable, potential) = p.node.community_peers(&community)?;
+            peer_tables.nodes += 1;
+            peer_tables.reachable += reachable.len();
+            peer_tables.potential += potential.len();
+            peer_tables.potential_full += usize::from(potential.len() >= POTENTIAL_FULL);
+        }
+        let diag_now: Vec<CommunityDiag> = peers.iter().map(|p| p.node.community_diag()).collect();
+        diag_hour_start.resize(diag_now.len(), CommunityDiag::default());
+        let diag = diag_now
+            .iter()
+            .zip(&diag_hour_start)
+            .fold(CommunityDiag::default(), |sum, (a, b)| {
+                sum.plus(&a.since(b))
+            });
+        diag_hour_start = diag_now;
         let now: Vec<CommunityTraffic> = peers.iter().map(|p| p.node.community_traffic()).collect();
         traffic_hour_start.resize(now.len(), CommunityTraffic::default());
         let mut sent = CommunityTraffic::default();
@@ -490,6 +557,8 @@ pub async fn run(s: &Settings) -> Result<String> {
             cpu_secs: cpu_secs() - cpu_began,
             rounds,
             fetches,
+            diag,
+            peer_tables,
         };
         serde_json::to_writer(&mut hours_out, &h)?;
         hours_out.write_all(b"\n")?;
@@ -514,6 +583,18 @@ pub async fn run(s: &Settings) -> Result<String> {
                 .map(|n| dir_bytes(&peers[n].home))
                 .collect();
             let stats = net.stats();
+            let sampled: Vec<&Peer> = peers.iter().step_by(DISK_SAMPLE_EVERY).collect();
+            let mut db_rows: BTreeMap<String, u64> = BTreeMap::new();
+            for p in &sampled {
+                for (table, rows) in p.node.community_table_rows()? {
+                    *db_rows.entry(table).or_default() += rows;
+                }
+            }
+            for rows in db_rows.values_mut() {
+                *rows /= sampled.len().max(1) as u64;
+            }
+            let db_bytes = sampled.iter().map(|p| db_file_bytes(&p.home)).sum::<u64>()
+                / sampled.len().max(1) as u64;
             saved.days_seen.push(Day {
                 day,
                 sent: now
@@ -528,6 +609,8 @@ pub async fn run(s: &Settings) -> Result<String> {
                 disk_mean: sample.iter().sum::<u64>() / sample.len().max(1) as u64,
                 relayed_bytes: stats.relayed_bytes,
                 net_bytes: stats.bytes,
+                db_rows,
+                db_bytes,
             });
             traffic_day_start = now;
             info!(
@@ -539,6 +622,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         }
     }
     hours_out.flush()?;
+    diagnostic::finish_perf(profiles);
 
     // Each subscriber's time online, and who names it.
     let end = t0 + total_hours * HOUR_MS;
@@ -1105,7 +1189,31 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         "- CPU: {:.1} ms of the process a node's round, over {rounds} rounds",
         1000.0 * cpu / rounds.max(1) as f64
     );
+    let _ = writeln!(
+        out,
+        "- Waits for a peer capped at {} ms; decisions recorded: {}",
+        saved.wait_ms,
+        if saved.decision_record {
+            "yes"
+        } else {
+            "no (the decision counts above are empty)"
+        }
+    );
+    out.push_str(&diagnostic::section(
+        hours,
+        &saved.days_seen,
+        &saved.exclusions,
+    ));
     out
+}
+
+/// A home's database file, with its write-ahead log.
+fn db_file_bytes(home: &Path) -> u64 {
+    ["osp.db", "osp.db-wal"]
+        .iter()
+        .filter_map(|f| std::fs::metadata(home.join(f)).ok())
+        .map(|m| m.len())
+        .sum()
 }
 
 /// How long the whole run would take, from the trial's hours.
@@ -1148,6 +1256,9 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         subscribers: saved.subscribers,
         days: 6,
         trial_hours: None,
+        wait: NETWORK_WAIT,
+        decision_record: true,
+        perf_hours: Vec::new(),
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();

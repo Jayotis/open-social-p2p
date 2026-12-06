@@ -1,0 +1,753 @@
+//! What a node's community rounds did, counted for the diagnostic of the
+//! measured run (P12 4.6): how introductions and referrals were taken or
+//! dropped, how potential peers' tries went and why each exclusion came,
+//! which place each pull went to, what came of file fetches and `have`
+//! asks, how long connections took, and the time in each phase of a round.
+//! In memory only, atomics on the hot paths; the rare exclusions are kept
+//! as events until `osp-sim` takes them (`Node::take_community_exclusions`).
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::Duration,
+};
+
+use iroh::EndpointId;
+use osp_proto::community::CommunityId;
+use serde::{Deserialize, Serialize};
+
+use crate::db::community_peers::Referral;
+
+/// Counts by what became of a referral or an introduction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByReferral {
+    pub taken: u64,
+    pub known: u64,
+    pub excluded: u64,
+    pub too_many: u64,
+    pub full: u64,
+    pub not_subscribed: u64,
+}
+
+/// Referral asks of reachable peers (`ask_referrals`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asks {
+    /// Turns taken: an ask started.
+    pub asked: u64,
+    /// Answered with at least one referral, or with none.
+    pub answered: u64,
+    pub empty: u64,
+    /// No answer: the connection or a request failed or timed out.
+    pub failed: u64,
+    /// Referrals in the answers, before they're taken or dropped.
+    pub referrals: u64,
+}
+
+/// Tries of potential peers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tries {
+    pub attempted: u64,
+    /// A potential peer due a try was passed over: the node's tries for
+    /// the day were used up.
+    pub none_left: u64,
+    /// Served a checked record: now reachable.
+    pub served: u64,
+    /// Failed, by cause.
+    pub connect_timeout: u64,
+    pub connect_error: u64,
+    /// Connected, then a request failed or timed out.
+    pub request_failed: u64,
+    /// Answered, with no checked record this node lacked.
+    pub unserved: u64,
+    /// Failures that spent the last try: dropped and excluded for 30 days.
+    pub excluded: u64,
+}
+
+/// One place of a round: the pulls that went to it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub attempts: u64,
+    pub answered: u64,
+    pub failed: u64,
+    /// Answered with a record this node stored.
+    pub served: u64,
+    pub records: u64,
+}
+
+/// Places by kind (ADR 0047 §4.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Places {
+    pub partner: Place,
+    pub unworked: Place,
+    pub potential: Place,
+    /// A place whose kind had no one, given to a reachable peer.
+    pub fallback: Place,
+}
+
+/// File fetches (`fetch_community_files`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fetches {
+    /// Files picked to fetch.
+    pub picked: u64,
+    /// Already here for another reason: only held for the community too.
+    pub already_held: u64,
+    /// No reachable peer to fetch from: the round's fetches stopped.
+    pub no_peers: u64,
+    pub started: u64,
+    pub done: u64,
+    pub failed: u64,
+    /// Cancelled as the subscription stopped.
+    pub stopped: u64,
+    /// Reachable peers offered as sources, summed over downloads started.
+    pub sources: u64,
+}
+
+/// `have` asks, from the asking side; the serving side is in
+/// `CommunityTraffic`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Haves {
+    pub asked: u64,
+    pub answered: u64,
+    pub failed: u64,
+    pub files_asked: u64,
+    pub files_held: u64,
+    /// Answers the same as the last one from that peer to the same files.
+    pub repeats: u64,
+}
+
+/// Connections of one kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conns {
+    pub attempts: u64,
+    pub done: u64,
+    pub timed_out: u64,
+    pub errored: u64,
+    /// Time to connect, of those done: under 10 ms, 100 ms, 1 s, and over.
+    pub under_10ms: u64,
+    pub under_100ms: u64,
+    pub under_1s: u64,
+    pub over_1s: u64,
+    pub connect_ms: u64,
+    pub max_connect_ms: u64,
+}
+
+/// Connections by what they were for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnsByKind {
+    /// Pulls of records, and `have` asks: from a viewing endpoint.
+    pub pull: Conns,
+    pub have: Conns,
+    /// Introductions and referral asks: from the media endpoint.
+    pub referral: Conns,
+}
+
+/// Time in one phase of `pull_communities`, over the rounds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Phase {
+    pub count: u64,
+    pub micros: u64,
+    pub max_micros: u64,
+}
+
+/// The phases of a round, in order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Phases {
+    /// Pending records and checking subscriptions expired, founding records
+    /// tried again, files let go.
+    pub expire: Phase,
+    pub fit_room: Phase,
+    pub forget_quiet: Phase,
+    pub pull_places: Phase,
+    pub survey_copies: Phase,
+    /// Voucher walks, standing, rejoining, a community at a time.
+    pub standing: Phase,
+    /// The owner's vouches and withdrawals, and the budget.
+    pub owner: Phase,
+    pub fetch_files: Phase,
+    pub releases: Phase,
+    /// The whole round.
+    pub round: Phase,
+}
+
+/// A copy of the counts at one moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityDiag {
+    /// Introductions received, by what became of them.
+    pub introductions: ByReferral,
+    /// Referrals received in answers to this node's asks, by what became
+    /// of them.
+    pub referrals: ByReferral,
+    pub asks: Asks,
+    pub tries: Tries,
+    pub places: Places,
+    pub fetches: Fetches,
+    pub haves: Haves,
+    pub conns: ConnsByKind,
+    pub phases: Phases,
+}
+
+/// Why one try of a potential peer failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TryFailure {
+    ConnectTimeout,
+    ConnectError,
+    RequestFailed,
+    /// Answered, with no checked record this node lacked.
+    Unserved,
+}
+
+/// A potential peer dropped and excluded after its last try failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exclusion {
+    pub community: CommunityId,
+    pub peer: EndpointId,
+    pub at_ms: i64,
+    /// Its failed tries, oldest first, as far as this node saw them since
+    /// it started.
+    pub failures: Vec<TryFailure>,
+}
+
+/// The counters.
+#[derive(Debug, Default)]
+pub(crate) struct Diag {
+    introductions: ByReferralCounters,
+    referrals: ByReferralCounters,
+    asks: [AtomicU64; 5],
+    tries: [AtomicU64; 8],
+    places: [[AtomicU64; 5]; 4],
+    fetches: [AtomicU64; 8],
+    haves: [AtomicU64; 6],
+    conns: [ConnCounters; 3],
+    phases: [PhaseCounters; 10],
+    /// Each potential peer's failed tries since its last success.
+    failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
+    exclusions: Mutex<Vec<Exclusion>>,
+    /// A hash of each peer's last `have` answer, with what was asked.
+    last_have: Mutex<HashMap<EndpointId, u64>>,
+}
+
+#[derive(Debug, Default)]
+struct ByReferralCounters([AtomicU64; 6]);
+
+impl ByReferralCounters {
+    fn add(&self, r: Referral) {
+        let i = match r {
+            Referral::Taken => 0,
+            Referral::Known => 1,
+            Referral::Excluded => 2,
+            Referral::TooMany => 3,
+            Referral::Full => 4,
+            Referral::NotSubscribed => 5,
+        };
+        self.0[i].fetch_add(1, Relaxed);
+    }
+
+    fn now(&self) -> ByReferral {
+        let v = load(&self.0);
+        ByReferral {
+            taken: v[0],
+            known: v[1],
+            excluded: v[2],
+            too_many: v[3],
+            full: v[4],
+            not_subscribed: v[5],
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ConnCounters([AtomicU64; 10]);
+
+#[derive(Debug, Default)]
+struct PhaseCounters {
+    count: AtomicU64,
+    micros: AtomicU64,
+    max_micros: AtomicU64,
+}
+
+fn load<const N: usize>(a: &[AtomicU64; N]) -> [u64; N] {
+    std::array::from_fn(|i| a[i].load(Relaxed))
+}
+
+fn bump(a: &AtomicU64) {
+    a.fetch_add(1, Relaxed);
+}
+
+/// A place's kind, for `Diag::place`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaceKind {
+    Partner = 0,
+    Unworked = 1,
+    Potential = 2,
+    Fallback = 3,
+}
+
+/// What came of a pull at one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaceOutcome {
+    Attempt,
+    Answered { records: usize },
+    Failed,
+}
+
+/// What a connection was for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnKind {
+    Pull = 0,
+    Have = 1,
+    Referral = 2,
+}
+
+/// How a connection attempt ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Connected {
+    Done(Duration),
+    TimedOut,
+    Errored,
+}
+
+/// A step of an ask for referrals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ask {
+    Asked,
+    Answered { referrals: usize },
+    Failed,
+}
+
+/// A step of a try of a potential peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Try {
+    Attempted,
+    NoneLeft,
+    Served,
+    Failed(TryFailure),
+}
+
+/// A step of a file fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fetch {
+    Picked,
+    AlreadyHeld,
+    NoPeers,
+    Started { sources: usize },
+    Done,
+    Failed,
+    Stopped,
+}
+
+/// A phase of a round, for `Diag::phase`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhaseKind {
+    Expire = 0,
+    FitRoom = 1,
+    ForgetQuiet = 2,
+    PullPlaces = 3,
+    SurveyCopies = 4,
+    Standing = 5,
+    Owner = 6,
+    FetchFiles = 7,
+    Releases = 8,
+    Round = 9,
+}
+
+impl Diag {
+    pub(crate) fn introduction(&self, r: Referral) {
+        self.introductions.add(r);
+    }
+
+    pub(crate) fn referral(&self, r: Referral) {
+        self.referrals.add(r);
+    }
+
+    pub(crate) fn ask(&self, a: Ask) {
+        match a {
+            Ask::Asked => bump(&self.asks[0]),
+            Ask::Answered { referrals: 0 } => bump(&self.asks[2]),
+            Ask::Answered { referrals } => {
+                bump(&self.asks[1]);
+                self.asks[4].fetch_add(referrals as u64, Relaxed);
+            }
+            Ask::Failed => bump(&self.asks[3]),
+        }
+    }
+
+    /// A try's step. A failure is remembered against `peer` until it's
+    /// served or excluded (`Diag::excluded`).
+    pub(crate) fn try_(&self, community: &CommunityId, peer: &EndpointId, t: Try) {
+        let i = match t {
+            Try::Attempted => 0,
+            Try::NoneLeft => 1,
+            Try::Served => {
+                lock(&self.failures).remove(&(*community, *peer));
+                2
+            }
+            Try::Failed(f) => {
+                lock(&self.failures)
+                    .entry((*community, *peer))
+                    .or_default()
+                    .push(f);
+                match f {
+                    TryFailure::ConnectTimeout => 3,
+                    TryFailure::ConnectError => 4,
+                    TryFailure::RequestFailed => 5,
+                    TryFailure::Unserved => 6,
+                }
+            }
+        };
+        bump(&self.tries[i]);
+    }
+
+    /// `peer`'s last try failed and it was excluded.
+    pub(crate) fn excluded(&self, community: &CommunityId, peer: &EndpointId, at_ms: i64) {
+        bump(&self.tries[7]);
+        let failures = lock(&self.failures)
+            .remove(&(*community, *peer))
+            .unwrap_or_default();
+        lock(&self.exclusions).push(Exclusion {
+            community: *community,
+            peer: *peer,
+            at_ms,
+            failures,
+        });
+    }
+
+    pub(crate) fn place(&self, kind: PlaceKind, o: PlaceOutcome) {
+        let p = &self.places[kind as usize];
+        match o {
+            PlaceOutcome::Attempt => bump(&p[0]),
+            PlaceOutcome::Answered { records } => {
+                bump(&p[1]);
+                if records > 0 {
+                    bump(&p[3]);
+                    p[4].fetch_add(records as u64, Relaxed);
+                }
+            }
+            PlaceOutcome::Failed => bump(&p[2]),
+        }
+    }
+
+    pub(crate) fn fetch(&self, f: Fetch) {
+        let i = match f {
+            Fetch::Picked => 0,
+            Fetch::AlreadyHeld => 1,
+            Fetch::NoPeers => 2,
+            Fetch::Started { sources } => {
+                self.fetches[7].fetch_add(sources as u64, Relaxed);
+                3
+            }
+            Fetch::Done => 4,
+            Fetch::Failed => 5,
+            Fetch::Stopped => 6,
+        };
+        bump(&self.fetches[i]);
+    }
+
+    /// A `have` ask of `peer` about `asked`, and its answer if it came.
+    pub(crate) fn have<T: std::hash::Hash>(
+        &self,
+        peer: &EndpointId,
+        asked: &[T],
+        held: Option<&[T]>,
+    ) {
+        bump(&self.haves[0]);
+        self.haves[3].fetch_add(asked.len() as u64, Relaxed);
+        let Some(held) = held else {
+            bump(&self.haves[2]);
+            return;
+        };
+        bump(&self.haves[1]);
+        self.haves[4].fetch_add(held.len() as u64, Relaxed);
+        let hash = {
+            use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+            BuildHasherDefault::<DefaultHasher>::default().hash_one((asked, held))
+        };
+        if lock(&self.last_have).insert(*peer, hash) == Some(hash) {
+            bump(&self.haves[5]);
+        }
+    }
+
+    pub(crate) fn conn(&self, kind: ConnKind, c: Connected) {
+        let a = &self.conns[kind as usize].0;
+        bump(&a[0]);
+        match c {
+            Connected::Done(took) => {
+                bump(&a[1]);
+                let ms = took.as_millis() as u64;
+                bump(
+                    &a[match ms {
+                        0..10 => 4,
+                        10..100 => 5,
+                        100..1000 => 6,
+                        _ => 7,
+                    }],
+                );
+                a[8].fetch_add(ms, Relaxed);
+                a[9].fetch_max(ms, Relaxed);
+            }
+            Connected::TimedOut => bump(&a[2]),
+            Connected::Errored => bump(&a[3]),
+        }
+    }
+
+    pub(crate) fn phase(&self, kind: PhaseKind, took: Duration) {
+        let p = &self.phases[kind as usize];
+        let us = took.as_micros() as u64;
+        bump(&p.count);
+        p.micros.fetch_add(us, Relaxed);
+        p.max_micros.fetch_max(us, Relaxed);
+    }
+
+    pub(crate) fn take_exclusions(&self) -> Vec<Exclusion> {
+        std::mem::take(&mut *lock(&self.exclusions))
+    }
+
+    pub(crate) fn now(&self) -> CommunityDiag {
+        let a = load(&self.asks);
+        let t = load(&self.tries);
+        let place = |k: usize| {
+            let p = load(&self.places[k]);
+            Place {
+                attempts: p[0],
+                answered: p[1],
+                failed: p[2],
+                served: p[3],
+                records: p[4],
+            }
+        };
+        let f = load(&self.fetches);
+        let h = load(&self.haves);
+        let conn = |k: usize| {
+            let c = load(&self.conns[k].0);
+            Conns {
+                attempts: c[0],
+                done: c[1],
+                timed_out: c[2],
+                errored: c[3],
+                under_10ms: c[4],
+                under_100ms: c[5],
+                under_1s: c[6],
+                over_1s: c[7],
+                connect_ms: c[8],
+                max_connect_ms: c[9],
+            }
+        };
+        let phase = |k: usize| {
+            let p = &self.phases[k];
+            Phase {
+                count: p.count.load(Relaxed),
+                micros: p.micros.load(Relaxed),
+                max_micros: p.max_micros.load(Relaxed),
+            }
+        };
+        CommunityDiag {
+            introductions: self.introductions.now(),
+            referrals: self.referrals.now(),
+            asks: Asks {
+                asked: a[0],
+                answered: a[1],
+                empty: a[2],
+                failed: a[3],
+                referrals: a[4],
+            },
+            tries: Tries {
+                attempted: t[0],
+                none_left: t[1],
+                served: t[2],
+                connect_timeout: t[3],
+                connect_error: t[4],
+                request_failed: t[5],
+                unserved: t[6],
+                excluded: t[7],
+            },
+            places: Places {
+                partner: place(0),
+                unworked: place(1),
+                potential: place(2),
+                fallback: place(3),
+            },
+            fetches: Fetches {
+                picked: f[0],
+                already_held: f[1],
+                no_peers: f[2],
+                started: f[3],
+                done: f[4],
+                failed: f[5],
+                stopped: f[6],
+                sources: f[7],
+            },
+            haves: Haves {
+                asked: h[0],
+                answered: h[1],
+                failed: h[2],
+                files_asked: h[3],
+                files_held: h[4],
+                repeats: h[5],
+            },
+            conns: ConnsByKind {
+                pull: conn(0),
+                have: conn(1),
+                referral: conn(2),
+            },
+            phases: Phases {
+                expire: phase(0),
+                fit_room: phase(1),
+                forget_quiet: phase(2),
+                pull_places: phase(3),
+                survey_copies: phase(4),
+                standing: phase(5),
+                owner: phase(6),
+                fetch_files: phase(7),
+                releases: phase(8),
+                round: phase(9),
+            },
+        }
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Sums, for adding nodes together, and differences, for what happened
+/// between two copies. Maxima are kept as the larger of the two either
+/// way: a node's max since it started.
+pub trait Tally: Copy {
+    fn combine(&self, other: &Self, sub: bool) -> Self;
+}
+
+macro_rules! tally {
+    ($t:ty { $($f:ident),* } max { $($m:ident),* }) => {
+        impl Tally for $t {
+            fn combine(&self, o: &Self, sub: bool) -> Self {
+                Self {
+                    $($f: if sub { self.$f.saturating_sub(o.$f) } else { self.$f + o.$f },)*
+                    $($m: self.$m.max(o.$m),)*
+                }
+            }
+        }
+    };
+}
+
+tally!(ByReferral { taken, known, excluded, too_many, full, not_subscribed } max {});
+tally!(Asks { asked, answered, empty, failed, referrals } max {});
+tally!(Tries { attempted, none_left, served, connect_timeout, connect_error, request_failed, unserved, excluded } max {});
+tally!(Place { attempts, answered, failed, served, records } max {});
+tally!(Fetches { picked, already_held, no_peers, started, done, failed, stopped, sources } max {});
+tally!(Haves { asked, answered, failed, files_asked, files_held, repeats } max {});
+tally!(Conns { attempts, done, timed_out, errored, under_10ms, under_100ms, under_1s, over_1s, connect_ms } max { max_connect_ms });
+tally!(Phase { count, micros } max { max_micros });
+
+macro_rules! tally_of {
+    ($t:ty { $($f:ident),* }) => {
+        impl Tally for $t {
+            fn combine(&self, o: &Self, sub: bool) -> Self {
+                Self { $($f: self.$f.combine(&o.$f, sub),)* }
+            }
+        }
+    };
+}
+
+tally_of!(Places {
+    partner,
+    unworked,
+    potential,
+    fallback
+});
+tally_of!(ConnsByKind {
+    pull,
+    have,
+    referral
+});
+tally_of!(Phases {
+    expire,
+    fit_room,
+    forget_quiet,
+    pull_places,
+    survey_copies,
+    standing,
+    owner,
+    fetch_files,
+    releases,
+    round
+});
+tally_of!(CommunityDiag {
+    introductions,
+    referrals,
+    asks,
+    tries,
+    places,
+    fetches,
+    haves,
+    conns,
+    phases
+});
+
+impl CommunityDiag {
+    /// What happened between `earlier` and this. Maxima stay since start.
+    pub fn since(&self, earlier: &Self) -> Self {
+        self.combine(earlier, true)
+    }
+
+    /// This and `other` together, as of two nodes.
+    pub fn plus(&self, other: &Self) -> Self {
+        self.combine(other, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(n: u8) -> EndpointId {
+        iroh::SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    #[test]
+    fn counts_and_an_exclusion_with_its_causes() {
+        let d = Diag::default();
+        let c = CommunityId::from_bytes([1; 32]);
+        d.introduction(Referral::Taken);
+        d.introduction(Referral::Full);
+        d.referral(Referral::Excluded);
+        d.ask(Ask::Asked);
+        d.ask(Ask::Answered { referrals: 3 });
+        d.try_(&c, &peer(2), Try::Failed(TryFailure::ConnectTimeout));
+        d.try_(&c, &peer(2), Try::Failed(TryFailure::Unserved));
+        d.excluded(&c, &peer(2), 7);
+        d.place(PlaceKind::Potential, PlaceOutcome::Answered { records: 2 });
+        d.conn(ConnKind::Pull, Connected::Done(Duration::from_millis(150)));
+        d.phase(PhaseKind::Round, Duration::from_millis(3));
+        d.have(&peer(3), &[1, 2], Some(&[1]));
+        d.have(&peer(3), &[1, 2], Some(&[1]));
+        let now = d.now();
+        assert_eq!((now.introductions.taken, now.introductions.full), (1, 1));
+        assert_eq!(now.referrals.excluded, 1);
+        assert_eq!((now.asks.answered, now.asks.referrals), (1, 3));
+        assert_eq!(
+            (
+                now.tries.connect_timeout,
+                now.tries.unserved,
+                now.tries.excluded
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(now.places.potential.records, 2);
+        assert_eq!(
+            (now.conns.pull.under_1s, now.conns.pull.max_connect_ms),
+            (1, 150)
+        );
+        assert_eq!(now.phases.round.micros, 3000);
+        assert_eq!((now.haves.answered, now.haves.repeats), (2, 1));
+        let ex = d.take_exclusions();
+        assert_eq!(
+            ex[0].failures,
+            vec![TryFailure::ConnectTimeout, TryFailure::Unserved]
+        );
+        assert!(d.take_exclusions().is_empty());
+        let both = now.plus(&now);
+        assert_eq!(both.since(&now), now);
+    }
+}

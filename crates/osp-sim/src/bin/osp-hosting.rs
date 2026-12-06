@@ -70,6 +70,18 @@ enum Part {
         days: i64,
         #[arg(long)]
         trial_hours: Option<i64>,
+        /// The cap on every wait for a peer that doesn't answer, in
+        /// seconds.
+        #[arg(long, default_value_t = 1.0)]
+        wait_secs: f64,
+        /// Nodes don't record their community decisions: measures what
+        /// recording costs.
+        #[arg(long)]
+        no_decision_record: bool,
+        /// Hours to profile with `perf`, 10 minutes of wall time from each
+        /// one's start, such as `96,120`.
+        #[arg(long, value_delimiter = ',')]
+        perf_hours: Vec<i64>,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -170,6 +182,9 @@ async fn main() -> Result<()> {
             subscribers,
             days,
             trial_hours,
+            wait_secs,
+            no_decision_record,
+            perf_hours,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -178,6 +193,9 @@ async fn main() -> Result<()> {
                 subscribers,
                 days,
                 trial_hours,
+                wait: std::time::Duration::from_secs_f64(wait_secs),
+                decision_record: !no_decision_record,
+                perf_hours,
             };
             println!("{}", growth::run(&s).await?);
         }

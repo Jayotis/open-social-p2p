@@ -15,10 +15,11 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub use crate::community_copies::{CommunityDecision, FileEstimate};
+pub use crate::community_diag::{ByReferral, CommunityDiag, Exclusion, Phase, Place, TryFailure};
 pub use crate::community_traffic::CommunityTraffic;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
@@ -44,6 +45,7 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
+    community_diag::{Ask, ConnKind, Connected, Fetch, PhaseKind, PlaceKind, PlaceOutcome, Try},
     db::{
         BlobHold,
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
@@ -347,6 +349,7 @@ impl Core {
             }
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
+                self.community_diag.introduction(taken);
                 debug!(?taken, "an introduction for {}", community.fmt_short());
                 Ok(CommunityResponse::Introduced)
             }
@@ -399,6 +402,15 @@ impl Core {
     /// checking for 10 minutes are removed.
     pub(crate) async fn pull_communities(&self) -> Result<Pulled> {
         let _one = self.pulling_communities.lock().await;
+        let round = Instant::now();
+        let pulled = self.pull_communities_phases().await;
+        self.community_diag.phase(PhaseKind::Round, round.elapsed());
+        pulled
+    }
+
+    /// `pull_communities`, each phase timed.
+    async fn pull_communities_phases(&self) -> Result<Pulled> {
+        let mut timer = Timer::new(&self.community_diag);
         let expired = self.db.expire_community_pending(now_ms())?;
         if expired > 0 {
             debug!("{expired} community records waited too long and were let go");
@@ -422,12 +434,15 @@ impl Core {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         self.store.let_go(&freed).await;
+        timer.lap(PhaseKind::Expire);
         // The owner's limits first, at once (§4.4).
         self.fit_community_room().await?;
+        timer.lap(PhaseKind::FitRoom);
         let forgotten = self.db.forget_quiet_peers(now_ms())?;
         if forgotten > 0 {
             debug!("{forgotten} community peers served nothing checked for 14 days");
         }
+        timer.lap(PhaseKind::ForgetQuiet);
         let mut pulled = Pulled::default();
         let mut active: Vec<CommunityId> = self
             .db
@@ -445,7 +460,9 @@ impl Core {
         }
         for community in &active {
             self.pull_places(community, &mut pulled).await?;
+            timer.lap(PhaseKind::PullPlaces);
             self.survey_copies(community).await?;
+            timer.lap(PhaseKind::SurveyCopies);
             // One batch of its vouchers' walks a round, so a long walk
             // takes turns with sync and never crowds it out (ADR 0048,
             // "Issuer basis").
@@ -467,6 +484,7 @@ impl Core {
             self.db
                 .note_owner_held(community, &self.signer.identity(), now_ms())?;
             self.rejoin_if_due(community)?;
+            timer.lap(PhaseKind::Standing);
         }
         // Once a day, the owner's vouchers due, after the walks so its own
         // standing is as known as it can be (ADR 0048 §5.2).
@@ -476,10 +494,13 @@ impl Core {
         // Shares by what each community wants now, with the copies just
         // counted; then each community's scarcest files in turn.
         let mut budget = self.community_budget(now_ms())?;
+        timer.lap(PhaseKind::Owner);
         for community in &active {
             self.fetch_community_files(community, &mut budget).await?;
         }
+        timer.lap(PhaseKind::FetchFiles);
         self.run_due_releases().await?;
+        timer.lap(PhaseKind::Releases);
         Ok(pulled)
     }
 
@@ -510,11 +531,18 @@ impl Core {
         let potential = self.db.potential_due(community, now)?;
         let mut used = HashSet::new();
         let mut answered = false;
+        let diag = &self.community_diag;
         let result = async {
-            for kind in [partners, unworked, potential.clone()] {
+            for (kind, place) in [
+                (partners, PlaceKind::Partner),
+                (unworked, PlaceKind::Unworked),
+                (potential.clone(), PlaceKind::Potential),
+            ] {
+                let mut place = place;
                 let mut candidates = shuffled(kind);
                 candidates.retain(|p| !used.contains(p));
                 if candidates.is_empty() {
+                    place = PlaceKind::Fallback;
                     candidates = shuffled(reachable.clone());
                     candidates.retain(|p| !used.contains(p));
                 }
@@ -525,21 +553,49 @@ impl Core {
                     used.insert(peer);
                     let is_try = potential.contains(&peer);
                     if is_try && !self.db.note_try(community, &peer, now_ms())? {
+                        diag.try_(community, &peer, Try::NoneLeft);
                         debug!("the node's tries for today are used up");
                         break;
                     }
-                    match self.pull_community(community, peer, pulled).await {
+                    if is_try {
+                        diag.try_(community, &peer, Try::Attempted);
+                    }
+                    diag.place(place, PlaceOutcome::Attempt);
+                    let before = pulled.stored;
+                    let done = self.pull_community(community, peer, pulled).await;
+                    diag.place(
+                        place,
+                        match &done {
+                            Ok(_) => PlaceOutcome::Answered {
+                                records: pulled.stored - before,
+                            },
+                            Err(_) => PlaceOutcome::Failed,
+                        },
+                    );
+                    let failure = match &done {
+                        Ok(true) => None,
+                        Ok(false) => Some(TryFailure::Unserved),
+                        Err(e) => Some(match e.downcast_ref::<ConnectFailure>() {
+                            Some(ConnectFailure::TimedOut) => TryFailure::ConnectTimeout,
+                            Some(ConnectFailure::Errored) => TryFailure::ConnectError,
+                            None => TryFailure::RequestFailed,
+                        }),
+                    };
+                    if is_try {
+                        diag.try_(community, &peer, failure.map_or(Try::Served, Try::Failed));
+                    }
+                    match done {
                         Ok(served) => {
                             answered = true;
                             if is_try && !served {
-                                self.db.note_try_failed(community, &peer, now_ms())?;
+                                self.try_failed(community, &peer)?;
                             }
                             break;
                         }
                         Err(e) => {
                             pulled.failed += 1;
                             if is_try {
-                                self.db.note_try_failed(community, &peer, now_ms())?;
+                                self.try_failed(community, &peer)?;
                             } else {
                                 self.db.note_unanswered(community, &peer, now_ms())?;
                             }
@@ -561,6 +617,16 @@ impl Core {
         result
     }
 
+    /// Notes a failed try of the potential peer `peer`, and counts the
+    /// exclusion if it was its last.
+    fn try_failed(&self, community: &CommunityId, peer: &EndpointId) -> Result<()> {
+        let now = now_ms();
+        if self.db.note_try_failed(community, peer, now)? {
+            self.community_diag.excluded(community, peer, now);
+        }
+        Ok(())
+    }
+
     /// Fetches files live records of `community` use that this node doesn't
     /// hold for it (ADR 0047 §4.3), at most `MAX_FILES_AT_ONCE` at once for
     /// the whole node, as rounds take the communities in turn: the scarcest
@@ -579,25 +645,39 @@ impl Core {
         }
         let hold = BlobHold::community(community);
         let mut fetches = Vec::new();
+        let diag = &self.community_diag;
         for f in self.files_to_fetch(community, budget, MAX_FILES_AT_ONCE)? {
             let (blob, size) = (f.blob, f.size);
+            diag.fetch(Fetch::Picked);
             if self.store.hold_if_complete(&blob, hold).await? {
+                diag.fetch(Fetch::AlreadyHeld);
                 continue;
             }
             let peers = shuffled(self.db.reachable_ready(community, now_ms())?);
             if peers.is_empty() {
+                diag.fetch(Fetch::NoPeers);
                 break;
             }
+            diag.fetch(Fetch::Started {
+                sources: peers.len(),
+            });
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
             fetches.push(async move {
                 let _fetching = Fetching::start(&self.community_room);
                 let fetched = self.store.download(&blob, sources, hold, size);
                 tokio::select! {
                     fetched = fetched => match fetched {
-                        Ok(_) => debug!(blob = %blob.fmt_short(), "fetched a community's file"),
-                        Err(e) => debug!(blob = %blob.fmt_short(), "a community's file didn't come: {e:#}"),
+                        Ok(_) => {
+                            diag.fetch(Fetch::Done);
+                            debug!(blob = %blob.fmt_short(), "fetched a community's file")
+                        }
+                        Err(e) => {
+                            diag.fetch(Fetch::Failed);
+                            debug!(blob = %blob.fmt_short(), "a community's file didn't come: {e:#}")
+                        }
                     },
                     () = self.until_inactive(community) => {
+                        diag.fetch(Fetch::Stopped);
                         debug!(blob = %blob.fmt_short(), "a community's fetch stopped with its subscription");
                     }
                 }
@@ -632,14 +712,44 @@ impl Core {
         if !self.db.take_referral_turn(community, &peer, now_ms())? {
             return Ok(());
         }
-        let conn = tokio::time::timeout(
-            network_wait(PULL_WAIT),
-            media
-                .endpoint
-                .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
-        )
-        .await
-        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        self.community_diag.ask(Ask::Asked);
+        let asked = self.ask_referrals_of(community, peer, media).await;
+        self.community_diag.ask(match &asked {
+            Ok(peers) => Ask::Answered {
+                referrals: peers.len(),
+            },
+            Err(_) => Ask::Failed,
+        });
+        let me = media.endpoint.id();
+        for referred in asked?.into_iter().take(MAX_REFERRALS) {
+            if referred == me || referred == peer {
+                continue;
+            }
+            let taken = self
+                .db
+                .add_referral(community, &referred, &peer, now_ms())?;
+            self.community_diag.referral(taken);
+            debug!(?taken, "a referral for {}", community.fmt_short());
+        }
+        Ok(())
+    }
+
+    /// The introduction and the ask of `ask_referrals`: the referrals `peer`
+    /// answered with.
+    async fn ask_referrals_of(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        media: &crate::endpoints::OwnEndpoint,
+    ) -> Result<Vec<EndpointId>> {
+        let conn = self
+            .measured_connect(
+                ConnKind::Referral,
+                media
+                    .endpoint
+                    .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
+            )
+            .await?;
         let introduced = ask(
             &conn,
             &CommunityRequest::Introduce {
@@ -663,17 +773,7 @@ impl Core {
         let CommunityResponse::Peers { peers } = asked? else {
             bail!("it answered `peers` with something else");
         };
-        let me = media.endpoint.id();
-        for referred in peers.into_iter().take(MAX_REFERRALS) {
-            if referred == me || referred == peer {
-                continue;
-            }
-            let taken = self
-                .db
-                .add_referral(community, &referred, &peer, now_ms())?;
-            debug!(?taken, "a referral for {}", community.fmt_short());
-        }
-        Ok(())
+        Ok(peers)
     }
 
     /// The owner adds a contact for a community subscribed to (ADR 0047
@@ -809,7 +909,7 @@ impl Core {
         community: &CommunityId,
         peer: EndpointId,
     ) -> Result<Option<SignedObject>> {
-        let (_lease, conn) = self.connect_viewing(peer).await?;
+        let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
         let found = founding_over(&conn, community).await;
         conn.close(0u32.into(), b"done");
         found
@@ -822,7 +922,11 @@ impl Core {
         peer: EndpointId,
         req: &CommunityRequest,
     ) -> Result<CommunityResponse> {
-        let (_lease, conn) = self.connect_viewing(peer).await?;
+        let kind = match req {
+            CommunityRequest::Have { .. } => ConnKind::Have,
+            _ => ConnKind::Pull,
+        };
+        let (_lease, conn) = self.connect_viewing(peer, kind).await?;
         let answer = ask(&conn, req).await;
         conn.close(0u32.into(), b"done");
         answer
@@ -834,18 +938,48 @@ impl Core {
     async fn connect_viewing(
         &self,
         peer: EndpointId,
+        kind: ConnKind,
     ) -> Result<(crate::viewing::Lease<'_>, Connection)> {
         let lease = self.viewing.lease(peer, || self.viewing_endpoint()).await?;
-        let conn = tokio::time::timeout(
-            network_wait(PULL_WAIT),
-            lease
-                .inner
-                .endpoint
-                .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
-        )
-        .await
-        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let conn = self
+            .measured_connect(
+                kind,
+                lease
+                    .inner
+                    .endpoint
+                    .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
+            )
+            .await?;
         Ok((lease, conn))
+    }
+
+    /// `connect` within the pull wait, counted by `kind`. A failure says
+    /// whether it timed out (`ConnectFailure`).
+    async fn measured_connect<E>(
+        &self,
+        kind: ConnKind,
+        connect: impl std::future::Future<Output = std::result::Result<Connection, E>>,
+    ) -> Result<Connection>
+    where
+        E: std::error::Error + Send + Sync + 'static,
+    {
+        let began = Instant::now();
+        let done = tokio::time::timeout(network_wait(PULL_WAIT), connect).await;
+        let diag = &self.community_diag;
+        match done {
+            Ok(Ok(conn)) => {
+                diag.conn(kind, Connected::Done(began.elapsed()));
+                Ok(conn)
+            }
+            Ok(Err(e)) => {
+                diag.conn(kind, Connected::Errored);
+                Err(anyhow::Error::new(e).context(ConnectFailure::Errored))
+            }
+            Err(_) => {
+                diag.conn(kind, Connected::TimedOut);
+                Err(anyhow::Error::new(ConnectFailure::TimedOut))
+            }
+        }
     }
 
     /// A founding record a peer sent, checked as founding `community`
@@ -1261,7 +1395,7 @@ impl Core {
         peer: EndpointId,
         pulled: &mut Pulled,
     ) -> Result<bool> {
-        let (_lease, conn) = self.connect_viewing(peer).await?;
+        let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
         let mut served = false;
         if self.db.needs_check(community, &peer, now_ms())? {
             match founding_over(&conn, community).await {
@@ -1310,6 +1444,48 @@ async fn founding_over(conn: &Connection, community: &CommunityId) -> Result<Opt
     Ok(records
         .into_iter()
         .find(|obj| obj.id() == community.founding()))
+}
+
+/// Why a connection to a peer's media endpoint failed: it didn't answer
+/// within the wait, or the attempt failed. On the error, so a try's
+/// failure can be counted by cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectFailure {
+    TimedOut,
+    Errored,
+}
+
+impl std::fmt::Display for ConnectFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TimedOut => "its media endpoint didn't answer in time",
+            Self::Errored => "couldn't connect to its media endpoint",
+        })
+    }
+}
+
+impl std::error::Error for ConnectFailure {}
+
+/// Times the phases of a round, one after another.
+struct Timer<'a> {
+    diag: &'a crate::community_diag::Diag,
+    since: Instant,
+}
+
+impl<'a> Timer<'a> {
+    fn new(diag: &'a crate::community_diag::Diag) -> Self {
+        Self {
+            diag,
+            since: Instant::now(),
+        }
+    }
+
+    /// The time since the last lap, to `phase`.
+    fn lap(&mut self, phase: PhaseKind) {
+        let now = Instant::now();
+        self.diag.phase(phase, now - self.since);
+        self.since = now;
+    }
 }
 
 /// `v` in a random order.
@@ -1689,6 +1865,23 @@ impl Node {
     /// (ADR 0047 §4.6). For `osp-sim`.
     pub fn community_traffic(&self) -> crate::community_traffic::CommunityTraffic {
         self.core.store.traffic.now()
+    }
+
+    /// What the node's community rounds did since it started, counted
+    /// (P12 4.6's diagnostic). For `osp-sim`.
+    pub fn community_diag(&self) -> CommunityDiag {
+        self.core.community_diag.now()
+    }
+
+    /// The potential peers excluded since the last call, with the causes
+    /// of their failed tries. For `osp-sim`.
+    pub fn take_community_exclusions(&self) -> Vec<Exclusion> {
+        self.core.community_diag.take_exclusions()
+    }
+
+    /// Rows in each community table, by table name. For `osp-sim`.
+    pub fn community_table_rows(&self) -> Result<Vec<(String, u64)>> {
+        self.core.db.community_table_rows()
     }
 
     /// `community`'s peers: reachable, then potential (ADR 0047 §4.2). For

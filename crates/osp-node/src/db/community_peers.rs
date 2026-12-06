@@ -275,14 +275,39 @@ impl Db {
         Ok(true)
     }
 
+    /// Rows in each table whose name starts `community`, by name: how the
+    /// community state grows (P12 4.6's diagnostic).
+    pub(crate) fn community_table_rows(&self) -> Result<Vec<(String, u64)>> {
+        let conn = self.conn();
+        let names: Vec<String> = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table' AND name LIKE 'community%' ORDER BY name",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        names
+            .into_iter()
+            .map(|name| {
+                // The names come from the schema, never from outside.
+                let rows: i64 =
+                    conn.query_row(&format!("SELECT COUNT(*) FROM \"{name}\""), [], |r| {
+                        r.get(0)
+                    })?;
+                Ok((name, rows as u64))
+            })
+            .collect()
+    }
+
     /// A try of `peer` found no checked record: once its tries are spent
-    /// it's dropped, and not taken from a referral for 30 days.
+    /// it's dropped, and not taken from a referral for 30 days. True if it
+    /// was.
     pub(crate) fn note_try_failed(
         &self,
         community: &CommunityId,
         peer: &EndpointId,
         now: i64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
@@ -299,7 +324,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(spent > 0)
     }
 
     /// `peer` served a record of `community` that passed the checking path:
