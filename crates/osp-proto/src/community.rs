@@ -616,9 +616,10 @@ pub enum CommunityRequest {
     },
     /// Who the answering endpoint's work in `community` counts for on
     /// `day` (UTC, from the epoch), the day's worker (ADR 0048 §5.1). Asked
-    /// by a node about to credit that work, on a connection the answering
-    /// node has just served that community's records or file claims on;
-    /// for today or yesterday by its clock.
+    /// by a node about to credit that work. Answered to anyone, for a
+    /// community the answering node carries, for today or yesterday by its
+    /// clock only: records are public, so no earlier request could show the
+    /// asker carries the community. Asking is never work.
     Worker { community: CommunityId, day: i64 },
 }
 
