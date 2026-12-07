@@ -426,6 +426,14 @@ async fn a_waiting_copy_stays_when_its_room_isnt_needed() {
     assert_eq!(kim.community_releases_due_now().unwrap(), 1);
     kim.pull_communities().await.unwrap();
     assert!(held(&kim, &one.blob).await, "file 1 went though not needed");
+    // As in `a_scarce_file_takes_the_room_of_one_others_hold_checked_again`:
+    // Kim knows nothing current of file 2's copies, so a fetch tries 3 of
+    // her 4 peers at random. If Alice, the only holder, wasn't among them,
+    // the 3 said no and are left out, and the next round asks her.
+    if !held(&kim, &two.blob).await {
+        kim.pull_communities().await.unwrap();
+    }
+    assert!(held(&kim, &one.blob).await, "file 1 went though not needed");
     assert!(held(&kim, &two.blob).await, "file 2 didn't come");
     assert_eq!(kim.community_releases_due_now().unwrap(), 0);
 }
