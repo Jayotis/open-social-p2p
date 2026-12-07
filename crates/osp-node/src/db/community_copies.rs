@@ -354,6 +354,12 @@ impl Db {
     /// copies first, then claims never confirmed, at random among equals.
     /// Each with the size to check it by: the stored one if this node
     /// holds the file, otherwise the size its records give.
+    ///
+    /// Only what the day's budget could still check: none once the node
+    /// has had its 600, and no file that has had its 2. This runs every
+    /// round, so its cost follows the community's claims once over:
+    /// copies are counted a file at a time, and sizes looked up a file at
+    /// a time, not for each claim.
     pub(crate) fn claims_to_check(
         &self,
         community: &CommunityId,
@@ -361,27 +367,44 @@ impl Db {
         limit: usize,
     ) -> Result<Vec<(BlobHash, u64, EndpointId)>> {
         let conn = self.conn();
-        let sql = format!(
-            "SELECT blob, size, peer FROM (
-                 SELECT k.blob, k.peer, k.confirmed_ms,
-                     COALESCE((SELECT size FROM blobs WHERE hash = k.blob),
+        let day = day_of(now);
+        let spent: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM community_checks WHERE day = ?1",
+            params![day],
+            |r| r.get(0),
+        )?;
+        if spent >= CHECKS_A_DAY {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare_cached(
+            "WITH due AS (
+                 SELECT k.blob, k.peer, k.confirmed_ms FROM community_copies k
+                 WHERE k.community = ?1 AND (k.confirmed_ms IS NULL OR k.confirmed_ms < ?3)
+                   AND NOT EXISTS (SELECT 1 FROM community_checks x
+                                   WHERE x.day = ?5 AND x.blob = k.blob AND x.count >= ?6)),
+             files AS MATERIALIZED (
+                 SELECT f.blob,
+                     COALESCE((SELECT size FROM blobs WHERE hash = f.blob),
                               (SELECT MAX(size) FROM community_media m
-                               WHERE m.community = ?1 AND m.blob = k.blob)) AS size,
-                     {} AS copies
-                 FROM community_copies k
-                 WHERE k.community = ?1 AND (k.confirmed_ms IS NULL OR k.confirmed_ms < ?3))
-             WHERE size IS NOT NULL
-             ORDER BY copies, confirmed_ms IS NOT NULL, random() LIMIT ?4",
-            copies_of("k.blob")
-        );
-        let mut stmt = conn.prepare(&sql)?;
+                               WHERE m.community = ?1 AND m.blob = f.blob)) AS size,
+                     (SELECT COUNT(*) FROM community_copies c
+                      WHERE c.community = ?1 AND c.blob = f.blob AND c.confirmed_ms >= ?2)
+                         AS copies
+                 FROM (SELECT DISTINCT blob FROM due) f)
+             SELECT due.blob, files.size, due.peer
+             FROM due JOIN files ON files.blob = due.blob
+             WHERE files.size IS NOT NULL
+             ORDER BY files.copies, due.confirmed_ms IS NOT NULL, random() LIMIT ?4",
+        )?;
         let rows = stmt
             .query_map(
                 params![
                     community.to_string(),
                     now - CONFIRMED_FOR_MS,
                     now - RECHECK_AFTER_MS,
-                    limit as i64
+                    limit as i64,
+                    day,
+                    CHECKS_PER_FILE_A_DAY
                 ],
                 |r| {
                     Ok((
@@ -910,6 +933,289 @@ mod tests {
             }
         }
         assert_eq!(taken, CHECKS_A_DAY);
+    }
+
+    /// `blob` is one of `community`'s files, of `size`, as its records give.
+    fn media(db: &Db, c: &CommunityId, b: &BlobHash, size: i64) {
+        db.conn()
+            .execute(
+                "INSERT INTO community_media (record, community, blob, size)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![format!("r{b}"), c.to_string(), b.to_string(), size],
+            )
+            .unwrap();
+    }
+
+    /// Each claim's place in the order: its file's confirmed copies, and
+    /// whether it was ever confirmed.
+    fn keys(
+        db: &Db,
+        c: &CommunityId,
+        now: i64,
+        claims: &[(BlobHash, u64, EndpointId)],
+    ) -> Vec<(usize, bool)> {
+        claims
+            .iter()
+            .map(|(b, _, p)| {
+                let confirmed: Option<i64> = db
+                    .conn()
+                    .query_row(
+                        "SELECT confirmed_ms FROM community_copies
+                         WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+                        params![c.to_string(), b.to_string(), p.to_string()],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                (db.copies_elsewhere(c, b, now).unwrap(), confirmed.is_some())
+            })
+            .collect()
+    }
+
+    /// The query as it was before 2026-12-07, one count and size lookup a
+    /// claim: the reference the new one keeps the order of, and what the
+    /// benchmark compares it with.
+    fn claims_to_check_before(
+        db: &Db,
+        c: &CommunityId,
+        now: i64,
+        limit: usize,
+    ) -> Vec<(BlobHash, u64, EndpointId)> {
+        let conn = db.conn();
+        let sql = format!(
+            "SELECT blob, size, peer FROM (
+                 SELECT k.blob, k.peer, k.confirmed_ms,
+                     COALESCE((SELECT size FROM blobs WHERE hash = k.blob),
+                              (SELECT MAX(size) FROM community_media m
+                               WHERE m.community = ?1 AND m.blob = k.blob)) AS size,
+                     {} AS copies
+                 FROM community_copies k
+                 WHERE k.community = ?1 AND (k.confirmed_ms IS NULL OR k.confirmed_ms < ?3))
+             WHERE size IS NOT NULL
+             ORDER BY copies, confirmed_ms IS NOT NULL, random() LIMIT ?4",
+            copies_of("k.blob")
+        );
+        let mut stmt = conn.prepare(&sql).unwrap();
+        stmt.query_map(
+            params![
+                c.to_string(),
+                now - CONFIRMED_FOR_MS,
+                now - RECHECK_AFTER_MS,
+                limit as i64
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+        .map(|r| {
+            let (b, s, p) = r.unwrap();
+            (b.parse().unwrap(), s as u64, p.parse().unwrap())
+        })
+        .collect()
+    }
+
+    /// A community of `files` files, each claimed by `peers` peers: some
+    /// claims never confirmed, some confirmed over a day ago (due again),
+    /// some confirmed within the day (not due), mixed by a fixed seed so
+    /// files have different confirmed copies.
+    fn claims_world(db: &Db, c: &CommunityId, files: u32, peers: u32, seed: u64) {
+        let mut x = seed | 1;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let conn = db.conn();
+        let tx = conn.unchecked_transaction().unwrap();
+        for f in 0..files {
+            let b = BlobHash::from_bytes(blake3::hash(&f.to_le_bytes()).into());
+            tx.execute(
+                "INSERT INTO community_media (record, community, blob, size)
+                 VALUES (?1, ?2, ?3, 1000)",
+                params![format!("r{f}"), c.to_string(), b.to_string()],
+            )
+            .unwrap();
+            for p in 0..peers {
+                let peer =
+                    iroh::SecretKey::from_bytes(blake3::hash(&p.to_le_bytes()).as_bytes()).public();
+                let confirmed = match next() % 3 {
+                    0 => None,
+                    1 => Some(T0 - 2 * DAY_MS),
+                    _ => Some(T0 - DAY_MS / 2),
+                };
+                tx.execute(
+                    "INSERT INTO community_copies (community, blob, peer, claimed_ms, confirmed_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        c.to_string(),
+                        b.to_string(),
+                        peer.to_string(),
+                        T0 - DAY_MS,
+                        confirmed
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+
+    /// Claims due a check: the files with the fewest confirmed copies
+    /// first, then claims never confirmed; none confirmed within the day,
+    /// none of a file with no size to check it by.
+    #[test]
+    fn claims_are_checked_scarcest_and_never_confirmed_first() {
+        let (_dir, db) = temp_db();
+        let c = community(1);
+        for b in 1..=3 {
+            media(&db, &c, &blob(b), 10);
+        }
+        // File 1: 2 copies confirmed within the day, a claim confirmed 2
+        // days ago, and one never confirmed. File 2: no copies, a claim
+        // confirmed 2 days ago and one never confirmed. File 3: one copy.
+        // File 4 has no size.
+        for p in [1, 2] {
+            db.note_confirmed(&c, &blob(1), &peer(p), T0).unwrap();
+        }
+        db.note_confirmed(&c, &blob(1), &peer(3), T0 - 2 * DAY_MS)
+            .unwrap();
+        db.note_confirmed(&c, &blob(2), &peer(3), T0 - 2 * DAY_MS)
+            .unwrap();
+        db.note_confirmed(&c, &blob(3), &peer(1), T0).unwrap();
+        for b in [1, 2, 4] {
+            db.note_claims(&c, &peer(4), &[blob(b)], &[blob(b)], T0)
+                .unwrap();
+        }
+        let got: Vec<(BlobHash, EndpointId)> = db
+            .claims_to_check(&c, T0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(b, size, p)| {
+                assert_eq!(size, 10);
+                (b, p)
+            })
+            .collect();
+        // File 2's 2 claims have no confirmed copies behind them; file 1's
+        // have 2 (the claim confirmed 2 days ago counts for 7). The
+        // never-confirmed one first in each.
+        assert_eq!(
+            got,
+            [
+                (blob(2), peer(4)),
+                (blob(2), peer(3)),
+                (blob(1), peer(4)),
+                (blob(1), peer(3)),
+            ]
+        );
+        assert_eq!(db.claims_to_check(&c, T0, 1).unwrap().len(), 1);
+        // Another community's claims are its own.
+        assert!(
+            db.claims_to_check(&community(2), T0, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// No claim of a file that has had its 2 checks today, and none at all
+    /// once the node has had its 600; the next day they're due again.
+    #[test]
+    fn claims_to_check_stay_within_the_days_budget() {
+        let (_dir, db) = temp_db();
+        let c = community(1);
+        for b in [1, 2] {
+            media(&db, &c, &blob(b), 10);
+            db.note_claims(&c, &peer(1), &[blob(b)], &[blob(b)], T0)
+                .unwrap();
+        }
+        assert!(db.take_estimate_check(&blob(1), T0).unwrap());
+        // One check left for file 1: still due.
+        assert_eq!(db.claims_to_check(&c, T0, 10).unwrap().len(), 2);
+        assert!(db.take_estimate_check(&blob(1), T0).unwrap());
+        let due: Vec<BlobHash> = db
+            .claims_to_check(&c, T0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(b, _, _)| b)
+            .collect();
+        assert_eq!(due, [blob(2)]);
+        let mut i = 0u16;
+        while db.claims_to_check(&c, T0, 10).unwrap().len() == 1 {
+            let b = BlobHash::from_bytes(blake3::hash(&i.to_le_bytes()).into());
+            db.take_estimate_check(&b, T0).unwrap();
+            i += 1;
+        }
+        assert_eq!(
+            db.conn()
+                .query_row(
+                    "SELECT SUM(count) FROM community_checks WHERE day = ?1",
+                    params![day_of(T0)],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            CHECKS_A_DAY
+        );
+        assert_eq!(db.claims_to_check(&c, T0 + DAY_MS, 10).unwrap().len(), 2);
+    }
+
+    /// With no checks spent, the order is the one before 2026-12-07: the
+    /// same files' copies and the same confirmed or not, claim by claim,
+    /// over a mixed world, whole and for one round's 16.
+    #[test]
+    fn claims_to_check_keeps_the_order_it_had() {
+        let (_dir, db) = temp_db();
+        let c = community(1);
+        claims_world(&db, &c, 40, 12, 7);
+        for limit in [16, 10_000] {
+            let new = db.claims_to_check(&c, T0, limit).unwrap();
+            let old = claims_to_check_before(&db, &c, T0, limit);
+            assert_eq!(new.len(), old.len());
+            assert_eq!(keys(&db, &c, T0, &new), keys(&db, &c, T0, &old));
+            let mut a = new.clone();
+            let mut b = old.clone();
+            a.sort();
+            b.sort();
+            if limit == 10_000 {
+                assert_eq!(a, b);
+            }
+        }
+        // At random among equals: two whole lists aren't the same order.
+        let one = db.claims_to_check(&c, T0, 10_000).unwrap();
+        assert!((0..5).any(|_| db.claims_to_check(&c, T0, 10_000).unwrap() != one));
+    }
+
+    /// The cost of a round's pick as a community's claims grow, before
+    /// and after 2026-12-07. Run in release:
+    /// `cargo test -p osp-node --release claims_to_check_scales -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a benchmark: prints times, run by hand"]
+    fn claims_to_check_scales() {
+        println!("| Files | Claims | Before (ms a pick) | Now (ms a pick) |");
+        println!("| --- | --- | --- | --- |");
+        for (files, peers) in [(30, 10), (120, 25), (240, 50), (480, 100), (960, 100)] {
+            let (_dir, db) = temp_db();
+            let c = community(1);
+            claims_world(&db, &c, files, peers, 11);
+            let time = |f: &dyn Fn()| {
+                let runs = 20;
+                let start = std::time::Instant::now();
+                for _ in 0..runs {
+                    f();
+                }
+                start.elapsed().as_secs_f64() * 1000.0 / runs as f64
+            };
+            let before = time(&|| {
+                claims_to_check_before(&db, &c, T0, 16);
+            });
+            let now = time(&|| {
+                db.claims_to_check(&c, T0, 16).unwrap();
+            });
+            println!("| {files} | {} | {before:.2} | {now:.2} |", files * peers);
+        }
     }
 
     /// The release wait: at most 8 a community, a cancelled one kept for 7
