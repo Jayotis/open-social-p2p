@@ -61,6 +61,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    busy::{CloseWatch, PeerBusy},
     config::{ServingConfig, StorageConfig, SwarmConfig},
     db::{BlobClass, BlobHold, Db, ServingList, day_of, now_ms, partners::Way},
     health,
@@ -719,20 +720,33 @@ impl ContentStore {
                 .pool_for(&source)
                 .get_or_connect(source.endpoint)
                 .await?;
-            at(CheckStage::Asking);
-            let connected = fsm::start((*conn).clone(), request, Default::default())
-                .next()
-                .await?;
-            let fsm::ConnectedNext::StartRoot(start) = connected.next().await? else {
-                bail!("it sent no blob");
-            };
-            at(CheckStage::Answering);
-            // The size it gives is checked too: the hash covers it.
-            let fsm::EndBlobNext::Closing(closing) = start.next().drain().await?.next() else {
-                bail!("it sent more than the blob");
-            };
-            closing.next().await?;
-            Ok(())
+            let mut watch = CloseWatch::new(&conn);
+            let asked = async {
+                at(CheckStage::Asking);
+                let connected = fsm::start((*conn).clone(), request, Default::default())
+                    .next()
+                    .await?;
+                let fsm::ConnectedNext::StartRoot(start) = connected.next().await? else {
+                    bail!("it sent no blob");
+                };
+                at(CheckStage::Answering);
+                // The size it gives is checked too: the hash covers it.
+                let fsm::EndBlobNext::Closing(closing) = start.next().drain().await?.next() else {
+                    bail!("it sent more than the blob");
+                };
+                closing.next().await?;
+                Ok(())
+            }
+            .await;
+            // A node with all its places for strangers taken closes the
+            // connection as busy (ADR 0047 §4.2, busy peers).
+            asked.map_err(|e| {
+                if watch.busy(&conn) {
+                    e.context(PeerBusy)
+                } else {
+                    e
+                }
+            })
         };
         let checked =
             tokio::time::timeout(crate::community::network_wait(HOSTING_CHECK_TIMEOUT), check)
@@ -1149,6 +1163,7 @@ impl ContentStore {
                 connect_outcome(&e)
             }
             Ok(Ok(conn)) => {
+                let mut watch = CloseWatch::new(&conn);
                 // How long the connection took: near nothing when the pool
                 // already had one open.
                 debug!(
@@ -1251,7 +1266,17 @@ impl ContentStore {
                     }
                 };
                 log_link(&conn, &at_connect, node, blob);
-                outcome
+                // A node with all its places for strangers taken closes the
+                // connection as busy (ADR 0047 §4.2, busy peers): the stream's error
+                // alone says only that the connection is gone.
+                match outcome {
+                    Outcome::Failed | Outcome::Unreachable | Outcome::NotHosting
+                        if watch.busy(&conn) =>
+                    {
+                        Outcome::Busy
+                    }
+                    outcome => outcome,
+                }
             }
         };
         attempt.took = started.elapsed();
@@ -1994,7 +2019,7 @@ pub(crate) fn may_come_later(e: &anyhow::Error) -> bool {
 /// the whole blob doesn't have it.
 fn outcome_of(e: &GetError) -> Outcome {
     match e.iroh_error_code() {
-        Some(code) if code == ERR_LIMIT => return Outcome::Busy,
+        Some(code) if code == ERR_LIMIT || code == crate::strangers::BUSY => return Outcome::Busy,
         Some(code) if code == ERR_PERMISSION => return Outcome::NotHosting,
         _ => {}
     }
@@ -2071,8 +2096,6 @@ fn log_link(
     );
 }
 
-/// What a failed attempt to connect says about the node. The pool's own
-/// limits, and its shutting down, say nothing: it didn't try.
 /// Why a piece check failed (ADR 0047 §4.4, as built): what a node sent
 /// is told apart from whether it could be reached, so a poor connection is
 /// never taken for dishonesty.
@@ -2147,6 +2170,9 @@ impl std::fmt::Display for CheckFailedAt {
 
 /// What a failed `check_piece` says of the node.
 pub(crate) fn piece_failure(e: &anyhow::Error) -> PieceFailure {
+    if crate::busy::is_busy(e) {
+        return PieceFailure::Busy;
+    }
     for cause in e.chain() {
         if let Some(d) = cause.downcast_ref::<DecodeError>() {
             return match d {
@@ -2185,7 +2211,13 @@ fn reset_failure(io: &std::io::Error) -> PieceFailure {
     }
 }
 
+/// What a failed attempt to connect says about the node. The pool's own
+/// limits, and its shutting down, say nothing: it didn't try. A node that
+/// closed the connection at once as busy is busy.
 fn connect_outcome(e: &PoolConnectError) -> Outcome {
+    if crate::busy::pool_busy(e) {
+        return Outcome::Busy;
+    }
     match e {
         PoolConnectError::TooManyPendingConnections { .. }
         | PoolConnectError::TooManyConnections { .. }
@@ -3026,6 +3058,17 @@ mod tests {
 
     use super::*;
 
+    /// A node with all its places for strangers taken: it closes each
+    /// connection as busy at once (`strangers::Limited`).
+    #[derive(Debug)]
+    struct Full;
+    impl ProtocolHandler for Full {
+        async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+            conn.close(crate::strangers::BUSY, b"busy");
+            Ok(())
+        }
+    }
+
     #[test]
     fn a_blocked_file_is_never_served() {
         let dir = tempfile::tempdir().unwrap();
@@ -3602,6 +3645,7 @@ mod tests {
         let silent = f.serve(Fake(Vec::new())).await;
         let just_the_size = f.serve(Fake(KB.to_le_bytes().to_vec())).await;
         let nowhere = SecretKey::generate().public();
+        let full = f.serve(Full).await;
 
         let soon = Deadline::at(Instant::now() + Duration::from_secs(30));
         let attempt = async |node: EndpointId, declared: u64| {
@@ -3611,6 +3655,11 @@ mod tests {
                 .await
         };
         assert_eq!(attempt(busy.id(), KB).await.outcome, Outcome::Busy);
+        // Closed as busy, which the pool's own close mustn't hide: again,
+        // on a new connection.
+        for _ in 0..2 {
+            assert_eq!(attempt(full.id(), KB).await.outcome, Outcome::Busy);
+        }
         assert_eq!(
             attempt(refusing.id(), KB).await.outcome,
             Outcome::NotHosting
@@ -3660,11 +3709,14 @@ mod tests {
         let one_byte = f
             .serve(Fake([&1u64.to_le_bytes()[..], &[7]].concat()))
             .await;
+        let full = f.serve(Full).await;
         // Each failure says what it shows of the node: busy, not holding
         // it, not reachable, or bytes that don't match: a size and a byte
         // the hash doesn't cover.
         for (node, why) in [
             (busy.id(), PieceFailure::Busy),
+            (full.id(), PieceFailure::Busy),
+            (full.id(), PieceFailure::Busy),
             (refusing.id(), PieceFailure::NotHeld),
             (without_it.id(), PieceFailure::NotHeld),
             (silent.id(), PieceFailure::NotHeld),

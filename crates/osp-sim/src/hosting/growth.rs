@@ -258,7 +258,28 @@ pub struct Decisions {
     pub checks_away_stopped: BTreeMap<String, usize>,
     #[serde(default)]
     pub checks_online_causes: BTreeMap<String, usize>,
+    /// Who turned others away as busy in the day (ADR 0047 §4.2, busy peers).
+    #[serde(default)]
+    pub refusers: Refusers,
 }
+
+/// One day's busy refusals, by the node refusing (ADR 0047 §4.2, busy peers).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Refusers {
+    /// Nodes that refused a stranger's connection or a community request
+    /// as busy, and nodes whose places for strangers were all taken.
+    pub nodes_refusing: usize,
+    pub nodes_full: usize,
+    /// Alice's connections refused and the times hers were all taken.
+    pub alice_refused: u64,
+    pub alice_full: u64,
+    /// The nodes that refused the most connections: name, connections
+    /// refused, requests refused, times full.
+    pub most: Vec<(String, u64, u64, u64)>,
+}
+
+/// Nodes listed as the day's most refusing.
+const MOST_REFUSERS: usize = 5;
 
 /// One day's files picked to fetch, by what the picking node had
 /// confirmed and by who actually held them, and how often a node picked
@@ -759,11 +780,33 @@ pub async fn run(s: &Settings) -> Result<String> {
 
         if hh == 23 || hour + 1 == total_hours {
             diag_day_start.resize(diag_hour_start.len(), CommunityDiag::default());
-            for (a, b) in diag_hour_start.iter().zip(&diag_day_start) {
-                let asks = a.since(b).asks;
+            let mut refusing = Vec::new();
+            for (n, (a, b)) in diag_hour_start.iter().zip(&diag_day_start).enumerate() {
+                let day_diag = a.since(b);
+                let asks = day_diag.asks;
                 decisions.nodes_out_of_retries += usize::from(asks.no_allowance > 0);
                 decisions.nodes_spent_a_peer += usize::from(asks.spent > 0);
+                let busy = day_diag.busy;
+                let r = &mut decisions.refusers;
+                r.nodes_refusing +=
+                    usize::from(busy.refused_connections + busy.refused_requests > 0);
+                r.nodes_full += usize::from(busy.times_full > 0);
+                if n == ALICE {
+                    r.alice_refused = busy.refused_connections;
+                    r.alice_full = busy.times_full;
+                }
+                if busy.refused_connections + busy.refused_requests > 0 {
+                    refusing.push((
+                        name(n),
+                        busy.refused_connections,
+                        busy.refused_requests,
+                        busy.times_full,
+                    ));
+                }
             }
+            refusing.sort_by(|a, b| (b.1 + b.2).cmp(&(a.1 + a.2)).then(a.0.cmp(&b.0)));
+            refusing.truncate(MOST_REFUSERS);
+            decisions.refusers.most = refusing;
             diag_day_start.clone_from(&diag_hour_start);
             traffic_day_start.resize(now.len(), CommunityTraffic::default());
             let (peak, mem) = memory();

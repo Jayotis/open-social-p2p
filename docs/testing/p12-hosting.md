@@ -412,3 +412,50 @@ So the fetch problem is mainly choosing sources: the node ignored what it knew o
 - **Newcomers' work:** 270 of 300 served a record or a file, against 265 in run A.
 
 **Acceptance (the maintainer, 2026-12-07):** #421 is accepted, and the referral amendment kept. Run B is accepted as a completed diagnostic run. Its missed marks stay open findings to be resolved, not exceptions. Next is run C, on run B's settings and workload, with the choice of a file's sources (ADR 0047 §4.4, amended 2026-12-07) as its only change. Alongside it come Alice's upload and the introductions turned away, measured without changing any limit. No 1,000-subscriber run and no formal 5.6 run come before run C is reviewed.
+
+### Part 1's diagnostic: run C (2026-12-07)
+
+Run C is run B with the choice of a file's sources (ADR 0047 §4.4, amended 2026-12-07, #422) and nothing else changed: the same settings, seed and workload.
+
+| Mark (part 1's, at 300 subscribers) | Run B | Run C |
+| --- | --- | --- |
+| The founder isn't the source, from day 3 | **Missed:** 6.9%, 11.1% and 17.1% of file bytes on days 3 to 5 | **Missed:** 15.1%, 18.5% and 18.4% |
+| The founder's upload doesn't grow | Met: 1.60× | Met: 1.30× |
+| Newcomers find 3 peers other than Alice in their first day (of 284 online all of it) | **Missed:** 215, after 2 hours at the median | **Missed:** 214, after 2 hours at the median |
+| Newcomers serve a record or a whole file (of 300) | **Missed:** 270 | **Missed:** 264 |
+| Copies spread | Met | Met |
+| Shared fairly: the top 1% sent at most 10% on day 5 | Met: 7.7% | Met: 5.9% |
+
+**What run C showed.**
+
+- **Picking sources works.** Failed fetches on days 2 to 5 fell from 220,095 to 27,712. A node's round took about the same CPU (45.7 ms against 46.4).
+- **Picks still repeat.** On day 5, 55% of picks were of a file the node had already picked that day, and 597 pairs of a node and a file were picked 10 times or more. A node fetches while it has confirmed fewer than 3 copies, so it goes on picking files that 3 or more online nodes hold. Exploring found a new holder in 0.5% of attempts.
+- **The budgets are full of old files.** By the end, the files of days 0 and 1 were held by about 240 of 300 subscribers, and those of days 4 and 5 by 10 to 12. The median node held 43 files, 33 of them from days 0 and 1. Nothing was let go for room.
+- **Alice's share is structural.** On days 4 and 5, Alice was the only known holder in 178 of the 180 transfers she made. She posts every file, so for a while she is often its only holder, and she's a reachable peer of about 100 subscribers against about 40 for a subscriber. Her upload in MiB stayed flat; her share rose as the others fetched less.
+- **Newcomers' introductions are taken by settled nodes.** A contact's 8 introductions a UTC day were filled by settled subscribers within about 2 hours. 62 of the 70 newcomers short of peers were turned away every time they introduced themselves.
+- **Busy peers were filed as out of reach.** On day 5, 1,209 of the 1,455 piece checks that couldn't reach a peer online ended with the peer closing the connection as busy (its 32 places for strangers taken). No path heard that close as busy, as ADR 0047 §4.2 (busy peers, amended 2026-12-07) describes.
+
+**Open findings in run C.** Its missed marks are recorded as missed: the founder's share, newcomers' peers and newcomers' work. They stay open findings, not exceptions. The maintainer's review (2026-12-07) orders the corrections, one a run: run D hears busy peers as busy; run E stops settled nodes taking newcomers' introductions; scarcity comes after. Alice's mark doesn't change.
+
+### Part 1's diagnostic: run D, busy peers (aims, before it runs)
+
+Run D is run C with busy peers heard as busy (ADR 0047 §4.2, amended 2026-12-07) and nothing else changed: the same settings, seed and workload, and the harness's rounds still all at once, so it compares with C. The 32 places for strangers stay.
+
+**Its aims:**
+
+1. **Busy is never filed as out of reach.** No piece check of a peer online is out of reach with a busy close as its innermost cause (run C: 1,209 on day 5), and no exclusion has a busy try among its failures.
+2. **No busy peer loses its confirmation or gets the 2-hour leave-out.** A busy piece check of a confirmed copy keeps it confirmed, counted as kept.
+3. **Asking again waits for the delay.** An endpoint that answered busy isn't asked again by any path until its wait ends. Busy answers that come while a wait is going on are only to asks made before it began.
+4. **Every mark of part 1 is reported against run C,** met or missed, with no mark changed.
+
+**What it records** (the report's "Busy peers" section, beside C's sections):
+
+- busy answers by path (pull, try, `have`, referral, piece check, fetch), and those that came during a wait;
+- waits begun (first, longer, at 30 minutes) and ended early by an answer;
+- asks passed over during a wait, by path, and known holders left out of a fetch's sources;
+- files not picked as their known holders were all waiting, apart from files with no source;
+- confirmations kept through a busy check;
+- potential peers dropped without an exclusion, and the Busy column of the tries;
+- on the serving side, by day: connections refused as all 32 places were taken, community requests refused, the times a node's last place was taken, the nodes that refused any and those whose places were all taken, Alice's refusals, the most refusing nodes, and the most strangers one node held at once.
+
+Run as before: `osp-hosting growth --seed 101 --subscribers 300 --days 6 --wait-secs 1 --perf-hours 96,120`, decisions recorded, pinned to 8 cores. No 1,000-subscriber run and no formal 5.6 run come before run D is reviewed.

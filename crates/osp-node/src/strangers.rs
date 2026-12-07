@@ -71,6 +71,11 @@ impl Strangers {
         self.connections.clone().try_acquire_owned().ok()
     }
 
+    /// Strangers' connections held now.
+    pub(crate) fn held(&self) -> usize {
+        MAX_CONNECTIONS - self.connections.available_permits()
+    }
+
     /// Whether a question from `key` about `blob` at `now` is let through,
     /// counting it if so: at most one each `every` from a key about a file,
     /// and `MAX_QUESTIONS_PER_HOUR` from all of them.
@@ -137,9 +142,15 @@ impl<H: ProtocolHandler> ProtocolHandler for Limited<H> {
         let _place = match self.core.knows_peer(conn.remote_id()) {
             true => None,
             false => match self.core.strangers.connection() {
-                Some(place) => Some(place),
+                Some(place) => {
+                    self.core
+                        .community_diag
+                        .strangers_held(self.core.strangers.held(), MAX_CONNECTIONS);
+                    Some(place)
+                }
                 None => {
                     debug!("strangers' connections are full: one more refused");
+                    self.core.community_diag.refused_connection();
                     conn.close(BUSY, b"busy");
                     return Ok(());
                 }
