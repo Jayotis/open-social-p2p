@@ -12,11 +12,11 @@ use std::{
     process::{Child, Command},
 };
 
-use osp_node::community::{ByReferral, CommunityDiag, Phase, Place, TryFailure};
+use osp_node::community::{AttemptsByOutcome, ByReferral, CommunityDiag, Phase, Place, TryFailure};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use super::growth::{Day, Hour};
+use super::growth::{Day, FULL_DAY_H, Hour, Newcomer};
 
 /// The peer tables of the nodes online at an hour's end, summed.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -113,7 +113,12 @@ fn per(a: u64, b: u64) -> f64 {
 }
 
 /// The "Diagnostic" section of part 1's report.
-pub fn section(hours: &[Hour], days: &[Day], exclusions: &[ExclusionSeen]) -> String {
+pub fn section(
+    hours: &[Hour],
+    days: &[Day],
+    exclusions: &[ExclusionSeen],
+    newcomers: &BTreeMap<usize, Newcomer>,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "\n## Diagnostic\n");
     if hours.iter().all(|h| h.diag == CommunityDiag::default()) {
@@ -279,6 +284,9 @@ pub fn section(hours: &[Hour], days: &[Day], exclusions: &[ExclusionSeen]) -> St
         );
     }
 
+    fetch_failures(&mut out, &by_day);
+    newcomers_first_day(&mut out, newcomers, exclusions);
+
     let _ = writeln!(
         out,
         "\n### Connections\n\nBy kind: attempts, done, timed out, errored; then those done by time to connect (under 10 ms / 100 ms / 1 s / over), the mean, and the most since the start.\n"
@@ -345,6 +353,218 @@ pub fn section(hours: &[Hour], days: &[Day], exclusions: &[ExclusionSeen]) -> St
         );
     }
     out
+}
+
+type ByDay = [(i64, CommunityDiag, usize, f64)];
+
+/// One measure of a group of newcomers: from their counters, the
+/// introductions they sent, and others' exclusions of them.
+type Measure = fn(&CommunityDiag, &ByReferral, u64) -> u64;
+
+/// Why fetches failed, a fetch at a time, and how each endpoint asked in
+/// a fetch answered.
+fn fetch_failures(out: &mut String, by_day: &ByDay) {
+    let _ = writeln!(
+        out,
+        "\n### Why fetches failed\n\nA fetch is one file asked of the reachable peers offered, one after another; it fails once each was asked and none sent it, or for a reason before any is asked. Refused: the owner blocked it or the hide list holds it.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Failed | Refused | No sources | No room | Busy | None sent | Timed out | Oversized | Other |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(10));
+    for (d, x, _, _) in by_day {
+        let f = &x.fetch_failures;
+        let _ = writeln!(
+            out,
+            "| {d} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            x.fetches.failed,
+            f.refused,
+            f.no_sources,
+            f.no_room,
+            f.busy,
+            f.none_sent,
+            f.timed_out,
+            f.oversized,
+            f.other
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n### Endpoint attempts of fetches\n\nEach endpoint asked within a fetch, by how it answered, apart for fetches done and fetches failed. Not hosting: it said it doesn't have the file. Failed: a dropped connection, an error, nothing sent for a while, or out of time. Not tried: this node's own connection limits.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Fetch | Attempts | A fetch | Completed | Not hosting | Unreachable | Busy | Failed | Handed on | Bad data | Stopped | Not tried |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(13));
+    for (d, x, _, _) in by_day {
+        for (kind, a, fetches) in [
+            ("done", &x.fetch_attempts.of_done, x.fetches.done),
+            ("failed", &x.fetch_attempts.of_failed, x.fetches.failed),
+        ] {
+            let n = attempts(a);
+            let _ = writeln!(
+                out,
+                "| {d} | {kind} | {n} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                per(n, fetches),
+                a.completed,
+                a.not_hosting,
+                a.unreachable,
+                a.busy,
+                a.failed,
+                a.handed_on,
+                a.bad_data,
+                a.stopped,
+                a.not_tried
+            );
+        }
+    }
+}
+
+fn attempts(a: &AttemptsByOutcome) -> u64 {
+    a.completed
+        + a.busy
+        + a.not_hosting
+        + a.bad_data
+        + a.unreachable
+        + a.failed
+        + a.handed_on
+        + a.stopped
+        + a.not_tried
+}
+
+/// The newcomers online all of their first day, apart by whether they had
+/// their reachable peers within it: what their own rounds did in it.
+fn newcomers_first_day(
+    out: &mut String,
+    newcomers: &BTreeMap<usize, Newcomer>,
+    exclusions: &[ExclusionSeen],
+) {
+    let all_day: Vec<(usize, &Newcomer)> = newcomers
+        .iter()
+        .map(|(&n, c)| (n, c))
+        .filter(|(_, c)| c.first_day_online_h >= FULL_DAY_H)
+        .collect();
+    if all_day
+        .iter()
+        .all(|(_, c)| c.first_day == CommunityDiag::default())
+    {
+        let _ = writeln!(
+            out,
+            "\n### Newcomers' first day\n\nNo newcomer counters in this run."
+        );
+        return;
+    }
+    let groups: [(&str, Vec<(usize, &Newcomer)>); 2] = [
+        (
+            "Had their peers",
+            all_day
+                .iter()
+                .copied()
+                .filter(|(_, c)| c.peers_at_hour.is_some())
+                .collect(),
+        ),
+        (
+            "Short",
+            all_day
+                .iter()
+                .copied()
+                .filter(|(_, c)| c.peers_at_hour.is_none())
+                .collect(),
+        ),
+    ];
+    let _ = writeln!(
+        out,
+        "\n### Newcomers' first day\n\nThe newcomers online all of their first day, apart by whether they had their reachable peers within it: what their own rounds did in the hours of that day, in all and a newcomer's mean. Introductions sent are counted where they were received. Excluded by others: other nodes' exclusions of a newcomer then.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| | {} ({}) | {} ({}) |\n| --- | --- | --- |",
+        groups[0].0,
+        groups[0].1.len(),
+        groups[1].0,
+        groups[1].1.len()
+    );
+    let sum = |g: &[(usize, &Newcomer)]| {
+        g.iter()
+            .fold(CommunityDiag::default(), |s, (_, c)| s.plus(&c.first_day))
+    };
+    let sent = |g: &[(usize, &Newcomer)]| {
+        g.iter().fold(ByReferral::default(), |s, (_, c)| {
+            s.plus(&c.introductions_sent)
+        })
+    };
+    let excluded_by_others = |g: &[(usize, &Newcomer)]| {
+        exclusions
+            .iter()
+            .filter(|e| {
+                g.iter().any(|(n, c)| {
+                    e.peer == Some(*n) && e.hour >= c.joined_hour && e.hour - c.joined_hour < 24
+                })
+            })
+            .count() as u64
+    };
+    let sums: Vec<(CommunityDiag, ByReferral, u64, usize)> = groups
+        .iter()
+        .map(|(_, g)| (sum(g), sent(g), excluded_by_others(g), g.len()))
+        .collect();
+    let rows: [(&str, Measure); 22] = [
+        ("Tries of potential peers", |d, _, _| d.tries.attempted),
+        ("Tries passed over, none left", |d, _, _| d.tries.none_left),
+        ("Tries served", |d, _, _| d.tries.served),
+        ("Tries: connect timeout", |d, _, _| d.tries.connect_timeout),
+        ("Tries: connect error", |d, _, _| d.tries.connect_error),
+        ("Tries: request failed", |d, _, _| d.tries.request_failed),
+        ("Tries: answered, nothing new", |d, _, _| d.tries.unserved),
+        ("Potential peers it excluded", |d, _, _| d.tries.excluded),
+        ("Excluded by others", |_, _, x| x),
+        ("Referral asks", |d, _, _| d.asks.asked),
+        ("Referral asks answered empty", |d, _, _| d.asks.empty),
+        ("Referral asks failed", |d, _, _| d.asks.failed),
+        ("Referrals received: taken", |d, _, _| d.referrals.taken),
+        ("Referrals received: known", |d, _, _| d.referrals.known),
+        ("Referrals received: too many / full", |d, _, _| {
+            d.referrals.too_many + d.referrals.full
+        }),
+        ("Introductions sent: taken", |_, s, _| s.taken),
+        ("Introductions sent: known", |_, s, _| s.known),
+        ("Introductions sent: too many / full", |_, s, _| {
+            s.too_many + s.full
+        }),
+        (
+            "Introductions sent: excluded / not subscribed",
+            |_, s, _| s.excluded + s.not_subscribed,
+        ),
+        ("Introductions received: taken", |d, _, _| {
+            d.introductions.taken
+        }),
+        ("Connections timed out", |d, _, _| {
+            d.conns.pull.timed_out + d.conns.have.timed_out + d.conns.referral.timed_out
+        }),
+        ("Fetches failed", |d, _, _| d.fetches.failed),
+    ];
+    for (name, f) in rows {
+        let cell = |(d, s, x, n): &(CommunityDiag, ByReferral, u64, usize)| {
+            let v = f(d, s, *x);
+            format!("{v} ({:.1})", v as f64 / (*n).max(1) as f64)
+        };
+        let _ = writeln!(out, "| {name} | {} | {} |", cell(&sums[0]), cell(&sums[1]));
+    }
+    let conn = |(d, _, _, n): &(CommunityDiag, ByReferral, u64, usize)| {
+        format!(
+            "{} ({:.1})",
+            d.conns.pull.attempts + d.conns.have.attempts + d.conns.referral.attempts,
+            (d.conns.pull.attempts + d.conns.have.attempts + d.conns.referral.attempts) as f64
+                / (*n).max(1) as f64
+        )
+    };
+    let _ = writeln!(
+        out,
+        "| Connections made (pull, `have`, referral) | {} | {} |",
+        conn(&sums[0]),
+        conn(&sums[1])
+    );
 }
 
 /// Exclusions by the causes of their failed tries.

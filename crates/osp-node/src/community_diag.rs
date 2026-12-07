@@ -19,7 +19,10 @@ use iroh::EndpointId;
 use osp_proto::community::CommunityId;
 use serde::{Deserialize, Serialize};
 
-use crate::db::community_peers::Referral;
+use crate::{
+    db::community_peers::Referral,
+    store::{AttemptCounts, DownloadFailure, Outcome},
+};
 
 /// Counts by what became of a referral or an introduction.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +106,55 @@ pub struct Fetches {
     pub stopped: u64,
     /// Reachable peers offered as sources, summed over downloads started.
     pub sources: u64,
+}
+
+/// Why fetches failed, a fetch at a time: a fetch is one file asked of
+/// the endpoints it was offered, one after another (`AttemptsByOutcome`
+/// counts each of those).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchFailures {
+    /// The owner blocked it, or the hide list holds it.
+    pub refused: u64,
+    pub no_sources: u64,
+    /// No room was made for it.
+    pub no_room: u64,
+    /// Every source asked, none sent it, and one that has it was busy.
+    pub busy: u64,
+    /// Every source asked, and none sent it.
+    pub none_sent: u64,
+    /// Out of time before every source was asked.
+    pub timed_out: u64,
+    /// More arrived than its post says.
+    pub oversized: u64,
+    pub other: u64,
+}
+
+/// A fetch's attempts, one an endpoint asked, by how each ended (the
+/// store's `Outcome`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttemptsByOutcome {
+    pub completed: u64,
+    pub busy: u64,
+    /// It said it doesn't have the file, or won't serve it.
+    pub not_hosting: u64,
+    pub bad_data: u64,
+    pub unreachable: u64,
+    /// A dropped connection, an error, nothing sent for a while, or out of
+    /// time.
+    pub failed: u64,
+    /// Slow to start: its part went to a faster endpoint.
+    pub handed_on: u64,
+    /// More arrived than the post says.
+    pub stopped: u64,
+    /// Not asked: this node's own connection limits.
+    pub not_tried: u64,
+}
+
+/// Endpoint attempts, apart by how their fetch ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchAttempts {
+    pub of_done: AttemptsByOutcome,
+    pub of_failed: AttemptsByOutcome,
 }
 
 /// `have` asks, from the asking side; the serving side is in
@@ -214,6 +266,11 @@ pub struct CommunityDiag {
     pub tries: Tries,
     pub places: Places,
     pub fetches: Fetches,
+    /// Why fetches failed, and how each endpoint attempt of a fetch ended.
+    #[serde(default)]
+    pub fetch_failures: FetchFailures,
+    #[serde(default)]
+    pub fetch_attempts: FetchAttempts,
     pub haves: Haves,
     #[serde(default)]
     pub work: Work,
@@ -251,6 +308,9 @@ pub(crate) struct Diag {
     tries: [AtomicU64; 8],
     places: [[AtomicU64; 5]; 4],
     fetches: [AtomicU64; 8],
+    fetch_failures: [AtomicU64; 8],
+    /// Attempts of fetches done, then of those failed, by `Outcome`.
+    fetch_attempts: [[AtomicU64; Outcome::COUNT]; 2],
     haves: [AtomicU64; 6],
     work: [AtomicU64; 11],
     conns: [ConnCounters; 3],
@@ -258,12 +318,39 @@ pub(crate) struct Diag {
     /// Each potential peer's failed tries since its last success.
     failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
     exclusions: Mutex<Vec<Exclusion>>,
+    /// Introductions received since `osp-sim` last took them, by the
+    /// endpoint that sent them.
+    introduced_by: Mutex<HashMap<EndpointId, ByReferral>>,
     /// A hash of each peer's last `have` answer, with what was asked.
     last_have: Mutex<HashMap<EndpointId, u64>>,
 }
 
 #[derive(Debug, Default)]
 struct ByReferralCounters([AtomicU64; 6]);
+
+impl ByReferral {
+    /// This and `other` together.
+    pub fn plus(&self, other: &Self) -> Self {
+        self.combine(other, false)
+    }
+
+    fn add(&mut self, r: Referral) {
+        let n = match r {
+            Referral::Taken => &mut self.taken,
+            Referral::Known => &mut self.known,
+            Referral::Excluded => &mut self.excluded,
+            Referral::TooMany => &mut self.too_many,
+            Referral::Full => &mut self.full,
+            Referral::NotSubscribed => &mut self.not_subscribed,
+        };
+        *n += 1;
+    }
+}
+
+/// Most introducers whose introductions are kept apart until `osp-sim`
+/// takes them; past that they're only counted together. The harness
+/// takes them every round.
+const MAX_INTRODUCERS: usize = 4096;
 
 impl ByReferralCounters {
     fn add(&self, r: Referral) {
@@ -365,9 +452,13 @@ pub(crate) enum Fetch {
     Picked,
     AlreadyHeld,
     NoPeers,
-    Started { sources: usize },
-    Done,
-    Failed,
+    Started {
+        sources: usize,
+    },
+    /// Done, with its attempts.
+    Done(AttemptCounts),
+    /// Failed, why, and its attempts.
+    Failed(DownloadFailure, AttemptCounts),
     Stopped,
 }
 
@@ -404,8 +495,17 @@ pub(crate) enum WorkEvent {
 }
 
 impl Diag {
-    pub(crate) fn introduction(&self, r: Referral) {
+    /// An introduction from `from`, and what became of it.
+    pub(crate) fn introduction(&self, from: &EndpointId, r: Referral) {
         self.introductions.add(r);
+        let mut by = lock(&self.introduced_by);
+        if by.len() < MAX_INTRODUCERS || by.contains_key(from) {
+            by.entry(*from).or_default().add(r);
+        }
+    }
+
+    pub(crate) fn take_introductions(&self) -> Vec<(EndpointId, ByReferral)> {
+        lock(&self.introduced_by).drain().collect()
     }
 
     pub(crate) fn referral(&self, r: Referral) {
@@ -488,11 +588,35 @@ impl Diag {
                 self.fetches[7].fetch_add(sources as u64, Relaxed);
                 3
             }
-            Fetch::Done => 4,
-            Fetch::Failed => 5,
+            Fetch::Done(attempts) => {
+                self.attempts(0, &attempts);
+                4
+            }
+            Fetch::Failed(why, attempts) => {
+                self.attempts(1, &attempts);
+                bump(
+                    &self.fetch_failures[match why {
+                        DownloadFailure::Refused => 0,
+                        DownloadFailure::NoSources => 1,
+                        DownloadFailure::NoRoom => 2,
+                        DownloadFailure::Busy => 3,
+                        DownloadFailure::NoneSent => 4,
+                        DownloadFailure::TimedOut => 5,
+                        DownloadFailure::Oversized => 6,
+                        DownloadFailure::Other => 7,
+                    }],
+                );
+                5
+            }
             Fetch::Stopped => 6,
         };
         bump(&self.fetches[i]);
+    }
+
+    fn attempts(&self, of: usize, attempts: &AttemptCounts) {
+        for (counter, n) in self.fetch_attempts[of].iter().zip(attempts.0) {
+            counter.fetch_add(n, Relaxed);
+        }
     }
 
     /// A `have` ask of `peer` about `asked`, and its answer if it came.
@@ -572,6 +696,22 @@ impl Diag {
             }
         };
         let f = load(&self.fetches);
+        let ff = load(&self.fetch_failures);
+        let by_outcome = |of: usize| {
+            let a = load(&self.fetch_attempts[of]);
+            let n = |o: Outcome| a[o as usize];
+            AttemptsByOutcome {
+                completed: n(Outcome::Completed),
+                busy: n(Outcome::Busy),
+                not_hosting: n(Outcome::NotHosting),
+                bad_data: n(Outcome::BadData),
+                unreachable: n(Outcome::Unreachable),
+                failed: n(Outcome::Failed),
+                handed_on: n(Outcome::HandedOn),
+                stopped: n(Outcome::Stopped),
+                not_tried: n(Outcome::NotTried),
+            }
+        };
         let h = load(&self.haves);
         let w = load(&self.work);
         let conn = |k: usize| {
@@ -632,6 +772,20 @@ impl Diag {
                 failed: f[5],
                 stopped: f[6],
                 sources: f[7],
+            },
+            fetch_failures: FetchFailures {
+                refused: ff[0],
+                no_sources: ff[1],
+                no_room: ff[2],
+                busy: ff[3],
+                none_sent: ff[4],
+                timed_out: ff[5],
+                oversized: ff[6],
+                other: ff[7],
+            },
+            fetch_attempts: FetchAttempts {
+                of_done: by_outcome(0),
+                of_failed: by_outcome(1),
             },
             haves: Haves {
                 asked: h[0],
@@ -705,6 +859,8 @@ tally!(Asks { asked, answered, empty, failed, referrals } max {});
 tally!(Tries { attempted, none_left, served, connect_timeout, connect_error, request_failed, unserved, excluded } max {});
 tally!(Place { attempts, answered, failed, served, records } max {});
 tally!(Fetches { picked, already_held, no_peers, started, done, failed, stopped, sources } max {});
+tally!(FetchFailures { refused, no_sources, no_room, busy, none_sent, timed_out, oversized, other } max {});
+tally!(AttemptsByOutcome { completed, busy, not_hosting, bad_data, unreachable, failed, handed_on, stopped, not_tried } max {});
 tally!(Haves { asked, answered, failed, files_asked, files_held, repeats } max {});
 tally!(Work { asked, answered, failed, refused, kept, credited, conflicts, declined, stopped, expired, cut_short } max {});
 tally!(Conns { attempts, done, timed_out, errored, under_10ms, under_100ms, under_1s, over_1s, connect_ms } max { max_connect_ms });
@@ -726,6 +882,7 @@ tally_of!(Places {
     potential,
     fallback
 });
+tally_of!(FetchAttempts { of_done, of_failed });
 tally_of!(ConnsByKind {
     pull,
     have,
@@ -751,6 +908,8 @@ tally_of!(CommunityDiag {
     tries,
     places,
     fetches,
+    fetch_failures,
+    fetch_attempts,
     haves,
     work,
     conns,
@@ -781,8 +940,9 @@ mod tests {
     fn counts_and_an_exclusion_with_its_causes() {
         let d = Diag::default();
         let c = CommunityId::from_bytes([1; 32]);
-        d.introduction(Referral::Taken);
-        d.introduction(Referral::Full);
+        d.introduction(&peer(4), Referral::Taken);
+        d.introduction(&peer(4), Referral::Full);
+        d.introduction(&peer(5), Referral::TooMany);
         d.referral(Referral::Excluded);
         d.ask(Ask::Asked);
         d.ask(Ask::Answered { referrals: 3 });
@@ -819,6 +979,28 @@ mod tests {
             vec![TryFailure::ConnectTimeout, TryFailure::Unserved]
         );
         assert!(d.take_exclusions().is_empty());
+        let mut by = d.take_introductions();
+        by.sort_by_key(|(p, _)| *p);
+        let mut want = vec![
+            (
+                peer(4),
+                ByReferral {
+                    taken: 1,
+                    full: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                peer(5),
+                ByReferral {
+                    too_many: 1,
+                    ..Default::default()
+                },
+            ),
+        ];
+        want.sort_by_key(|(p, _)| *p);
+        assert_eq!(by, want);
+        assert!(d.take_introductions().is_empty());
         let both = now.plus(&now);
         assert_eq!(both.since(&now), now);
     }
