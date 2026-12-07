@@ -641,6 +641,53 @@ fn piece_checks(out: &mut String, by_day: &ByDay, days: &[Day]) {
             causes.join("; ")
         );
     }
+    check_closures(out, days);
+}
+
+/// Unreachable checks that failed after connecting, by how their
+/// connection had closed: whether a busy close can still be missed (run
+/// D's checks that ended "closed" with the peer online).
+fn check_closures(out: &mut String, days: &[Day]) {
+    if days.iter().all(|d| {
+        d.decisions.checks_online_closed.is_empty() && d.decisions.checks_away_closed.is_empty()
+    }) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nUnreachable checks that failed after connecting, by how their connection had closed, of a peer online then / of one away: still open when the check failed; closed already when the connection pool handed it over, by the reason showing then (a connection keeps only its last); or closed during the check, by the first reason heard. A reason is the peer's busy close (heard as busy, so a count here is one missed), another close by the peer, one by this node, or otherwise (out of time, reset).\n"
+    );
+    let kinds = ["busy", "by the peer", "by this node", "otherwise"];
+    let _ = writeln!(
+        out,
+        "| Day | Still open | Closed before handed over: busy; by the peer; by this node; otherwise | Closed during: busy; by the peer; by this node; otherwise |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(4));
+    for d in days {
+        let x = &d.decisions;
+        let n = |k: &str| {
+            format!(
+                "{} / {}",
+                x.checks_online_closed.get(k).copied().unwrap_or(0),
+                x.checks_away_closed.get(k).copied().unwrap_or(0)
+            )
+        };
+        let of = |when: &str| {
+            kinds
+                .iter()
+                .map(|k| n(&format!("closed {when}: {k}")))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} |",
+            d.day,
+            n("still open"),
+            of("before handed over"),
+            of("during")
+        );
+    }
 }
 
 /// Referral retries (ADR 0047 §4.2, amended 2026-12-07): whether the

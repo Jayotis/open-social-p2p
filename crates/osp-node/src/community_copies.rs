@@ -342,7 +342,9 @@ pub enum CommunityDecision {
     /// A piece check of a peer's copy, estimating or releasing, and how it
     /// failed if it did. An unreachable one also says where it stopped
     /// ("out of time connecting", "failed later", ...) and the innermost
-    /// cause of its error.
+    /// cause of its error; one that failed after connecting, how its
+    /// connection had closed ("closed before handed over: by this node",
+    /// ...).
     Check {
         community: CommunityId,
         blob: BlobHash,
@@ -351,6 +353,7 @@ pub enum CommunityDecision {
         failed: Option<String>,
         stopped: Option<String>,
         cause: Option<String>,
+        closed: Option<String>,
         at_ms: i64,
     },
 }
@@ -900,6 +903,10 @@ impl Core {
                         .map_or_else(|| "unknown".into(), CheckFailedAt::describe)
                 }),
                 cause: unreachable.and_then(|e| e.chain().last().map(ToString::to_string)),
+                closed: unreachable
+                    .and_then(|e| e.downcast_ref::<CheckFailedAt>())
+                    .and_then(|at| at.closure)
+                    .map(crate::busy::Closure::describe),
                 at_ms: now_ms(),
             })
         });

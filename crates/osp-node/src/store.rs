@@ -715,6 +715,8 @@ impl ContentStore {
         let request = GetRequest::blob_ranges(hash, ChunkRanges::chunk(chunk));
         let stage = std::sync::atomic::AtomicU8::new(CheckStage::Connecting as u8);
         let at = |s: CheckStage| stage.store(s as u8, Ordering::Relaxed);
+        // How the connection had closed, if the check failed after connecting.
+        let closure = std::sync::Mutex::new(None);
         let check = async {
             let conn = self
                 .pool_for(&source)
@@ -741,7 +743,9 @@ impl ContentStore {
             // A node with all its places for strangers taken closes the
             // connection as busy (ADR 0047 §4.2, busy peers).
             asked.map_err(|e| {
-                if watch.busy(&conn) {
+                let closed = watch.closure(&conn);
+                *closure.lock().unwrap_or_else(|e| e.into_inner()) = Some(closed);
+                if closed.busy() {
                     e.context(PeerBusy)
                 } else {
                     e
@@ -752,11 +756,13 @@ impl ContentStore {
             tokio::time::timeout(crate::community::network_wait(HOSTING_CHECK_TIMEOUT), check)
                 .await;
         let stage = CheckStage::from(stage.load(Ordering::Relaxed));
+        let closure = *closure.lock().unwrap_or_else(|e| e.into_inner());
         match checked {
             Ok(done) => done.map_err(|e| {
                 e.context(CheckFailedAt {
                     stage,
                     timed_out: false,
+                    closure,
                 })
             }),
             Err(elapsed) => Err(anyhow::Error::new(elapsed)
@@ -764,6 +770,7 @@ impl ContentStore {
                 .context(CheckFailedAt {
                     stage,
                     timed_out: true,
+                    closure: None,
                 })),
         }
     }
@@ -2155,6 +2162,9 @@ impl From<u8> for CheckStage {
 pub(crate) struct CheckFailedAt {
     pub stage: CheckStage,
     pub timed_out: bool,
+    /// How its connection had closed, if it failed after connecting
+    /// without running out of time.
+    pub closure: Option<crate::busy::Closure>,
 }
 
 impl std::fmt::Display for CheckFailedAt {
@@ -3735,6 +3745,14 @@ mod tests {
             } else {
                 assert_ne!(at.map(|a| a.stage), Some(CheckStage::Connecting));
             }
+            // So does how its connection had closed: none before connecting,
+            // busy where the node closed it as busy.
+            let closure = at.and_then(|a| a.closure);
+            if node == nowhere {
+                assert_eq!(closure, None);
+            } else if node == full.id() {
+                assert!(closure.is_some_and(|c| c.busy()), "{closure:?}");
+            }
         }
         // The liar sends 1 KB that doesn't match the hash, and the right
         // size for a 1 KB blob.
@@ -3766,7 +3784,8 @@ mod tests {
             e.downcast_ref::<CheckFailedAt>().copied(),
             Some(CheckFailedAt {
                 stage: CheckStage::Answering,
-                timed_out: true
+                timed_out: true,
+                closure: None,
             })
         );
     }

@@ -437,7 +437,7 @@ Run C is run B with the choice of a file's sources (ADR 0047 §4.4, amended 2026
 
 **Open findings in run C.** Its missed marks are recorded as missed: the founder's share, newcomers' peers and newcomers' work. They stay open findings, not exceptions. The maintainer's review (2026-12-07) orders the corrections, one a run: run D hears busy peers as busy; run E stops settled nodes taking newcomers' introductions; scarcity comes after. Alice's mark doesn't change.
 
-### Part 1's diagnostic: run D, busy peers (aims, before it runs)
+### Part 1's diagnostic: run D, busy peers (aims, set before it ran)
 
 Run D is run C with busy peers heard as busy (ADR 0047 §4.2, amended 2026-12-07) and nothing else changed: the same settings, seed and workload, and the harness's rounds still all at once, so it compares with C. The 32 places for strangers stay.
 
@@ -459,3 +459,58 @@ Run D is run C with busy peers heard as busy (ADR 0047 §4.2, amended 2026-12-07
 - on the serving side, by day: connections refused as all 32 places were taken, community requests refused, the times a node's last place was taken, the nodes that refused any and those whose places were all taken, Alice's refusals, the most refusing nodes, and the most strangers one node held at once.
 
 Run as before: `osp-hosting growth --seed 101 --subscribers 300 --days 6 --wait-secs 1 --perf-hours 96,120`, decisions recorded, pinned to 8 cores. No 1,000-subscriber run and no formal 5.6 run come before run D is reviewed.
+
+### Part 1's diagnostic: run D (2026-12-07)
+
+Run D is run C with busy peers heard as busy (ADR 0047 §4.2, amended 2026-12-07, #423) and nothing else changed: the same settings, seed and workload, and the harness's rounds still all at once. The 32 places for strangers stayed.
+
+| Mark (part 1's, at 300 subscribers) | Run C | Run D |
+| --- | --- | --- |
+| The founder isn't the source, from day 3 | **Missed:** 15.1%, 18.5% and 18.4% of file bytes on days 3 to 5 | **Missed:** 12.5%, 21.1% and 16.7% |
+| The founder's upload doesn't grow | Met: 1.30× | Met: 1.14× |
+| Newcomers find 3 peers other than Alice in their first day (of 284 online all of it) | **Missed:** 214, after 2 hours at the median | **Missed:** 232, after 2 hours at the median |
+| Newcomers serve a record or a whole file (of 300) | **Missed:** 264 | **Missed:** 280 |
+| Copies spread | Met | Met |
+| Shared fairly: the top 1% sent at most 10% on day 5 | Met: 5.9% | Met: 6.4% |
+
+**Its aims, judged.**
+
+1. **Busy is never filed as out of reach: met.** No piece check of a peer online was out of reach with a busy close as its cause (run C: 1,209 on day 5). Unreachable checks of a peer online on days 2 to 5: 0, 0, 15 and 16 (run C: 68, 160, 422 and 1,455). No potential peer was excluded, in either run.
+2. **No busy peer loses its confirmation or gets the 2-hour leave-out: met.** 31 busy checks of a confirmed copy kept it confirmed (1 on day 4, 30 on day 5). The words noted against copies equal the unreachable piece checks and fetch attempts (on day 5, 2,993 and 4,394), so none of the 746 busy checks, or the busy fetch, added one.
+3. **Asking again waits for the delay: met.** Every path asks whether an endpoint is waited for before asking it anything (pulls, tries, `have`, referrals, piece checks, a fetch's sources and the files picked). On every day no busy answer came during a wait and no wait ended early: no endpoint answered anything while it was waited for.
+4. **Every mark is reported against run C,** above, none changed.
+
+**What run D showed.**
+
+- **Alice is the busy peer.** On day 5 she refused 1,347 of the 1,920 connections refused as busy and 4,637 of the 4,638 community requests, and her places were all taken 325 of the 378 times any node's were. The requests she refused hit her limit of 16 community connections served at once, not her 32 places for strangers. Of the day's 6,520 busy answers, 5,744 were to pulls of records; 149 waits reached 30 minutes.
+- **Little else moved.** A node's round took 45.2 ms of CPU (run C: 45.7). Failed fetches on days 2 to 5: 28,204 (27,712). Picks still repeat: 51% of day 5's picks were of a file the node had already picked that day (55%), and 1,025 pairs of a node and a file were picked 10 times or more on days 3 to 5, as in run C. Alice sent 209, 113 and 97 whole files on days 3 to 5 (193, 81 and 99).
+- **Keeping confirmations costs a little.** On day 5, `have` answers rose 6%, and a sampled node's database grew from 9.8 to 12.6 MiB, its rows of copies from 4,217 to 6,806.
+- **Day 2's files spread slowly.** Of the files posted on day 2, the day 210 newcomers joined, 90% had a holder other than Alice within 6 hours and 3 holders within 16, the slowest 10 and 19 (run A: 3 and 6, the slowest 8 and 9; run B: 0 and 4, 2 and 8; run C: 3 and 6, 4 and 8). File 57 had no holder but Alice for 9 hours. At day 2's end 53 of 60 files had 3 reachable copies (run C: 57; runs A and B: 60). It passed: the files of days 3 to 5 spread as fast as in run C or faster, and the copies mark, from day 4, is met. In hours 59 to 65 Alice sent 9 whole files (run C: 115) while answering about as many `have` asks (495 against 511), her copies were piece-checked less (606 against 1,001), and the fetches almost never left her out for a wait. It ended at a UTC midnight, test hour 77.9: piece checks passed went from 167 in hour 76 to 4,404 and 14,116 in the next two, and Alice sent 48 and then 83 whole files.
+- **The runs' UTC days didn't line up.** The harness's test clock started when each run was launched, so a UTC day, and with it each UTC day's allowance (a node's 600 estimating checks and 2 a file, the 8 introductions a subscriber takes, a node's tries), began at a different test hour in each run: during day 2's arrivals at hour 65.8 in run A, 63.9 in B, 58.2 in C and 53.9 in D. D's began earliest, and D is the one slow on day 2. One run doesn't establish that as the cause, and the busy waits may play a part. It weakens every comparison of marks between runs A to D, the newcomers' too: their introductions are counted by UTC day.
+
+**Open findings in run D.** Its missed marks are recorded as missed: the founder's share, newcomers' peers and newcomers' work. They stay open findings, not exceptions. Also open:
+
+- **27 checks of a peer online ended "closed"** (14 on day 4, 13 on day 5; run C: 54 and 246): the checking node's own side had closed the connection, and the run kept no record of how. They might be busy closes missed: a connection the pool hands over already closed shows only its last reason. Not established.
+- **Day 2's slow spread,** above.
+
+**For the scarcity review (the maintainer, 2026-12-07).** A request about a copy that goes unanswered (a `have` or a piece check that ran out of time or couldn't connect) says nothing of the copy; an explicit no (a `have` answer without the file, a piece check the peer couldn't back) does. Scarcity is to tell them apart. As built, a piece check that can't reach the peer ends the copy's confirmation and keeps its claim, and a `have` left unanswered while a copy is being released deletes the peer's row of that copy, claim and confirmation, as a no does (`release_checked` passes it to `note_claims` as holding nothing). Busy answers do neither since run D. Unchanged until the scarcity review. Whatever it decides, neither a busy answer nor an unanswered request is the fresh confirmation a release needs: only a piece check that passes then counts toward letting a copy go.
+
+**Acceptance (the maintainer, 2026-12-07):** run D's aims 1 to 3 are accepted as met, with the 27 unexplained closes kept as an open finding. Its missed marks stay as recorded. The harness gets a fixed clock, and counts how a check's connection had closed. Run D is repeated on them (run D2), then run E on the same clock. The connection limits (32 places for strangers, 16 community connections served at once), the referral limits, the scarcity thresholds and the marks don't change.
+
+### Part 1's diagnostic: run D2, run D on a fixed clock (aims, before it runs)
+
+Run D2 is run D again: the nodes as in run D (#423), the same seed, workload and settings, the rounds still all at once. Two things change, neither of them what a node does:
+
+- **A fixed clock.** The test clock starts at run C's start, 2026-12-07T13:47:48.382Z (`--clock-start`), so its UTC days begin at the test hours run C's did: 10.2, 34.2, 58.2 and so on. Every report now states its hour 0.
+- **How a check's connection had closed.** An unreachable piece check that failed after connecting records whether its connection was still open when it failed, closed already when the connection pool handed it over (by the reason showing then, as a connection keeps only its last), or closed during the check (by the first reason heard). A reason is the peer's busy close, another close by the peer, one by the checking node, or otherwise (out of time, reset). Reported for checks of a peer online and of one away.
+
+The report also gains a table of how soon each day's new files had holders other than Alice, the measure above. So run D2 against run C changes only the busy amendment, and against run D only the clock.
+
+**Its aims:**
+
+1. **Every mark of part 1 is reported against runs C and D,** met or missed, none changed.
+2. **Run D's aims 1 to 3 are judged again.**
+3. **Day 2's spread:** hours from posting to a first and a third holder other than Alice, by the day posted, against runs C and D, with Alice's whole files, `have` answers and piece checks served by hour through day 2's arrivals. If run D2 spreads day 2's files as run C did, the UTC day's placement is the likelier cause; if as run D did, the busy waits are. One run suggests a cause, it doesn't establish one, and is reported as such.
+4. **The checks that end "closed":** how their connections had closed. A busy close among the unreachable ones would be a busy answer missed.
+
+Run: `osp-hosting growth --seed 101 --subscribers 300 --days 6 --wait-secs 1 --perf-hours 96,120 --clock-start 2026-12-07T13:47:48.382Z`, decisions recorded, pinned to 8 cores. Run E follows on the same clock. No 1,000-subscriber run and no formal 5.6 run come before runs D2 and E are reviewed.

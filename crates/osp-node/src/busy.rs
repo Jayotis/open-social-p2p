@@ -99,25 +99,114 @@ pub(crate) fn pool_busy(e: &PoolConnectError) -> bool {
     }
 }
 
-/// A watch on a pooled connection for the peer closing it, set while it's
-/// open. The connection pool closes a connection the peer closed, and a
-/// connection keeps only its last close's reason, so the pool's own close
-/// would hide a busy peer's: this hears the first.
-pub(crate) struct CloseWatch(Pin<Box<dyn Future<Output = Option<Closed>> + Send>>);
+/// A watch on a pooled connection for the peer closing it, set as the pool
+/// hands it over. The connection pool closes a connection the peer closed,
+/// and a connection keeps only its last close's reason, so the pool's own
+/// close would hide a busy peer's: this hears the first. A connection
+/// already closed when handed over shows only its last.
+pub(crate) struct CloseWatch {
+    /// Waits for the first close; gone once it's heard.
+    closed: Option<Pin<Box<dyn Future<Output = Option<Closed>> + Send>>>,
+    /// The first close's reason, once heard.
+    first: Option<ConnectionError>,
+    /// The reason showing as the watch was set, if it had closed by then.
+    before: Option<ConnectionError>,
+}
 
 impl CloseWatch {
     pub(crate) fn new(conn: &Connection) -> Self {
-        Self(Box::pin(conn.weak_handle().closed()))
+        Self {
+            closed: Some(Box::pin(conn.weak_handle().closed())),
+            first: None,
+            before: conn.close_reason(),
+        }
     }
 
     /// Whether `conn` has closed, and the peer closed it as busy.
     pub(crate) fn busy(&mut self, conn: &Connection) -> bool {
-        if conn.close_reason().is_none() {
-            return false;
+        self.closure(conn).busy()
+    }
+
+    /// How `conn` had closed, if it has: for a request on it that failed.
+    pub(crate) fn closure(&mut self, conn: &Connection) -> Closure {
+        if let Some(reason) = &self.before {
+            return Closure::Before(CloseKind::of(reason));
         }
-        match now_or_never(&mut self.0) {
-            Some(Some(closed)) => closed_busy(&closed.reason),
-            _ => conn.close_reason().as_ref().is_some_and(closed_busy),
+        let Some(last) = conn.close_reason() else {
+            return Closure::Open;
+        };
+        if let Some(heard) = self.closed.as_mut().and_then(now_or_never) {
+            self.closed = None;
+            self.first = heard.map(|c| c.reason);
+        }
+        Closure::During(CloseKind::of(self.first.as_ref().unwrap_or(&last)))
+    }
+}
+
+/// How the connection of a request that failed after connecting had
+/// closed, for the diagnostic: whether a busy close can still be missed
+/// (run D's checks that ended "closed", with the peer online).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Closure {
+    /// Still open when the request failed.
+    Open,
+    /// Already closed when the pool handed it over: the reason showing
+    /// then, the last one.
+    Before(CloseKind),
+    /// Closed while the request ran: the first reason heard.
+    During(CloseKind),
+}
+
+impl Closure {
+    /// Whether the peer closed it as busy.
+    pub(crate) fn busy(self) -> bool {
+        matches!(
+            self,
+            Self::Before(CloseKind::Busy) | Self::During(CloseKind::Busy)
+        )
+    }
+
+    /// In the report's words.
+    pub(crate) fn describe(self) -> String {
+        match self {
+            Self::Open => "still open".into(),
+            Self::Before(k) => format!("closed before handed over: {}", k.describe()),
+            Self::During(k) => format!("closed during: {}", k.describe()),
+        }
+    }
+}
+
+/// Who closed a connection, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseKind {
+    /// The peer, as busy.
+    Busy,
+    /// The peer, for another reason.
+    Peer,
+    /// This node.
+    Here,
+    /// Neither said: out of time, reset, or a transport error.
+    Otherwise,
+}
+
+impl CloseKind {
+    pub(crate) fn of(reason: &ConnectionError) -> Self {
+        match reason {
+            r if closed_busy(r) => Self::Busy,
+            ConnectionError::ApplicationClosed(_) | ConnectionError::ConnectionClosed(_) => {
+                Self::Peer
+            }
+            ConnectionError::LocallyClosed => Self::Here,
+            _ => Self::Otherwise,
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Busy => "busy",
+            Self::Peer => "by the peer",
+            Self::Here => "by this node",
+            Self::Otherwise => "otherwise",
         }
     }
 }
@@ -294,6 +383,38 @@ mod tests {
         busy.busy(alice, 10 * MIN);
         // Long after its 6-minute wait, a busy answer is a first one again.
         assert_eq!(busy.busy(alice, 60 * MIN), Wait::First);
+    }
+
+    #[test]
+    fn closes_are_told_apart_by_who_closed_and_how() {
+        use iroh::endpoint::{ApplicationClose, VarInt};
+        let by_peer = |code: VarInt| {
+            ConnectionError::ApplicationClosed(ApplicationClose {
+                error_code: code,
+                reason: Default::default(),
+            })
+        };
+        assert_eq!(CloseKind::of(&by_peer(BUSY)), CloseKind::Busy);
+        assert_eq!(
+            CloseKind::of(&by_peer(VarInt::from_u32(0))),
+            CloseKind::Peer
+        );
+        assert_eq!(
+            CloseKind::of(&ConnectionError::LocallyClosed),
+            CloseKind::Here
+        );
+        assert_eq!(
+            CloseKind::of(&ConnectionError::TimedOut),
+            CloseKind::Otherwise
+        );
+        assert!(Closure::During(CloseKind::Busy).busy());
+        assert!(Closure::Before(CloseKind::Busy).busy());
+        assert!(!Closure::Before(CloseKind::Here).busy());
+        assert!(!Closure::Open.busy());
+        assert_eq!(
+            Closure::Before(CloseKind::Here).describe(),
+            "closed before handed over: by this node"
+        );
     }
 
     #[test]

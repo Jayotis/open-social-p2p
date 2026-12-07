@@ -15,19 +15,28 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "test-clock")]
 use std::{
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicI64, Ordering},
     time::Duration,
 };
 
-/// How far the clock has been moved forward, in milliseconds.
+/// How far the clock is from the system clock, in milliseconds: ahead as
+/// it's moved forward, or anywhere once set at a run's start (`start_at`).
 #[cfg(feature = "test-clock")]
-static AHEAD_MS: AtomicU64 = AtomicU64::new(0);
+static OFFSET_MS: AtomicI64 = AtomicI64::new(0);
 
 /// The current time.
 pub fn now() -> SystemTime {
     let now = SystemTime::now();
     #[cfg(feature = "test-clock")]
-    let now = now + Duration::from_millis(AHEAD_MS.load(Ordering::Relaxed));
+    let now = {
+        let offset = OFFSET_MS.load(Ordering::Relaxed);
+        let by = Duration::from_millis(offset.unsigned_abs());
+        if offset >= 0 {
+            now + by
+        } else {
+            now.checked_sub(by).unwrap_or(UNIX_EPOCH)
+        }
+    };
     now
 }
 
@@ -56,12 +65,26 @@ pub fn now_rfc3339() -> String {
 /// Forward is the only way it moves: nothing in OSP expects time to go back.
 #[cfg(feature = "test-clock")]
 pub fn advance(by: Duration) {
-    let ms = u64::try_from(by.as_millis()).unwrap_or(u64::MAX);
-    AHEAD_MS.fetch_add(ms, Ordering::Relaxed);
+    let ms = i64::try_from(by.as_millis()).unwrap_or(i64::MAX);
+    OFFSET_MS.fetch_add(ms, Ordering::Relaxed);
 }
 
 /// Puts the clock back on the system time, at the end of a test file's run.
 #[cfg(feature = "test-clock")]
 pub fn reset() {
-    AHEAD_MS.store(0, Ordering::Relaxed);
+    OFFSET_MS.store(0, Ordering::Relaxed);
+}
+
+/// Sets the clock to `ms`, in Unix milliseconds, for every reader in this
+/// process: for an `osp-sim` run that starts at a fixed time, so a UTC
+/// day's allowances begin at the same hours of the run whenever it's
+/// launched. Like `reset`, it may move the clock back, so it's set before
+/// any node starts. From then on the clock runs and moves forward as usual.
+#[cfg(feature = "test-clock")]
+pub fn start_at(ms: i64) {
+    let system = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    OFFSET_MS.store(ms - system, Ordering::Relaxed);
 }
