@@ -575,12 +575,30 @@ async fn a_listing_has_the_latest_posts_and_a_reader_gets_only_what_changed() {
         first.texts,
         ["Post 6", "Post 5", "Post 4", "Post 3", "Post 2"]
     );
+    // Alice's machine greets the directory, as machines do in their own
+    // time, and the directory greets it back and lists it in a task of its
+    // own, so its entry may come after hers. Wait for it, so what follows
+    // reads a listing nothing else is still coming to.
+    let her_machine = alice.machine_id().unwrap();
+    let hello = ClientRequest::MachineHello {
+        machine: directory.machine_id().unwrap(),
+    };
+    call(&alice, hello).await;
+    let her_machine_listed = |entry: &ListingEntry| match &entry.item {
+        ListingItem::Machine { record } if record.verify().unwrap().machine == her_machine => {
+            Some(())
+        }
+        _ => None,
+    };
+    wait_for_entry(&net, &directory, 0, her_machine_listed).await;
+    let (_, settled) = read_lists(&net, &directory, 0).await;
+    assert!(settled >= first.seq);
 
     // Read again and again with nothing new, it stays as it is.
     tokio::time::sleep(SOON * 5).await;
-    let (entries, latest) = read_lists(&net, &directory, first.seq).await;
+    let (entries, latest) = read_lists(&net, &directory, settled).await;
     assert!(entries.is_empty(), "{entries:?}");
-    assert_eq!(latest, first.seq);
+    assert_eq!(latest, settled);
 
     // A new post gives it a new number, and it's still one entry.
     post(&alice, "Post 7").await;
