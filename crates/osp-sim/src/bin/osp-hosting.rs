@@ -82,6 +82,12 @@ enum Part {
         /// one's start, such as `96,120`.
         #[arg(long, value_delimiter = ',')]
         perf_hours: Vec<i64>,
+        /// When the test clock starts, as an RFC 3339 UTC time such as
+        /// `2026-12-07T13:47:48.382Z`, so each UTC day's allowances begin
+        /// at the same hours as in another run. Without it the clock starts
+        /// at the time the run is launched.
+        #[arg(long, value_parser = clock_start)]
+        clock_start: Option<i64>,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -185,6 +191,7 @@ async fn main() -> Result<()> {
             wait_secs,
             no_decision_record,
             perf_hours,
+            clock_start,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -196,6 +203,7 @@ async fn main() -> Result<()> {
                 wait: std::time::Duration::from_secs_f64(wait_secs),
                 decision_record: !no_decision_record,
                 perf_hours,
+                clock_start,
             };
             println!("{}", growth::run(&s).await?);
         }
@@ -203,4 +211,9 @@ async fn main() -> Result<()> {
         Part::Table { dir } => println!("{}", table(&dir)?),
     }
     Ok(())
+}
+
+/// `--clock-start`: an RFC 3339 time in Unix milliseconds.
+fn clock_start(s: &str) -> Result<i64, String> {
+    osp_proto::parse_rfc3339_ms(s).ok_or_else(|| format!("not an RFC 3339 time: {s}"))
 }

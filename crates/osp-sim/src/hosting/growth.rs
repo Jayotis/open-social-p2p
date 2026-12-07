@@ -97,6 +97,10 @@ pub struct Settings {
     /// Hours to profile with `perf` (10 minutes of wall time from each
     /// hour's start).
     pub perf_hours: Vec<i64>,
+    /// When the test clock starts, in Unix milliseconds: fixed, so each UTC
+    /// day's allowances begin at the same hours of every run. None starts
+    /// it at the time the run is launched.
+    pub clock_start: Option<i64>,
 }
 
 impl Settings {
@@ -258,6 +262,13 @@ pub struct Decisions {
     pub checks_away_stopped: BTreeMap<String, usize>,
     #[serde(default)]
     pub checks_online_causes: BTreeMap<String, usize>,
+    /// Unreachable piece checks that failed after connecting, by how their
+    /// connection had closed ("still open", "closed before handed over: by
+    /// this node", ...), of a peer online then and of one away.
+    #[serde(default)]
+    pub checks_online_closed: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub checks_away_closed: BTreeMap<String, usize>,
     /// Who turned others away as busy in the day (ADR 0047 §4.2, busy peers).
     #[serde(default)]
     pub refusers: Refusers,
@@ -392,6 +403,10 @@ pub struct Saved {
     pub newcomers: BTreeMap<usize, Newcomer>,
     pub days_seen: Vec<Day>,
     pub wall_secs: u64,
+    /// The test clock at hour 0, in Unix milliseconds; 0 in runs before
+    /// it was kept.
+    #[serde(default)]
+    pub hour0_ms: i64,
     /// Whole files each subscriber served the sampling nodes: not work for
     /// another subscriber.
     #[serde(default)]
@@ -415,6 +430,9 @@ pub struct Saved {
 pub async fn run(s: &Settings) -> Result<String> {
     let started = Instant::now();
     osp_proto::clock::reset();
+    if let Some(ms) = s.clock_start {
+        osp_proto::clock::start_at(ms);
+    }
     osp_node::community::set_network_wait(s.wait);
     let net = SimNet::new(s.seed);
     let mut rng = Rng::new(s.seed);
@@ -458,6 +476,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         }
     }
     let t0 = osp_proto::clock::now_ms();
+    saved.hour0_ms = t0;
     let total_hours = s.trial_hours.unwrap_or(s.days * 24);
 
     let mut hours_out = std::io::BufWriter::new(std::fs::File::create(s.dir.join("hours.jsonl"))?);
@@ -1036,6 +1055,7 @@ fn tally(
             failed,
             stopped,
             cause,
+            closed,
             ..
         } => {
             d.checks += 1;
@@ -1056,6 +1076,14 @@ fn tally(
                     &mut d.checks_away_stopped
                 };
                 *by.entry(stopped).or_default() += 1;
+            }
+            if let Some(closed) = closed {
+                let by = if online {
+                    &mut d.checks_online_closed
+                } else {
+                    &mut d.checks_away_closed
+                };
+                *by.entry(closed).or_default() += 1;
             }
             if let (true, Some(cause)) = (online, cause) {
                 let cause: String = cause.chars().take(80).collect();
@@ -1093,6 +1121,59 @@ pub fn table(dir: &Path) -> Result<String> {
 
 /// Reachable copies of file `f` at `h` held by subscribers, and held
 /// anywhere (a node away counted by what it held).
+/// How soon each day's new files had holders other than Alice: for run D's
+/// slow day 2, measured the same way in every run.
+fn first_holders(out: &mut String, saved: &Saved, hours: &[Hour]) {
+    let _ = writeln!(
+        out,
+        "\nNew files' first holders other than Alice, online or not, by the day they were posted: hours from posting until 1 and until 3 held them, at the hours' ends (median / 90th / most), and files that didn't get there before the run ended.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day posted | Files | To 1 holder | To 3 holders | Not by the end: 1 / 3 |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    let last_day = saved.files.iter().map(|f| f.posted_hour / 24).max();
+    for day in 0..=last_day.unwrap_or(-1) {
+        let mut files = 0;
+        let mut to: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        let mut never = [0; 2];
+        for (f, file) in saved.files.iter().enumerate() {
+            if file.posted_hour / 24 != day {
+                continue;
+            }
+            files += 1;
+            for (i, k) in [1, 3].into_iter().enumerate() {
+                match hours
+                    .iter()
+                    .find(|h| h.hour >= file.posted_hour && copies(h, f).1 >= k)
+                {
+                    Some(h) => to[i].push((h.hour - file.posted_hour) as f64),
+                    None => never[i] += 1,
+                }
+            }
+        }
+        let cell = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            format!(
+                "{} / {} / {}",
+                show(quantile(v, 0.5)),
+                show(quantile(v, 0.9)),
+                show(v.last().copied())
+            )
+        };
+        let [one, three] = &mut to;
+        let _ = writeln!(
+            out,
+            "| {day} | {files} | {} | {} | {} / {} |",
+            cell(one),
+            cell(three),
+            never[0],
+            never[1]
+        );
+    }
+}
+
 fn copies(h: &Hour, f: usize) -> (usize, usize) {
     let Some(holders) = h.holders.get(f) else {
         return (0, 0);
@@ -1129,11 +1210,19 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     );
     let _ = writeln!(
         out,
-        "Seed {}, {} hours of test clock, {} files, {} s of wall time.\n",
+        "Seed {}, {} hours of test clock, {} files, {} s of wall time.{}\n",
         saved.seed,
         hours.len(),
         saved.files.len(),
-        saved.wall_secs
+        saved.wall_secs,
+        if saved.hour0_ms > 0 {
+            format!(
+                " Hour 0 of the test clock: {} UTC.",
+                osp_proto::rfc3339_from_ms(saved.hour0_ms as u64)
+            )
+        } else {
+            String::new()
+        }
     );
     if trial {
         trial_report(&mut out, saved, hours);
@@ -1340,6 +1429,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             show(quantile(&held, 0.5)),
         );
     }
+    first_holders(&mut out, saved, hours);
 
     // Reachability: sampled fetches, reported and not marked.
     let _ = writeln!(out, "\n## Sampled fetches\n");
@@ -1519,6 +1609,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         wait: NETWORK_WAIT,
         decision_record: true,
         perf_hours: Vec::new(),
+        clock_start: None,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();

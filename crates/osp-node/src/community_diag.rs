@@ -1145,6 +1145,7 @@ impl Diag {
                 Some(CheckFailedAt {
                     stage,
                     timed_out: true,
+                    ..
                 }),
             ) => match stage {
                 CheckStage::Connecting => 4,
@@ -1747,6 +1748,7 @@ mod tests {
             Some(CheckFailedAt {
                 stage: CheckStage::Asking,
                 timed_out: true,
+                closure: None,
             }),
         );
         d.piece_check(
@@ -1754,6 +1756,7 @@ mod tests {
             Some(CheckFailedAt {
                 stage: CheckStage::Connecting,
                 timed_out: false,
+                closure: None,
             }),
         );
         let now = d.now();
