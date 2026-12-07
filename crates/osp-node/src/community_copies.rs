@@ -65,11 +65,13 @@ use osp_proto::{
 use tracing::{debug, info};
 
 use crate::{
-    community_diag::Heard,
+    community_diag::{Heard, Noted},
     config::StorageConfig,
     db::{
         community_budget::{MAX_FORMER, RecordBytes},
-        community_copies::{FRESH_CLAIM_MS, File},
+        community_copies::{
+            CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence, FRESH_CLAIM_MS, File, Unheld,
+        },
         now_ms,
     },
     node::Core,
@@ -175,6 +177,83 @@ impl Room {
     }
 }
 
+/// Peers nothing current is known of that a fetch may try, after the
+/// known holders (ADR 0047 §4.4, amended 2026-12-07): as many as a round
+/// asks `have`.
+pub(crate) const EXPLORE_A_FETCH: usize = HAVE_PEERS;
+
+/// What a fetching node knew of a source it offered (ADR 0047 §4.4,
+/// amended 2026-12-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SourceTier {
+    /// Its copy confirmed in the last 7 days: a piece checked, or part of
+    /// a checked download sent.
+    Confirmed = 0,
+    /// It claimed the file in a `have` answer in the last 2 hours.
+    Claimed = 1,
+    /// Nothing current known of its copy: tried to find out.
+    Explored = 2,
+}
+
+/// One fetch's sources in the order they're asked, and the peers ready
+/// that it left out.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ranked {
+    pub sources: Vec<(EndpointId, SourceTier)>,
+    /// Left out: each said lately it doesn't hold the file, or couldn't
+    /// be reached for it, and hasn't claimed it since.
+    pub avoided: usize,
+    /// Peers nothing current is known of, past `EXPLORE_A_FETCH`.
+    pub unexplored: usize,
+}
+
+/// Orders the reachable peers `ready` as sources of one file by what
+/// `known` says of each one's copy at `now` (ADR 0047 §4.4, amended
+/// 2026-12-07): those confirmed in the last 7 days, then those that claimed
+/// it in the last 2 hours, each at random among equals; then up to
+/// `EXPLORE_A_FETCH` of those nothing current is known of, at random. A
+/// peer whose latest word is against the file (`Evidence::unheld`) is left
+/// out, whatever it passed before; a claim or a confirmation after that
+/// word brings it back. Nothing here is held against a peer.
+pub(crate) fn rank_sources(
+    ready: Vec<EndpointId>,
+    known: &HashMap<EndpointId, Evidence>,
+    now: i64,
+) -> Ranked {
+    let mut tiers: [Vec<EndpointId>; 3] = Default::default();
+    let mut avoided = 0;
+    for peer in ready {
+        let e = known.get(&peer).copied().unwrap_or_default();
+        if e.unheld {
+            avoided += 1;
+        } else if e.confirmed_ms.is_some_and(|t| t >= now - CONFIRMED_FOR_MS) {
+            tiers[0].push(peer);
+        } else if e.claimed_ms.is_some_and(|t| t >= now - CLAIM_FRESH_MS) {
+            tiers[1].push(peer);
+        } else {
+            tiers[2].push(peer);
+        }
+    }
+    let [confirmed, claimed, unknown] = tiers.map(crate::community::shuffled);
+    let unexplored = unknown.len().saturating_sub(EXPLORE_A_FETCH);
+    let sources = confirmed
+        .into_iter()
+        .map(|p| (p, SourceTier::Confirmed))
+        .chain(claimed.into_iter().map(|p| (p, SourceTier::Claimed)))
+        .chain(
+            unknown
+                .into_iter()
+                .take(EXPLORE_A_FETCH)
+                .map(|p| (p, SourceTier::Explored)),
+        )
+        .collect();
+    Ranked {
+        sources,
+        avoided,
+        unexplored,
+    }
+}
+
 /// A file, with the peers whose copies a node counts confirmed elsewhere
 /// and when each was confirmed: the node's estimate of it, for `osp-sim`.
 pub type FileEstimate = (BlobHash, Vec<(EndpointId, i64)>);
@@ -241,13 +320,17 @@ pub enum CommunityDecision {
         at_ms: i64,
     },
     /// A piece check of a peer's copy, estimating or releasing, and how it
-    /// failed if it did.
+    /// failed if it did. An unreachable one also says where it stopped
+    /// ("out of time connecting", "failed later", ...) and the innermost
+    /// cause of its error.
     Check {
         community: CommunityId,
         blob: BlobHash,
         peer: EndpointId,
         releasing: bool,
         failed: Option<String>,
+        stopped: Option<String>,
+        cause: Option<String>,
         at_ms: i64,
     },
 }
@@ -682,6 +765,8 @@ impl Core {
                 .have(&peer, &files, answer.as_ref().ok().map(Vec::as_slice));
             match answer {
                 Ok(held) => {
+                    self.community_diag
+                        .noted(Noted::NoHave, (files.len() - held.len()) as u64);
                     if self.sim.record_community_decisions {
                         let at = now_ms();
                         for blob in &files {
@@ -693,8 +778,11 @@ impl Core {
                             self.community_diag.heard(&peer, blob, what, at);
                         }
                     }
-                    self.db
-                        .note_claims(community, &peer, &files, &held, now_ms())?
+                    let superseded =
+                        self.db
+                            .note_claims(community, &peer, &files, &held, now_ms())?;
+                    self.community_diag
+                        .noted(Noted::Superseded, superseded as u64);
                 }
                 Err(e) => debug!("`have` from {} didn't come: {e:#}", peer.fmt_short()),
             }
@@ -766,15 +854,20 @@ impl Core {
     ) -> Result<bool> {
         let checked = self.store.check_piece(blob, size, Source::from(peer)).await;
         self.record(|| {
+            let err = checked.as_ref().err();
+            let unreachable =
+                err.filter(|e| crate::store::piece_failure(e) == PieceFailure::Unreachable);
             Ok(CommunityDecision::Check {
                 community: *community,
                 blob: *blob,
                 peer,
                 releasing,
-                failed: checked
-                    .as_ref()
-                    .err()
-                    .map(|e| format!("{:?}", crate::store::piece_failure(e))),
+                failed: err.map(|e| format!("{:?}", crate::store::piece_failure(e))),
+                stopped: unreachable.map(|e| {
+                    e.downcast_ref::<CheckFailedAt>()
+                        .map_or_else(|| "unknown".into(), CheckFailedAt::describe)
+                }),
+                cause: unreachable.and_then(|e| e.chain().last().map(ToString::to_string)),
                 at_ms: now_ms(),
             })
         });
@@ -785,7 +878,9 @@ impl Core {
                 self.community_diag
                     .heard(&peer, blob, Heard::Confirmed, now_ms());
             }
-            self.db.note_confirmed(community, blob, &peer, now_ms())?;
+            if self.db.note_confirmed(community, blob, &peer, now_ms())? {
+                self.community_diag.noted(Noted::Superseded, 1);
+            }
             return Ok(true);
         };
         let why = crate::store::piece_failure(&e);
@@ -824,11 +919,33 @@ impl Core {
                 } else {
                     self.db.note_check_failed(community, blob, &peer)?;
                 }
+                self.db
+                    .note_unheld(community, blob, &peer, Unheld::SaidNo, now)?;
+                self.community_diag.noted(Noted::NoCheck, 1);
             }
-            PieceFailure::Unreachable => self.db.note_check_unanswered(community, blob, &peer)?,
+            PieceFailure::Unreachable => {
+                self.db.note_check_unanswered(community, blob, &peer)?;
+                self.db
+                    .note_unheld(community, blob, &peer, Unheld::Unreachable, now)?;
+                self.community_diag.noted(Noted::UnreachableCheck, 1);
+            }
             PieceFailure::Busy => {}
         }
         Ok(false)
+    }
+
+    /// Whether some peer in `ready` may be a source of `blob` at `now`: not
+    /// every one said lately that it doesn't hold it, or couldn't be
+    /// reached for it, without claiming it since.
+    fn has_source(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        ready: &[EndpointId],
+        now: i64,
+    ) -> Result<bool> {
+        let unheld = self.db.unheld_peers(community, blob, now)?;
+        Ok(ready.iter().any(|p| !unheld.contains(p)))
     }
 
     /// How `community` would use its room in `budget` at `now`, without
@@ -847,7 +964,7 @@ impl Core {
     /// none past one the room is held for. Copies with the target wait to
     /// be let go for the room the plan needs, up to 8. If a wanted file
     /// can't get room, the owner is told.
-    pub(crate) fn files_to_fetch(
+    pub(crate) async fn files_to_fetch(
         &self,
         community: &CommunityId,
         budget: &mut Budget,
@@ -860,7 +977,28 @@ impl Core {
         let now = now_ms();
         let target = self.target_copies();
         let plan = self.plan_room(community, budget, now)?;
-        let fetch: Vec<File> = plan.fetch.into_iter().take(at_most).collect();
+        // A file no reachable peer may be a source of isn't picked: each
+        // said lately it doesn't hold it, or couldn't be reached for it
+        // (ADR 0047 §4.4, amended 2026-12-07). It's picked again once a
+        // claim or a confirmation comes, a new peer is ready, or their
+        // word grows old. With no peer ready at all, the fetch says so. A
+        // file already on disk, held for another community, needs no
+        // source.
+        let ready = self.db.reachable_ready(community, now)?;
+        let mut fetch: Vec<File> = Vec::new();
+        for f in &plan.fetch {
+            if fetch.len() == at_most {
+                break;
+            }
+            if !ready.is_empty()
+                && !self.has_source(community, &f.blob, &ready, now)?
+                && self.store.stored_size(&f.blob).await?.is_none()
+            {
+                self.community_diag.no_source();
+                continue;
+            }
+            fetch.push(*f);
+        }
         for f in &fetch {
             budget.take(community, f.size);
             self.record(|| {
@@ -990,7 +1128,8 @@ impl Core {
             if self.db.claims_doubted(community, &peer, now_ms())? {
                 continue;
             }
-            let claims = match self.ask_have(community, peer, vec![*blob]).await {
+            let answer = self.ask_have(community, peer, vec![*blob]).await;
+            let claims = match &answer {
                 Ok(held) => held.contains(blob),
                 Err(e) => {
                     debug!("`have` from {} didn't come: {e:#}", peer.fmt_short());
@@ -1002,8 +1141,22 @@ impl Core {
             } else {
                 &[]
             };
-            self.db
-                .note_claims(community, &peer, std::slice::from_ref(blob), held, now_ms())?;
+            let superseded = self.db.note_claims(
+                community,
+                &peer,
+                std::slice::from_ref(blob),
+                held,
+                now_ms(),
+            )?;
+            self.community_diag
+                .noted(Noted::Superseded, superseded as u64);
+            if answer.is_err() {
+                // It didn't answer: out of reach, not a no.
+                self.db
+                    .note_unheld(community, blob, &peer, Unheld::Unreachable, now_ms())?;
+            } else if !claims {
+                self.community_diag.noted(Noted::NoHave, 1);
+            }
             if !claims {
                 continue;
             }
@@ -1062,6 +1215,71 @@ mod tests {
 
     fn c(b: u8) -> CommunityId {
         CommunityId::from_bytes([b; 32])
+    }
+
+    fn ep(n: u8) -> EndpointId {
+        iroh::SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    /// Sources go confirmed holders first, then fresh claims, then at most
+    /// 3 peers nothing current is known of; a peer whose latest word is
+    /// against the file is left out, whatever it passed before.
+    #[test]
+    fn sources_are_ranked_by_what_is_known_of_each_copy() {
+        use crate::db::community_copies::{CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence};
+        let now = 100 * CONFIRMED_FOR_MS;
+        let known = HashMap::from([
+            (
+                ep(1),
+                Evidence {
+                    confirmed_ms: Some(now - 10),
+                    claimed_ms: Some(now - 10),
+                    unheld: false,
+                },
+            ),
+            (
+                ep(2),
+                Evidence {
+                    confirmed_ms: Some(now - CONFIRMED_FOR_MS - 1),
+                    claimed_ms: Some(now - 1),
+                    unheld: false,
+                },
+            ),
+            (
+                ep(3),
+                Evidence {
+                    claimed_ms: Some(now - CLAIM_FRESH_MS - 1),
+                    ..Evidence::default()
+                },
+            ),
+            (
+                ep(4),
+                Evidence {
+                    confirmed_ms: Some(now - 10),
+                    claimed_ms: Some(now - 10),
+                    unheld: true,
+                },
+            ),
+        ]);
+        for _ in 0..20 {
+            let ready: Vec<EndpointId> = (1..=8).map(ep).collect();
+            let r = rank_sources(ready, &known, now);
+            assert_eq!(r.sources[0], (ep(1), SourceTier::Confirmed));
+            assert_eq!(r.sources[1], (ep(2), SourceTier::Claimed));
+            assert_eq!(r.sources.len(), 2 + EXPLORE_A_FETCH);
+            for (p, t) in &r.sources[2..] {
+                assert_eq!(*t, SourceTier::Explored);
+                assert!([3, 5, 6, 7, 8].map(ep).contains(p), "{p}");
+            }
+            assert_eq!((r.avoided, r.unexplored), (1, 2));
+        }
+        // Among equals, at random: each unknown peer comes first sometimes.
+        let firsts: BTreeSet<EndpointId> = (0..200)
+            .map(|_| rank_sources((5..=8).map(ep).collect(), &HashMap::new(), now).sources[0].0)
+            .collect();
+        assert_eq!(firsts.len(), 4);
+        // No one ready: no sources.
+        assert_eq!(rank_sources(Vec::new(), &known, now), Ranked::default());
     }
 
     /// A small community gets all it wants; the large ones share the rest.

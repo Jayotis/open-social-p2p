@@ -20,6 +20,7 @@ use osp_proto::{BlobHash, community::CommunityId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    community_copies::{Ranked, SourceTier},
     db::community_peers::Referral,
     store::{AttemptCounts, CheckFailedAt, CheckStage, DownloadFailure, Outcome},
 };
@@ -257,6 +258,71 @@ pub struct PieceChecks {
     pub failed_later: u64,
 }
 
+/// Picking sources for community files (ADR 0047 §4.4, amended
+/// 2026-12-07): files passed over for want of a source, the sources
+/// offered by what the node knew of each, how each tier's attempts ended,
+/// and the evidence against copies noted and ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    /// Files passed over when picking what to fetch: every reachable peer
+    /// ready had said lately it doesn't hold the file, or couldn't be
+    /// reached for it.
+    pub no_source: u64,
+    /// Downloads started with a known holder (confirmed or claimed) among
+    /// their sources, and those with only peers to explore.
+    pub with_known: u64,
+    pub exploring: u64,
+    /// Sources offered, by tier, over the downloads started.
+    pub offered_confirmed: u64,
+    pub offered_claimed: u64,
+    pub offered_explored: u64,
+    /// Ready peers left out: their latest word was against the file; and
+    /// those nothing current was known of, past the 3 explored.
+    pub avoided: u64,
+    pub unexplored: u64,
+    /// Attempts by the tier of their source.
+    pub confirmed: AttemptsByOutcome,
+    pub claimed: AttemptsByOutcome,
+    pub explored: AttemptsByOutcome,
+    /// Words against a peer's copy noted: it said no in a `have` answer
+    /// (files), a piece check or a fetch; or a piece check or a fetch
+    /// couldn't reach it.
+    pub no_have: u64,
+    pub no_check: u64,
+    pub no_fetch: u64,
+    pub unreachable_check: u64,
+    pub unreachable_fetch: u64,
+    /// Such words ended by a later claim or confirmation of the copy.
+    pub superseded: u64,
+}
+
+/// A whole community file fetched, and the source that sent it, while
+/// decisions are recorded (`Node::take_community_served`): for the
+/// founder's share, what else the fetching node could have asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedFetch {
+    pub server: EndpointId,
+    pub blob: BlobHash,
+    pub tier: SourceTier,
+    /// Its place in the order the sources were asked, from 0.
+    pub position: usize,
+    /// Sources offered, and the others among them the node knew as
+    /// holders (confirmed or claimed).
+    pub offered: usize,
+    pub known_others: usize,
+}
+
+/// A word against a copy, or its end, for `Diag::noted`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Noted {
+    NoHave = 0,
+    NoCheck = 1,
+    NoFetch = 2,
+    UnreachableCheck = 3,
+    UnreachableFetch = 4,
+    Superseded = 5,
+}
+
 /// `have` asks, from the asking side; the serving side is in
 /// `CommunityTraffic`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +441,8 @@ pub struct CommunityDiag {
     pub fetch_sources: FetchSources,
     #[serde(default)]
     pub piece_checks: PieceChecks,
+    #[serde(default)]
+    pub selection: Selection,
     pub haves: Haves,
     #[serde(default)]
     pub work: Work,
@@ -434,11 +502,21 @@ pub(crate) struct Diag {
     failed_best: [AtomicU64; SOURCE_KINDS],
     failed_by_sources: [AtomicU64; 5],
     piece_checks: [AtomicU64; 9],
+    /// `Selection`'s counts, in its order, then its attempts by tier.
+    selection: [AtomicU64; 14],
+    selection_attempts: [[AtomicU64; Outcome::COUNT]; 3],
+    /// Whole files fetched and who sent them, while decisions are
+    /// recorded, until `osp-sim` takes them.
+    served: Mutex<Vec<ServedFetch>>,
     /// The latest heard of each peer's copy of each file, while decisions
     /// are recorded: the trace's memory, never the node's.
     evidence: Mutex<HashMap<(u64, u64), (i64, Heard)>>,
     evidence_dropped: AtomicU64,
 }
+
+/// Most whole files fetched kept until `osp-sim` takes them, as it does
+/// every round.
+const MAX_SERVED_KEPT: usize = 4096;
 
 /// Kinds of `SourceKnown`.
 const SOURCE_KINDS: usize = 5;
@@ -945,6 +1023,54 @@ impl Diag {
         bump(&self.piece_checks[i]);
     }
 
+    /// A file passed over when picking: no reachable peer ready may be a
+    /// source of it.
+    pub(crate) fn no_source(&self) {
+        bump(&self.selection[0]);
+    }
+
+    /// A download's sources, as ranked.
+    pub(crate) fn selected(&self, r: &Ranked) {
+        let n = |t: SourceTier| r.sources.iter().filter(|(_, x)| *x == t).count() as u64;
+        let (confirmed, claimed, explored) = (
+            n(SourceTier::Confirmed),
+            n(SourceTier::Claimed),
+            n(SourceTier::Explored),
+        );
+        bump(&self.selection[if confirmed + claimed > 0 { 1 } else { 2 }]);
+        self.selection[3].fetch_add(confirmed, Relaxed);
+        self.selection[4].fetch_add(claimed, Relaxed);
+        self.selection[5].fetch_add(explored, Relaxed);
+        self.selection[6].fetch_add(r.avoided as u64, Relaxed);
+        self.selection[7].fetch_add(r.unexplored as u64, Relaxed);
+    }
+
+    /// A download's attempts, each by the tier of its source.
+    pub(crate) fn selection_attempts(&self, attempts: &[(SourceTier, Outcome)]) {
+        for (t, o) in attempts {
+            bump(&self.selection_attempts[*t as usize][*o as usize]);
+        }
+    }
+
+    /// `n` words against copies, or their ends.
+    pub(crate) fn noted(&self, what: Noted, n: u64) {
+        if n > 0 {
+            self.selection[8 + what as usize].fetch_add(n, Relaxed);
+        }
+    }
+
+    /// A whole file fetched, and who sent it.
+    pub(crate) fn served(&self, s: ServedFetch) {
+        let mut v = lock(&self.served);
+        if v.len() < MAX_SERVED_KEPT {
+            v.push(s);
+        }
+    }
+
+    pub(crate) fn take_served(&self) -> Vec<ServedFetch> {
+        std::mem::take(&mut *lock(&self.served))
+    }
+
     pub(crate) fn conn(&self, kind: ConnKind, c: Connected) {
         let a = &self.conns[kind as usize].0;
         bump(&a[0]);
@@ -1123,6 +1249,29 @@ impl Diag {
                     timed_out_answering: c[6],
                     failed_connecting: c[7],
                     failed_later: c[8],
+                }
+            },
+            selection: {
+                let c = load(&self.selection);
+                let by = |t: usize| outcomes(&load(&self.selection_attempts[t]));
+                Selection {
+                    no_source: c[0],
+                    with_known: c[1],
+                    exploring: c[2],
+                    offered_confirmed: c[3],
+                    offered_claimed: c[4],
+                    offered_explored: c[5],
+                    avoided: c[6],
+                    unexplored: c[7],
+                    confirmed: by(0),
+                    claimed: by(1),
+                    explored: by(2),
+                    no_have: c[8],
+                    no_check: c[9],
+                    no_fetch: c[10],
+                    unreachable_check: c[11],
+                    unreachable_fetch: c[12],
+                    superseded: c[13],
                 }
             },
             haves: Haves {
@@ -1306,6 +1455,31 @@ tally_of!(Phases {
     round,
     workers
 });
+impl Tally for Selection {
+    fn combine(&self, o: &Self, sub: bool) -> Self {
+        let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
+        Self {
+            no_source: n(self.no_source, o.no_source),
+            with_known: n(self.with_known, o.with_known),
+            exploring: n(self.exploring, o.exploring),
+            offered_confirmed: n(self.offered_confirmed, o.offered_confirmed),
+            offered_claimed: n(self.offered_claimed, o.offered_claimed),
+            offered_explored: n(self.offered_explored, o.offered_explored),
+            avoided: n(self.avoided, o.avoided),
+            unexplored: n(self.unexplored, o.unexplored),
+            confirmed: self.confirmed.combine(&o.confirmed, sub),
+            claimed: self.claimed.combine(&o.claimed, sub),
+            explored: self.explored.combine(&o.explored, sub),
+            no_have: n(self.no_have, o.no_have),
+            no_check: n(self.no_check, o.no_check),
+            no_fetch: n(self.no_fetch, o.no_fetch),
+            unreachable_check: n(self.unreachable_check, o.unreachable_check),
+            unreachable_fetch: n(self.unreachable_fetch, o.unreachable_fetch),
+            superseded: n(self.superseded, o.superseded),
+        }
+    }
+}
+
 tally_of!(CommunityDiag {
     introductions,
     referrals,
@@ -1317,6 +1491,7 @@ tally_of!(CommunityDiag {
     fetch_attempts,
     fetch_sources,
     piece_checks,
+    selection,
     haves,
     work,
     conns,

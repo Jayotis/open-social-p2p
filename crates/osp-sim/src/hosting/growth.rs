@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::diagnostic::{self, ExclusionSeen, PeerTables};
+use super::selection::{IntroDay, Introducer, Intros, Saturated, ServedSeen};
 use super::{
     Bits, DAY_MS, Founded, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs, dir_bytes,
     file_bytes, found, import, memory, pct, post, quantile, show,
@@ -68,6 +69,9 @@ pub(super) const FULL_DAY_H: f64 = 24.0 - 1.0 / 60.0;
 const TARGET: usize = 3;
 /// A community's potential peers when full (ADR 0047 §4.2).
 const POTENTIAL_FULL: usize = 32;
+/// Distinct causes of unreachable checks of a peer online kept a day; the
+/// rest are counted together.
+const MAX_CAUSES: usize = 32;
 /// Every this many subscribers, one node's home is measured on disk.
 const DISK_SAMPLE_EVERY: usize = 100;
 /// Sampled fetches an hour, holders tried for each, and the wait for each.
@@ -219,6 +223,9 @@ pub struct Newcomer {
     /// it introduced itself to made of them.
     #[serde(default)]
     pub introductions_sent: ByReferral,
+    /// The same, by the subscriber it introduced itself to.
+    #[serde(default)]
+    pub introduced_to: BTreeMap<usize, ByReferral>,
 }
 
 /// What the nodes decided and checked, by day.
@@ -242,6 +249,15 @@ pub struct Decisions {
     pub nodes_out_of_retries: usize,
     #[serde(default)]
     pub nodes_spent_a_peer: usize,
+    /// Unreachable piece checks by where they stopped ("out of time
+    /// connecting", "failed later", ...), of a peer online then and of one
+    /// away; and the innermost causes of those of a peer online.
+    #[serde(default)]
+    pub checks_online_stopped: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub checks_away_stopped: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub checks_online_causes: BTreeMap<String, usize>,
 }
 
 /// One day's files picked to fetch, by what the picking node had
@@ -331,6 +347,10 @@ pub struct Day {
     pub db_rows: BTreeMap<String, u64>,
     #[serde(default)]
     pub db_bytes: u64,
+    /// Whole files subscribers fetched, Alice's apart, with what else the
+    /// fetchers could have asked.
+    #[serde(default)]
+    pub served: ServedSeen,
 }
 
 /// A file Alice posted.
@@ -363,6 +383,12 @@ pub struct Saved {
     pub wait_ms: u64,
     #[serde(default)]
     pub decision_record: bool,
+    /// Introductions by UTC day and introducer, and the receivers that took
+    /// their 8 in a UTC day, and when.
+    #[serde(default)]
+    pub intro_days: Vec<IntroDay>,
+    #[serde(default)]
+    pub saturated: Vec<Saturated>,
 }
 
 pub async fn run(s: &Settings) -> Result<String> {
@@ -427,6 +453,10 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut diag_hour_start: Vec<CommunityDiag> = Vec::new();
     let mut diag_day_start: Vec<CommunityDiag> = Vec::new();
     let mut profiles = Vec::new();
+    let mut served = ServedSeen::default();
+    let mut intros = Intros::default();
+    // Each node's reachable peers at the last hour's end, by number.
+    let mut last_reachable: Vec<Vec<usize>> = Vec::new();
 
     for hour in 0..total_hours {
         let (day, hh) = (hour / 24, hour % 24);
@@ -569,13 +599,38 @@ pub async fn run(s: &Settings) -> Result<String> {
                     tally(&mut decisions, d, &index, &peers);
                 }
                 for (from, taken) in p.node.take_community_introductions() {
-                    if let Some(c) = index
+                    let newcomer = index
                         .get(&from)
                         .and_then(|m| saved.newcomers.get_mut(m))
-                        .filter(|c| hour - c.joined_hour < 24)
-                    {
+                        .filter(|c| hour - c.joined_hour < 24);
+                    let introducer = match &newcomer {
+                        Some(c) if c.peers_at_hour.is_some() => Introducer::Had,
+                        Some(_) => Introducer::Short,
+                        None => Introducer::Settled,
+                    };
+                    if let Some(c) = newcomer {
                         c.introductions_sent = c.introductions_sent.plus(&taken);
+                        let to = c.introduced_to.entry(by).or_default();
+                        *to = to.plus(&taken);
                     }
+                    intros.note(by, introducer, &taken, now, t0);
+                }
+                for s in p.node.take_community_served() {
+                    let (Some(&n), Some(&f)) = (index.get(&s.server), by_blob.get(&s.blob)) else {
+                        continue;
+                    };
+                    let theirs = last_reachable.get(by).map_or(&[][..], Vec::as_slice);
+                    let other_holders = last_holders.get(f).map_or(0, |h| {
+                        theirs
+                            .iter()
+                            .filter(|&&m| m != n && h.contains(m) && last_online.contains(m))
+                            .count()
+                    });
+                    let newcomer = saved
+                        .newcomers
+                        .get(&by)
+                        .is_some_and(|c| hour - c.joined_hour < 24);
+                    served.note(n == ALICE, &s, theirs.len(), other_holders, newcomer);
                 }
                 for e in p.node.take_community_exclusions() {
                     let peer = index.get(&e.peer).copied();
@@ -638,12 +693,18 @@ pub async fn run(s: &Settings) -> Result<String> {
         )
         .await?;
         let mut peer_tables = PeerTables::default();
-        for p in peers.iter().filter(|p| p.online()) {
+        last_reachable.resize(peers.len(), Vec::new());
+        for (n, p) in peers.iter().enumerate().filter(|(_, p)| p.online()) {
             let (reachable, potential) = p.node.community_peers(&community)?;
             peer_tables.nodes += 1;
             peer_tables.reachable += reachable.len();
             peer_tables.potential += potential.len();
             peer_tables.potential_full += usize::from(potential.len() >= POTENTIAL_FULL);
+            last_reachable[n] = reachable
+                .iter()
+                .filter_map(|e| index.get(e).copied())
+                .collect();
+            peer_tables.alice += usize::from(last_reachable[n].contains(&ALICE));
         }
         let diag_now: Vec<CommunityDiag> = peers.iter().map(|p| p.node.community_diag()).collect();
         diag_hour_start.resize(diag_now.len(), CommunityDiag::default());
@@ -742,6 +803,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                 net_bytes: stats.bytes,
                 db_rows,
                 db_bytes,
+                served: std::mem::take(&mut served),
             });
             traffic_day_start = now;
             info!(
@@ -780,6 +842,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         c.named_by = named.get(&n).copied().unwrap_or(0);
     }
     saved.wall_secs = started.elapsed().as_secs();
+    saved.intro_days = intros.days.into_values().collect();
+    saved.saturated = intros.saturated;
     std::fs::write(s.dir.join("saved.json"), serde_json::to_string(&saved)?)?;
     std::fs::remove_dir_all(&scratch).ok();
     for p in peers {
@@ -924,14 +988,40 @@ fn tally(
 ) {
     match decision {
         CommunityDecision::Have { .. } => d.haves += 1,
-        CommunityDecision::Check { peer, failed, .. } => {
+        CommunityDecision::Check {
+            peer,
+            failed,
+            stopped,
+            cause,
+            ..
+        } => {
             d.checks += 1;
             if failed.is_some() {
                 d.checks_failed += 1;
             }
             let online = index.get(&peer).is_some_and(|&n| peers[n].online());
+            // Every unreachable check of a peer online, however it
+            // stopped: by where, below. (Named `timed_out` when it was
+            // thought to count timeouts.)
             if online && failed.as_deref() == Some("Unreachable") {
                 d.checks_timed_out_online += 1;
+            }
+            if let Some(stopped) = stopped {
+                let by = if online {
+                    &mut d.checks_online_stopped
+                } else {
+                    &mut d.checks_away_stopped
+                };
+                *by.entry(stopped).or_default() += 1;
+            }
+            if let (true, Some(cause)) = (online, cause) {
+                let cause: String = cause.chars().take(80).collect();
+                let causes = &mut d.checks_online_causes;
+                if causes.len() < MAX_CAUSES || causes.contains_key(&cause) {
+                    *causes.entry(cause).or_default() += 1;
+                } else {
+                    *causes.entry("(others)".into()).or_default() += 1;
+                }
             }
         }
         CommunityDecision::Fetch { .. } => d.fetches += 1,
@@ -1301,7 +1391,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         let x = &d.decisions;
         let _ = writeln!(
             out,
-            "- Day {}: {} `have` questions, {} piece checks ({} failed, {} timed out against a peer online), {} fetches planned, {} picked to go, {} let go after a check, {} at once",
+            "- Day {}: {} `have` questions, {} piece checks ({} failed, {} of them unreachable with the peer online: see \"Piece checks\"), {} fetches planned, {} picked to go, {} let go after a check, {} at once",
             d.day,
             x.haves,
             x.checks,
@@ -1330,12 +1420,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             "no (the decision counts above are empty)"
         }
     );
-    out.push_str(&diagnostic::section(
-        hours,
-        &saved.days_seen,
-        &saved.exclusions,
-        &saved.newcomers,
-    ));
+    out.push_str(&diagnostic::section(hours, saved));
     out
 }
 

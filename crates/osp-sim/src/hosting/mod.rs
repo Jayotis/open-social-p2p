@@ -18,6 +18,7 @@ pub mod diagnostic;
 pub mod grid;
 pub mod growth;
 pub mod scale;
+pub mod selection;
 
 use std::{
     path::{Path, PathBuf},

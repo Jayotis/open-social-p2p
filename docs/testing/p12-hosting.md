@@ -363,6 +363,8 @@ The find-peers miss comes from the node as designed, not the harness. The harnes
 
 **Piece checks that timed out against a peer online** rose from 0 on day 0 to 27,376 and 29,479 on day 5, which is 36% and 40% of that day's checks. In the exploratory run they were 2% to 4%. Over the same days, the process's CPU time for a node's round rose from 16 ms to 154 and 194 ms, and it doubled from day 3 to day 5 with the number of nodes unchanged (from 73 to 154 ms, and from 92 to 194 ms). Whether the timeouts come from the harness's 1 s wait cap on a busier process, or from nodes answering more slowly as their tables grow, isn't established: **unresolved finding.** So is why a round's CPU time keeps growing at a constant size. A timeout drops one confirmation and holds nothing against the peer.
 
+*Correction (2026-12-07):* the count named "timed out against a peer online" counted every unreachable check of a peer that was online, whether it ran out of time or failed otherwise. These runs didn't record which, so how many of these were timeouts isn't known. The diagnostic below records where each check stopped.
+
 **Acceptance (the maintainer, 2026-12-06):** the run is accepted as completed. Part 1's missed marks stay missed, as unresolved findings, and the marks stay as written. Before part 1 runs again, a diagnostic establishes causes, not tuned settings. The target, the retirement delay and the peer limits stay unchanged until its evidence supports a specific amendment. It covers:
 
 - **CPU and timeouts:** why a round's CPU time grows at a constant size, and whether the timeouts come from the harness or the nodes. It starts with 300 subscribers for 6 days, with CPU profiles on days 4 and 5, and scales to 1,000 if that doesn't reproduce the behaviour. It includes a comparison that isolates the cost of the simulator's decision record.
@@ -371,3 +373,42 @@ The find-peers miss comes from the node as designed, not the harness. The harnes
 - **Copies and surveys:** over-replication, fetches blocked by room, fetch decisions that moved nothing, connection attempts, and `have` traffic in both directions.
 
 ADR 0047 is to be amended so that an unsuccessful referral ask doesn't use up a newcomer's daily turn: one first ask, then up to 6 unsuccessful retries a peer in any 24 hours, at least an hour apart. Stage 5 doesn't finalize its assumptions about newcomers' access to standing until legitimate newcomers are shown to have reasonable opportunities to do useful work.
+
+### Part 1's diagnostic: runs A and B (2026-12-07)
+
+Both runs had 300 subscribers for 6 days on seed 101, waits for a peer capped at 1 s, decisions recorded, CPU profiles at hours 96 and 120, and the harness pinned to 8 cores. Each was `osp-hosting growth --seed 101 --subscribers 300 --days 6 --wait-secs 1 --perf-hours 96,120`, under `notes/run.sh`, about 2 hours of wall time.
+
+- **Run A** is the nodes as built, with the trace counters of #420 and nothing else changed. Its marks repeat the diagnostic's first run within noise.
+- **Run B** is run A with the referral retry (ADR 0047 §4.2, amended 2026-12-07, #421) and nothing else changed.
+
+| Mark (part 1's, at 300 subscribers) | Run A | Run B |
+| --- | --- | --- |
+| The founder isn't the source, from day 3 | Met: at most 5.9% of file bytes from Alice | **Missed:** 6.9%, 11.1% and 17.1% of file bytes on days 3 to 5 |
+| The founder's upload doesn't grow | Met: 0.87× | Met: 1.60× |
+| Newcomers find 3 peers other than Alice in their first day (of 284 online all of it) | **Missed:** 164, after 10 hours at the median | **Missed:** 215, after 2 hours at the median |
+| Newcomers serve a record or a whole file (of 300) | **Missed:** 265 | **Missed:** 270 |
+| Copies spread | Met | Met |
+| Shared fairly: the top 1% sent at most 10% on day 5 | **Missed:** 14.5% | Met: 7.7% |
+
+**What run A showed about fetching.** A fetch asked the node's reachable peers in random order, one at a time.
+
+- **Failed fetches asked the wrong peers.** On day 5, 107,449 of 107,861 failed fetches were offered only peers that had already said they don't hold the file. No failed fetch was offered a peer known to hold it, and those peers delivered every time they were asked.
+- **The files weren't scarce.** A node fetches a file while it has confirmed fewer than 3 copies elsewhere. On day 5, 111,662 of 111,938 picks were of files the picking node had confirmed no copy of, yet in about 85% of them 10 or more other nodes held the file online.
+- **The same files were picked again and again.** On day 5, 9,299 pairs of a node and a file made the 111,938 picks; 6,263 pairs were picked 10 times or more, one of them 212 times.
+- **Piece checks ran out of time only while connecting.** The checks that couldn't reach a peer that was online all failed after connecting, without running out of time (on run B's day 5, 1,343 of 1,344). The report's "timed out against a peer online" was a misnomer, as corrected above.
+
+So the fetch problem is mainly choosing sources: the node ignored what it knew of each peer's copy. It doesn't come from scarcity. That's run C (below).
+
+**What run B showed about referral retries.** A node asks a reachable peer for referrals, and with the amendment it asks again an hour later when the answer was empty.
+
+- **The first retry does most of the work.** On day 5, 3,058 of 9,098 first retries brought a referral, and 4 of 260 sixth retries.
+- **The node's 64 retries a day ran out on 89 to 164 nodes a day from day 3**, mostly nodes past their first day, and 17 newcomers in their first day. The 64 stays provisional.
+- **CPU and traffic rose.** A node's round took 58.2 ms of CPU on day 5 against 46.0 in run A, `have` answers rose by a third, and peak memory went from 4.09 to 4.94 GiB. Referral connections didn't rise (33,697 against 36,316 on day 5).
+
+**Open findings in run B.** Its missed marks are recorded as missed. They are findings still to be resolved, not exceptions.
+
+- **The founder's share** missed for the first time. Alice's own upload rose: on day 5 she sent 115 whole files, against 48 in run A, while all subscribers together fetched 671 against 814. Her share rose both because she sent more and because there was less to share. Why she sent more isn't established. Run C records who fetched from her, what else they could have asked, and how many subscribers knew her.
+- **Newcomers' peers.** 69 of the 284 still had at most 2 peers other than Alice after their first day. 34 of them joined in the last 6 hours of day 2, the day 210 newcomers arrived. Of their 510 introductions, 465 were turned away as too many: the subscribers they introduced themselves to had already taken their 8 introductions for the day. More retries can't help them: they made 415 retries in their first day, and 16 brought a referral. Run C records whose introductions took those 8 places and when, without changing the limit.
+- **Newcomers' work:** 270 of 300 served a record or a file, against 265 in run A.
+
+**Acceptance (the maintainer, 2026-12-07):** #421 is accepted, and the referral amendment kept. Run B is accepted as a completed diagnostic run. Its missed marks stay open findings to be resolved, not exceptions. Next is run C, on run B's settings and workload, with the choice of a file's sources (ADR 0047 §4.4, amended 2026-12-07) as its only change. Alongside it come Alice's upload and the introductions turned away, measured without changing any limit. No 1,000-subscriber run and no formal 5.6 run come before run C is reviewed.

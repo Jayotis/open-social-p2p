@@ -16,7 +16,8 @@ use osp_node::community::{AttemptsByOutcome, ByReferral, CommunityDiag, Phase, P
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use super::growth::{Day, FULL_DAY_H, Hour, Newcomer};
+use super::growth::{Day, FULL_DAY_H, Hour, Newcomer, Saved};
+use super::selection;
 
 /// The peer tables of the nodes online at an hour's end, summed.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -26,6 +27,9 @@ pub struct PeerTables {
     pub potential: usize,
     /// Nodes whose potential peers for the community were full (32).
     pub potential_full: usize,
+    /// Nodes with Alice among their reachable peers.
+    #[serde(default)]
+    pub alice: usize,
 }
 
 /// A potential peer one node excluded, as the harness saw it then.
@@ -113,12 +117,8 @@ fn per(a: u64, b: u64) -> f64 {
 }
 
 /// The "Diagnostic" section of part 1's report.
-pub fn section(
-    hours: &[Hour],
-    days: &[Day],
-    exclusions: &[ExclusionSeen],
-    newcomers: &BTreeMap<usize, Newcomer>,
-) -> String {
+pub fn section(hours: &[Hour], saved: &Saved) -> String {
+    let (days, exclusions, newcomers) = (&saved.days_seen, &saved.exclusions, &saved.newcomers);
     let mut out = String::new();
     let _ = writeln!(out, "\n## Diagnostic\n");
     if hours.iter().all(|h| h.diag == CommunityDiag::default()) {
@@ -292,9 +292,14 @@ pub fn section(
 
     fetch_failures(&mut out, &by_day);
     fetch_sources(&mut out, &by_day);
+    let diag_by_day: Vec<(i64, CommunityDiag)> =
+        by_day.iter().map(|(d, x, _, _)| (*d, *x)).collect();
+    selection::sources_section(&mut out, &diag_by_day);
     picks(&mut out, days);
     piece_checks(&mut out, &by_day, days);
     newcomers_first_day(&mut out, newcomers, exclusions);
+    selection::alice_section(&mut out, days, hours);
+    selection::introductions_section(&mut out, &saved.intro_days, &saved.saturated, newcomers);
 
     let _ = writeln!(
         out,
@@ -549,7 +554,7 @@ fn piece_checks(out: &mut String, by_day: &ByDay, days: &[Day]) {
     }
     let _ = writeln!(
         out,
-        "\n### Piece checks\n\nEstimating and releasing checks of community copies, by how they ended. Unreachable ones by where they stopped: connecting, asking (opening a stream and sending the request), or waiting for the answer and reading it; out of time there, or failed otherwise. Unreachable, peer online: the harness's count of unreachable checks of a peer online then.\n"
+        "\n### Piece checks\n\nEstimating and releasing checks of community copies, by how they ended. Unreachable ones by where they stopped: connecting, asking (opening a stream and sending the request), or waiting for the answer and reading it; out of time there, or failed otherwise. Unreachable, peer online: the harness's count of unreachable checks of a peer online then, however they stopped (the Cost section's \"unreachable with the peer online\"; reports before 2026-12-07 called it \"timed out against a peer online\", though it counts every unreachable check, timed out or not).\n"
     );
     let _ = writeln!(
         out,
@@ -583,6 +588,54 @@ fn piece_checks(out: &mut String, by_day: &ByDay, days: &[Day]) {
             c.timed_out_answering,
             c.failed_connecting,
             c.failed_later
+        );
+    }
+    if days.iter().all(|d| {
+        d.decisions.checks_online_stopped.is_empty() && d.decisions.checks_away_stopped.is_empty()
+    }) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nUnreachable checks by where they stopped, of a peer online then / of one away (from the checks' own records), and the innermost causes of those of a peer online, the commonest first.\n"
+    );
+    let stops = [
+        "out of time connecting",
+        "out of time asking",
+        "out of time answering",
+        "failed connecting",
+        "failed later",
+    ];
+    let _ = writeln!(
+        out,
+        "| Day | Out of time connecting | Asking | Answering | Failed connecting | Failed later | Causes, peer online |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(7));
+    for d in days {
+        let x = &d.decisions;
+        let cells: Vec<String> = stops
+            .iter()
+            .map(|k| {
+                format!(
+                    "{} / {}",
+                    x.checks_online_stopped.get(*k).copied().unwrap_or(0),
+                    x.checks_away_stopped.get(*k).copied().unwrap_or(0)
+                )
+            })
+            .collect();
+        let mut causes: Vec<(&String, &usize)> = x.checks_online_causes.iter().collect();
+        causes.sort_by(|a, b| b.1.cmp(a.1));
+        let causes: Vec<String> = causes
+            .iter()
+            .take(3)
+            .map(|(c, n)| format!("{n}: {}", c.replace('|', "/")))
+            .collect();
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} |",
+            d.day,
+            cells.join(" | "),
+            causes.join("; ")
         );
     }
 }

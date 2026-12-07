@@ -2100,6 +2100,21 @@ pub(crate) enum CheckStage {
     Answering = 2,
 }
 
+impl CheckFailedAt {
+    /// Where it stopped, in the report's words: "out of time connecting",
+    /// "failed later", and so on.
+    pub(crate) fn describe(&self) -> String {
+        match (self.timed_out, self.stage) {
+            (true, CheckStage::Connecting) => "out of time connecting",
+            (true, CheckStage::Asking) => "out of time asking",
+            (true, CheckStage::Answering) => "out of time answering",
+            (false, CheckStage::Connecting) => "failed connecting",
+            (false, _) => "failed later",
+        }
+        .into()
+    }
+}
+
 impl From<u8> for CheckStage {
     fn from(n: u8) -> Self {
         match n {

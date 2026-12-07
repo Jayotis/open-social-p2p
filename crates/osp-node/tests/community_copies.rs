@@ -234,7 +234,16 @@ async fn a_scarce_file_takes_the_room_of_one_others_hold_checked_again() {
     assert_eq!(kim.community_releases_due_now().unwrap(), 1);
     kim.pull_communities().await.unwrap();
     assert!(!held(&kim, &one.blob).await, "file 1 wasn't let go");
-    kim.pull_communities().await.unwrap();
+    // Kim's `have` turns were spent within the hour, so she knows nothing
+    // of file 2's copies: a fetch tries 3 of her 4 peers at random (ADR
+    // 0047 §4.4, amended 2026-12-07). If Alice, the only holder, wasn't
+    // among them, the 3 said no and the next round asks her.
+    for _ in 0..2 {
+        kim.pull_communities().await.unwrap();
+        if held(&kim, &two.blob).await {
+            break;
+        }
+    }
     assert!(held(&kim, &two.blob).await, "file 2 didn't come");
 
     // File 2 has only Alice's copy: nothing can go for file 3.
@@ -416,6 +425,14 @@ async fn a_waiting_copy_stays_when_its_room_isnt_needed() {
     kim.set_community_quota(100 * MB).await.unwrap();
     assert_eq!(kim.community_releases_due_now().unwrap(), 1);
     kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &one.blob).await, "file 1 went though not needed");
+    // As in `a_scarce_file_takes_the_room_of_one_others_hold_checked_again`:
+    // Kim knows nothing current of file 2's copies, so a fetch tries 3 of
+    // her 4 peers at random. If Alice, the only holder, wasn't among them,
+    // the 3 said no and are left out, and the next round asks her.
+    if !held(&kim, &two.blob).await {
+        kim.pull_communities().await.unwrap();
+    }
     assert!(held(&kim, &one.blob).await, "file 1 went though not needed");
     assert!(held(&kim, &two.blob).await, "file 2 didn't come");
     assert_eq!(kim.community_releases_due_now().unwrap(), 0);
