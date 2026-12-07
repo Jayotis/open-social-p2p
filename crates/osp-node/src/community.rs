@@ -18,10 +18,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use crate::community_copies::{CommunityDecision, FileEstimate};
+pub use crate::community_copies::{CommunityDecision, FileEstimate, SourceTier};
 pub use crate::community_diag::{
     AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Exclusion,
-    FetchAttempts, FetchFailures, FetchSources, Phase, PieceChecks, Place, TryFailure,
+    FetchAttempts, FetchFailures, FetchSources, Phase, PieceChecks, Place, Selection, ServedFetch,
+    TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
@@ -49,6 +50,7 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
+    community_copies::rank_sources,
     community_diag::{
         Ask, ConnKind, Connected, Fetch, Heard, PhaseKind, PlaceKind, PlaceOutcome, SourceKnown,
         Try,
@@ -701,7 +703,9 @@ impl Core {
     /// the whole node, as rounds take the communities in turn: the scarcest
     /// first, within its share of `budget` (§4.4). One already here for
     /// another reason is only held for the community too. Each comes from
-    /// the community's reachable peers, one at a time, and is checked
+    /// the community's reachable peers, one at a time, known holders first
+    /// and a few peers nothing current is known of after them
+    /// (`rank_sources`, ADR 0047 §4.4, amended 2026-12-07), and is checked
     /// against its hash; if the subscription is paused or ended meanwhile,
     /// the fetch is cancelled.
     async fn fetch_community_files(
@@ -715,7 +719,10 @@ impl Core {
         let hold = BlobHold::community(community);
         let mut fetches = Vec::new();
         let diag = &self.community_diag;
-        for f in self.files_to_fetch(community, budget, MAX_FILES_AT_ONCE)? {
+        for f in self
+            .files_to_fetch(community, budget, MAX_FILES_AT_ONCE)
+            .await?
+        {
             let (blob, size) = (f.blob, f.size);
             diag.fetch(Fetch::Picked);
             let log = self.db.standing_log();
@@ -730,7 +737,24 @@ impl Core {
                 });
                 continue;
             }
-            let peers = shuffled(self.db.reachable_ready(community, now_ms())?);
+            let ready = self.db.reachable_ready(community, now_ms())?;
+            if ready.is_empty() {
+                log.push(|| crate::standing_events::StandingEvent::FileAsked {
+                    community: *community,
+                    blob,
+                    held_before: false,
+                    peers: Vec::new(),
+                    at_ms: now_ms(),
+                });
+                diag.fetch(Fetch::NoPeers);
+                break;
+            }
+            // Known holders first, then a few peers to find out about
+            // (ADR 0047 §4.4, amended 2026-12-07).
+            let now = now_ms();
+            let ranked = rank_sources(ready, &self.db.source_evidence(community, &blob, now)?, now);
+            let tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
+            let peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             log.push(|| crate::standing_events::StandingEvent::FileAsked {
                 community: *community,
                 blob,
@@ -739,9 +763,11 @@ impl Core {
                 at_ms: now_ms(),
             });
             if peers.is_empty() {
-                diag.fetch(Fetch::NoPeers);
-                break;
+                // Every peer ready said no lately, since it was picked.
+                diag.no_source();
+                continue;
             }
+            diag.selected(&ranked);
             diag.fetch(Fetch::Started {
                 sources: peers.len(),
             });
@@ -764,6 +790,9 @@ impl Core {
                     seen = fetched => {
                     if !known.is_empty() {
                         trace_sources(diag, &blob, &known, &seen);
+                    }
+                    if let Err(e) = self.note_sources(community, &blob, &tiers, &seen) {
+                        debug!("noting a fetch's sources: {e:#}");
                     }
                     match seen.result {
                         Ok(_) => {
@@ -798,6 +827,62 @@ impl Core {
             });
         }
         n0_future::join_all(fetches).await;
+        Ok(())
+    }
+
+    /// What a fetch of `blob` showed of its sources `tiers`: each that said
+    /// it doesn't host the file, or couldn't be reached, isn't asked for
+    /// it again for a while (ADR 0047 §4.4, amended 2026-12-07); one that
+    /// sent part of it was confirmed as the store checked it. Counted by
+    /// tier, and, while decisions are recorded, who sent the file.
+    fn note_sources(
+        &self,
+        community: &CommunityId,
+        blob: &osp_proto::BlobHash,
+        tiers: &[(EndpointId, SourceTier)],
+        seen: &crate::store::Observed,
+    ) -> Result<()> {
+        use crate::{community_diag::Noted, db::community_copies::Unheld, store::Outcome};
+        let diag = &self.community_diag;
+        let tier_of = |n: &EndpointId| {
+            tiers
+                .iter()
+                .find(|(p, _)| p == n)
+                .map_or(SourceTier::Explored, |(_, t)| *t)
+        };
+        let attempts: Vec<(SourceTier, Outcome)> = seen
+            .per_source
+            .iter()
+            .map(|(n, o)| (tier_of(n), *o))
+            .collect();
+        diag.selection_attempts(&attempts);
+        let now = now_ms();
+        for (n, o) in &seen.per_source {
+            let (why, noted) = match o {
+                Outcome::NotHosting => (Unheld::SaidNo, Noted::NoFetch),
+                Outcome::Unreachable => (Unheld::Unreachable, Noted::UnreachableFetch),
+                _ => continue,
+            };
+            self.db.note_unheld(community, blob, n, why, now)?;
+            diag.noted(noted, 1);
+        }
+        if self.sim.record_community_decisions && seen.result.is_ok() {
+            for (position, (n, o)) in seen.per_source.iter().enumerate() {
+                if *o == Outcome::Completed {
+                    diag.served(crate::community_diag::ServedFetch {
+                        server: *n,
+                        blob: *blob,
+                        tier: tier_of(n),
+                        position,
+                        offered: tiers.len(),
+                        known_others: tiers
+                            .iter()
+                            .filter(|(q, t)| q != n && *t != SourceTier::Explored)
+                            .count(),
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2081,6 +2166,13 @@ impl Node {
         self.core.community_diag.take_introductions()
     }
 
+    /// Whole community files fetched since the last call, while decisions
+    /// are recorded, with the source that sent each and what else was
+    /// offered. For `osp-sim`.
+    pub fn take_community_served(&self) -> Vec<ServedFetch> {
+        self.core.community_diag.take_served()
+    }
+
     /// Rows in each community table, by table name. For `osp-sim`.
     pub fn community_table_rows(&self) -> Result<Vec<(String, u64)>> {
         self.core.db.community_table_rows()
@@ -2273,7 +2365,10 @@ impl Node {
         blob: &osp_proto::BlobHash,
         peer: &EndpointId,
     ) -> Result<()> {
-        self.core.db.note_confirmed(community, blob, peer, now_ms())
+        self.core
+            .db
+            .note_confirmed(community, blob, peer, now_ms())
+            .map(|_| ())
     }
 
     /// Notes that `peer` claims to hold `blob` for `community`, as an
@@ -2289,6 +2384,7 @@ impl Node {
         self.core
             .db
             .note_claims(community, peer, one, one, now_ms())
+            .map(|_| ())
     }
 
     /// Whether `peer`'s claim to `blob` for `community` stands, checked or

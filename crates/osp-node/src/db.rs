@@ -1613,6 +1613,19 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX community_referral_asks_by_peer
         ON community_referral_asks(community, peer, at_ms);
     CREATE INDEX community_referral_asks_by_time ON community_referral_asks(at_ms);",
+    // Picking sources for a community's file (ADR 0047 §4.4, amended
+    // 2026-12-07, `db::community_copies`): a peer's latest word that it
+    // doesn't hold the file, or a failure to reach it for the file, until a
+    // claim or a confirmation comes after it. Never held against the peer.
+    "CREATE TABLE community_unheld (
+        community   TEXT NOT NULL,
+        blob        TEXT NOT NULL,
+        peer        TEXT NOT NULL,
+        at_ms       INTEGER NOT NULL,
+        unreachable INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, peer)
+    );
+    CREATE INDEX community_unheld_by_time ON community_unheld(at_ms);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9112,7 +9125,7 @@ pub(crate) mod tests {
                      DROP TABLE community_work_pending; DROP TABLE community_work_asks;
                      DROP TABLE community_work_assignments; DROP TABLE community_work_sources;
                      DROP TABLE community_work_blocks; DROP TABLE community_day_workers;
-                     DROP TABLE community_referral_asks;
+                     DROP TABLE community_referral_asks; DROP TABLE community_unheld;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;

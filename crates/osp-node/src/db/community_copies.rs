@@ -21,6 +21,8 @@
 //!
 //! Times are passed in, so tests can run days in a moment.
 
+use std::collections::{HashMap, HashSet};
+
 use anyhow::Result;
 use iroh::EndpointId;
 use osp_proto::{BlobHash, community::CommunityId};
@@ -50,6 +52,35 @@ pub(crate) const FRESH_CLAIM_MS: i64 = 10 * 60 * 1000;
 /// How long a peer's claims aren't taken after it sent bad data or
 /// couldn't send what it had just claimed.
 pub(crate) const DOUBTED_FOR_MS: i64 = 7 * DAY_MS;
+/// How long a peer's word that it doesn't hold a file, or a failure to
+/// reach it for the file, keeps it from being a source of that file, unless
+/// a claim or a confirmation comes after: two `have` periods, so a peer
+/// asked each hour stays out while it keeps saying no (ADR 0047 §4.4,
+/// amended 2026-12-07).
+pub(crate) const UNHELD_FOR_MS: i64 = 2 * HAVE_EVERY_MS;
+/// A claim this recent makes its peer a likely source of the file; an
+/// older one says nothing either way.
+pub(crate) const CLAIM_FRESH_MS: i64 = 2 * HAVE_EVERY_MS;
+
+/// What a peer's word, or its silence, said against its copy of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unheld {
+    /// It said it doesn't hold it: a `have` answer without it, a piece
+    /// check it couldn't back, or a fetch it said it doesn't host.
+    SaidNo,
+    /// A piece check or a fetch couldn't reach it.
+    Unreachable,
+}
+
+/// What a node knows of one peer's copy of a file, to pick sources by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Evidence {
+    pub claimed_ms: Option<i64>,
+    pub confirmed_ms: Option<i64>,
+    /// It said no, or couldn't be reached, within `UNHELD_FOR_MS`, with no
+    /// claim or confirmation since.
+    pub unheld: bool,
+}
 
 /// One of a community's files, with its size and the copies confirmed
 /// elsewhere.
@@ -64,6 +95,13 @@ pub(crate) struct File {
 /// `?1`'s community at `?2`, the oldest confirmation still counted.
 const COPIES: &str = "(SELECT COUNT(*) FROM community_copies c
                        WHERE c.community = ?1 AND c.blob = {blob} AND c.confirmed_ms >= ?2)";
+
+/// Notes a peer's word against its copy of a file (`Db::note_unheld`).
+const UNHELD_UPSERT: &str =
+    "INSERT INTO community_unheld (community, blob, peer, at_ms, unreachable)
+     VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT(community, blob, peer) DO UPDATE SET
+         at_ms = excluded.at_ms, unreachable = excluded.unreachable";
 
 fn copies_of(blob: &str) -> String {
     COPIES.replace("{blob}", blob)
@@ -83,7 +121,10 @@ fn files(rows: Vec<(String, i64, i64)>) -> Result<Vec<File>> {
 
 impl Db {
     /// `peer` answered `have` about `asked` in `community` with `held`:
-    /// those are claims now, and those it no longer holds aren't copies.
+    /// those are claims now, and those it no longer holds aren't copies,
+    /// and it isn't a source of them for a while (`UNHELD_FOR_MS`). A claim
+    /// ends what it said against the file before. Returns the files it had
+    /// said no to, or been out of reach for, that it claims now.
     pub(crate) fn note_claims(
         &self,
         community: &CommunityId,
@@ -91,54 +132,154 @@ impl Db {
         asked: &[BlobHash],
         held: &[BlobHash],
         now: i64,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         if self.claims_doubted(community, peer, now)? {
-            return Ok(());
+            return Ok(0);
         }
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
-        for blob in asked {
-            if held.contains(blob) {
-                tx.execute(
-                    "INSERT INTO community_copies (community, blob, peer, claimed_ms)
-                     VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(community, blob, peer) DO UPDATE SET claimed_ms = excluded.claimed_ms",
-                    params![c, blob.to_string(), p, now],
-                )?;
-            } else {
-                tx.execute(
-                    "DELETE FROM community_copies WHERE community = ?1 AND blob = ?2 AND peer = ?3",
-                    params![c, blob.to_string(), p],
-                )?;
+        let mut superseded = 0;
+        {
+            let mut claim = tx.prepare_cached(
+                "INSERT INTO community_copies (community, blob, peer, claimed_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(community, blob, peer) DO UPDATE SET claimed_ms = excluded.claimed_ms",
+            )?;
+            let mut held_now = tx.prepare_cached(
+                "DELETE FROM community_unheld
+                 WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND at_ms >= ?4",
+            )?;
+            let mut gone = tx.prepare_cached(
+                "DELETE FROM community_copies WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+            )?;
+            let mut said_no = tx.prepare_cached(UNHELD_UPSERT)?;
+            for blob in asked {
+                let b = blob.to_string();
+                if held.contains(blob) {
+                    claim.execute(params![c, b, p, now])?;
+                    superseded += held_now.execute(params![c, b, p, now - UNHELD_FOR_MS])?;
+                } else {
+                    gone.execute(params![c, b, p])?;
+                    said_no.execute(params![c, b, p, now, false])?;
+                }
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(superseded)
     }
 
     /// A piece of `blob` from `peer` checked out, or it sent part of a
-    /// complete, checked download: a confirmed copy at `now`.
+    /// complete, checked download: a confirmed copy at `now`, which ends
+    /// what it said against the file before. True if it had said no, or
+    /// been out of reach for it, within `UNHELD_FOR_MS`.
     pub(crate) fn note_confirmed(
         &self,
         community: &CommunityId,
         blob: &BlobHash,
         peer: &EndpointId,
         now: i64,
-    ) -> Result<()> {
-        self.conn().execute(
+    ) -> Result<bool> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, b, p) = (community.to_string(), blob.to_string(), peer.to_string());
+        tx.execute(
             "INSERT INTO community_copies (community, blob, peer, claimed_ms, confirmed_ms)
              VALUES (?1, ?2, ?3, ?4, ?4)
              ON CONFLICT(community, blob, peer) DO UPDATE SET
                  claimed_ms = excluded.claimed_ms, confirmed_ms = excluded.confirmed_ms",
+            params![c, b, p, now],
+        )?;
+        // An older word against it says nothing now, and goes when pruned.
+        let superseded = tx.execute(
+            "DELETE FROM community_unheld
+             WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND at_ms >= ?4",
+            params![c, b, p, now - UNHELD_FOR_MS],
+        )?;
+        tx.commit()?;
+        Ok(superseded > 0)
+    }
+
+    /// `peer` said at `now` that it doesn't hold `blob` for `community`, or
+    /// couldn't be reached for it: it isn't offered as a source of the file
+    /// for `UNHELD_FOR_MS`, unless it claims the file or a piece checks out
+    /// meanwhile. Only the source order uses this: its claims, its copies
+    /// and its standing stay as they were.
+    pub(crate) fn note_unheld(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        peer: &EndpointId,
+        why: Unheld,
+        now: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            UNHELD_UPSERT,
             params![
                 community.to_string(),
                 blob.to_string(),
                 peer.to_string(),
-                now
+                now,
+                why == Unheld::Unreachable
             ],
         )?;
         Ok(())
+    }
+
+    /// What this node knows at `now` of each peer's copy of `blob` in
+    /// `community` that it has heard anything of: to pick the file's
+    /// sources by (ADR 0047 §4.4, amended 2026-12-07).
+    pub(crate) fn source_evidence(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<HashMap<EndpointId, Evidence>> {
+        let (c, b) = (community.to_string(), blob.to_string());
+        let mut known: HashMap<EndpointId, Evidence> = HashMap::new();
+        let rows: Vec<(String, i64, Option<i64>)> = {
+            let conn = self.conn();
+            let mut copies = conn.prepare_cached(
+                "SELECT peer, claimed_ms, confirmed_ms FROM community_copies
+                 WHERE community = ?1 AND blob = ?2",
+            )?;
+            copies
+                .query_map(params![c, b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (peer, claimed, confirmed) in rows {
+            let e = known.entry(peer.parse()?).or_default();
+            e.claimed_ms = Some(claimed);
+            e.confirmed_ms = confirmed;
+        }
+        // The connection is free again: `unheld_peers` takes it.
+        for peer in self.unheld_peers(community, blob, now)? {
+            known.entry(peer).or_default().unheld = true;
+        }
+        Ok(known)
+    }
+
+    /// The peers that said at most `UNHELD_FOR_MS` before `now` that they
+    /// don't hold `blob` for `community`, or couldn't be reached for it,
+    /// with no claim or confirmation since.
+    pub(crate) fn unheld_peers(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<HashSet<EndpointId>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT peer FROM community_unheld
+             WHERE community = ?1 AND blob = ?2 AND at_ms >= ?3",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![community.to_string(), blob.to_string(), now - UNHELD_FOR_MS],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(|p| Ok(p.parse()?)).collect()
     }
 
     /// `peer` couldn't be reached to check its copy of `blob`: the copy
@@ -756,6 +897,10 @@ impl Db {
             params![now - CONFIRMED_FOR_MS],
         )?;
         tx.execute(
+            "DELETE FROM community_unheld WHERE at_ms < ?1",
+            params![now - UNHELD_FOR_MS],
+        )?;
+        tx.execute(
             "DELETE FROM community_checks WHERE day < ?1",
             params![day_of(now)],
         )?;
@@ -856,6 +1001,49 @@ mod tests {
         db.note_confirmed(&c, &f, &peer(2), T0).unwrap();
         db.note_claims(&c, &peer(2), &[f], &[], T0).unwrap();
         assert_eq!(db.copies_elsewhere(&c, &f, T0).unwrap(), 0);
+    }
+
+    /// A peer's word against its copy of a file (ADR 0047 §4.4, amended
+    /// 2026-12-07) lasts `UNHELD_FOR_MS`, unless a claim or a confirmation
+    /// comes after it; a fresh word outweighs an older confirmation. It
+    /// changes no copy count, and pruning takes it once it's old.
+    #[test]
+    fn a_word_against_a_copy_lasts_until_a_claim_or_a_confirmation() {
+        let (_dir, db) = temp_db();
+        let (c, f) = (community(1), blob(1));
+        let unheld = |at: i64| db.unheld_peers(&c, &f, at).unwrap();
+        // Peer 1 answers `have` without it.
+        assert_eq!(db.note_claims(&c, &peer(1), &[f], &[], T0).unwrap(), 0);
+        assert_eq!(unheld(T0), HashSet::from([peer(1)]));
+        assert!(db.source_evidence(&c, &f, T0).unwrap()[&peer(1)].unheld);
+        assert!(unheld(T0 + UNHELD_FOR_MS + 1).is_empty(), "it grows old");
+        // A claim after it ends it at once.
+        assert_eq!(db.note_claims(&c, &peer(1), &[f], &[f], T0 + 1).unwrap(), 1);
+        assert!(unheld(T0 + 1).is_empty());
+        let e = db.source_evidence(&c, &f, T0 + 1).unwrap()[&peer(1)];
+        assert_eq!((e.claimed_ms, e.unheld), (Some(T0 + 1), false));
+        // Peer 2's copy was confirmed; then a fetch couldn't reach it.
+        assert!(!db.note_confirmed(&c, &f, &peer(2), T0).unwrap());
+        db.note_unheld(&c, &f, &peer(2), Unheld::Unreachable, T0 + 5)
+            .unwrap();
+        let e = db.source_evidence(&c, &f, T0 + 5).unwrap()[&peer(2)];
+        assert_eq!((e.confirmed_ms, e.unheld), (Some(T0), true));
+        // The copy still counts: only the source order uses the word.
+        assert_eq!(db.copies_elsewhere(&c, &f, T0 + 5).unwrap(), 1);
+        // A piece that checks out after it ends it.
+        assert!(db.note_confirmed(&c, &f, &peer(2), T0 + 6).unwrap());
+        assert!(unheld(T0 + 6).is_empty());
+        // A fetch's no, then pruning once it's old.
+        db.note_unheld(&c, &f, &peer(3), Unheld::SaidNo, T0 + 7)
+            .unwrap();
+        let rows = |db: &Db| -> i64 {
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM community_unheld", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert!(rows(&db) >= 1);
+        db.prune_copies(T0 + 7 + UNHELD_FOR_MS + 1).unwrap();
+        assert_eq!(rows(&db), 0);
     }
 
     /// Files are fetched fewest confirmed copies first, a file no one

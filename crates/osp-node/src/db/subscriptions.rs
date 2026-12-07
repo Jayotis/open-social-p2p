@@ -313,6 +313,7 @@ pub(super) fn forget_peers(tx: &rusqlite::Transaction, community: &str) -> Resul
         "community_referral_asks",
         "community_cursors",
         "community_copies",
+        "community_unheld",
         "community_releases",
         "community_doubted",
         "community_catch_up",
