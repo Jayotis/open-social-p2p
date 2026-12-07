@@ -235,6 +235,13 @@ pub struct Decisions {
     /// Files picked to fetch, against who held them (P12 4.6 trace).
     #[serde(default)]
     pub picks_seen: Picks,
+    /// Nodes that passed over a referral ask in the day as the node's
+    /// retries were spent, and as a peer's were (ADR 0047 §4.2, amended
+    /// 2026-12-07).
+    #[serde(default)]
+    pub nodes_out_of_retries: usize,
+    #[serde(default)]
+    pub nodes_spent_a_peer: usize,
 }
 
 /// One day's files picked to fetch, by what the picking node had
@@ -418,6 +425,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut last_hours: Vec<f64> = Vec::new();
     let mut sample_rng = Rng::new(s.seed ^ SAMPLE_SEED);
     let mut diag_hour_start: Vec<CommunityDiag> = Vec::new();
+    let mut diag_day_start: Vec<CommunityDiag> = Vec::new();
     let mut profiles = Vec::new();
 
     for hour in 0..total_hours {
@@ -689,6 +697,13 @@ pub async fn run(s: &Settings) -> Result<String> {
         );
 
         if hh == 23 || hour + 1 == total_hours {
+            diag_day_start.resize(diag_hour_start.len(), CommunityDiag::default());
+            for (a, b) in diag_hour_start.iter().zip(&diag_day_start) {
+                let asks = a.since(b).asks;
+                decisions.nodes_out_of_retries += usize::from(asks.no_allowance > 0);
+                decisions.nodes_spent_a_peer += usize::from(asks.spent > 0);
+            }
+            diag_day_start.clone_from(&diag_hour_start);
             traffic_day_start.resize(now.len(), CommunityTraffic::default());
             let (peak, mem) = memory();
             let sample: Vec<u64> = (0..peers.len())

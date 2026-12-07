@@ -55,9 +55,34 @@ pub(crate) const RETRY_AFTER_MS: i64 = 60 * 60 * 1000;
 const INTRODUCTIONS: &str = "introductions";
 /// Peers named in one answer to `peers`.
 pub(crate) const MAX_REFERRALS: usize = osp_proto::community::MAX_REFERRALS;
-/// How often a reachable peer is asked for referrals, or its founding
-/// record checked again to keep it reachable while nothing new comes.
+/// How often a reachable peer is asked for referrals once it answered
+/// with one, or its founding record checked again to keep it reachable
+/// while nothing new comes.
 pub(crate) const REFRESH_EVERY_MS: i64 = DAY_MS;
+/// Retries of an unsuccessful ask for referrals, one reachable peer and
+/// community in a rolling day, after the first ask (ADR 0047 §4.2,
+/// amended 2026-12-07).
+pub(crate) const MAX_REFERRAL_RETRIES: i64 = 6;
+/// Least time between two asks of one peer for referrals.
+pub(crate) const REFERRAL_RETRY_AFTER_MS: i64 = 60 * 60 * 1000;
+/// Retries on the node in a rolling day, every community together.
+pub(crate) const MAX_REFERRAL_RETRIES_ON_NODE: i64 = 64;
+
+/// Whether to ask a reachable peer for referrals now (`take_referral_turn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReferralTurn {
+    /// Ask now: the first ask in a rolling day (`retry` 0), or retry 1 to
+    /// 6 after as many unsuccessful asks. `id` names it for
+    /// `note_referral_answer`.
+    Ask { id: i64, retry: u8 },
+    /// Not now: answered with a referral in the last day, asked in the
+    /// last hour, or not a reachable peer.
+    NotDue,
+    /// Its retries for the rolling day are spent.
+    Spent,
+    /// The node's retries for the rolling day are spent.
+    NoAllowance,
+}
 
 /// What became of a referral.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,25 +431,89 @@ impl Db {
         })
     }
 
-    /// Whether to ask the reachable peer `peer` for referrals now: once a
-    /// day. Marks it asked if so.
+    /// Whether to ask the reachable peer `peer` for referrals about
+    /// `community` now, and if so notes the ask (ADR 0047 §4.2, amended
+    /// 2026-12-07). Once it answered with a referral, a day later. After
+    /// an unsuccessful ask (an empty answer, a failed connection, out of
+    /// time) it's retried, at least an hour apart, up to 6 times in a
+    /// rolling day: at most 7 unsuccessful asks in any 24 hours. Retries
+    /// draw on the node's 64 a rolling day; first asks don't. Nothing else
+    /// changes: no introduction, potential-peer or exclusion bound.
     pub(crate) fn take_referral_turn(
         &self,
         community: &CommunityId,
         peer: &EndpointId,
         now: i64,
-    ) -> Result<bool> {
-        Ok(self.conn().execute(
-            "UPDATE community_peers SET asked_ms = ?3
-             WHERE community = ?1 AND peer = ?2 AND kind = 'reachable'
-               AND (asked_ms IS NULL OR asked_ms <= ?4)",
-            params![
-                community.to_string(),
-                peer.to_string(),
-                now,
-                now - REFRESH_EVERY_MS
-            ],
-        )? > 0)
+    ) -> Result<ReferralTurn> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, p) = (community.to_string(), peer.to_string());
+        if kind_of(&tx, &c, &p)?.as_deref() != Some("reachable") {
+            return Ok(ReferralTurn::NotDue);
+        }
+        tx.execute(
+            "DELETE FROM community_referral_asks WHERE at_ms <= ?1",
+            params![now - DAY_MS],
+        )?;
+        let (answered, unsuccessful, last): (i64, i64, Option<i64>) = tx.query_row(
+            "SELECT COALESCE(SUM(answered = 1), 0), COALESCE(SUM(answered IS NOT 1), 0),
+                    MAX(at_ms)
+             FROM community_referral_asks WHERE community = ?1 AND peer = ?2",
+            params![c, p],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if answered > 0 || last.is_some_and(|t| t > now - REFERRAL_RETRY_AFTER_MS) {
+            return Ok(ReferralTurn::NotDue);
+        }
+        if unsuccessful > MAX_REFERRAL_RETRIES {
+            return Ok(ReferralTurn::Spent);
+        }
+        let retry = unsuccessful as u8;
+        if retry > 0 {
+            let retries: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM community_referral_asks WHERE retry = 1",
+                [],
+                |r| r.get(0),
+            )?;
+            if retries >= MAX_REFERRAL_RETRIES_ON_NODE {
+                return Ok(ReferralTurn::NoAllowance);
+            }
+        }
+        tx.execute(
+            "INSERT INTO community_referral_asks (community, peer, at_ms, retry)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![c, p, now, retry > 0],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE community_peers SET asked_ms = ?3 WHERE community = ?1 AND peer = ?2",
+            params![c, p, now],
+        )?;
+        tx.commit()?;
+        Ok(ReferralTurn::Ask { id, retry })
+    }
+
+    /// The ask `id` was `answered` with a referral, or not: unsuccessful.
+    /// If answered after unsuccessful asks of the same peer, how long after
+    /// the first of them still kept, in milliseconds.
+    pub(crate) fn note_referral_answer(&self, id: i64, answered: bool) -> Result<Option<i64>> {
+        let conn = self.conn();
+        conn.execute(
+            "UPDATE community_referral_asks SET answered = ?2 WHERE rowid = ?1",
+            params![id, answered],
+        )?;
+        if !answered {
+            return Ok(None);
+        }
+        Ok(conn.query_row(
+            "SELECT a.at_ms - MIN(u.at_ms) FROM community_referral_asks a
+             JOIN community_referral_asks u
+               ON u.community = a.community AND u.peer = a.peer
+              AND u.at_ms < a.at_ms AND u.answered IS NOT 1
+             WHERE a.rowid = ?1",
+            params![id],
+            |r| r.get(0),
+        )?)
     }
 
     /// The answer to `peers { community }` from `asker`: up to 8 of this
@@ -979,26 +1068,156 @@ mod tests {
         assert!(same_bytes.swarm_key().starts_with("community:"));
     }
 
-    /// Asked once a day for referrals.
+    const HOUR_MS: i64 = REFERRAL_RETRY_AFTER_MS;
+
+    fn ask(db: &Db, c: &CommunityId, peer: &EndpointId, at: i64) -> ReferralTurn {
+        db.take_referral_turn(c, peer, at).unwrap()
+    }
+
+    /// Asked for referrals once a day once answered with one; after an
+    /// unsuccessful ask, retried at least an hour apart, 6 times in a
+    /// rolling day (ADR 0047 §4.2, amended 2026-12-07).
     #[test]
-    fn a_reachable_peer_is_asked_for_referrals_once_a_day() {
+    fn a_reachable_peer_is_asked_again_after_an_unsuccessful_ask() {
         let (_dir, db) = open();
         let gardeners = subscribed(&db, 1);
         let bob = node(1);
         db.add_contact(&gardeners, &bob, T0).unwrap();
-        assert!(
-            !db.take_referral_turn(&gardeners, &bob, T0).unwrap(),
+        assert_eq!(
+            ask(&db, &gardeners, &bob, T0),
+            ReferralTurn::NotDue,
             "not yet reachable"
         );
         db.note_served(&gardeners, &bob, T0).unwrap();
-        assert!(db.take_referral_turn(&gardeners, &bob, T0).unwrap());
-        assert!(
-            !db.take_referral_turn(&gardeners, &bob, T0 + DAY_MS - 1)
-                .unwrap()
+        let ReferralTurn::Ask { id, retry: 0 } = ask(&db, &gardeners, &bob, T0) else {
+            panic!("the first ask");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        // An hour apart, then up to 6 retries.
+        assert_eq!(
+            ask(&db, &gardeners, &bob, T0 + HOUR_MS - 1),
+            ReferralTurn::NotDue
         );
-        assert!(
-            db.take_referral_turn(&gardeners, &bob, T0 + DAY_MS)
-                .unwrap()
+        for n in 1..=MAX_REFERRAL_RETRIES {
+            let ReferralTurn::Ask { id, retry } = ask(&db, &gardeners, &bob, T0 + n * HOUR_MS)
+            else {
+                panic!("retry {n}");
+            };
+            assert_eq!(i64::from(retry), n);
+            db.note_referral_answer(id, false).unwrap();
+        }
+        let after = T0 + 7 * HOUR_MS;
+        assert_eq!(ask(&db, &gardeners, &bob, after), ReferralTurn::Spent);
+        assert_eq!(
+            ask(&db, &gardeners, &bob, T0 + DAY_MS - 1),
+            ReferralTurn::Spent
         );
+        // Rolling: once the first ask is a day old, a retry is due again,
+        // so never more than 7 unsuccessful asks in 24 hours.
+        let ReferralTurn::Ask { id, retry: 6 } = ask(&db, &gardeners, &bob, T0 + DAY_MS + 1) else {
+            panic!("a day after the first");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        assert_eq!(
+            ask(&db, &gardeners, &bob, T0 + DAY_MS + HOUR_MS),
+            ReferralTurn::NotDue
+        );
+        // Answered with a referral: then once a day, as before.
+        let at = T0 + DAY_MS + HOUR_MS + 1;
+        let ReferralTurn::Ask { id, .. } = ask(&db, &gardeners, &bob, at) else {
+            panic!("a day after the second");
+        };
+        // From the first unsuccessful ask still kept: retry 2's.
+        assert_eq!(
+            db.note_referral_answer(id, true).unwrap(),
+            Some(at - (T0 + 2 * HOUR_MS))
+        );
+        assert_eq!(
+            ask(&db, &gardeners, &bob, at + 2 * HOUR_MS),
+            ReferralTurn::NotDue
+        );
+        assert_eq!(
+            ask(&db, &gardeners, &bob, at + DAY_MS - 1),
+            ReferralTurn::NotDue
+        );
+        assert!(matches!(
+            ask(&db, &gardeners, &bob, at + DAY_MS),
+            ReferralTurn::Ask { retry: 0, .. }
+        ));
+        // An ask under way, never answered, counts as unsuccessful.
+        let carol = node(2);
+        db.add_contact(&gardeners, &carol, T0).unwrap();
+        db.note_served(&gardeners, &carol, T0).unwrap();
+        assert!(matches!(
+            ask(&db, &gardeners, &carol, T0),
+            ReferralTurn::Ask { retry: 0, .. }
+        ));
+        assert!(matches!(
+            ask(&db, &gardeners, &carol, T0 + HOUR_MS),
+            ReferralTurn::Ask { retry: 1, .. }
+        ));
+    }
+
+    /// Retries draw on the node's 64 a rolling day, every community
+    /// together; first asks don't. No other bound moves.
+    #[test]
+    fn referral_retries_are_bounded_on_the_node() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let birds = subscribed(&db, 2);
+        let peers: Vec<EndpointId> = (1..=40).map(node).collect();
+        for (c, p) in [&gardeners, &birds]
+            .into_iter()
+            .flat_map(|c| peers.iter().map(move |p| (c, p)))
+        {
+            db.add_contact(c, p, T0).unwrap();
+            db.note_served(c, p, T0).unwrap();
+            let ReferralTurn::Ask { id, retry: 0 } = ask(&db, c, p, T0) else {
+                panic!("first asks");
+            };
+            db.note_referral_answer(id, false).unwrap();
+        }
+        let dave = node(99);
+        db.add_contact(&gardeners, &dave, T0).unwrap();
+        db.note_served(&gardeners, &dave, T0).unwrap();
+        let tries_before = db.community_table_rows().unwrap();
+        let mut retried = 0;
+        for (c, p) in [&gardeners, &birds]
+            .into_iter()
+            .flat_map(|c| peers.iter().map(move |p| (c, p)))
+        {
+            match ask(&db, c, p, T0 + HOUR_MS) {
+                ReferralTurn::Ask { retry: 1, .. } => retried += 1,
+                ReferralTurn::NoAllowance => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(retried, MAX_REFERRAL_RETRIES_ON_NODE);
+        // A first ask still goes.
+        assert!(matches!(
+            ask(&db, &gardeners, &dave, T0 + HOUR_MS),
+            ReferralTurn::Ask { retry: 0, .. }
+        ));
+        // A day after the retries, the allowance is back: a first ask
+        // (the earlier ones aged out), then a retry.
+        let later = T0 + DAY_MS + HOUR_MS + 1;
+        let ReferralTurn::Ask { id, retry: 0 } = ask(&db, &birds, &peers[39], later) else {
+            panic!("a first ask a day later");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        assert!(matches!(
+            ask(&db, &birds, &peers[39], later + HOUR_MS),
+            ReferralTurn::Ask { retry: 1, .. }
+        ));
+        // Asks leave the other tables as they were: tries, exclusions,
+        // referrals and introductions taken.
+        let after = db.community_table_rows().unwrap();
+        let other = |rows: &[(String, u64)]| -> Vec<(String, u64)> {
+            rows.iter()
+                .filter(|(t, _)| t != "community_referral_asks")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(other(&tries_before), other(&after));
     }
 }

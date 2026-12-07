@@ -47,6 +47,38 @@ pub struct Asks {
     pub failed: u64,
     /// Referrals in the answers, before they're taken or dropped.
     pub referrals: u64,
+    /// Of the asks, retries after an unsuccessful one, and those answered
+    /// with a referral (ADR 0047 §4.2, amended 2026-12-07).
+    #[serde(default)]
+    pub retries: u64,
+    #[serde(default)]
+    pub retries_referred: u64,
+    /// Asks not made: the peer's retries for the rolling day were spent,
+    /// or the node's.
+    #[serde(default)]
+    pub spent: u64,
+    #[serde(default)]
+    pub no_allowance: u64,
+    #[serde(default)]
+    pub by_retry: ByRetry,
+}
+
+/// Referral retries in detail (ADR 0047 §4.2, amended 2026-12-07): asks
+/// and those answered with a referral by retry number, how long the first
+/// referral took after the first unsuccessful ask, and retries and refusals
+/// for a community subscribed in the last day.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByRetry {
+    pub asked: [u64; 6],
+    pub referred: [u64; 6],
+    /// A referral at last, after unsuccessful asks: within 1, 2, 6 and 24
+    /// hours of the first, and the milliseconds summed.
+    pub waited: [u64; 4],
+    pub waited_ms: u64,
+    /// Retries, and asks passed over as the node's retries were spent, for
+    /// a community subscribed less than a day before.
+    pub retries_new: u64,
+    pub no_allowance_new: u64,
 }
 
 /// Tries of potential peers.
@@ -376,7 +408,7 @@ pub struct Exclusion {
 pub(crate) struct Diag {
     introductions: ByReferralCounters,
     referrals: ByReferralCounters,
-    asks: [AtomicU64; 5],
+    asks: [AtomicU64; 9],
     tries: [AtomicU64; 8],
     places: [[AtomicU64; 5]; 4],
     fetches: [AtomicU64; 8],
@@ -390,6 +422,7 @@ pub(crate) struct Diag {
     /// Each potential peer's failed tries since its last success.
     failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
     exclusions: Mutex<Vec<Exclusion>>,
+    by_retry: Mutex<ByRetry>,
     /// Introductions received since `osp-sim` last took them, by the
     /// endpoint that sent them.
     introduced_by: Mutex<HashMap<EndpointId, ByReferral>>,
@@ -550,9 +583,26 @@ pub(crate) enum Connected {
 /// A step of an ask for referrals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ask {
-    Asked,
-    Answered { referrals: usize },
+    /// Asked: a first ask (retry 0) or retry 1 to 6, and whether the
+    /// community was subscribed less than a day before.
+    Asked {
+        retry: u8,
+        new: bool,
+    },
+    /// Answered, with what came after unsuccessful asks: how long after
+    /// the first.
+    Answered {
+        referrals: usize,
+        retry: u8,
+        waited_ms: Option<i64>,
+    },
     Failed,
+    /// Not asked: the peer's retries for the rolling day were spent.
+    Spent,
+    /// Not asked: the node's retries for the rolling day were spent.
+    NoAllowance {
+        new: bool,
+    },
 }
 
 /// A step of a try of a potential peer.
@@ -632,13 +682,49 @@ impl Diag {
 
     pub(crate) fn ask(&self, a: Ask) {
         match a {
-            Ask::Asked => bump(&self.asks[0]),
-            Ask::Answered { referrals: 0 } => bump(&self.asks[2]),
-            Ask::Answered { referrals } => {
+            Ask::Asked { retry, new } => {
+                bump(&self.asks[0]);
+                if let Some(i) = (retry as usize).checked_sub(1) {
+                    bump(&self.asks[5]);
+                    let mut b = lock(&self.by_retry);
+                    b.asked[i.min(5)] += 1;
+                    b.retries_new += u64::from(new);
+                }
+            }
+            Ask::Answered { referrals: 0, .. } => bump(&self.asks[2]),
+            Ask::Answered {
+                referrals,
+                retry,
+                waited_ms,
+            } => {
                 bump(&self.asks[1]);
                 self.asks[4].fetch_add(referrals as u64, Relaxed);
+                let mut b = lock(&self.by_retry);
+                if let Some(i) = (retry as usize).checked_sub(1) {
+                    bump(&self.asks[6]);
+                    b.referred[i.min(5)] += 1;
+                }
+                if let Some(ms) = waited_ms {
+                    const HOUR: i64 = 3_600_000;
+                    let i = if ms <= HOUR {
+                        0
+                    } else if ms <= 2 * HOUR {
+                        1
+                    } else if ms <= 6 * HOUR {
+                        2
+                    } else {
+                        3
+                    };
+                    b.waited[i] += 1;
+                    b.waited_ms += ms.max(0) as u64;
+                }
             }
             Ask::Failed => bump(&self.asks[3]),
+            Ask::Spent => bump(&self.asks[7]),
+            Ask::NoAllowance { new } => {
+                bump(&self.asks[8]);
+                lock(&self.by_retry).no_allowance_new += u64::from(new);
+            }
         }
     }
 
@@ -948,6 +1034,11 @@ impl Diag {
                 empty: a[2],
                 failed: a[3],
                 referrals: a[4],
+                retries: a[5],
+                retries_referred: a[6],
+                spent: a[7],
+                no_allowance: a[8],
+                by_retry: *lock(&self.by_retry),
             },
             tries: Tries {
                 attempted: t[0],
@@ -1118,7 +1209,32 @@ macro_rules! tally {
 }
 
 tally!(ByReferral { taken, known, excluded, too_many, full, not_subscribed } max {});
-tally!(Asks { asked, answered, empty, failed, referrals } max {});
+impl Tally for Asks {
+    fn combine(&self, o: &Self, sub: bool) -> Self {
+        let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
+        let each = |a: [u64; 6], b: [u64; 6]| std::array::from_fn(|i| n(a[i], b[i]));
+        let (r, q) = (&self.by_retry, &o.by_retry);
+        Self {
+            asked: n(self.asked, o.asked),
+            answered: n(self.answered, o.answered),
+            empty: n(self.empty, o.empty),
+            failed: n(self.failed, o.failed),
+            referrals: n(self.referrals, o.referrals),
+            retries: n(self.retries, o.retries),
+            retries_referred: n(self.retries_referred, o.retries_referred),
+            spent: n(self.spent, o.spent),
+            no_allowance: n(self.no_allowance, o.no_allowance),
+            by_retry: ByRetry {
+                asked: each(r.asked, q.asked),
+                referred: each(r.referred, q.referred),
+                waited: std::array::from_fn(|i| n(r.waited[i], q.waited[i])),
+                waited_ms: n(r.waited_ms, q.waited_ms),
+                retries_new: n(r.retries_new, q.retries_new),
+                no_allowance_new: n(r.no_allowance_new, q.no_allowance_new),
+            },
+        }
+    }
+}
 tally!(Tries { attempted, none_left, served, connect_timeout, connect_error, request_failed, unserved, excluded } max {});
 tally!(Place { attempts, answered, failed, served, records } max {});
 tally!(Fetches { picked, already_held, no_peers, started, done, failed, stopped, sources } max {});
@@ -1317,8 +1433,26 @@ mod tests {
         d.introduction(&peer(4), Referral::Full);
         d.introduction(&peer(5), Referral::TooMany);
         d.referral(Referral::Excluded);
-        d.ask(Ask::Asked);
-        d.ask(Ask::Answered { referrals: 3 });
+        d.ask(Ask::Asked {
+            retry: 0,
+            new: true,
+        });
+        d.ask(Ask::Answered {
+            referrals: 3,
+            retry: 0,
+            waited_ms: None,
+        });
+        d.ask(Ask::Asked {
+            retry: 2,
+            new: true,
+        });
+        d.ask(Ask::Answered {
+            referrals: 1,
+            retry: 2,
+            waited_ms: Some(90 * 60 * 1000),
+        });
+        d.ask(Ask::Spent);
+        d.ask(Ask::NoAllowance { new: false });
         d.try_(&c, &peer(2), Try::Failed(TryFailure::ConnectTimeout));
         d.try_(&c, &peer(2), Try::Failed(TryFailure::Unserved));
         d.excluded(&c, &peer(2), 7);
@@ -1330,7 +1464,19 @@ mod tests {
         let now = d.now();
         assert_eq!((now.introductions.taken, now.introductions.full), (1, 1));
         assert_eq!(now.referrals.excluded, 1);
-        assert_eq!((now.asks.answered, now.asks.referrals), (1, 3));
+        assert_eq!((now.asks.answered, now.asks.referrals), (2, 4));
+        assert_eq!(
+            (
+                now.asks.retries,
+                now.asks.retries_referred,
+                now.asks.spent,
+                now.asks.no_allowance
+            ),
+            (1, 1, 1, 1)
+        );
+        let b = now.asks.by_retry;
+        assert_eq!((b.asked[1], b.referred[1], b.waited[1]), (1, 1, 1));
+        assert_eq!((b.retries_new, b.no_allowance_new), (1, 0));
         assert_eq!(
             (
                 now.tries.connect_timeout,

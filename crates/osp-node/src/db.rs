@@ -1599,6 +1599,20 @@ const MIGRATIONS: &[&str] = &[
         identity  TEXT NOT NULL,
         PRIMARY KEY (community, day)
     );",
+    // Asks of reachable peers for referrals (ADR 0047 §4.2, amended
+    // 2026-12-07, `db::community_peers`), kept for a rolling day: when,
+    // whether it was a retry after an unsuccessful ask, and whether it was
+    // answered with a referral (NULL while it's under way).
+    "CREATE TABLE community_referral_asks (
+        community TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        at_ms     INTEGER NOT NULL,
+        retry     INTEGER NOT NULL,
+        answered  INTEGER
+    );
+    CREATE INDEX community_referral_asks_by_peer
+        ON community_referral_asks(community, peer, at_ms);
+    CREATE INDEX community_referral_asks_by_time ON community_referral_asks(at_ms);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9098,6 +9112,7 @@ pub(crate) mod tests {
                      DROP TABLE community_work_pending; DROP TABLE community_work_asks;
                      DROP TABLE community_work_assignments; DROP TABLE community_work_sources;
                      DROP TABLE community_work_blocks; DROP TABLE community_day_workers;
+                     DROP TABLE community_referral_asks;
                      DROP TABLE tags_due; DROP TRIGGER tags_due_on_reshare;
                      DROP TRIGGER tags_due_on_unshare;
                      DROP TABLE tag_groups; DROP TABLE tag_group_answers;

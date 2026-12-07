@@ -55,6 +55,7 @@ use crate::{
     },
     db::{
         BlobHold,
+        community_peers::ReferralTurn,
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
         now_ms,
         partners::Way,
@@ -811,8 +812,11 @@ impl Core {
     }
 
     /// Introduces this node to the reachable peer `peer` and asks it for
-    /// referrals, from this node's stable, relay-only media endpoint, once a
-    /// day, and takes them as potential peers within their bounds. The
+    /// referrals, from this node's stable, relay-only media endpoint, and
+    /// takes them as potential peers within their bounds. Once a day once
+    /// it answered with one; after an unsuccessful ask, again at least an
+    /// hour apart, up to 6 times in a rolling day, within the node's
+    /// allowance (`take_referral_turn`). The
     /// introduction is how two new subscribers with one contact in common
     /// come to know each other: `peer` may try this node, and once this
     /// node has served it checked records it refers this node, and others
@@ -822,14 +826,29 @@ impl Core {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
         };
-        if !self.db.take_referral_turn(community, &peer, now_ms())? {
-            return Ok(());
-        }
-        self.community_diag.ask(Ask::Asked);
+        let (id, retry) = match self.db.take_referral_turn(community, &peer, now_ms())? {
+            ReferralTurn::Ask { id, retry } => (id, retry),
+            ReferralTurn::NotDue => return Ok(()),
+            ReferralTurn::Spent => {
+                self.community_diag.ask(Ask::Spent);
+                return Ok(());
+            }
+            ReferralTurn::NoAllowance => {
+                let new = self.subscribed_lately(community)?;
+                self.community_diag.ask(Ask::NoAllowance { new });
+                return Ok(());
+            }
+        };
+        let new = retry > 0 && self.subscribed_lately(community)?;
+        self.community_diag.ask(Ask::Asked { retry, new });
         let asked = self.ask_referrals_of(community, peer, media).await;
+        let referred = matches!(&asked, Ok(peers) if !peers.is_empty());
+        let waited_ms = self.db.note_referral_answer(id, referred)?;
         self.community_diag.ask(match &asked {
             Ok(peers) => Ask::Answered {
                 referrals: peers.len(),
+                retry,
+                waited_ms,
             },
             Err(_) => Ask::Failed,
         });
@@ -845,6 +864,15 @@ impl Core {
             debug!(?taken, "a referral for {}", community.fmt_short());
         }
         Ok(())
+    }
+
+    /// Whether `community` was subscribed to less than a day ago, for the
+    /// diagnostic of referral retries.
+    fn subscribed_lately(&self, community: &CommunityId) -> Result<bool> {
+        Ok(self
+            .db
+            .subscription(community)?
+            .is_some_and(|s| s.since_ms > now_ms() - crate::db::carriers::DAY_MS))
     }
 
     /// The introduction and the ask of `ask_referrals`: the referrals `peer`

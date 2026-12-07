@@ -168,13 +168,13 @@ pub fn section(
 
     let _ = writeln!(
         out,
-        "\n### Introductions and referrals\n\nCounted where they were received: taken, or dropped by reason. Asks are a node's asks of its reachable peers for referrals.\n"
+        "\n### Introductions and referrals\n\nCounted where they were received: taken, or dropped by reason. Asks are a node's asks of its reachable peers for referrals, retries among them: after an unsuccessful ask (empty, failed or out of time), at least an hour apart, up to 6 a peer in a rolling day and 64 on the node. Not asked: an ask that was due but passed over as those were spent.\n"
     );
     let _ = writeln!(
         out,
-        "| Day | Introductions: taken / known / excluded / too many / full / not subscribed | Referrals: taken / known / excluded / too many / full / not subscribed | Asks | Answered | Empty | Failed | Referrals a answer |"
+        "| Day | Introductions: taken / known / excluded / too many / full / not subscribed | Referrals: taken / known / excluded / too many / full / not subscribed | Asks | Answered | Empty | Failed | Referrals a answer | Retries / with a referral | Not asked: peer's retries / node's spent |"
     );
-    let _ = writeln!(out, "|{}", " --- |".repeat(8));
+    let _ = writeln!(out, "|{}", " --- |".repeat(10));
     for (d, x, _, _) in &by_day {
         let r = |b: &ByReferral| {
             format!(
@@ -185,16 +185,22 @@ pub fn section(
         let a = &x.asks;
         let _ = writeln!(
             out,
-            "| {d} | {} | {} | {} | {} | {} | {} | {:.1} |",
+            "| {d} | {} | {} | {} | {} | {} | {} | {:.1} | {} / {} | {} / {} |",
             r(&x.introductions),
             r(&x.referrals),
             a.asked,
             a.answered,
             a.empty,
             a.failed,
-            per(a.referrals, a.answered)
+            per(a.referrals, a.answered),
+            a.retries,
+            a.retries_referred,
+            a.spent,
+            a.no_allowance
         );
     }
+
+    referral_retries(&mut out, &by_day, days, newcomers);
 
     let _ = writeln!(
         out,
@@ -581,6 +587,70 @@ fn piece_checks(out: &mut String, by_day: &ByDay, days: &[Day]) {
     }
 }
 
+/// Referral retries (ADR 0047 §4.2, amended 2026-12-07): whether the
+/// node's 64 a day are enough.
+fn referral_retries(
+    out: &mut String,
+    by_day: &ByDay,
+    days: &[Day],
+    newcomers: &BTreeMap<usize, Newcomer>,
+) {
+    if by_day
+        .iter()
+        .all(|(_, x, _, _)| x.asks.retries == 0 && x.asks.spent == 0)
+    {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n### Referral retries\n\nRetries by number (1 to 6) and those answered with a referral; the first referral after unsuccessful asks, by how long after the first of them; retries and asks passed over as the node's 64 were spent, for a community subscribed less than a day before (new) and in all; and the nodes that passed over an ask in the day as the node's retries, or a peer's 6, were spent.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Retries 1 / 2 / 3 / 4 / 5 / 6 | With a referral 1 / 2 / 3 / 4 / 5 / 6 | Referral within 1 h / 2 h / 6 h / 24 h | Mean wait (h) | Retries: new / all | Not asked, node's spent: new / all | Nodes out of the node's | Nodes that spent a peer's |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(9));
+    let join = |a: &[u64]| {
+        a.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    for (d, x, _, _) in by_day {
+        let (a, b) = (&x.asks, &x.asks.by_retry);
+        let waited: u64 = b.waited.iter().sum();
+        let day = days.iter().find(|day| day.day == *d);
+        let _ = writeln!(
+            out,
+            "| {d} | {} | {} | {} | {:.1} | {} / {} | {} / {} | {} | {} |",
+            join(&b.asked),
+            join(&b.referred),
+            join(&b.waited),
+            per(b.waited_ms, waited) / 3.6e6,
+            b.retries_new,
+            a.retries,
+            b.no_allowance_new,
+            a.no_allowance,
+            day.map_or(0, |d| d.decisions.nodes_out_of_retries),
+            day.map_or(0, |d| d.decisions.nodes_spent_a_peer)
+        );
+    }
+    let full: Vec<&Newcomer> = newcomers
+        .values()
+        .filter(|c| c.first_day_online_h >= FULL_DAY_H)
+        .collect();
+    let spent = full.iter().filter(|c| c.first_day.asks.spent > 0).count();
+    let out_of = full
+        .iter()
+        .filter(|c| c.first_day.asks.no_allowance > 0)
+        .count();
+    let _ = writeln!(
+        out,
+        "\nNewcomers online all of their first day: {}; in it, {spent} spent a peer's retries and {out_of} ran out of the node's.",
+        full.len()
+    );
+}
+
 fn attempts(a: &AttemptsByOutcome) -> u64 {
     a.completed
         + a.busy
@@ -668,7 +738,7 @@ fn newcomers_first_day(
         .iter()
         .map(|(_, g)| (sum(g), sent(g), excluded_by_others(g), g.len()))
         .collect();
-    let rows: [(&str, Measure); 22] = [
+    let rows: [(&str, Measure); 25] = [
         ("Tries of potential peers", |d, _, _| d.tries.attempted),
         ("Tries passed over, none left", |d, _, _| d.tries.none_left),
         ("Tries served", |d, _, _| d.tries.served),
@@ -681,6 +751,13 @@ fn newcomers_first_day(
         ("Referral asks", |d, _, _| d.asks.asked),
         ("Referral asks answered empty", |d, _, _| d.asks.empty),
         ("Referral asks failed", |d, _, _| d.asks.failed),
+        ("Referral asks: retries", |d, _, _| d.asks.retries),
+        ("Referral retries answered with a referral", |d, _, _| {
+            d.asks.retries_referred
+        }),
+        ("Referral asks not made: retries spent", |d, _, _| {
+            d.asks.spent + d.asks.no_allowance
+        }),
         ("Referrals received: taken", |d, _, _| d.referrals.taken),
         ("Referrals received: known", |d, _, _| d.referrals.known),
         ("Referrals received: too many / full", |d, _, _| {

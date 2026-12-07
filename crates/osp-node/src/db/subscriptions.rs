@@ -304,12 +304,13 @@ impl Db {
 }
 
 /// Forgets a community's peers of every kind, what referrals were taken
-/// and refused for it, and its cursors.
+/// and refused for it and asked of whom, and its cursors.
 pub(super) fn forget_peers(tx: &rusqlite::Transaction, community: &str) -> Result<()> {
     for table in [
         "community_peers",
         "community_excluded",
         "community_referred",
+        "community_referral_asks",
         "community_cursors",
         "community_copies",
         "community_releases",
