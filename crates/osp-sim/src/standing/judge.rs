@@ -370,6 +370,28 @@ impl<'a> World<'a> {
     pub fn online_hours(&self, node: usize, from: i64, to: i64) -> f64 {
         self.overlap_hours(node, node, from, to)
     }
+
+    /// When `node` has been online `hours` hours, counted from `from`:
+    /// a clock that pauses while it's away. None if not by the run's end.
+    pub fn online_after(&self, node: usize, from: i64, hours: f64) -> Option<i64> {
+        let mut left = (hours * HOUR_MS as f64) as i64;
+        for &(a, b) in &self.online[node] {
+            let a = a.max(from);
+            if b <= a {
+                continue;
+            }
+            if b - a >= left {
+                return Some(a + left);
+            }
+            left -= b - a;
+        }
+        None
+    }
+
+    /// The test time the run ended.
+    pub fn end_ms(&self) -> i64 {
+        self.end_ms
+    }
 }
 
 fn at_of(h: &Happened) -> i64 {

@@ -52,6 +52,14 @@ impl Core {
                 match self.sign_community(&c, body) {
                     Ok(id) => {
                         signed += 1;
+                        // The signed record itself, so the harness reads
+                        // issuer, subject, date and basis from it, not
+                        // from this node's account of it.
+                        if self.db.standing_log().on()
+                            && let Ok(Some(obj)) = self.db.community_record(&id)
+                        {
+                            self.db.standing_log().evidence(&obj);
+                        }
                         self.db.standing_log().push(|| {
                             crate::standing_events::StandingEvent::VoucherSigned {
                                 community: c,
