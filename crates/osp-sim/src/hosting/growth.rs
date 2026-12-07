@@ -232,6 +232,77 @@ pub struct Decisions {
     pub picks: usize,
     pub retired: usize,
     pub at_once: usize,
+    /// Files picked to fetch, against who held them (P12 4.6 trace).
+    #[serde(default)]
+    pub picks_seen: Picks,
+}
+
+/// One day's files picked to fetch, by what the picking node had
+/// confirmed and by who actually held them, and how often a node picked
+/// the same file again.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Picks {
+    /// By the copies the picking node had confirmed elsewhere: 0, 1, 2.
+    pub by_confirmed: [usize; 3],
+    /// By the nodes other than the picker that held the file online at the
+    /// last hour's end: 0, 1 to 2, 3 to 9, 10 to 49, 50 or more.
+    pub by_holders: [usize; 5],
+    /// Of those, picks of a file the same node had picked before that day.
+    pub again_by_holders: [usize; 5],
+    /// Picks of a file posted since the last hour's end, which no count of
+    /// holders has yet: in neither of the above.
+    #[serde(default)]
+    pub posted_since: usize,
+    /// Node and file pairs picked in the day, the most picks of one pair,
+    /// and the pairs picked 10 times or more.
+    pub pairs: usize,
+    pub most: usize,
+    pub pairs_10: usize,
+}
+
+/// The bucket of `Picks::by_holders` for `n` holders.
+pub fn holders_bucket(n: usize) -> usize {
+    match n {
+        0 => 0,
+        1..=2 => 1,
+        3..=9 => 2,
+        10..=49 => 3,
+        _ => 4,
+    }
+}
+
+/// Notes the pick of file `f` by node `by`, with `copies` confirmed
+/// elsewhere, against the holders and those online at the last hour's end.
+fn note_pick(
+    picks: &mut Picks,
+    pairs: &mut HashMap<(usize, usize), usize>,
+    by: usize,
+    f: usize,
+    copies: usize,
+    holders: &[Bits],
+    online: &Bits,
+) {
+    picks.by_confirmed[copies.min(2)] += 1;
+    let n = pairs.entry((by, f)).or_default();
+    *n += 1;
+    let Some(h) = holders.get(f) else {
+        picks.posted_since += 1;
+        return;
+    };
+    let held = h.and(online).iter().filter(|&n| n != by).count();
+    let bucket = holders_bucket(held);
+    picks.by_holders[bucket] += 1;
+    if *n > 1 {
+        picks.again_by_holders[bucket] += 1;
+    }
+}
+
+/// Closes a day's `Picks` with its pairs.
+fn close_picks(picks: &mut Picks, pairs: &mut HashMap<(usize, usize), usize>) {
+    picks.pairs = pairs.len();
+    picks.most = pairs.values().copied().max().unwrap_or(0);
+    picks.pairs_10 = pairs.values().filter(|&&n| n >= 10).count();
+    pairs.clear();
 }
 
 /// One day's end: what each node sent that day, and the process.
@@ -341,6 +412,9 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut traffic_day_start: Vec<CommunityTraffic> = vec![CommunityTraffic::default()];
     let mut traffic_hour_start: Vec<CommunityTraffic> = vec![CommunityTraffic::default()];
     let mut decisions = Decisions::default();
+    let mut pair_picks: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut last_holders: Vec<Bits> = Vec::new();
+    let mut last_online = Bits::default();
     let mut last_hours: Vec<f64> = Vec::new();
     let mut sample_rng = Rng::new(s.seed ^ SAMPLE_SEED);
     let mut diag_hour_start: Vec<CommunityDiag> = Vec::new();
@@ -471,6 +545,19 @@ pub async fn run(s: &Settings) -> Result<String> {
             }
             for (by, p) in peers.iter().enumerate() {
                 for d in p.node.take_community_decisions() {
+                    if let CommunityDecision::Fetch { blob, copies, .. } = &d
+                        && let Some(&f) = by_blob.get(blob)
+                    {
+                        note_pick(
+                            &mut decisions.picks_seen,
+                            &mut pair_picks,
+                            by,
+                            f,
+                            *copies,
+                            &last_holders,
+                            &last_online,
+                        );
+                    }
                     tally(&mut decisions, d, &index, &peers);
                 }
                 for (from, taken) in p.node.take_community_introductions() {
@@ -512,6 +599,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         let holders: Vec<Bits> = (0..saved.files.len())
             .map(|f| (0..peers.len()).filter(|&n| held[n].contains(f)).collect())
             .collect();
+        last_holders.clone_from(&holders);
+        last_online.clone_from(&online);
         // Newcomers in their first day: their reachable peers.
         for (&n, c) in saved.newcomers.iter_mut() {
             if hour - c.joined_hour >= 24 || !peers[n].online() {
@@ -626,7 +715,10 @@ pub async fn run(s: &Settings) -> Result<String> {
                     .zip(&traffic_day_start)
                     .map(|(a, b)| a.since(b))
                     .collect(),
-                decisions: std::mem::take(&mut decisions),
+                decisions: {
+                    close_picks(&mut decisions.picks_seen, &mut pair_picks);
+                    std::mem::take(&mut decisions)
+                },
                 peak_memory: peak,
                 memory: mem,
                 nodes: peers.len(),
@@ -1293,4 +1385,32 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         "\nAt the slowest trial hour's {:.3} s a node online, the 6-day run would take at most about **{:.1} hours** ({:.0} node-hours, every node counted online). The maintainer's limit is about 24 hours.\n",
         slowest, est, node_hours
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_are_counted_against_holders_and_again() {
+        let (mut picks, mut pairs) = (Picks::default(), HashMap::new());
+        // File 0 held by nodes 1 to 4, online but node 4; file 1 by no one;
+        // file 2 posted since.
+        let holders: Vec<Bits> = vec![(1..=4).collect(), Bits::default()];
+        let online: Bits = (0..=3).collect();
+        // Node 3 holds file 0 itself: it's left out of its holders.
+        note_pick(&mut picks, &mut pairs, 3, 0, 0, &holders, &online);
+        note_pick(&mut picks, &mut pairs, 0, 0, 2, &holders, &online);
+        for _ in 0..10 {
+            note_pick(&mut picks, &mut pairs, 0, 1, 0, &holders, &online);
+        }
+        note_pick(&mut picks, &mut pairs, 0, 2, 0, &holders, &online);
+        close_picks(&mut picks, &mut pairs);
+        assert_eq!(picks.posted_since, 1);
+        assert_eq!(picks.by_confirmed, [12, 0, 1]);
+        assert_eq!(picks.by_holders, [10, 1, 1, 0, 0]);
+        assert_eq!(picks.again_by_holders, [9, 0, 0, 0, 0]);
+        assert_eq!((picks.pairs, picks.most, picks.pairs_10), (4, 10, 1));
+        assert!(pairs.is_empty());
+    }
 }

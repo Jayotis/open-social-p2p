@@ -285,6 +285,9 @@ pub fn section(
     }
 
     fetch_failures(&mut out, &by_day);
+    fetch_sources(&mut out, &by_day);
+    picks(&mut out, days);
+    piece_checks(&mut out, &by_day, days);
     newcomers_first_day(&mut out, newcomers, exclusions);
 
     let _ = writeln!(
@@ -419,6 +422,162 @@ fn fetch_failures(out: &mut String, by_day: &ByDay) {
                 a.not_tried
             );
         }
+    }
+}
+
+/// Fetch attempts by what the fetching node knew of each source, failed
+/// fetches by their best source and by the sources offered (P12 4.6
+/// trace).
+fn fetch_sources(out: &mut String, by_day: &ByDay) {
+    if by_day
+        .iter()
+        .all(|(_, x, _, _)| x.fetch_sources == Default::default())
+    {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n### Sources of fetches, by what the node knew\n\nEach endpoint asked within a fetch, by the latest the fetching node had heard of its copy of the file as the fetch started: confirmed in the last 7 days (a piece checked, or part of a checked download sent), claimed in a `have` answer in the last hour, claimed earlier, said it doesn't hold it (a `have` answer without it, a piece check or a fetch attempt), or nothing heard. A cell is attempts / completed / not hosting.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Fetch | Confirmed | Claimed, last hour | Claimed earlier | Said no | Nothing heard |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(7));
+    let cell =
+        |a: &AttemptsByOutcome| format!("{} / {} / {}", attempts(a), a.completed, a.not_hosting);
+    for (d, x, _, _) in by_day {
+        let f = &x.fetch_sources;
+        for (kind, b) in [("done", &f.of_done), ("failed", &f.of_failed)] {
+            let _ = writeln!(
+                out,
+                "| {d} | {kind} | {} | {} | {} | {} | {} |",
+                cell(&b.confirmed),
+                cell(&b.claimed_lately),
+                cell(&b.claimed_earlier),
+                cell(&b.said_no),
+                cell(&b.unknown)
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "\nFailed fetches by the best of the sources they were offered, and by how many they were offered.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Failed | Best confirmed | Claimed, last hour | Claimed earlier | Said no | Nothing heard | Offered 1 / 2–3 / 4–7 / 8–15 / 16+ | Evidence not kept |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(9));
+    for (d, x, _, _) in by_day {
+        let (b, n) = (
+            &x.fetch_sources.failed_best,
+            &x.fetch_sources.failed_by_sources,
+        );
+        let _ = writeln!(
+            out,
+            "| {d} | {} | {} | {} | {} | {} | {} | {} / {} / {} / {} / {} | {} |",
+            x.fetches.failed,
+            b.confirmed,
+            b.claimed_lately,
+            b.claimed_earlier,
+            b.said_no,
+            b.unknown,
+            n.one,
+            n.two_or_three,
+            n.four_to_seven,
+            n.eight_to_fifteen,
+            n.more,
+            x.fetch_sources.evidence_dropped
+        );
+    }
+}
+
+/// Files picked to fetch, against the copies the picker had confirmed and
+/// who actually held them, and picks of the same file again.
+fn picks(out: &mut String, days: &[Day]) {
+    if days.iter().all(|d| d.decisions.picks_seen.pairs == 0) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n### Files picked to fetch\n\nEach pick of a file to fetch, by the copies the picking node had confirmed elsewhere (it fetches those under 3), and by the nodes other than it holding the file online at the last hour's end. Posted since: a file posted after the last hour's end, not yet counted. Again: picks of a file the same node had already picked that day, by its holders. Pairs: node and file pairs picked in the day.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Picks | Confirmed 0 / 1 / 2 | Held online by 0 / 1–2 / 3–9 / 10–49 / 50+ | Posted since | Again, by the same | Pairs | Most picks of a pair | Pairs picked 10+ times |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(9));
+    for d in days {
+        let p = &d.decisions.picks_seen;
+        let join = |a: &[usize]| {
+            a.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            d.day,
+            p.by_confirmed.iter().sum::<usize>(),
+            join(&p.by_confirmed),
+            join(&p.by_holders),
+            p.posted_since,
+            join(&p.again_by_holders),
+            p.pairs,
+            p.most,
+            p.pairs_10
+        );
+    }
+}
+
+/// Piece checks of community copies, and where the unreachable ones
+/// stopped.
+fn piece_checks(out: &mut String, by_day: &ByDay, days: &[Day]) {
+    if by_day
+        .iter()
+        .all(|(_, x, _, _)| x.piece_checks == Default::default())
+    {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n### Piece checks\n\nEstimating and releasing checks of community copies, by how they ended. Unreachable ones by where they stopped: connecting, asking (opening a stream and sending the request), or waiting for the answer and reading it; out of time there, or failed otherwise. Unreachable, peer online: the harness's count of unreachable checks of a peer online then.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Checks | Passed | Bad data | Not held | Busy | Out of time connecting / asking / answering | Failed connecting / later | Unreachable, peer online |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(9));
+    for (d, x, _, _) in by_day {
+        let c = &x.piece_checks;
+        let all = c.passed
+            + c.bad_data
+            + c.not_held
+            + c.busy
+            + c.timed_out_connecting
+            + c.timed_out_asking
+            + c.timed_out_answering
+            + c.failed_connecting
+            + c.failed_later;
+        let online = days
+            .iter()
+            .find(|day| day.day == *d)
+            .map_or(0, |day| day.decisions.checks_timed_out_online);
+        let _ = writeln!(
+            out,
+            "| {d} | {all} | {} | {} | {} | {} | {} / {} / {} | {} / {} | {online} |",
+            c.passed,
+            c.bad_data,
+            c.not_held,
+            c.busy,
+            c.timed_out_connecting,
+            c.timed_out_asking,
+            c.timed_out_answering,
+            c.failed_connecting,
+            c.failed_later
+        );
     }
 }
 
