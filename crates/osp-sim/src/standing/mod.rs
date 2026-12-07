@@ -22,10 +22,15 @@
 //! `report.md` is built from these only (`table`), so every mark can be
 //! rechecked from them.
 //!
-//! - `part1`: a quiet community and a busy one.
+//! - `part1`: a quiet community and a busy one; `part1_marks`, its marks
+//!   on standing.
+//! - `judge`: the crediting, judged; `earned`: standing earned by the
+//!   signed records, and recognized by each node.
 
+pub mod earned;
 pub mod judge;
 pub mod part1;
+mod part1_marks;
 
 use std::{
     collections::BTreeMap,
@@ -67,6 +72,10 @@ pub enum Happened {
         id: String,
         by: String,
         founders: Vec<String>,
+        /// The signed founding record, read from its founder's node: the
+        /// judge takes activation and the founding members from it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record: Option<osp_proto::SignedObject>,
         at_ms: i64,
     },
     Joined {

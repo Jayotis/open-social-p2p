@@ -33,11 +33,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use osp_node::{
-    SimSettings,
-    community::{CommunityDiag, Logged},
-    simnet::SimNet,
-};
+use osp_node::{SimSettings, community::CommunityDiag, simnet::SimNet};
 use osp_proto::{
     community::CommunityId,
     rpc::{ClientRequest, ClientResponse, SubscriptionState},
@@ -46,8 +42,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, is_member, judge, read_events,
-    read_lines, scope_of, write_events,
+    DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, earned, is_member, judge,
+    part1_marks, read_events, read_lines, scope_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -552,6 +548,11 @@ pub async fn run(s: &Settings) -> Result<String> {
                 .with_context(|| format!("{} subscribing", w.members[m].info.name))?;
         }
         let now = osp_proto::clock::now_ms();
+        let record = w.members[alice]
+            .peer
+            .node
+            .community_record(&id.founding())?
+            .with_context(|| format!("{}'s founding record isn't held", load.name))?;
         w.log(Happened::Founded {
             community: load.name.into(),
             id: id.to_string(),
@@ -560,6 +561,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                 .iter()
                 .map(|&m| w.members[m].info.name.clone())
                 .collect(),
+            record: Some(record),
             at_ms: now,
         })?;
         for &m in &founders {
@@ -706,7 +708,7 @@ fn report(dir: &Path) -> Result<String> {
     );
     let _ = writeln!(
         out,
-        "**Judged so far: the crediting.** The harness decides from the event logs and the signed records whether each credited day is allowed, and which allowed days were missed. Earning, recognizing and spreading standing, and the part's marks built on them, come next; until then those marks are neither passed nor missed.\n"
+        "**Judged by the harness:** the crediting (whether each credited day is allowed, and which allowed days were missed), and standing (when it was earned by the signed records, when each node recognized it, and whether any node recognized standing the rules don't give), with the part's marks built on them. Not judged yet: records made for standing other than vouchers.\n"
     );
 
     // The streams.
@@ -788,7 +790,26 @@ fn report(dir: &Path) -> Result<String> {
         );
     }
 
-    crediting(&mut out, &meta, &nodes, &harness, &events, &incomplete);
+    let world = judge::World::new(&nodes, &harness, &events);
+    let judged = judge::judge(&world, &events);
+    crediting(&mut out, &meta, &nodes, &world, &judged, &incomplete);
+    let rules = earned::Rules::new(&nodes, &harness, &events);
+    let views = earned::Views::new(&events);
+    part1_marks::standing(
+        &mut out,
+        &part1_marks::Inputs {
+            meta: &meta,
+            nodes: &nodes,
+            harness: &harness,
+            days: &days,
+            world: &world,
+            judged: &judged,
+            rules: &rules,
+            views: &views,
+            incomplete: &incomplete,
+            communities: &[PHILOSOPHY.name, FILM.name],
+        },
+    );
 
     // What the nodes derived: each member's own view, and agreement.
     let _ = writeln!(out, "\n## What the nodes derived (not a mark)\n");
@@ -886,12 +907,10 @@ fn crediting(
     out: &mut String,
     meta: &Meta,
     nodes: &[NodeInfo],
-    harness: &[Happened],
-    events: &[Vec<Logged>],
+    world: &judge::World,
+    j: &judge::Judged,
     incomplete: &[String],
 ) {
-    let world = judge::World::new(nodes, harness, events);
-    let j = judge::judge(&world, events);
     let d0 = osp_proto::work::day_of(meta.t0_ms);
     let loads = [PHILOSOPHY, FILM];
     let of = |r: usize| loads.iter().position(|l| l.name == nodes[r].community);
@@ -1036,7 +1055,7 @@ fn crediting(
         out.push('\n');
     }
 
-    natural_chances(out, meta, nodes, &world, &j, d0);
+    natural_chances(out, meta, nodes, world, j, d0);
 }
 
 /// Part 1's "Natural chances": what members needed, who served it, and

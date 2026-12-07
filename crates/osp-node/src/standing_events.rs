@@ -297,7 +297,8 @@ pub enum StandingEvent {
         removal: Removal,
         at_ms: i64,
     },
-    /// A membership voucher this node's owner signed.
+    /// A membership voucher this node's owner signed. The signed record is
+    /// logged just before it, as `Evidence`.
     VoucherSigned {
         community: CommunityId,
         id: ObjectId,
