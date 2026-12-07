@@ -35,7 +35,7 @@ use anyhow::{Context, Result};
 use iroh::EndpointId;
 use osp_node::{
     SimSettings,
-    community::{CommunityDecision, CommunityDiag, CommunityTraffic},
+    community::{ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic},
     simnet::SimNet,
 };
 use osp_proto::BlobHash;
@@ -63,7 +63,7 @@ const PEERS_WANTED: usize = 3;
 /// A node's online time starts a moment after its join is recorded, while
 /// it starts up, so a newcomer online all day measures just under 24 hours.
 /// "Online for 24 hours" allows this much short of it.
-const FULL_DAY_H: f64 = 24.0 - 1.0 / 60.0;
+pub(super) const FULL_DAY_H: f64 = 24.0 - 1.0 / 60.0;
 /// Copies of a file, elsewhere than its holder, the nodes aim for.
 const TARGET: usize = 3;
 /// A community's potential peers when full (ADR 0047 §4.2).
@@ -209,6 +209,16 @@ pub struct Newcomer {
     /// Other subscribers that name it a reachable peer or a partner, at
     /// the end: it served them checked records or a file.
     pub named_by: usize,
+    /// Its own community rounds in the hours of its first day, counted:
+    /// its tries of potential peers (and those passed over with none
+    /// left), the referrals it was sent, its exclusions, connections and
+    /// fetches.
+    #[serde(default)]
+    pub first_day: CommunityDiag,
+    /// The introductions it sent in its first day, by what the subscribers
+    /// it introduced itself to made of them.
+    #[serde(default)]
+    pub introductions_sent: ByReferral,
 }
 
 /// What the nodes decided and checked, by day.
@@ -463,6 +473,15 @@ pub async fn run(s: &Settings) -> Result<String> {
                 for d in p.node.take_community_decisions() {
                     tally(&mut decisions, d, &index, &peers);
                 }
+                for (from, taken) in p.node.take_community_introductions() {
+                    if let Some(c) = index
+                        .get(&from)
+                        .and_then(|m| saved.newcomers.get_mut(m))
+                        .filter(|c| hour - c.joined_hour < 24)
+                    {
+                        c.introductions_sent = c.introductions_sent.plus(&taken);
+                    }
+                }
                 for e in p.node.take_community_exclusions() {
                     let peer = index.get(&e.peer).copied();
                     saved.exclusions.push(ExclusionSeen {
@@ -531,6 +550,11 @@ pub async fn run(s: &Settings) -> Result<String> {
         }
         let diag_now: Vec<CommunityDiag> = peers.iter().map(|p| p.node.community_diag()).collect();
         diag_hour_start.resize(diag_now.len(), CommunityDiag::default());
+        for (&n, c) in saved.newcomers.iter_mut() {
+            if hour - c.joined_hour < 24 {
+                c.first_day = c.first_day.plus(&diag_now[n].since(&diag_hour_start[n]));
+            }
+        }
         let diag = diag_now
             .iter()
             .zip(&diag_hour_start)
@@ -1203,6 +1227,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         hours,
         &saved.days_seen,
         &saved.exclusions,
+        &saved.newcomers,
     ));
     out
 }

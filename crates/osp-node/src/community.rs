@@ -19,7 +19,10 @@ use std::{
 };
 
 pub use crate::community_copies::{CommunityDecision, FileEstimate};
-pub use crate::community_diag::{ByReferral, CommunityDiag, Exclusion, Phase, Place, TryFailure};
+pub use crate::community_diag::{
+    AttemptsByOutcome, ByReferral, CommunityDiag, Exclusion, FetchAttempts, FetchFailures, Phase,
+    Place, TryFailure,
+};
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -391,7 +394,7 @@ impl Core {
             CommunityRequest::Worker { .. } => bail!("asked on an endpoint that can't sign"),
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
-                self.community_diag.introduction(taken);
+                self.community_diag.introduction(asker, taken);
                 debug!(?taken, "an introduction for {}", community.fmt_short());
                 Ok(CommunityResponse::Introduced)
             }
@@ -741,15 +744,18 @@ impl Core {
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
             fetches.push(async move {
                 let _fetching = Fetching::start(&self.community_room);
-                let fetched = self.store.download(&blob, sources, hold, size);
+                let fetched = self.store.download_observed(&blob, sources, hold, size);
                 tokio::select! {
-                    fetched = fetched => match fetched {
+                    seen = fetched => match seen.result {
                         Ok(_) => {
-                            diag.fetch(Fetch::Done);
+                            diag.fetch(Fetch::Done(seen.attempts));
                             debug!(blob = %blob.fmt_short(), "fetched a community's file")
                         }
                         Err(e) => {
-                            diag.fetch(Fetch::Failed);
+                            diag.fetch(Fetch::Failed(
+                                seen.failure.unwrap_or(crate::store::DownloadFailure::Other),
+                                seen.attempts,
+                            ));
                             log.push(|| crate::standing_events::StandingEvent::FileNotDone {
                                 community: *community,
                                 blob,
@@ -2021,6 +2027,12 @@ impl Node {
     /// of their failed tries. For `osp-sim`.
     pub fn take_community_exclusions(&self) -> Vec<Exclusion> {
         self.core.community_diag.take_exclusions()
+    }
+
+    /// Introductions received since the last call, by the endpoint that
+    /// sent them, with what became of them. For `osp-sim`.
+    pub fn take_community_introductions(&self) -> Vec<(EndpointId, ByReferral)> {
+        self.core.community_diag.take_introductions()
     }
 
     /// Rows in each community table, by table name. For `osp-sim`.

@@ -428,47 +428,91 @@ impl ContentStore {
         declared: u64,
         via: Option<&ConnectionPool>,
     ) -> Result<u64> {
+        self.download_tallied(hash, sources, hold, declared, via, &mut Tally::default())
+            .await
+    }
+
+    /// As `download`, with why it failed, if it did, and how each attempt
+    /// of an endpoint ended, for the diagnostic of community fetches.
+    pub(crate) async fn download_observed(
+        &self,
+        hash: &BlobHash,
+        sources: Sources,
+        hold: impl Into<BlobHold>,
+        declared: u64,
+    ) -> Observed {
+        let mut tally = Tally::default();
+        let result = self
+            .download_tallied(hash, sources, hold, declared, None, &mut tally)
+            .await;
+        let failure = result
+            .is_err()
+            .then(|| tally.failure.unwrap_or(DownloadFailure::Other));
+        Observed {
+            result,
+            failure,
+            attempts: tally.attempts,
+        }
+    }
+
+    async fn download_tallied(
+        &self,
+        hash: &BlobHash,
+        sources: Sources,
+        hold: impl Into<BlobHold>,
+        declared: u64,
+        via: Option<&ConnectionPool>,
+        tally: &mut Tally,
+    ) -> Result<u64> {
         let hold = hold.into();
         let class = hold.class;
         // The owner blocked it (ADR 0042 §5): never fetched again.
-        ensure!(
-            !self.db.is_blocked(&BlockTarget::File { hash: *hash })?,
-            "the owner blocked this file"
-        );
+        if self.db.is_blocked(&BlockTarget::File { hash: *hash })? {
+            tally.failure = Some(DownloadFailure::Refused);
+            bail!("the owner blocked this file");
+        }
         // The project's hide list holds it (§6), while the list is on, and
         // no post by the owner or someone they excepted names it.
-        ensure!(
-            !self.db.hides_file(hash)? || self.db.may_fetch_listed(hash)?,
-            "the project's hide list holds this file"
-        );
+        if self.db.hides_file(hash)? && !self.db.may_fetch_listed(hash)? {
+            tally.failure = Some(DownloadFailure::Refused);
+            bail!("the project's hide list holds this file");
+        }
         let h = to_hash(hash);
         if let Some(size) = self.size(h).await? {
             // Already here. Hosting it for others still has to fit that quota.
             let _room = if class == BlobClass::Replica
                 && self.db.blob_class(hash)? < Some(BlobClass::Replica)
             {
-                Some(self.reserve(class, size).await?)
+                tally.failure = Some(DownloadFailure::NoRoom);
+                let room = self.reserve(class, size).await?;
+                tally.failure = None;
+                Some(room)
             } else {
                 None
             };
             self.keep(h, hold, size).await?;
             return Ok(size);
         }
-        ensure!(!sources.is_empty(), "no known providers for {hash}");
+        if sources.is_empty() {
+            tally.failure = Some(DownloadFailure::NoSources);
+            bail!("no known providers for {hash}");
+        }
+        tally.failure = Some(DownloadFailure::NoRoom);
         let _room = self.reserve(class, declared).await?;
+        tally.failure = None;
         // Keeps the collector off the partial blob until it has its tag.
         let _downloading = self.store.tags().temp_tag(h).await?;
         debug!(%hash, ?sources, "downloading");
-        let tally = self
-            .fetch(
-                h,
-                &sources,
-                declared,
-                &Deadline::new(DOWNLOAD_IDLE, DOWNLOAD_CAP),
-                via,
-            )
-            .await
-            .with_context(|| format!("download of {} failed", hash.fmt_short()))?;
+        self.fetch(
+            h,
+            &sources,
+            declared,
+            &Deadline::new(DOWNLOAD_IDLE, DOWNLOAD_CAP),
+            via,
+            tally,
+        )
+        .await
+        .with_context(|| format!("download of {} failed", hash.fmt_short()))?;
         let size = self
             .size(h)
             .await?
@@ -478,7 +522,7 @@ impl ContentStore {
         // watched through a viewing identity, is no event (ADR 0033 §4).
         if via.is_none()
             && matches!(class, BlobClass::Prefetch | BlobClass::Replica)
-            && let Err(e) = self.note_fetched(hash, &tally)
+            && let Err(e) = self.note_fetched(hash, tally)
         {
             debug!("noting a fetch: {e:#}");
         }
@@ -490,7 +534,7 @@ impl ContentStore {
             && let Err(e) = self.note_community_partners(
                 &osp_proto::CommunityId::from_bytes(*founding.as_bytes()),
                 hash,
-                &tally,
+                tally,
             )
         {
             debug!("noting community partners: {e:#}");
@@ -499,7 +543,7 @@ impl ContentStore {
         // waiting, is the swarm's work (ADR 0023).
         if via.is_none()
             && class == BlobClass::Prefetch
-            && let Err(e) = self.note_partners(hash, &tally)
+            && let Err(e) = self.note_partners(hash, tally)
         {
             debug!("noting partners: {e:#}");
         }
@@ -809,8 +853,8 @@ impl ContentStore {
         declared: u64,
         deadline: &Deadline,
         via: Option<&ConnectionPool>,
-    ) -> Result<Tally> {
-        let mut tally = Tally::default();
+        tally: &mut Tally,
+    ) -> Result<()> {
         let request = Arc::new(GetRequest::blob(hash));
         let remote = self.store.remote();
         let in_parts = self.max_sources > 1
@@ -821,7 +865,7 @@ impl ContentStore {
                 .await?
                 .is_complete();
         let failed = if in_parts {
-            self.fetch_in_parts(hash, &sources.at_once, declared, deadline, via, &mut tally)
+            self.fetch_in_parts(hash, &sources.at_once, declared, deadline, via, tally)
                 .await?
         } else {
             Vec::new()
@@ -841,7 +885,7 @@ impl ContentStore {
             }
             let local = remote.local_for_request(request.clone()).await?;
             if local.is_complete() {
-                return Ok(tally);
+                return Ok(());
             }
             let stop = Stop::PastDeclared {
                 local: local.local_bytes(),
@@ -850,10 +894,11 @@ impl ContentStore {
             let attempt = self
                 .attempt(node, local.missing(), stop, deadline, via)
                 .await;
-            self.record(hash, &attempt, &mut tally);
+            self.record(hash, &attempt, tally);
             match attempt.outcome {
-                Outcome::Completed => return Ok(tally),
+                Outcome::Completed => return Ok(()),
                 Outcome::Stopped => {
+                    tally.failure = Some(DownloadFailure::Oversized);
                     bail!("it is bigger than its post says ({declared} bytes), so it was stopped")
                 }
                 Outcome::Busy => busy = true,
@@ -863,16 +908,19 @@ impl ContentStore {
                 answered.push(node.node);
             }
             if deadline.passed() {
+                tally.failure = Some(DownloadFailure::TimedOut);
                 return Err(Unsent("it timed out").into());
             }
         }
         // The parts may have brought all of it, with no node left to ask.
         if remote.local_for_request(request).await?.is_complete() {
-            return Ok(tally);
+            return Ok(());
         }
         if busy {
+            tally.failure = Some(DownloadFailure::Busy);
             return Err(Busy.into());
         }
+        tally.failure = Some(DownloadFailure::NoneSent);
         Err(Unsent("no provider could send it").into())
     }
 
@@ -1753,10 +1801,52 @@ struct Tally {
     unreachable: Vec<EndpointId>,
     /// The endpoint each node in `sent` first sent from.
     reached_at: Vec<(EndpointId, EndpointId)>,
+    /// Each attempt, by how it ended.
+    attempts: AttemptCounts,
+    /// Why the download failed, set where it does.
+    failure: Option<DownloadFailure>,
+}
+
+/// A download's attempts, one an endpoint asked, by how each ended
+/// (`Outcome`, in its order).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AttemptCounts(pub [u64; Outcome::COUNT]);
+
+/// Why a whole download failed, as against how each of its attempts ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DownloadFailure {
+    /// The owner blocked it, or the hide list holds it: never asked for.
+    Refused,
+    /// No sources were given.
+    NoSources,
+    /// No room was made for it.
+    NoRoom,
+    /// Every source was asked and none sent it, and one that has it was
+    /// busy.
+    Busy,
+    /// Every source was asked and none sent it.
+    NoneSent,
+    /// Out of time before every source was asked.
+    TimedOut,
+    /// More arrived than its post says.
+    Oversized,
+    /// Anything else: the local store failed, or it was incomplete after
+    /// all.
+    Other,
+}
+
+/// What `Store::download_observed` saw of one download.
+#[derive(Debug)]
+pub(crate) struct Observed {
+    pub result: Result<u64>,
+    /// Why it failed, if it did.
+    pub failure: Option<DownloadFailure>,
+    pub attempts: AttemptCounts,
 }
 
 impl Tally {
     fn count(&mut self, attempt: &Attempt) {
+        self.attempts.0[attempt.outcome as usize] += 1;
         let node = attempt.source.node;
         if attempt.bytes > 0 && !self.reached_at.iter().any(|(n, _)| *n == node) {
             self.reached_at.push((node, attempt.source.endpoint));
@@ -1801,6 +1891,11 @@ pub(crate) enum Outcome {
     /// (64 attempts to connect at once, say) or shutting down. That says
     /// nothing about the node, so its record leaves this out.
     NotTried,
+}
+
+impl Outcome {
+    /// How many there are, for `AttemptCounts`.
+    pub(crate) const COUNT: usize = 9;
 }
 
 impl Attempt {
@@ -3540,11 +3635,22 @@ mod tests {
         let blob = to_blob_hash(hash);
         let in_turn = |nodes| plain_sources(Vec::new(), nodes);
         let providers = vec![busy.id(), liar.id(), nowhere, honest.id()];
-        let size = store
-            .download(&blob, in_turn(providers), BlobClass::Cache, KB)
-            .await
-            .unwrap();
-        assert_eq!(size, KB);
+        let seen = store
+            .download_observed(&blob, in_turn(providers), BlobClass::Cache, KB)
+            .await;
+        assert_eq!(seen.result.unwrap(), KB);
+        // Each endpoint asked is one attempt, by how it ended.
+        assert_eq!(seen.failure, None);
+        let a = seen.attempts.0;
+        assert_eq!(a.iter().sum::<u64>(), 4, "{a:?}");
+        assert_eq!(
+            (
+                a[Outcome::Busy as usize],
+                a[Outcome::Unreachable as usize],
+                a[Outcome::Completed as usize]
+            ),
+            (1, 1, 1)
+        );
         assert_eq!(f.db.blob_class(&blob).unwrap(), Some(BlobClass::Cache));
 
         // None of them could send it. One was only busy, so it's worth
@@ -3565,19 +3671,37 @@ mod tests {
             "{err:#}"
         );
         assert!(is_busy(&err), "{err:#}");
-        let err = store
-            .download(
+        let seen = store
+            .download_observed(
+                &other_blob,
+                in_turn(vec![busy.id(), liar.id()]),
+                BlobClass::Cache,
+                KB,
+            )
+            .await;
+        assert_eq!(seen.failure, Some(DownloadFailure::Busy));
+        let seen = store
+            .download_observed(
                 &other_blob,
                 in_turn(vec![liar.id(), nowhere]),
                 BlobClass::Cache,
                 KB,
             )
-            .await
-            .unwrap_err();
+            .await;
+        let err = seen.result.unwrap_err();
         assert!(!is_busy(&err), "{err:#}");
+        assert_eq!(seen.failure, Some(DownloadFailure::NoneSent));
+        assert_eq!(seen.attempts.0[Outcome::Unreachable as usize], 1);
+        // No sources: nothing asked.
+        let seen = store
+            .download_observed(&other_blob, in_turn(Vec::new()), BlobClass::Cache, KB)
+            .await;
+        assert_eq!(seen.failure, Some(DownloadFailure::NoSources));
+        assert_eq!(seen.attempts, AttemptCounts::default());
 
         // Bigger than its post says: no other node can send a smaller one.
         let providers = in_turn(vec![other_provider.id(), honest.id()]);
+        let mut tally = Tally::default();
         let err = store
             .fetch(
                 other,
@@ -3585,6 +3709,7 @@ mod tests {
                 KB / 2,
                 &Deadline::at(Instant::now() + Duration::from_secs(30)),
                 None,
+                &mut tally,
             )
             .await
             .unwrap_err();
@@ -3592,15 +3717,27 @@ mod tests {
             format!("{err:#}").contains("bigger than its post says"),
             "{err:#}"
         );
+        assert_eq!(tally.failure, Some(DownloadFailure::Oversized));
+        assert_eq!(tally.attempts.0[Outcome::Stopped as usize], 1);
 
         // Out of time: the next node isn't asked.
         let (late, unseen) = f.provider(&[9; KB as usize], None).await;
         let providers = in_turn(vec![late.id(), late.id()]);
+        let mut tally = Tally::default();
         let err = store
-            .fetch(unseen, &providers, KB, &Deadline::at(Instant::now()), None)
+            .fetch(
+                unseen,
+                &providers,
+                KB,
+                &Deadline::at(Instant::now()),
+                None,
+                &mut tally,
+            )
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("timed out"), "{err:#}");
+        assert_eq!(tally.failure, Some(DownloadFailure::TimedOut));
+        assert_eq!(tally.attempts.0.iter().sum::<u64>(), 1);
     }
 
     /// `MB` bytes that are different in every block, so a part sent from
@@ -4045,7 +4182,9 @@ mod tests {
             let (slow, hash) = f.slow_provider(&data, Duration::from_millis(150)).await;
             let sources = plain_sources(Vec::new(), vec![slow.id()]);
             let deadline = Deadline::new(Duration::from_millis(500), cap);
-            store.fetch(hash, &sources, size, &deadline, None).await
+            store
+                .fetch(hash, &sources, size, &deadline, None, &mut Tally::default())
+                .await
         };
         let started = Instant::now();
         fetch(1, Duration::from_secs(30)).await.unwrap();
@@ -4174,7 +4313,14 @@ mod tests {
         // All of it is here.
         let whole = f.add(&store, 7, 3 * KB, BlobClass::Cache).await;
         store
-            .fetch(to_hash(&whole), &nobody, 3 * KB, deadline, None)
+            .fetch(
+                to_hash(&whole),
+                &nobody,
+                3 * KB,
+                deadline,
+                None,
+                &mut Tally::default(),
+            )
             .await
             .unwrap();
 
@@ -4189,7 +4335,7 @@ mod tests {
             .await;
         assert_eq!(attempt.outcome, Outcome::Completed);
         let err = store
-            .fetch(hash, &nobody, size, deadline, None)
+            .fetch(hash, &nobody, size, deadline, None, &mut Tally::default())
             .await
             .unwrap_err();
         assert!(err.downcast_ref::<Unsent>().is_some(), "{err:#}");
