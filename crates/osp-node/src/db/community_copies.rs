@@ -299,6 +299,26 @@ impl Db {
         Ok(())
     }
 
+    /// When `peer`'s copy of `blob` for `community` was last confirmed, if
+    /// it was and the copy is still known.
+    pub(crate) fn confirmed_at(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        peer: &EndpointId,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT confirmed_ms FROM community_copies
+                 WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+                params![community.to_string(), blob.to_string(), peer.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
     /// When `peer` last claimed `blob` for `community`, if it does.
     pub(crate) fn claimed_at(
         &self,

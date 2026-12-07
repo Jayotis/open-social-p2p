@@ -204,13 +204,13 @@ pub fn section(hours: &[Hour], saved: &Saved) -> String {
 
     let _ = writeln!(
         out,
-        "\n### Tries of potential peers\n\nEach try's outcome. \"None left\": a try passed over as the node's tries for the day were used up. An exclusion is the failure that spent the last of 3 tries.\n"
+        "\n### Tries of potential peers\n\nEach try's outcome. \"None left\": a try passed over as the node's tries for the day were used up. Busy: it answered busy, which spends a try but never counts toward an exclusion (ADR 0047 §4.2, busy peers). An exclusion is the failure that spent the last of 3 tries, none of them busy; dropped: the last of 3 with a busy one among them, let go with no exclusion.\n"
     );
     let _ = writeln!(
         out,
-        "| Day | Tried | None left | Served | Connect timeout | Connect error | Request failed | Answered, nothing new | Excluded | Of them online |"
+        "| Day | Tried | None left | Served | Connect timeout | Connect error | Request failed | Answered, nothing new | Busy | Excluded | Of them online | Dropped, not excluded |"
     );
-    let _ = writeln!(out, "|{}", " --- |".repeat(10));
+    let _ = writeln!(out, "|{}", " --- |".repeat(12));
     for (d, x, _, _) in &by_day {
         let t = &x.tries;
         let online = exclusions
@@ -219,7 +219,7 @@ pub fn section(hours: &[Hour], saved: &Saved) -> String {
             .count();
         let _ = writeln!(
             out,
-            "| {d} | {} | {} | {} | {} | {} | {} | {} | {} | {online} |",
+            "| {d} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {online} | {} |",
             t.attempted,
             t.none_left,
             t.served,
@@ -227,7 +227,9 @@ pub fn section(hours: &[Hour], saved: &Saved) -> String {
             t.connect_error,
             t.request_failed,
             t.unserved,
-            t.excluded
+            t.busy,
+            t.excluded,
+            x.busy.dropped
         );
     }
     exclusion_causes(&mut out, exclusions);
@@ -297,6 +299,7 @@ pub fn section(hours: &[Hour], saved: &Saved) -> String {
     selection::sources_section(&mut out, &diag_by_day);
     picks(&mut out, days);
     piece_checks(&mut out, &by_day, days);
+    busy_peers(&mut out, &by_day, days);
     newcomers_first_day(&mut out, newcomers, exclusions);
     selection::alice_section(&mut out, days, hours);
     selection::introductions_section(&mut out, &saved.intro_days, &saved.saturated, newcomers);
@@ -854,6 +857,82 @@ fn newcomers_first_day(
         conn(&sums[0]),
         conn(&sums[1])
     );
+}
+
+/// Busy answers and the waits after them (ADR 0047 §4.2, busy peers, run D), on the
+/// asking side; refusals on the serving side, by who refused.
+fn busy_peers(out: &mut String, by_day: &[(i64, CommunityDiag, usize, f64)], days: &[Day]) {
+    let _ = writeln!(
+        out,
+        "\n### Busy peers\n\nA busy answer: a node with all its 32 places for strangers taken closed the connection as busy, or one serving all the community requests it takes at once answered busy. It says nothing of what the node holds, or of whether it can be reached: the asking node waits 3 minutes before asking that endpoint anything again, twice as long after a busy answer at the end of a wait, up to 30 minutes, ended early by any answer that isn't busy. Answers by what was asked: a pull of a reachable peer, a try of a potential one, a `have`, an introduction with its ask for referrals, a piece check, an endpoint of a fetch. During a wait: busy answers to asks made before the wait began (the wait stands). Passed over: asks not made as the peer was waited for; for a fetch, a known holder left out of its sources. Files waiting: files not picked as their known holders (or, none known, every possible source) were waited for. Confirmations kept: busy piece checks of a copy confirmed then, which stays confirmed.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Busy answers: pull / try / have / referral / check / fetch | During a wait | Waits: first / longer / at 30 min / ended early | Passed over: pull / try / have / referral / check / source | Files waiting | Confirmations kept | Dropped, not excluded |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(8));
+    for (d, x, _, _) in by_day {
+        let b = &x.busy;
+        let _ = writeln!(
+            out,
+            "| {d} | {} / {} / {} / {} / {} / {} | {} | {} / {} / {} / {} | {} / {} / {} / {} / {} / {} | {} | {} | {} |",
+            b.pull,
+            b.tried,
+            b.have,
+            b.referral,
+            b.check,
+            b.fetch,
+            b.during_wait,
+            b.waits_first,
+            b.waits_longer,
+            b.waits_most,
+            b.waits_ended,
+            b.skipped_pull,
+            b.skipped_try,
+            b.skipped_have,
+            b.skipped_referral,
+            b.skipped_check,
+            b.skipped_source,
+            b.files_waiting,
+            b.confirmations_kept,
+            b.dropped
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\nServing side: strangers' connections refused as all 32 places were taken, community requests answered busy, and the times a node's last place was taken; the nodes that refused any, the nodes whose places were all taken, Alice's refused connections and times full, and the most strangers' connections one node held at once since the start. Refusals include those of the harness's sampling node.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Connections refused | Requests refused | Times full | Nodes refusing | Nodes full | Alice: refused / full | Most at once | Most refusing: connections / requests / times full |"
+    );
+    let _ = writeln!(out, "|{}", " --- |".repeat(9));
+    for (d, x, _, _) in by_day {
+        let b = &x.busy;
+        let r = days
+            .iter()
+            .find(|day| day.day == *d)
+            .map(|day| day.decisions.refusers.clone())
+            .unwrap_or_default();
+        let most = r
+            .most
+            .iter()
+            .map(|(n, c, q, f)| format!("{n} {c} / {q} / {f}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let _ = writeln!(
+            out,
+            "| {d} | {} | {} | {} | {} | {} | {} / {} | {} | {most} |",
+            b.refused_connections,
+            b.refused_requests,
+            b.times_full,
+            r.nodes_refusing,
+            r.nodes_full,
+            r.alice_refused,
+            r.alice_full,
+            b.most_strangers
+        );
+    }
 }
 
 /// Exclusions by the causes of their failed tries.

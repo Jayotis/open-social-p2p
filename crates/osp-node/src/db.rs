@@ -1626,6 +1626,9 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, blob, peer)
     );
     CREATE INDEX community_unheld_by_time ON community_unheld(at_ms);",
+    // A potential peer's tries that it answered busy (ADR 0047 §4.2, busy peers): one
+    // that ran out of tries with any of them busy is dropped, not excluded.
+    "ALTER TABLE community_peers ADD COLUMN busy_tries INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR

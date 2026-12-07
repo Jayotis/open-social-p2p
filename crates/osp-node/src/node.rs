@@ -446,6 +446,9 @@ pub(crate) struct Core {
     pub fetch_hide_list_now: Notify,
     /// What strangers may have of the media endpoint, all together (ADR 0024).
     pub strangers: crate::strangers::Strangers,
+    /// Endpoints that answered busy lately, not asked again until their
+    /// wait ends (ADR 0047 §4.2, busy peers).
+    pub busy: crate::busy::BusyPeers,
     /// The owner's answer on whether the hops this node picks may see its
     /// address (ADR 0043 §8): only with yes do its own fetches and its media
     /// go through hops. Unset, it wasn't asked yet.
@@ -889,6 +892,7 @@ impl Node {
             hide_list_on: std::sync::atomic::AtomicBool::new(hide_on),
             fetch_hide_list_now: Notify::new(),
             strangers: Default::default(),
+            busy: Default::default(),
             hops: tokio::sync::watch::Sender::new(hops),
             viewing: Viewing::new(sim.viewing_reuse, sim.viewing_life),
             gathering: tokio::sync::Mutex::new(()),

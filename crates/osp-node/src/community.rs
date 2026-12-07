@@ -50,14 +50,15 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
-    community_copies::rank_sources,
+    busy::{PeerBusy, closed_busy, is_busy},
+    community_copies::{known_holder, rank_sources},
     community_diag::{
-        Ask, ConnKind, Connected, Fetch, Heard, PhaseKind, PlaceKind, PlaceOutcome, SourceKnown,
-        Try,
+        Ask, BusyPath, ConnKind, Connected, Fetch, Heard, PhaseKind, PlaceKind, PlaceOutcome,
+        SourceKnown, Try,
     },
     db::{
         BlobHold,
-        community_peers::ReferralTurn,
+        community_peers::{ReferralTurn, TriesOut},
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
         now_ms,
         partners::Way,
@@ -184,9 +185,12 @@ impl ProtocolHandler for CommunityProtocol {
                             _ => None,
                         };
                         match (_one, &req) {
-                            (Some(None), _) => CommunityResponse::Error {
-                                message: crate::social::BUSY.to_string(),
-                            },
+                            (Some(None), _) => {
+                                self.core.community_diag.refused_request();
+                                CommunityResponse::Error {
+                                    message: crate::social::BUSY.to_string(),
+                                }
+                            }
                             (_, CommunityRequest::Worker { community, day }) => match &self.signing
                             {
                                 Some(key) => self.core.answer_worker(community, *day, key, &asker),
@@ -205,9 +209,12 @@ impl ProtocolHandler for CommunityProtocol {
                                 }),
                         }
                     }
-                    Err(_) => CommunityResponse::Error {
-                        message: crate::social::BUSY.to_string(),
-                    },
+                    Err(_) => {
+                        self.core.community_diag.refused_request();
+                        CommunityResponse::Error {
+                            message: crate::social::BUSY.to_string(),
+                        }
+                    }
                 };
                 write_frame(&mut send, &resp).await?;
                 send.finish()?;
@@ -585,8 +592,10 @@ impl Core {
         let now = now_ms();
         // Partners and other reachable peers, less any that didn't answer
         // in the last hour: a failed attempt waits as a potential peer's
-        // tries do.
-        let reachable = self.db.reachable_ready(community, now)?;
+        // tries do. Less any that answered busy lately, until their wait
+        // ends (§4.2, busy peers).
+        let mut reachable = self.db.reachable_ready(community, now)?;
+        reachable.retain(|p| !self.waiting_for(p, BusyPath::Pull));
         let partners: Vec<EndpointId> = self
             .db
             .partners(community, now)?
@@ -599,7 +608,8 @@ impl Core {
             .filter(|p| !partners.contains(p))
             .copied()
             .collect();
-        let potential = self.db.potential_due(community, now)?;
+        let mut potential = self.db.potential_due(community, now)?;
+        potential.retain(|p| !self.waiting_for(p, BusyPath::Try));
         let mut used = HashSet::new();
         let mut answered = false;
         let diag = &self.community_diag;
@@ -646,6 +656,7 @@ impl Core {
                     let failure = match &done {
                         Ok(true) => None,
                         Ok(false) => Some(TryFailure::Unserved),
+                        Err(e) if is_busy(e) => Some(TryFailure::Busy),
                         Err(e) => Some(match e.downcast_ref::<ConnectFailure>() {
                             Some(ConnectFailure::TimedOut) => TryFailure::ConnectTimeout,
                             Some(ConnectFailure::Errored) => TryFailure::ConnectError,
@@ -658,16 +669,28 @@ impl Core {
                     match done {
                         Ok(served) => {
                             answered = true;
+                            self.note_not_busy(&peer);
                             if is_try && !served {
-                                self.try_failed(community, &peer)?;
+                                self.try_failed(community, &peer, false)?;
                             }
                             break;
                         }
                         Err(e) => {
                             pulled.failed += 1;
+                            // Busy isn't unanswered: the peer waits out its
+                            // delay instead of the hour (§4.2, busy peers).
+                            let busy = is_busy(&e);
+                            if busy {
+                                let path = if is_try {
+                                    BusyPath::Try
+                                } else {
+                                    BusyPath::Pull
+                                };
+                                self.note_busy(peer, path);
+                            }
                             if is_try {
-                                self.try_failed(community, &peer)?;
-                            } else {
+                                self.try_failed(community, &peer, busy)?;
+                            } else if !busy {
                                 self.db.note_unanswered(community, &peer, now_ms())?;
                             }
                             debug!(
@@ -688,12 +711,14 @@ impl Core {
         result
     }
 
-    /// Notes a failed try of the potential peer `peer`, and counts the
-    /// exclusion if it was its last.
-    fn try_failed(&self, community: &CommunityId, peer: &EndpointId) -> Result<()> {
+    /// Notes a failed try of the potential peer `peer`, `busy` if it
+    /// answered busy, and counts what became of it if it was its last.
+    fn try_failed(&self, community: &CommunityId, peer: &EndpointId, busy: bool) -> Result<()> {
         let now = now_ms();
-        if self.db.note_try_failed(community, peer, now)? {
-            self.community_diag.excluded(community, peer, now);
+        match self.db.note_try_failed(community, peer, busy, now)? {
+            Some(TriesOut::Excluded) => self.community_diag.excluded(community, peer, now),
+            Some(TriesOut::Dropped) => self.community_diag.dropped(community, peer),
+            None => {}
         }
         Ok(())
     }
@@ -750,9 +775,18 @@ impl Core {
                 break;
             }
             // Known holders first, then a few peers to find out about
-            // (ADR 0047 §4.4, amended 2026-12-07).
+            // (ADR 0047 §4.4, amended 2026-12-07); none that answered busy
+            // lately, till its delay ends (§4.2, busy peers).
             let now = now_ms();
-            let ranked = rank_sources(ready, &self.db.source_evidence(community, &blob, now)?, now);
+            let evidence = self.db.source_evidence(community, &blob, now)?;
+            let (waited, ready): (Vec<EndpointId>, Vec<EndpointId>) =
+                ready.into_iter().partition(|p| self.busy.waiting(p, now));
+            for p in &waited {
+                if evidence.get(p).is_some_and(|e| known_holder(e, now)) {
+                    diag.busy_skipped(BusyPath::Fetch);
+                }
+            }
+            let ranked = rank_sources(ready, &evidence, now);
             let tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
             let peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             log.push(|| crate::standing_events::StandingEvent::FileAsked {
@@ -858,6 +892,14 @@ impl Core {
         diag.selection_attempts(&attempts);
         let now = now_ms();
         for (n, o) in &seen.per_source {
+            // Busy says nothing of its copy: it waits out its delay (§4.2, busy peers).
+            match o {
+                Outcome::Busy => self.note_busy(*n, BusyPath::Fetch),
+                Outcome::Completed | Outcome::NotHosting | Outcome::BadData | Outcome::Stopped => {
+                    self.note_not_busy(n)
+                }
+                Outcome::Unreachable | Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
+            }
             let (why, noted) = match o {
                 Outcome::NotHosting => (Unheld::SaidNo, Noted::NoFetch),
                 Outcome::Unreachable => (Unheld::Unreachable, Noted::UnreachableFetch),
@@ -911,6 +953,11 @@ impl Core {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
         };
+        // A peer that answered busy lately isn't asked till its wait ends,
+        // and no turn is spent on it (§4.2, busy peers).
+        if self.waiting_for(&peer, BusyPath::Referral) {
+            return Ok(());
+        }
         let (id, retry) = match self.db.take_referral_turn(community, &peer, now_ms())? {
             ReferralTurn::Ask { id, retry } => (id, retry),
             ReferralTurn::NotDue => return Ok(()),
@@ -927,6 +974,11 @@ impl Core {
         let new = retry > 0 && self.subscribed_lately(community)?;
         self.community_diag.ask(Ask::Asked { retry, new });
         let asked = self.ask_referrals_of(community, peer, media).await;
+        match &asked {
+            Err(e) if is_busy(e) => self.note_busy(peer, BusyPath::Referral),
+            Err(_) => {}
+            Ok(_) => self.note_not_busy(&peer),
+        }
         let referred = matches!(&asked, Ok(peers) if !peers.is_empty());
         let waited_ms = self.db.note_referral_answer(id, referred)?;
         self.community_diag.ask(match &asked {
@@ -1222,7 +1274,10 @@ impl Core {
             }
             Ok(Err(e)) => {
                 diag.conn(kind, Connected::Errored);
-                Err(anyhow::Error::new(e).context(ConnectFailure::Errored))
+                let e = anyhow::Error::new(e);
+                let busy = is_busy(&e);
+                let e = e.context(ConnectFailure::Errored);
+                Err(if busy { e.context(PeerBusy) } else { e })
             }
             Err(_) => {
                 diag.conn(kind, Connected::TimedOut);
@@ -2049,10 +2104,19 @@ async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityRespo
         read_frame_max(&mut recv, MAX_ANSWER_FRAME).await
     };
     match tokio::time::timeout(network_wait(PULL_WAIT), asked).await {
+        // Busy, as the community protocol answers it, or as the strangers'
+        // limit closes the connection (ADR 0047 §4.2, busy peers).
+        Ok(Ok(CommunityResponse::Error { message })) if message == crate::social::BUSY => {
+            Err(anyhow::Error::new(PeerBusy))
+        }
         Ok(Ok(CommunityResponse::Error { message })) => {
             bail!("its node answered: {message}")
         }
-        Ok(resp) => resp,
+        Ok(Ok(resp)) => Ok(resp),
+        Ok(Err(e)) => match conn.close_reason() {
+            Some(reason) if closed_busy(&reason) => Err(e.context(PeerBusy)),
+            _ => Err(e),
+        },
         Err(_) => bail!("its node didn't answer in time"),
     }
 }
@@ -2581,7 +2645,84 @@ fn trace_sources(
 
 #[cfg(test)]
 mod tests {
+    use iroh::{Endpoint, RelayMode, endpoint::presets, protocol::Router};
+
     use super::*;
+
+    async fn local_endpoint() -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .secret_key(iroh::SecretKey::generate())
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+            .unwrap()
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    /// A community peer that answers each request with `Error`.
+    #[derive(Debug)]
+    struct Answers(&'static str);
+    impl ProtocolHandler for Answers {
+        async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+            let answered = async {
+                let (mut send, mut recv) = conn.accept_bi().await?;
+                let _: CommunityRequest = read_frame_max(&mut recv, MAX_REQUEST_LEN).await?;
+                let answer = CommunityResponse::Error {
+                    message: self.0.to_string(),
+                };
+                write_frame(&mut send, &answer).await?;
+                send.finish()?;
+                anyhow::Ok(())
+            }
+            .await;
+            if answered.is_ok() {
+                conn.closed().await;
+            }
+            Ok(())
+        }
+    }
+
+    /// A node with all its places for strangers taken
+    /// (`strangers::Limited`).
+    #[derive(Debug)]
+    struct Full;
+    impl ProtocolHandler for Full {
+        async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+            conn.close(crate::strangers::BUSY, b"busy");
+            Ok(())
+        }
+    }
+
+    /// The community protocol's busy answer, and a connection closed as
+    /// busy, are both heard as busy (ADR 0047 §4.2, busy peers), whether the close
+    /// comes before or after the question; any other answer isn't.
+    #[tokio::test]
+    async fn a_busy_answer_or_close_is_heard_as_busy() {
+        let kim = local_endpoint().await;
+        let req = CommunityRequest::Peers {
+            community: CommunityId::from_bytes([1; 32]),
+        };
+        for (name, busy) in [("busy", true), ("other", false), ("full", true)] {
+            let peer = local_endpoint().await;
+            let addr = peer.addr();
+            let builder = Router::builder(peer);
+            let _router = match name {
+                "busy" => builder.accept(COMMUNITY_ALPN, Answers(crate::social::BUSY)),
+                "other" => builder.accept(COMMUNITY_ALPN, Answers("no such community")),
+                _ => builder.accept(COMMUNITY_ALPN, Full),
+            }
+            .spawn();
+            let asked = async {
+                let conn = kim.connect(addr, COMMUNITY_ALPN).await?;
+                ask(&conn, &req).await
+            }
+            .await;
+            let e = asked.expect_err(name);
+            assert_eq!(is_busy(&e), busy, "{name}: {e:#}");
+        }
+    }
 
     /// A second `deliver` from one endpoint while its first is answered is
     /// busy; another endpoint isn't held up, and the first's turn ends with

@@ -29,6 +29,16 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use super::{Db, day_of};
 use crate::db::carriers::DAY_MS;
 
+/// What became of a potential peer whose last try failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TriesOut {
+    /// Every try failed without a busy answer: dropped, and not taken from
+    /// a referral for `EXCLUDED_FOR_MS`.
+    Excluded,
+    /// At least one try was answered busy: dropped with no exclusion.
+    Dropped,
+}
+
 /// Potential peers kept for one community, and on the node.
 pub(crate) const MAX_POTENTIAL: i64 = 32;
 pub(crate) const MAX_POTENTIAL_ON_NODE: i64 = 1_024;
@@ -324,24 +334,45 @@ impl Db {
             .collect()
     }
 
-    /// A try of `peer` found no checked record: once its tries are spent
-    /// it's dropped, and not taken from a referral for 30 days. True if it
-    /// was.
+    /// A try of `peer` found no checked record, or `busy`, it answered busy
+    /// (ADR 0047 §4.2, busy peers). Once its tries are spent it's dropped: excluded,
+    /// not taken from a referral for 30 days, if every try failed without a
+    /// busy answer; otherwise let go with no exclusion, since a busy node
+    /// says nothing against itself. What became of it, if its tries ran out.
     pub(crate) fn note_try_failed(
         &self,
         community: &CommunityId,
         peer: &EndpointId,
+        busy: bool,
         now: i64,
-    ) -> Result<bool> {
+    ) -> Result<Option<TriesOut>> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
-        let spent = tx.execute(
-            "DELETE FROM community_peers
-             WHERE community = ?1 AND peer = ?2 AND kind = 'potential' AND tries >= ?3",
-            params![c, p, MAX_TRIES],
-        )?;
-        if spent > 0 {
+        if busy {
+            tx.execute(
+                "UPDATE community_peers SET busy_tries = busy_tries + 1
+                 WHERE community = ?1 AND peer = ?2 AND kind = 'potential'",
+                params![c, p],
+            )?;
+        }
+        let busy_tries: Option<i64> = tx
+            .query_row(
+                "DELETE FROM community_peers
+                 WHERE community = ?1 AND peer = ?2 AND kind = 'potential' AND tries >= ?3
+                 RETURNING busy_tries",
+                params![c, p, MAX_TRIES],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let out = busy_tries.map(|busy_tries| {
+            if busy_tries > 0 {
+                TriesOut::Dropped
+            } else {
+                TriesOut::Excluded
+            }
+        });
+        if out == Some(TriesOut::Excluded) {
             tx.execute(
                 "INSERT INTO community_excluded (community, peer, until_ms) VALUES (?1, ?2, ?3)
                  ON CONFLICT (community, peer) DO UPDATE SET until_ms = excluded.until_ms",
@@ -349,7 +380,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
-        Ok(spent > 0)
+        Ok(out)
     }
 
     /// `peer` served a record of `community` that passed the checking path:
@@ -747,7 +778,10 @@ mod tests {
                 "try {try_no}"
             );
             assert!(db.note_try(&gardeners, &carol, now).unwrap());
-            db.note_try_failed(&gardeners, &carol, now).unwrap();
+            assert_eq!(
+                db.note_try_failed(&gardeners, &carol, false, now).unwrap(),
+                (try_no == MAX_TRIES).then_some(TriesOut::Excluded)
+            );
             // Not due again within the day.
             assert!(
                 db.potential_due(&gardeners, now + TRY_EVERY_MS - 1)
@@ -778,11 +812,45 @@ mod tests {
         for day in 0..MAX_TRIES {
             let at = T0 + day * TRY_EVERY_MS;
             db.note_try(&birds, &erin, at).unwrap();
-            db.note_try_failed(&birds, &erin, at).unwrap();
+            db.note_try_failed(&birds, &erin, false, at).unwrap();
         }
         assert!(db.potential_peers(&birds).unwrap().is_empty());
         db.add_contact(&birds, &erin, now).unwrap();
         assert_eq!(db.potential_due(&birds, now).unwrap(), [erin]);
+    }
+
+    /// A busy answer spends a try but never counts toward an exclusion
+    /// (ADR 0047 §4.2, busy peers): a potential peer whose tries ran out with any of
+    /// them busy is let go, and a referral can bring it back at once.
+    #[test]
+    fn a_busy_try_spends_a_try_but_never_excludes() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let (bob, carol, dave) = (node(1), node(2), node(3));
+        for peer in [carol, dave] {
+            db.add_referral(&gardeners, &peer, &bob, T0).unwrap();
+        }
+        // Carol: two failures and one busy answer. Dave: busy every time.
+        for try_no in 1..=MAX_TRIES {
+            let at = T0 + (try_no - 1) * TRY_EVERY_MS;
+            for (peer, busy) in [(carol, try_no == 2), (dave, true)] {
+                assert!(db.note_try(&gardeners, &peer, at).unwrap());
+                assert_eq!(
+                    db.note_try_failed(&gardeners, &peer, busy, at).unwrap(),
+                    (try_no == MAX_TRIES).then_some(TriesOut::Dropped),
+                    "try {try_no}"
+                );
+            }
+        }
+        assert!(db.potential_peers(&gardeners).unwrap().is_empty());
+        let later = T0 + MAX_TRIES * TRY_EVERY_MS;
+        for peer in [carol, dave] {
+            assert_eq!(
+                db.add_referral(&gardeners, &peer, &node(4), later).unwrap(),
+                Referral::Taken,
+                "not excluded"
+            );
+        }
     }
 
     /// Referrals are bounded: 8 from one referrer a day, 32 waiting for a
@@ -1012,7 +1080,8 @@ mod tests {
         for day in 0..MAX_TRIES {
             let at = T0 + day * TRY_EVERY_MS;
             db.note_try(&gardeners, &node(101), at).unwrap();
-            db.note_try_failed(&gardeners, &node(101), at).unwrap();
+            db.note_try_failed(&gardeners, &node(101), false, at)
+                .unwrap();
         }
         assert_eq!(
             db.add_introduction(&gardeners, &node(101), T0 + 5 * DAY_MS)

@@ -65,7 +65,8 @@ use osp_proto::{
 use tracing::{debug, info};
 
 use crate::{
-    community_diag::{Heard, Noted},
+    busy::is_busy,
+    community_diag::{BusyPath, Heard, Noted},
     config::StorageConfig,
     db::{
         community_budget::{MAX_FORMER, RecordBytes},
@@ -193,6 +194,25 @@ pub enum SourceTier {
     Claimed = 1,
     /// Nothing current known of its copy: tried to find out.
     Explored = 2,
+}
+
+/// Whether `e` makes its peer a known holder of the file at `now`: one
+/// `rank_sources` puts before the peers it explores.
+pub(crate) fn known_holder(e: &Evidence, now: i64) -> bool {
+    !e.unheld
+        && (e.confirmed_ms.is_some_and(|t| t >= now - CONFIRMED_FOR_MS)
+            || e.claimed_ms.is_some_and(|t| t >= now - CLAIM_FRESH_MS))
+}
+
+/// Where a file to fetch may come from just now (`Core::sourcing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sourcing {
+    /// A ready peer may send it.
+    Now,
+    /// Only peers waiting out a busy delay may (§4.2, busy peers).
+    Waiting,
+    /// No ready peer may.
+    None,
 }
 
 /// One fetch's sources in the order they're asked, and the peers ready
@@ -750,7 +770,9 @@ impl Core {
             if asked == HAVE_PEERS || !self.db.subscription_active(community)? {
                 break;
             }
+            // A peer that answered busy lately waits out its delay (§4.2, busy peers).
             if self.db.claims_doubted(community, &peer, now)?
+                || self.waiting_for(&peer, BusyPath::Have)
                 || !self.db.take_have_turn(community, &peer, now_ms())?
             {
                 continue;
@@ -765,6 +787,7 @@ impl Core {
                 .have(&peer, &files, answer.as_ref().ok().map(Vec::as_slice));
             match answer {
                 Ok(held) => {
+                    self.note_not_busy(&peer);
                     self.community_diag
                         .noted(Noted::NoHave, (files.len() - held.len()) as u64);
                     if self.sim.record_community_decisions {
@@ -784,14 +807,21 @@ impl Core {
                     self.community_diag
                         .noted(Noted::Superseded, superseded as u64);
                 }
-                Err(e) => debug!("`have` from {} didn't come: {e:#}", peer.fmt_short()),
+                Err(e) => {
+                    if is_busy(&e) {
+                        self.note_busy(peer, BusyPath::Have);
+                    }
+                    debug!("`have` from {} didn't come: {e:#}", peer.fmt_short())
+                }
             }
         }
         for (blob, size, peer) in self.db.claims_to_check(community, now, CHECKS_A_ROUND)? {
             if !self.db.subscription_active(community)? {
                 break;
             }
-            if !self.db.take_estimate_check(&blob, now_ms())? {
+            if self.waiting_for(&peer, BusyPath::Check)
+                || !self.db.take_estimate_check(&blob, now_ms())?
+            {
                 continue;
             }
             self.check_copy(community, &blob, size, peer, false).await?;
@@ -843,7 +873,9 @@ impl Core {
     ///   copy go since, as it's free to.
     /// - **Unreachable:** the copy isn't confirmed any more; the claim stays
     ///   to be checked again, and nothing is held against the peer.
-    /// - **Busy:** nothing changes.
+    /// - **Busy:** nothing changes but when it's asked again: a confirmed
+    ///   copy stays confirmed until it expires as usual, and the peer waits
+    ///   out its delay (§4.2, busy peers).
     async fn check_copy(
         &self,
         community: &CommunityId,
@@ -873,6 +905,7 @@ impl Core {
         });
         let trace = self.sim.record_community_decisions;
         let Err(e) = checked else {
+            self.note_not_busy(&peer);
             self.community_diag.piece_check(None, None);
             if trace {
                 self.community_diag
@@ -929,7 +962,16 @@ impl Core {
                     .note_unheld(community, blob, &peer, Unheld::Unreachable, now)?;
                 self.community_diag.noted(Noted::UnreachableCheck, 1);
             }
-            PieceFailure::Busy => {}
+            PieceFailure::Busy => {
+                self.note_busy(peer, BusyPath::Check);
+                let confirmed = self.db.confirmed_at(community, blob, &peer)?;
+                if confirmed.is_some_and(|t| t >= now - CONFIRMED_FOR_MS) {
+                    self.community_diag.confirmation_kept();
+                }
+            }
+        }
+        if why != PieceFailure::Busy && why != PieceFailure::Unreachable {
+            self.note_not_busy(&peer);
         }
         Ok(false)
     }
@@ -946,6 +988,34 @@ impl Core {
     ) -> Result<bool> {
         let unheld = self.db.unheld_peers(community, blob, now)?;
         Ok(ready.iter().any(|p| !unheld.contains(p)))
+    }
+
+    /// Whether `blob` may come now from the ready peers `free`, or waits
+    /// for the ready peers `waited`, which answered busy lately (§4.2, busy peers): its
+    /// known holders are all among them, or, with none known, every peer
+    /// that may be a source is. Otherwise no ready peer may be one.
+    fn sourcing(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        free: &[EndpointId],
+        waited: &[EndpointId],
+        now: i64,
+    ) -> Result<Sourcing> {
+        if !waited.is_empty() {
+            let known = self.db.source_evidence(community, blob, now)?;
+            let holds = |p: &EndpointId| known.get(p).is_some_and(|e| known_holder(e, now));
+            if !free.iter().any(holds) && waited.iter().any(holds) {
+                return Ok(Sourcing::Waiting);
+            }
+        }
+        if self.has_source(community, blob, free, now)? {
+            Ok(Sourcing::Now)
+        } else if !waited.is_empty() && self.has_source(community, blob, waited, now)? {
+            Ok(Sourcing::Waiting)
+        } else {
+            Ok(Sourcing::None)
+        }
     }
 
     /// How `community` would use its room in `budget` at `now`, without
@@ -984,18 +1054,27 @@ impl Core {
         // word grows old. With no peer ready at all, the fetch says so. A
         // file already on disk, held for another community, needs no
         // source.
+        //
+        // A file whose sources all answered busy lately waits for them, and
+        // is picked again once their delay ends (§4.2, busy peers): a known holder that
+        // is busy isn't the same as no source.
         let ready = self.db.reachable_ready(community, now)?;
+        let (waited, free): (Vec<EndpointId>, Vec<EndpointId>) =
+            ready.iter().partition(|p| self.busy.waiting(p, now));
         let mut fetch: Vec<File> = Vec::new();
         for f in &plan.fetch {
             if fetch.len() == at_most {
                 break;
             }
-            if !ready.is_empty()
-                && !self.has_source(community, &f.blob, &ready, now)?
-                && self.store.stored_size(&f.blob).await?.is_none()
-            {
-                self.community_diag.no_source();
-                continue;
+            if !ready.is_empty() {
+                let sourcing = self.sourcing(community, &f.blob, &free, &waited, now)?;
+                if sourcing != Sourcing::Now && self.store.stored_size(&f.blob).await?.is_none() {
+                    match sourcing {
+                        Sourcing::Waiting => self.community_diag.file_waiting(),
+                        _ => self.community_diag.no_source(),
+                    }
+                    continue;
+                }
             }
             fetch.push(*f);
         }
@@ -1125,12 +1204,23 @@ impl Core {
             if checked == budget || passed >= target {
                 break;
             }
-            if self.db.claims_doubted(community, &peer, now_ms())? {
+            if self.db.claims_doubted(community, &peer, now_ms())?
+                || self.waiting_for(&peer, BusyPath::Have)
+            {
                 continue;
             }
             let answer = self.ask_have(community, peer, vec![*blob]).await;
             let claims = match &answer {
-                Ok(held) => held.contains(blob),
+                Ok(held) => {
+                    self.note_not_busy(&peer);
+                    held.contains(blob)
+                }
+                // Busy says nothing of its copy (§4.2, busy peers): nothing is noted,
+                // and it waits out its delay.
+                Err(e) if is_busy(e) => {
+                    self.note_busy(peer, BusyPath::Have);
+                    continue;
+                }
                 Err(e) => {
                     debug!("`have` from {} didn't come: {e:#}", peer.fmt_short());
                     false

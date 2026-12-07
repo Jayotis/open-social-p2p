@@ -100,6 +100,10 @@ pub struct Tries {
     pub unserved: u64,
     /// Failures that spent the last try: dropped and excluded for 30 days.
     pub excluded: u64,
+    /// Answered busy (ADR 0047 §4.2, busy peers): the try counts, but never toward an
+    /// exclusion.
+    #[serde(default)]
+    pub busy: u64,
 }
 
 /// One place of a round: the pulls that went to it.
@@ -336,6 +340,72 @@ pub struct Haves {
     pub repeats: u64,
 }
 
+/// Busy answers, and this node's waits for the peers that gave them (ADR
+/// 0047 §4.2, busy peers, run D): the asking side, then the serving side.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Busy {
+    /// Busy answers, by what was asked: a pull of a reachable peer, a try
+    /// of a potential one, a `have`, an introduction with its ask for
+    /// referrals, a piece check, and an endpoint of a fetch.
+    pub pull: u64,
+    pub tried: u64,
+    pub have: u64,
+    pub referral: u64,
+    pub check: u64,
+    pub fetch: u64,
+    /// Waits begun: a first one, or a longer one after a busy answer at the
+    /// end of a wait, and of those the ones at the most (30 minutes); and
+    /// waits ended early by an answer that wasn't busy.
+    pub waits_first: u64,
+    pub waits_longer: u64,
+    pub waits_most: u64,
+    pub waits_ended: u64,
+    /// Busy answers that came while a wait went on, to asks made before
+    /// it began: the wait stands. Many would show asks not waiting.
+    pub during_wait: u64,
+    /// Asks passed over as their peer was waited for, by what they would
+    /// have been; for a fetch, a source left out.
+    pub skipped_pull: u64,
+    pub skipped_try: u64,
+    pub skipped_have: u64,
+    pub skipped_referral: u64,
+    pub skipped_check: u64,
+    pub skipped_source: u64,
+    /// Files not picked to fetch for now, as their known holders were all
+    /// waited for, or, none known, every peer that might send one was: not
+    /// "no source", picked again once a wait ends.
+    pub files_waiting: u64,
+    /// Busy piece checks of a copy confirmed then: the confirmation stays.
+    pub confirmations_kept: u64,
+    /// Potential peers whose tries ran out with a busy one among them:
+    /// dropped, not excluded.
+    pub dropped: u64,
+    /// Serving: strangers' connections closed as busy as all their places
+    /// were taken, and community requests answered busy as the node was
+    /// serving all it takes at once.
+    pub refused_connections: u64,
+    pub refused_requests: u64,
+    /// Times a stranger took the last of the node's places for strangers
+    /// (`strangers::MAX_CONNECTIONS`), so the next was refused.
+    pub times_full: u64,
+    /// The most strangers' connections this node held at once since it
+    /// started.
+    pub most_strangers: u64,
+}
+
+/// What a busy answer, or a wait for a busy peer, came in, for `Diag::busy`
+/// and `Diag::busy_skipped`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BusyPath {
+    Pull = 0,
+    Try = 1,
+    Have = 2,
+    Referral = 3,
+    Check = 4,
+    /// An endpoint of a fetch; skipped, a source left out.
+    Fetch = 5,
+}
+
 /// Community work and its `worker` questions (ADR 0048 §5.1, part 5.1b).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
@@ -448,6 +518,8 @@ pub struct CommunityDiag {
     pub work: Work,
     pub conns: ConnsByKind,
     pub phases: Phases,
+    #[serde(default)]
+    pub busy: Busy,
 }
 
 /// Why one try of a potential peer failed.
@@ -458,6 +530,8 @@ pub enum TryFailure {
     RequestFailed,
     /// Answered, with no checked record this node lacked.
     Unserved,
+    /// Answered busy: never counted toward an exclusion.
+    Busy,
 }
 
 /// A potential peer dropped and excluded after its last try failed.
@@ -477,7 +551,7 @@ pub(crate) struct Diag {
     introductions: ByReferralCounters,
     referrals: ByReferralCounters,
     asks: [AtomicU64; 9],
-    tries: [AtomicU64; 8],
+    tries: [AtomicU64; 9],
     places: [[AtomicU64; 5]; 4],
     fetches: [AtomicU64; 8],
     fetch_failures: [AtomicU64; 8],
@@ -512,6 +586,9 @@ pub(crate) struct Diag {
     /// are recorded: the trace's memory, never the node's.
     evidence: Mutex<HashMap<(u64, u64), (i64, Heard)>>,
     evidence_dropped: AtomicU64,
+    /// `Busy`'s counts, in its order, and its most.
+    busy: [AtomicU64; 23],
+    most_strangers: AtomicU64,
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -826,6 +903,7 @@ impl Diag {
                     TryFailure::ConnectError => 4,
                     TryFailure::RequestFailed => 5,
                     TryFailure::Unserved => 6,
+                    TryFailure::Busy => 8,
                 }
             }
         };
@@ -844,6 +922,68 @@ impl Diag {
             at_ms,
             failures,
         });
+    }
+
+    /// `peer`'s tries ran out with a busy one among them: dropped, not
+    /// excluded (ADR 0047 §4.2, busy peers).
+    pub(crate) fn dropped(&self, community: &CommunityId, peer: &EndpointId) {
+        bump(&self.busy[18]);
+        lock(&self.failures).remove(&(*community, *peer));
+    }
+
+    /// A busy answer to what `path` asked, and the wait it began.
+    pub(crate) fn busy(&self, path: BusyPath, wait: crate::busy::Wait) {
+        bump(&self.busy[path as usize]);
+        match wait {
+            crate::busy::Wait::First => bump(&self.busy[6]),
+            crate::busy::Wait::Longer { most } => {
+                bump(&self.busy[7]);
+                if most {
+                    bump(&self.busy[8]);
+                }
+            }
+            crate::busy::Wait::During => bump(&self.busy[22]),
+        }
+    }
+
+    /// A wait for a busy peer ended early by an answer that wasn't busy.
+    pub(crate) fn busy_wait_ended(&self) {
+        bump(&self.busy[9]);
+    }
+
+    /// An ask by `path` passed over as its peer was waited for.
+    pub(crate) fn busy_skipped(&self, path: BusyPath) {
+        bump(&self.busy[10 + path as usize]);
+    }
+
+    /// A file not picked to fetch, as every peer that might send it was
+    /// waited for.
+    pub(crate) fn file_waiting(&self) {
+        bump(&self.busy[16]);
+    }
+
+    /// A busy piece check of a copy confirmed then.
+    pub(crate) fn confirmation_kept(&self) {
+        bump(&self.busy[17]);
+    }
+
+    /// A stranger's connection closed as busy, all their places taken.
+    pub(crate) fn refused_connection(&self) {
+        bump(&self.busy[19]);
+    }
+
+    /// A community request answered busy.
+    pub(crate) fn refused_request(&self) {
+        bump(&self.busy[20]);
+    }
+
+    /// Strangers' connections held now, of `most` places: for the most at
+    /// once, and the times all were taken.
+    pub(crate) fn strangers_held(&self, n: usize, most: usize) {
+        self.most_strangers.fetch_max(n as u64, Relaxed);
+        if n >= most {
+            bump(&self.busy[21]);
+        }
     }
 
     pub(crate) fn place(&self, kind: PlaceKind, o: PlaceOutcome) {
@@ -1175,6 +1315,7 @@ impl Diag {
                 request_failed: t[5],
                 unserved: t[6],
                 excluded: t[7],
+                busy: t[8],
             },
             places: Places {
                 partner: place(0),
@@ -1313,6 +1454,35 @@ impl Diag {
                 round: phase(9),
                 workers: phase(10),
             },
+            busy: {
+                let b = load(&self.busy);
+                Busy {
+                    pull: b[0],
+                    tried: b[1],
+                    have: b[2],
+                    referral: b[3],
+                    check: b[4],
+                    fetch: b[5],
+                    waits_first: b[6],
+                    waits_longer: b[7],
+                    waits_most: b[8],
+                    waits_ended: b[9],
+                    skipped_pull: b[10],
+                    skipped_try: b[11],
+                    skipped_have: b[12],
+                    skipped_referral: b[13],
+                    skipped_check: b[14],
+                    skipped_source: b[15],
+                    files_waiting: b[16],
+                    confirmations_kept: b[17],
+                    dropped: b[18],
+                    refused_connections: b[19],
+                    refused_requests: b[20],
+                    times_full: b[21],
+                    during_wait: b[22],
+                    most_strangers: self.most_strangers.load(Relaxed),
+                }
+            },
         }
     }
 }
@@ -1384,7 +1554,8 @@ impl Tally for Asks {
         }
     }
 }
-tally!(Tries { attempted, none_left, served, connect_timeout, connect_error, request_failed, unserved, excluded } max {});
+tally!(Tries { attempted, none_left, served, connect_timeout, connect_error, request_failed, unserved, excluded, busy } max {});
+tally!(Busy { pull, tried, have, referral, check, fetch, waits_first, waits_longer, waits_most, waits_ended, during_wait, skipped_pull, skipped_try, skipped_have, skipped_referral, skipped_check, skipped_source, files_waiting, confirmations_kept, dropped, refused_connections, refused_requests, times_full } max { most_strangers });
 tally!(Place { attempts, answered, failed, served, records } max {});
 tally!(Fetches { picked, already_held, no_peers, started, done, failed, stopped, sources } max {});
 tally!(FetchFailures { refused, no_sources, no_room, busy, none_sent, timed_out, oversized, other } max {});
@@ -1495,7 +1666,8 @@ tally_of!(CommunityDiag {
     haves,
     work,
     conns,
-    phases
+    phases,
+    busy
 });
 
 impl CommunityDiag {
