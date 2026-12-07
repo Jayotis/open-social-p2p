@@ -20,8 +20,8 @@ use std::{
 
 pub use crate::community_copies::{CommunityDecision, FileEstimate};
 pub use crate::community_diag::{
-    AttemptsByOutcome, ByReferral, CommunityDiag, Exclusion, FetchAttempts, FetchFailures, Phase,
-    Place, TryFailure,
+    AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Exclusion,
+    FetchAttempts, FetchFailures, FetchSources, Phase, PieceChecks, Place, TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
@@ -49,7 +49,10 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info};
 
 use crate::{
-    community_diag::{Ask, ConnKind, Connected, Fetch, PhaseKind, PlaceKind, PlaceOutcome, Try},
+    community_diag::{
+        Ask, ConnKind, Connected, Fetch, Heard, PhaseKind, PlaceKind, PlaceOutcome, SourceKnown,
+        Try,
+    },
     db::{
         BlobHold,
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
@@ -741,12 +744,27 @@ impl Core {
             diag.fetch(Fetch::Started {
                 sources: peers.len(),
             });
+            // The trace (P12 4.6): what was known of each source as the
+            // fetch started. It changes nothing the fetch does.
+            let known: Vec<(EndpointId, SourceKnown)> = if self.sim.record_community_decisions {
+                let now = now_ms();
+                peers
+                    .iter()
+                    .map(|p| (*p, diag.known(p, &blob, now)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
             fetches.push(async move {
                 let _fetching = Fetching::start(&self.community_room);
                 let fetched = self.store.download_observed(&blob, sources, hold, size);
                 tokio::select! {
-                    seen = fetched => match seen.result {
+                    seen = fetched => {
+                    if !known.is_empty() {
+                        trace_sources(diag, &blob, &known, &seen);
+                    }
+                    match seen.result {
                         Ok(_) => {
                             diag.fetch(Fetch::Done(seen.attempts));
                             debug!(blob = %blob.fmt_short(), "fetched a community's file")
@@ -764,7 +782,7 @@ impl Core {
                             });
                             debug!(blob = %blob.fmt_short(), "a community's file didn't come: {e:#}")
                         }
-                    },
+                    }},
                     () = self.until_inactive(community) => {
                         diag.fetch(Fetch::Stopped);
                         log.push(|| crate::standing_events::StandingEvent::FileNotDone {
@@ -2402,6 +2420,38 @@ impl Node {
     #[cfg(feature = "community-fixtures")]
     pub fn new_community_epoch(&self) -> Result<()> {
         self.core.db.new_community_epoch()
+    }
+}
+
+/// Counts a fetch's attempts by what was `known` of each source as it
+/// started, and notes what the attempts showed of each one's copy: the
+/// trace of P12 4.6.
+fn trace_sources(
+    diag: &crate::community_diag::Diag,
+    blob: &osp_proto::BlobHash,
+    known: &[(EndpointId, SourceKnown)],
+    seen: &crate::store::Observed,
+) {
+    let kind_of = |n: &EndpointId| {
+        known
+            .iter()
+            .find(|(p, _)| p == n)
+            .map_or(SourceKnown::Unknown, |(_, k)| *k)
+    };
+    let attempts: Vec<(SourceKnown, crate::store::Outcome)> = seen
+        .per_source
+        .iter()
+        .map(|(n, o)| (kind_of(n), *o))
+        .collect();
+    let best = known.iter().map(|(_, k)| *k).min();
+    diag.fetch_sources(seen.result.is_ok(), &attempts, best, known.len());
+    let at = now_ms();
+    for (n, o) in &seen.per_source {
+        match o {
+            crate::store::Outcome::Completed => diag.heard(n, blob, Heard::Confirmed, at),
+            crate::store::Outcome::NotHosting => diag.heard(n, blob, Heard::SaidNo, at),
+            _ => {}
+        }
     }
 }
 

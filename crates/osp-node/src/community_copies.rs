@@ -65,6 +65,7 @@ use osp_proto::{
 use tracing::{debug, info};
 
 use crate::{
+    community_diag::Heard,
     config::StorageConfig,
     db::{
         community_budget::{MAX_FORMER, RecordBytes},
@@ -72,7 +73,7 @@ use crate::{
         now_ms,
     },
     node::Core,
-    store::{PieceFailure, Source},
+    store::{CheckFailedAt, PieceFailure, Source},
 };
 
 /// Copies confirmed elsewhere a community's file is fetched up to, and
@@ -680,9 +681,21 @@ impl Core {
             self.community_diag
                 .have(&peer, &files, answer.as_ref().ok().map(Vec::as_slice));
             match answer {
-                Ok(held) => self
-                    .db
-                    .note_claims(community, &peer, &files, &held, now_ms())?,
+                Ok(held) => {
+                    if self.sim.record_community_decisions {
+                        let at = now_ms();
+                        for blob in &files {
+                            let what = if held.contains(blob) {
+                                Heard::Claimed
+                            } else {
+                                Heard::SaidNo
+                            };
+                            self.community_diag.heard(&peer, blob, what, at);
+                        }
+                    }
+                    self.db
+                        .note_claims(community, &peer, &files, &held, now_ms())?
+                }
                 Err(e) => debug!("`have` from {} didn't come: {e:#}", peer.fmt_short()),
             }
         }
@@ -765,11 +778,29 @@ impl Core {
                 at_ms: now_ms(),
             })
         });
+        let trace = self.sim.record_community_decisions;
         let Err(e) = checked else {
+            self.community_diag.piece_check(None, None);
+            if trace {
+                self.community_diag
+                    .heard(&peer, blob, Heard::Confirmed, now_ms());
+            }
             self.db.note_confirmed(community, blob, &peer, now_ms())?;
             return Ok(true);
         };
         let why = crate::store::piece_failure(&e);
+        self.community_diag
+            .piece_check(Some(why), e.downcast_ref::<CheckFailedAt>().copied());
+        if trace {
+            let heard = match why {
+                PieceFailure::NotHeld => Some(Heard::SaidNo),
+                PieceFailure::Unreachable => Some(Heard::Unanswered),
+                PieceFailure::BadData | PieceFailure::Busy => None,
+            };
+            if let Some(heard) = heard {
+                self.community_diag.heard(&peer, blob, heard, now_ms());
+            }
+        }
         debug!(
             ?why,
             "{}'s copy of {} failed its piece check: {e:#}",

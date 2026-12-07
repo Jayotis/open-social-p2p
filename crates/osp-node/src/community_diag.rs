@@ -16,12 +16,12 @@ use std::{
 };
 
 use iroh::EndpointId;
-use osp_proto::community::CommunityId;
+use osp_proto::{BlobHash, community::CommunityId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     db::community_peers::Referral,
-    store::{AttemptCounts, DownloadFailure, Outcome},
+    store::{AttemptCounts, CheckFailedAt, CheckStage, DownloadFailure, Outcome},
 };
 
 /// Counts by what became of a referral or an introduction.
@@ -157,6 +157,74 @@ pub struct FetchAttempts {
     pub of_failed: AttemptsByOutcome,
 }
 
+/// Fetch attempts by what the fetching node knew, when the fetch started,
+/// of the source's copy of the file: the latest it had heard of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BySource {
+    /// A copy confirmed in the last 7 days: a piece checked, or part of a
+    /// checked download sent.
+    pub confirmed: AttemptsByOutcome,
+    /// Claimed in a `have` answer in the last hour, not confirmed since.
+    pub claimed_lately: AttemptsByOutcome,
+    /// Claimed earlier, or confirmed more than 7 days ago.
+    pub claimed_earlier: AttemptsByOutcome,
+    /// It last said it doesn't hold the file: a `have` answer without it, a
+    /// piece check or a fetch attempt it said it doesn't host.
+    pub said_no: AttemptsByOutcome,
+    /// Nothing heard of its copy.
+    pub unknown: AttemptsByOutcome,
+}
+
+/// Fetches by the best any of their sources was known as.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByBest {
+    pub confirmed: u64,
+    pub claimed_lately: u64,
+    pub claimed_earlier: u64,
+    pub said_no: u64,
+    pub unknown: u64,
+}
+
+/// Failed fetches by the sources they were offered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BySources {
+    pub one: u64,
+    pub two_or_three: u64,
+    pub four_to_seven: u64,
+    pub eight_to_fifteen: u64,
+    pub more: u64,
+}
+
+/// The sources of fetches, by what the node knew of each (P12 4.6
+/// trace). Counted only while decisions are recorded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchSources {
+    pub of_done: BySource,
+    pub of_failed: BySource,
+    pub failed_best: ByBest,
+    pub failed_by_sources: BySources,
+    /// Evidence not kept as the node's table was full.
+    pub evidence_dropped: u64,
+}
+
+/// Estimating and releasing piece checks of community copies, by how
+/// they ended, and the unreachable ones by where they stopped.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PieceChecks {
+    pub passed: u64,
+    pub bad_data: u64,
+    pub not_held: u64,
+    pub busy: u64,
+    /// Out of time while connecting, asking (opening a stream and sending
+    /// the request), or waiting for the answer and reading it.
+    pub timed_out_connecting: u64,
+    pub timed_out_asking: u64,
+    pub timed_out_answering: u64,
+    /// Failed otherwise while connecting, or after.
+    pub failed_connecting: u64,
+    pub failed_later: u64,
+}
+
 /// `have` asks, from the asking side; the serving side is in
 /// `CommunityTraffic`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,6 +339,10 @@ pub struct CommunityDiag {
     pub fetch_failures: FetchFailures,
     #[serde(default)]
     pub fetch_attempts: FetchAttempts,
+    #[serde(default)]
+    pub fetch_sources: FetchSources,
+    #[serde(default)]
+    pub piece_checks: PieceChecks,
     pub haves: Haves,
     #[serde(default)]
     pub work: Work,
@@ -323,6 +395,52 @@ pub(crate) struct Diag {
     introduced_by: Mutex<HashMap<EndpointId, ByReferral>>,
     /// A hash of each peer's last `have` answer, with what was asked.
     last_have: Mutex<HashMap<EndpointId, u64>>,
+    /// Attempts of fetches done, then failed, by `SourceKnown`, by `Outcome`.
+    source_attempts: [[[AtomicU64; Outcome::COUNT]; SOURCE_KINDS]; 2],
+    /// Failed fetches by their best source, then by the sources offered.
+    failed_best: [AtomicU64; SOURCE_KINDS],
+    failed_by_sources: [AtomicU64; 5],
+    piece_checks: [AtomicU64; 9],
+    /// The latest heard of each peer's copy of each file, while decisions
+    /// are recorded: the trace's memory, never the node's.
+    evidence: Mutex<HashMap<(u64, u64), (i64, Heard)>>,
+    evidence_dropped: AtomicU64,
+}
+
+/// Kinds of `SourceKnown`.
+const SOURCE_KINDS: usize = 5;
+/// Most pairs of peer and file `Diag::evidence` keeps.
+const MAX_EVIDENCE: usize = 1 << 16;
+/// How recent a claim is "lately": the least time between two `have`s.
+const LATELY_MS: i64 = crate::db::community_copies::HAVE_EVERY_MS;
+
+/// What was last heard of a peer's copy of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Heard {
+    Claimed,
+    Confirmed,
+    SaidNo,
+    /// A piece check that couldn't reach it: what it holds is unknown.
+    Unanswered,
+}
+
+/// What a fetching node knew of a source's copy when the fetch started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SourceKnown {
+    Confirmed = 0,
+    ClaimedLately = 1,
+    ClaimedEarlier = 2,
+    SaidNo = 3,
+    Unknown = 4,
+}
+
+fn key(peer: &EndpointId, blob: &BlobHash) -> (u64, u64) {
+    let p = peer.as_bytes();
+    let b = blob.as_bytes();
+    (
+        u64::from_le_bytes(p[..8].try_into().unwrap_or_default()),
+        u64::from_le_bytes(b[..8].try_into().unwrap_or_default()),
+    )
 }
 
 #[derive(Debug, Default)]
@@ -643,6 +761,104 @@ impl Diag {
         }
     }
 
+    /// Notes what was heard of `peer`'s copy of `blob` at `at_ms`.
+    /// A claim keeps a confirmation still counted, as the node's table
+    /// does; an unanswered check turns a confirmation back into a claim.
+    pub(crate) fn heard(&self, peer: &EndpointId, blob: &BlobHash, what: Heard, at_ms: i64) {
+        let confirmed_for = crate::db::community_copies::CONFIRMED_FOR_MS;
+        let k = key(peer, blob);
+        let mut e = lock(&self.evidence);
+        let (at_ms, what) = match (e.get(&k), what) {
+            (Some((t, Heard::Confirmed)), Heard::Claimed) if *t >= at_ms - confirmed_for => return,
+            (Some((t, Heard::Confirmed)), Heard::Unanswered) => (*t, Heard::Claimed),
+            (_, Heard::Unanswered) => return,
+            _ => (at_ms, what),
+        };
+        if e.len() >= MAX_EVIDENCE && !e.contains_key(&k) {
+            bump(&self.evidence_dropped);
+            return;
+        }
+        e.insert(k, (at_ms, what));
+    }
+
+    /// What was known at `now` of `peer`'s copy of `blob`.
+    pub(crate) fn known(&self, peer: &EndpointId, blob: &BlobHash, now: i64) -> SourceKnown {
+        let confirmed_for = crate::db::community_copies::CONFIRMED_FOR_MS;
+        match lock(&self.evidence).get(&key(peer, blob)) {
+            None => SourceKnown::Unknown,
+            Some((_, Heard::SaidNo)) => SourceKnown::SaidNo,
+            Some((at, Heard::Confirmed)) if *at >= now - confirmed_for => SourceKnown::Confirmed,
+            Some((at, Heard::Claimed)) if *at >= now - LATELY_MS => SourceKnown::ClaimedLately,
+            Some(_) => SourceKnown::ClaimedEarlier,
+        }
+    }
+
+    /// A fetch's attempts, each with what was known of its source, and
+    /// the sources it was offered.
+    pub(crate) fn fetch_sources(
+        &self,
+        done: bool,
+        attempts: &[(SourceKnown, Outcome)],
+        best: Option<SourceKnown>,
+        offered: usize,
+    ) {
+        let of = usize::from(!done);
+        for (k, o) in attempts {
+            bump(&self.source_attempts[of][*k as usize][*o as usize]);
+        }
+        if done {
+            return;
+        }
+        if let Some(best) = best {
+            bump(&self.failed_best[best as usize]);
+        }
+        bump(
+            &self.failed_by_sources[match offered {
+                0 | 1 => 0,
+                2..=3 => 1,
+                4..=7 => 2,
+                8..=15 => 3,
+                _ => 4,
+            }],
+        );
+    }
+
+    /// A piece check of a community copy: `None` if it passed, otherwise
+    /// what its failure says, and where it stopped.
+    pub(crate) fn piece_check(
+        &self,
+        failure: Option<crate::store::PieceFailure>,
+        at: Option<CheckFailedAt>,
+    ) {
+        use crate::store::PieceFailure as F;
+        let i = match (failure, at) {
+            (None, _) => 0,
+            (Some(F::BadData), _) => 1,
+            (Some(F::NotHeld), _) => 2,
+            (Some(F::Busy), _) => 3,
+            (
+                Some(F::Unreachable),
+                Some(CheckFailedAt {
+                    stage,
+                    timed_out: true,
+                }),
+            ) => match stage {
+                CheckStage::Connecting => 4,
+                CheckStage::Asking => 5,
+                CheckStage::Answering => 6,
+            },
+            (
+                Some(F::Unreachable),
+                Some(CheckFailedAt {
+                    stage: CheckStage::Connecting,
+                    ..
+                }),
+            ) => 7,
+            (Some(F::Unreachable), _) => 8,
+        };
+        bump(&self.piece_checks[i]);
+    }
+
     pub(crate) fn conn(&self, kind: ConnKind, c: Connected) {
         let a = &self.conns[kind as usize].0;
         bump(&a[0]);
@@ -697,21 +913,7 @@ impl Diag {
         };
         let f = load(&self.fetches);
         let ff = load(&self.fetch_failures);
-        let by_outcome = |of: usize| {
-            let a = load(&self.fetch_attempts[of]);
-            let n = |o: Outcome| a[o as usize];
-            AttemptsByOutcome {
-                completed: n(Outcome::Completed),
-                busy: n(Outcome::Busy),
-                not_hosting: n(Outcome::NotHosting),
-                bad_data: n(Outcome::BadData),
-                unreachable: n(Outcome::Unreachable),
-                failed: n(Outcome::Failed),
-                handed_on: n(Outcome::HandedOn),
-                stopped: n(Outcome::Stopped),
-                not_tried: n(Outcome::NotTried),
-            }
-        };
+        let by_outcome = |of: usize| outcomes(&load(&self.fetch_attempts[of]));
         let h = load(&self.haves);
         let w = load(&self.work);
         let conn = |k: usize| {
@@ -787,6 +989,51 @@ impl Diag {
                 of_done: by_outcome(0),
                 of_failed: by_outcome(1),
             },
+            fetch_sources: {
+                let by = |of: usize, k: usize| outcomes(&load(&self.source_attempts[of][k]));
+                let by_source = |of: usize| BySource {
+                    confirmed: by(of, 0),
+                    claimed_lately: by(of, 1),
+                    claimed_earlier: by(of, 2),
+                    said_no: by(of, 3),
+                    unknown: by(of, 4),
+                };
+                let b = load(&self.failed_best);
+                let n = load(&self.failed_by_sources);
+                FetchSources {
+                    of_done: by_source(0),
+                    of_failed: by_source(1),
+                    failed_best: ByBest {
+                        confirmed: b[0],
+                        claimed_lately: b[1],
+                        claimed_earlier: b[2],
+                        said_no: b[3],
+                        unknown: b[4],
+                    },
+                    failed_by_sources: BySources {
+                        one: n[0],
+                        two_or_three: n[1],
+                        four_to_seven: n[2],
+                        eight_to_fifteen: n[3],
+                        more: n[4],
+                    },
+                    evidence_dropped: self.evidence_dropped.load(Relaxed),
+                }
+            },
+            piece_checks: {
+                let c = load(&self.piece_checks);
+                PieceChecks {
+                    passed: c[0],
+                    bad_data: c[1],
+                    not_held: c[2],
+                    busy: c[3],
+                    timed_out_connecting: c[4],
+                    timed_out_asking: c[5],
+                    timed_out_answering: c[6],
+                    failed_connecting: c[7],
+                    failed_later: c[8],
+                }
+            },
             haves: Haves {
                 asked: h[0],
                 answered: h[1],
@@ -830,6 +1077,22 @@ impl Diag {
     }
 }
 
+/// Counts in `Outcome`'s order, by name.
+fn outcomes(a: &[u64; Outcome::COUNT]) -> AttemptsByOutcome {
+    let n = |o: Outcome| a[o as usize];
+    AttemptsByOutcome {
+        completed: n(Outcome::Completed),
+        busy: n(Outcome::Busy),
+        not_hosting: n(Outcome::NotHosting),
+        bad_data: n(Outcome::BadData),
+        unreachable: n(Outcome::Unreachable),
+        failed: n(Outcome::Failed),
+        handed_on: n(Outcome::HandedOn),
+        stopped: n(Outcome::Stopped),
+        not_tried: n(Outcome::NotTried),
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -865,6 +1128,9 @@ tally!(Haves { asked, answered, failed, files_asked, files_held, repeats } max {
 tally!(Work { asked, answered, failed, refused, kept, credited, conflicts, declined, stopped, expired, cut_short } max {});
 tally!(Conns { attempts, done, timed_out, errored, under_10ms, under_100ms, under_1s, over_1s, connect_ms } max { max_connect_ms });
 tally!(Phase { count, micros } max { max_micros });
+tally!(ByBest { confirmed, claimed_lately, claimed_earlier, said_no, unknown } max {});
+tally!(BySources { one, two_or_three, four_to_seven, eight_to_fifteen, more } max {});
+tally!(PieceChecks { passed, bad_data, not_held, busy, timed_out_connecting, timed_out_asking, timed_out_answering, failed_connecting, failed_later } max {});
 
 macro_rules! tally_of {
     ($t:ty { $($f:ident),* }) => {
@@ -883,6 +1149,29 @@ tally_of!(Places {
     fallback
 });
 tally_of!(FetchAttempts { of_done, of_failed });
+impl Tally for FetchSources {
+    fn combine(&self, o: &Self, sub: bool) -> Self {
+        Self {
+            of_done: self.of_done.combine(&o.of_done, sub),
+            of_failed: self.of_failed.combine(&o.of_failed, sub),
+            failed_best: self.failed_best.combine(&o.failed_best, sub),
+            failed_by_sources: self.failed_by_sources.combine(&o.failed_by_sources, sub),
+            evidence_dropped: if sub {
+                self.evidence_dropped.saturating_sub(o.evidence_dropped)
+            } else {
+                self.evidence_dropped + o.evidence_dropped
+            },
+        }
+    }
+}
+
+tally_of!(BySource {
+    confirmed,
+    claimed_lately,
+    claimed_earlier,
+    said_no,
+    unknown
+});
 tally_of!(ConnsByKind {
     pull,
     have,
@@ -910,6 +1199,8 @@ tally_of!(CommunityDiag {
     fetches,
     fetch_failures,
     fetch_attempts,
+    fetch_sources,
+    piece_checks,
     haves,
     work,
     conns,
@@ -934,6 +1225,88 @@ mod tests {
 
     fn peer(n: u8) -> EndpointId {
         iroh::SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    fn blob(n: u8) -> BlobHash {
+        BlobHash::from_bytes([n; 32])
+    }
+
+    #[test]
+    fn a_source_is_known_by_the_latest_heard_of_its_copy() {
+        let d = Diag::default();
+        let (p, b) = (peer(1), blob(9));
+        let hour = LATELY_MS;
+        let week = crate::db::community_copies::CONFIRMED_FOR_MS;
+        assert_eq!(d.known(&p, &b, 0), SourceKnown::Unknown);
+        d.heard(&p, &b, Heard::Claimed, 10 * hour);
+        assert_eq!(d.known(&p, &b, 10 * hour), SourceKnown::ClaimedLately);
+        assert_eq!(d.known(&p, &b, 12 * hour), SourceKnown::ClaimedEarlier);
+        d.heard(&p, &b, Heard::Confirmed, 12 * hour);
+        // A claim keeps the confirmation, as the node's table does.
+        d.heard(&p, &b, Heard::Claimed, 13 * hour);
+        assert_eq!(d.known(&p, &b, 13 * hour), SourceKnown::Confirmed);
+        assert_eq!(
+            d.known(&p, &b, 12 * hour + week + 1),
+            SourceKnown::ClaimedEarlier
+        );
+        // An unanswered check makes it a claim again; a no is a no.
+        d.heard(&p, &b, Heard::Unanswered, 14 * hour);
+        assert_eq!(d.known(&p, &b, 14 * hour), SourceKnown::ClaimedEarlier);
+        d.heard(&p, &b, Heard::SaidNo, 15 * hour);
+        assert_eq!(d.known(&p, &b, 15 * hour), SourceKnown::SaidNo);
+        // Unanswered says nothing of a copy never heard of.
+        d.heard(&peer(2), &b, Heard::Unanswered, 0);
+        assert_eq!(d.known(&peer(2), &b, 0), SourceKnown::Unknown);
+    }
+
+    #[test]
+    fn fetch_sources_and_piece_checks_are_counted() {
+        use crate::store::PieceFailure as F;
+        let d = Diag::default();
+        d.fetch_sources(
+            false,
+            &[
+                (SourceKnown::ClaimedEarlier, Outcome::NotHosting),
+                (SourceKnown::Unknown, Outcome::NotHosting),
+            ],
+            Some(SourceKnown::ClaimedEarlier),
+            2,
+        );
+        d.fetch_sources(
+            true,
+            &[(SourceKnown::Confirmed, Outcome::Completed)],
+            Some(SourceKnown::Confirmed),
+            9,
+        );
+        d.piece_check(None, None);
+        d.piece_check(
+            Some(F::Unreachable),
+            Some(CheckFailedAt {
+                stage: CheckStage::Asking,
+                timed_out: true,
+            }),
+        );
+        d.piece_check(
+            Some(F::Unreachable),
+            Some(CheckFailedAt {
+                stage: CheckStage::Connecting,
+                timed_out: false,
+            }),
+        );
+        let now = d.now();
+        let f = now.fetch_sources;
+        assert_eq!(f.of_failed.claimed_earlier.not_hosting, 1);
+        assert_eq!(f.of_failed.unknown.not_hosting, 1);
+        assert_eq!(f.of_done.confirmed.completed, 1);
+        assert_eq!(f.failed_best.claimed_earlier, 1);
+        assert_eq!(f.failed_best.confirmed, 0);
+        assert_eq!(f.failed_by_sources.two_or_three, 1);
+        let c = now.piece_checks;
+        assert_eq!(
+            (c.passed, c.timed_out_asking, c.failed_connecting),
+            (1, 1, 1)
+        );
+        assert_eq!(now.since(&now), CommunityDiag::default());
     }
 
     #[test]

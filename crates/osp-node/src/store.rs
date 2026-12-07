@@ -452,6 +452,7 @@ impl ContentStore {
             result,
             failure,
             attempts: tally.attempts,
+            per_source: std::mem::take(&mut tally.per_source),
         }
     }
 
@@ -711,17 +712,21 @@ impl ContentStore {
         let chunks = size.div_ceil(1024).max(1);
         let chunk = ((crate::sync::random_fraction() * chunks as f64) as u64).min(chunks - 1);
         let request = GetRequest::blob_ranges(hash, ChunkRanges::chunk(chunk));
+        let stage = std::sync::atomic::AtomicU8::new(CheckStage::Connecting as u8);
+        let at = |s: CheckStage| stage.store(s as u8, Ordering::Relaxed);
         let check = async {
             let conn = self
                 .pool_for(&source)
                 .get_or_connect(source.endpoint)
                 .await?;
+            at(CheckStage::Asking);
             let connected = fsm::start((*conn).clone(), request, Default::default())
                 .next()
                 .await?;
             let fsm::ConnectedNext::StartRoot(start) = connected.next().await? else {
                 bail!("it sent no blob");
             };
+            at(CheckStage::Answering);
             // The size it gives is checked too: the hash covers it.
             let fsm::EndBlobNext::Closing(closing) = start.next().drain().await?.next() else {
                 bail!("it sent more than the blob");
@@ -729,9 +734,24 @@ impl ContentStore {
             closing.next().await?;
             Ok(())
         };
-        tokio::time::timeout(crate::community::network_wait(HOSTING_CHECK_TIMEOUT), check)
-            .await
-            .context("it took too long")?
+        let checked =
+            tokio::time::timeout(crate::community::network_wait(HOSTING_CHECK_TIMEOUT), check)
+                .await;
+        let stage = CheckStage::from(stage.load(Ordering::Relaxed));
+        match checked {
+            Ok(done) => done.map_err(|e| {
+                e.context(CheckFailedAt {
+                    stage,
+                    timed_out: false,
+                })
+            }),
+            Err(elapsed) => Err(anyhow::Error::new(elapsed)
+                .context("it took too long")
+                .context(CheckFailedAt {
+                    stage,
+                    timed_out: true,
+                })),
+        }
     }
 
     /// Serves only `share` of each file's chunks, a fixed random set, from
@@ -1803,6 +1823,8 @@ struct Tally {
     reached_at: Vec<(EndpointId, EndpointId)>,
     /// Each attempt, by how it ended.
     attempts: AttemptCounts,
+    /// Each attempt's node and how it ended, in order.
+    per_source: Vec<(EndpointId, Outcome)>,
     /// Why the download failed, set where it does.
     failure: Option<DownloadFailure>,
 }
@@ -1842,12 +1864,15 @@ pub(crate) struct Observed {
     /// Why it failed, if it did.
     pub failure: Option<DownloadFailure>,
     pub attempts: AttemptCounts,
+    /// Each attempt's node and how it ended, in order.
+    pub per_source: Vec<(EndpointId, Outcome)>,
 }
 
 impl Tally {
     fn count(&mut self, attempt: &Attempt) {
         self.attempts.0[attempt.outcome as usize] += 1;
         let node = attempt.source.node;
+        self.per_source.push((node, attempt.outcome));
         if attempt.bytes > 0 && !self.reached_at.iter().any(|(n, _)| *n == node) {
             self.reached_at.push((node, attempt.source.endpoint));
         }
@@ -2062,6 +2087,47 @@ pub(crate) enum PieceFailure {
     /// It couldn't be reached, or the connection failed or ran out of time:
     /// says nothing about what it holds.
     Unreachable,
+}
+
+/// How far a piece check got (`Store::check_piece`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckStage {
+    /// Connecting to the node.
+    Connecting = 0,
+    /// Connected: opening a stream and sending the request.
+    Asking = 1,
+    /// Asked: waiting for the answer, or reading it.
+    Answering = 2,
+}
+
+impl From<u8> for CheckStage {
+    fn from(n: u8) -> Self {
+        match n {
+            0 => Self::Connecting,
+            1 => Self::Asking,
+            _ => Self::Answering,
+        }
+    }
+}
+
+/// Where a failed piece check stopped, and whether it ran out of time
+/// there: the context of its error, for the diagnostic. It changes nothing
+/// `piece_failure` makes of the error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CheckFailedAt {
+    pub stage: CheckStage,
+    pub timed_out: bool,
+}
+
+impl std::fmt::Display for CheckFailedAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let what = if self.timed_out {
+            "out of time"
+        } else {
+            "failed"
+        };
+        write!(f, "the piece check {what} at {:?}", self.stage)
+    }
 }
 
 /// What a failed `check_piece` says of the node.
@@ -3594,6 +3660,14 @@ mod tests {
             let checked = store.check_hosting(&ours, node.into()).await;
             let e = checked.expect_err(&node.fmt_short().to_string());
             assert_eq!(piece_failure(&e), why, "{}: {e:#}", node.fmt_short());
+            // Where it stopped rides along, and changes nothing above.
+            let at = e.downcast_ref::<CheckFailedAt>().copied();
+            assert!(at.is_some_and(|a| !a.timed_out), "{e:#}");
+            if node == nowhere {
+                assert_eq!(at.map(|a| a.stage), Some(CheckStage::Connecting));
+            } else {
+                assert_ne!(at.map(|a| a.stage), Some(CheckStage::Connecting));
+            }
         }
         // The liar sends 1 KB that doesn't match the hash, and the right
         // size for a 1 KB blob.
@@ -3620,6 +3694,14 @@ mod tests {
             .unwrap_err();
         assert_eq!(piece_failure(&e), PieceFailure::Unreachable);
         assert!(started.elapsed() < Duration::from_secs(19));
+        // It connected and was asked, and ran out of time answering.
+        assert_eq!(
+            e.downcast_ref::<CheckFailedAt>().copied(),
+            Some(CheckFailedAt {
+                stage: CheckStage::Answering,
+                timed_out: true
+            })
+        );
     }
 
     #[tokio::test]
@@ -3650,6 +3732,13 @@ mod tests {
                 a[Outcome::Completed as usize]
             ),
             (1, 1, 1)
+        );
+        // And each, in order, with its node.
+        let nodes: Vec<EndpointId> = seen.per_source.iter().map(|(n, _)| *n).collect();
+        assert_eq!(nodes, vec![busy.id(), liar.id(), nowhere, honest.id()]);
+        assert_eq!(
+            seen.per_source.last().map(|(_, o)| *o),
+            Some(Outcome::Completed)
         );
         assert_eq!(f.db.blob_class(&blob).unwrap(), Some(BlobClass::Cache));
 
