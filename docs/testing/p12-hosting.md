@@ -514,3 +514,60 @@ The report also gains a table of how soon each day's new files had holders other
 4. **The checks that end "closed":** how their connections had closed. A busy close among the unreachable ones would be a busy answer missed.
 
 Run: `osp-hosting growth --seed 101 --subscribers 300 --days 6 --wait-secs 1 --perf-hours 96,120 --clock-start 2026-12-07T13:47:48.382Z`, decisions recorded, pinned to 8 cores. Run E follows on the same clock. No 1,000-subscriber run and no formal 5.6 run come before runs D2 and E are reviewed.
+
+### Part 1's diagnostic: run D2 (2026-12-07)
+
+Run D2 is run D on the fixed clock (#424): the same nodes, seed, workload and settings. Its hour 0 was 2026-12-07T13:47:48.6Z, so its UTC days began at test hours 10.2, 34.2, 58.2, 82.2 and so on, as run C's did. It took 2.1 hours of wall time.
+
+| Mark (part 1's, at 300 subscribers) | Run C | Run D | Run D2 |
+| --- | --- | --- | --- |
+| The founder isn't the source, from day 3 | **Missed:** 15.1%, 18.5% and 18.4% of file bytes on days 3 to 5 | **Missed:** 12.5%, 21.1% and 16.7% | **Missed:** 11.5%, 21.5% and 26.6% |
+| The founder's upload doesn't grow | Met: 1.30× | Met: 1.14× | Met: 1.61× |
+| Newcomers find 3 peers other than Alice in their first day (of 284 online all of it) | **Missed:** 214, after 2 hours at the median | **Missed:** 232, after 2 hours at the median | **Missed:** 213, after 2 hours at the median |
+| Newcomers serve a record or a whole file (of 300) | **Missed:** 264 | **Missed:** 280 | **Missed:** 268 |
+| Copies spread | Met | Met | Met |
+| Shared fairly: the top 1% sent at most 10% on day 5 | Met: 5.9% | Met: 6.4% | Met: 6.8% |
+
+**Its aims, judged.**
+
+1. **Every mark is reported against runs C and D,** above, none changed.
+2. **Run D's aims 1 to 3 are met again.** No piece check of a peer online was out of reach with a busy close as its cause, and no potential peer was excluded. 22 busy checks of a confirmed copy kept it confirmed (2 on day 4, 20 on day 5), and the words noted against copies equal the unreachable piece checks and fetch attempts (on day 5, 2,443 and 3,459), so none of the busy checks or fetches added one. No busy answer came during a wait, and no wait ended early.
+3. **Day 2's files spread as in run C.** If D2 spread them as C did, the UTC day's placement was the likelier cause of D's slow day 2, and it did. One run suggests that; it doesn't establish it. Waiting for a UTC midnight isn't gone, though: in all three runs it comes back on day 3, in the midnight stall below.
+
+   | Files posted on day 2 | Run C | Run D | Run D2 |
+   | --- | --- | --- | --- |
+   | Hours until 90% had 1 / 3 holders other than Alice | 3 / 6 | 6 / 16 | 1 / 4 |
+   | The slowest file, to 1 / 3 holders | 4 / 8 | 10 / 19 | 2 / 16 |
+   | With 3 reachable copies at day 2's end (of 60) | 57 | 53 | 59 |
+
+   Runs C and D are measured here by #424's table, re-rendered from their saved data.
+4. **The checks that end "closed" weren't busy answers missed.** There were 12 on day 4 and 12 on day 5 (run D: 14 and 13). Every one had been closed by the checking node itself before the connection pool handed it over. None was closed as busy, and none by the peer. They are recorded below as a separate defect.
+
+**What run D2 showed: the midnight stall.** In all three runs, from test hour 73 the nodes went on picking files to fetch, but almost no fetch completed until the next UTC midnight. In hours 60 to 72 fetches completed at about 180 to 420 an hour.
+
+| | Run C | Run D | Run D2 |
+| --- | --- | --- | --- |
+| UTC midnight after hour 73 (test hour) | 82.2 | 77.9 | 82.2 |
+| Hours with fewer than 50 fetches completed | 73 to 83 | 73 to 77 | 73 to 83 |
+| Fetches completed an hour in them | 1 to 42 | 1 to 26 | 0 to 17 |
+| Files picked an hour in them | 427 to 491 | 464 to 533 | 479 to 552 |
+| Piece checks passed an hour in them | 234 to 537 | 167 to 372 | 119 to 506 |
+| Piece checks passed as the UTC day turned | 19,911 in hour 82 | 4,404 and 14,116 in hours 77 and 78 | 19,880 in hour 82 |
+| Fetches completed an hour after | 198 and 162 (hours 84, 85) | 89, 299 and 443 (hours 78 to 80) | 73 and 238 (hours 84, 85) |
+
+- **Run C stalls as D and D2 do,** and it doesn't have the busy amendment, so the busy waits don't cause the stall.
+- **Some new files waited for the midnight too.** Of the files posted in hours 73 to 81, 3 of 9 waited until hours 83 and 84 to reach 3 holders other than Alice in run C (files 61, 63 and 66), and 6 of 9 waited until hours 82 to 84 in D2. The rest reached 3 holders within 2 hours. In run D, 4 of the 5 posted in hours 73 to 77 waited until hour 78. D2's slowest file of day 2 (file 58, posted in hour 66) also waited until hour 82. Why more of D2's new files waited than C's isn't known: the busy waits may play a part, or the two runs may differ on their own, which run E's repeat measures.
+- **Run D's slow day 2 also ended at a UTC midnight,** though it wasn't this stall. D's slow files were posted in hours 59 to 67, 5 to 13 hours into its UTC day, while fetches of older files went on completing at about 200 to 300 an hour. Five of the seven reached 3 holders in hour 78, just after its next midnight (77.9).
+- **Alice sent few whole files during the stall,** 0 to 4 an hour after its first hour, while answering about 60 to 75 `have` asks an hour, about as many as before it.
+- **A likely mechanism, not established.** A node may make 2 estimating piece checks of a file a UTC day, and 600 in all. Once they are spent it can't confirm copies, so every file it holds fewer than 3 confirmed copies of stays wanted, at the same rank: the fewest confirmed first, at random among equals. Its fetches then go to old files that many others hold but that it has to explore for, and those fail: on day 3, 7,818 fetches failed, all with none sent. A new file from Alice is one among hundreds in that draw. With 2 checks a file a day, a node also can't reach 3 confirmations of a file in one UTC day by checks alone. The runs don't count checks refused by either allowance, or files left out before checks are chosen, so which allowance ran out isn't recorded. Nor is it known why the stall starts at hour 73 in all three runs. Picks of a file with no peers to fetch from also start in hour 72, 80 an hour in runs C and D and 120 in D2, and stay at that rate: not explained.
+
+**Also in run D2.**
+
+- **Alice's share rose further.** On day 5 she sent 137 whole files (run C: 99, D: 97) while the other subscribers sent 378 (440 and 485). Her share rose both because she sent more and because the others fetched less. She was still the busy peer: on day 5 she refused 2,185 of the 2,714 connections refused as busy, and all 5,347 of the refused community requests.
+- **Little else moved.** A node's round took 45.8 ms of CPU (run C: 45.7, D: 45.2). Failed fetches on days 2 to 5: 23,845 (27,712 and 28,204). 57% of day 5's picks were of a file the node had already picked that day (55% and 51%).
+
+**Open findings in run D2.** Its missed marks are recorded as missed: the founder's share, newcomers' peers and newcomers' work. They stay open findings, not exceptions. So does the midnight stall, in runs C, D and D2.
+
+**A separate defect, lower priority: the connection pool hands over connections already closed.** 24 piece checks on days 4 and 5 were given a connection the checking node had itself closed. The pool (iroh-util 0.7's `ConnectionPool`) dials again when a peer's connection has closed by the time a request reaches it, so these closed after that, or by a path it doesn't cover. Which isn't established. Such a check counts as unreachable, which ends the copy's confirmation, so a peer online loses a confirmation it shouldn't. 24 of the days' 113,568 checks.
+
+**Acceptance (the maintainer, 2026-12-07):** run D2 is accepted. Its missed marks and the midnight stall stay open findings. Run E comes next, before any change to scarcity, and adds diagnostics of the check allowances. After run E, the same binary runs again with the same clock, seed, workload and settings, to measure how much two runs differ on their own. The scarcity amendment then gets targeted exploratory runs, then full measured runs and their repeats, to establish that the correction works reliably before stage 4.6 is completed. The pool's closed connections are a separate, lower-priority defect. The resource limits and the marks don't change.
