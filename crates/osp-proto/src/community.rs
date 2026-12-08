@@ -626,6 +626,22 @@ pub enum CommunityRequest {
 /// Most peers named in one answer to `peers`.
 pub const MAX_REFERRALS: usize = 8;
 
+/// What became of an introduction (ADR 0047 §4.2, amended for run E). None
+/// of these makes the introducer reachable, a partner or anything toward
+/// standing: the introducer uses it only to decide when to introduce
+/// itself again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntroductionOutcome {
+    /// Taken as a potential peer.
+    Accepted,
+    /// A peer of the answering node already, potential or reachable.
+    Known,
+    /// Not taken now: the day's introductions are taken, the tables are
+    /// full, or it won't take it. Which isn't said.
+    Deferred,
+}
+
 /// Most files asked about in one `have`.
 pub const MAX_HAVE_BLOBS: usize = 256;
 
@@ -659,8 +675,13 @@ pub enum CommunityResponse {
     Peers {
         peers: Vec<iroh_base::EndpointId>,
     },
-    /// The answer to `introduce`, whatever became of it.
-    Introduced,
+    /// The answer to `introduce`: what became of it (ADR 0047 §4.2,
+    /// amended for run E). None from a node built before, which said
+    /// nothing of it.
+    Introduced {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<IntroductionOutcome>,
+    },
     /// The answer to `have`: those asked about that the node holds for the
     /// community while it subscribes to it, in the order asked.
     Have {
@@ -714,6 +735,32 @@ mod tests {
 
     fn delete(object: ObjectId) -> CommunityBody {
         CommunityBody::Delete(CommunityDelete { object })
+    }
+
+    /// The answer to `introduce` says what became of it, and nodes built
+    /// before and after understand each other: an old answer has no
+    /// outcome, and an old node reads a new answer as the bare one it knew.
+    #[test]
+    fn an_introductions_answer_says_what_became_of_it_and_old_nodes_still_understand() {
+        let new = CommunityResponse::Introduced {
+            outcome: Some(IntroductionOutcome::Deferred),
+        };
+        let json = serde_json::to_string(&new).unwrap();
+        assert_eq!(json, r#"{"result":"introduced","outcome":"deferred"}"#);
+
+        let old: CommunityResponse = serde_json::from_str(r#"{"result":"introduced"}"#).unwrap();
+        assert!(matches!(
+            old,
+            CommunityResponse::Introduced { outcome: None }
+        ));
+
+        #[derive(Deserialize)]
+        #[serde(tag = "result", rename_all = "snake_case")]
+        enum Before {
+            Introduced,
+        }
+        let read: Before = serde_json::from_str(&json).unwrap();
+        assert!(matches!(read, Before::Introduced));
     }
 
     #[test]

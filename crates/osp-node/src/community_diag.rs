@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     community_copies::{Ranked, SourceTier},
-    db::community_peers::Referral,
+    db::{community_copies::Spent, community_peers::Referral},
+    introductions::{Answer, Change, Due},
     store::{AttemptCounts, CheckFailedAt, CheckStage, DownloadFailure, Outcome},
 };
 
@@ -393,6 +394,74 @@ pub struct Busy {
     pub most_strangers: u64,
 }
 
+/// Introductions this node sent (ADR 0047 §4.2, amended for run E): how
+/// they were answered, those not sent and why, and the times it stopped
+/// introducing itself, having its peers, or started again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntroductionsSent {
+    pub sent: u64,
+    pub accepted: u64,
+    pub known: u64,
+    pub deferred: u64,
+    /// No answer: the connection or the request failed, or it was busy.
+    pub unanswered: u64,
+    /// Answered by a node that doesn't say what became of it.
+    pub unsaid: u64,
+    /// Not sent: the node had its peers; the peer took it or knew it in
+    /// the last 24 hours; or it was sent to the peer in the last hour, or
+    /// 7 times in 24.
+    pub not_needed: u64,
+    pub acknowledged: u64,
+    pub not_yet: u64,
+    /// The node reached 4 usable peers and stopped, or had fewer for an
+    /// hour and started again.
+    pub stopped: u64,
+    pub resumed: u64,
+}
+
+/// The estimating checks' allowance (2 a file and 600 on the node a UTC
+/// day), as the rounds met it: files with a claim due a check, those left
+/// out before any check was chosen, and checks refused as they were taken.
+/// Counted while decisions are recorded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckAllowance {
+    /// Rounds that looked for claims to check, and those of them with the
+    /// node's 600 already spent.
+    pub rounds: u64,
+    pub rounds_node_spent: u64,
+    /// Files with a claim due a check, summed over the rounds.
+    pub files_due: u64,
+    /// Of them, left out before choosing: the node's 600 were spent; or
+    /// the file had had its 2 (the node's not spent).
+    pub left_node: u64,
+    pub left_file: u64,
+    /// Checks chosen, then taken from the allowance, or refused as the
+    /// node's 600 or the file's 2 were spent meanwhile.
+    pub taken: u64,
+    pub refused_node: u64,
+    pub refused_file: u64,
+}
+
+/// Each download's eligible sources (ADR 0047 §4.4), as ranked: the known
+/// holders among them (confirmed or claimed lately), and all of them, the
+/// peers nothing current is known of included, before 3 are picked to
+/// explore. Peers whose latest word was against the file, or waited for
+/// after a busy answer, aren't eligible.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Eligible {
+    /// Known holders: none, 1, 2, 3 or more.
+    pub known_0: u64,
+    pub known_1: u64,
+    pub known_2: u64,
+    pub known_3: u64,
+    /// All eligible: 1, 2 to 3, 4 to 7, 8 to 15, 16 or more.
+    pub all_1: u64,
+    pub all_2: u64,
+    pub all_4: u64,
+    pub all_8: u64,
+    pub all_16: u64,
+}
+
 /// What a busy answer, or a wait for a busy peer, came in, for `Diag::busy`
 /// and `Diag::busy_skipped`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,6 +589,12 @@ pub struct CommunityDiag {
     pub phases: Phases,
     #[serde(default)]
     pub busy: Busy,
+    #[serde(default)]
+    pub intros_sent: IntroductionsSent,
+    #[serde(default)]
+    pub allowance: CheckAllowance,
+    #[serde(default)]
+    pub eligible: Eligible,
 }
 
 /// Why one try of a potential peer failed.
@@ -589,6 +664,11 @@ pub(crate) struct Diag {
     /// `Busy`'s counts, in its order, and its most.
     busy: [AtomicU64; 23],
     most_strangers: AtomicU64,
+    /// `IntroductionsSent`'s, `CheckAllowance`'s and `Eligible`'s counts,
+    /// each in its order.
+    intros_sent: [AtomicU64; 11],
+    allowance: [AtomicU64; 8],
+    eligible: [AtomicU64; 9],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1184,6 +1264,77 @@ impl Diag {
         self.selection[5].fetch_add(explored, Relaxed);
         self.selection[6].fetch_add(r.avoided as u64, Relaxed);
         self.selection[7].fetch_add(r.unexplored as u64, Relaxed);
+        let known = confirmed + claimed;
+        bump(&self.eligible[known.min(3) as usize]);
+        bump(
+            &self.eligible[match r.sources.len() + r.unexplored {
+                0..=1 => 4,
+                2..=3 => 5,
+                4..=7 => 6,
+                8..=15 => 7,
+                _ => 8,
+            }],
+        );
+    }
+
+    /// An introduction sent, and how it was answered.
+    pub(crate) fn introduction_sent(&self, a: Answer) {
+        bump(&self.intros_sent[0]);
+        bump(
+            &self.intros_sent[match a {
+                Answer::Accepted => 1,
+                Answer::Known => 2,
+                Answer::Deferred => 3,
+                Answer::Unanswered => 4,
+                Answer::Unsaid => 5,
+            }],
+        );
+    }
+
+    /// An introduction not sent, and why.
+    pub(crate) fn introduction_skipped(&self, due: Due) {
+        match due {
+            Due::Yes => {}
+            Due::NotNeeded => bump(&self.intros_sent[6]),
+            Due::Acknowledged => bump(&self.intros_sent[7]),
+            Due::NotYet => bump(&self.intros_sent[8]),
+        }
+    }
+
+    /// The node stopped introducing itself, or started again.
+    pub(crate) fn introductions_changed(&self, c: Change) {
+        bump(
+            &self.intros_sent[match c {
+                Change::Stopped => 9,
+                Change::Resumed => 10,
+            }],
+        );
+    }
+
+    /// A round's look for claims to check: `files_due` files with a claim
+    /// due a check, `at_two` of them with their 2 had today, and whether
+    /// the node's 600 were spent, which leaves every one of them out.
+    pub(crate) fn allowance_round(&self, files_due: u64, at_two: u64, node_spent: bool) {
+        bump(&self.allowance[0]);
+        self.allowance[2].fetch_add(files_due, Relaxed);
+        if node_spent {
+            bump(&self.allowance[1]);
+            self.allowance[3].fetch_add(files_due, Relaxed);
+        } else {
+            self.allowance[4].fetch_add(at_two, Relaxed);
+        }
+    }
+
+    /// A chosen check taken from the allowance, or refused as the node's
+    /// or the file's was spent.
+    pub(crate) fn allowance_take(&self, refused: Option<Spent>) {
+        bump(
+            &self.allowance[match refused {
+                None => 5,
+                Some(Spent::Node) => 6,
+                Some(Spent::File) => 7,
+            }],
+        );
     }
 
     /// A download's attempts, each by the tier of its source.
@@ -1484,6 +1635,49 @@ impl Diag {
                     most_strangers: self.most_strangers.load(Relaxed),
                 }
             },
+            intros_sent: {
+                let i = load(&self.intros_sent);
+                IntroductionsSent {
+                    sent: i[0],
+                    accepted: i[1],
+                    known: i[2],
+                    deferred: i[3],
+                    unanswered: i[4],
+                    unsaid: i[5],
+                    not_needed: i[6],
+                    acknowledged: i[7],
+                    not_yet: i[8],
+                    stopped: i[9],
+                    resumed: i[10],
+                }
+            },
+            allowance: {
+                let a = load(&self.allowance);
+                CheckAllowance {
+                    rounds: a[0],
+                    rounds_node_spent: a[1],
+                    files_due: a[2],
+                    left_node: a[3],
+                    left_file: a[4],
+                    taken: a[5],
+                    refused_node: a[6],
+                    refused_file: a[7],
+                }
+            },
+            eligible: {
+                let e = load(&self.eligible);
+                Eligible {
+                    known_0: e[0],
+                    known_1: e[1],
+                    known_2: e[2],
+                    known_3: e[3],
+                    all_1: e[4],
+                    all_2: e[5],
+                    all_4: e[6],
+                    all_8: e[7],
+                    all_16: e[8],
+                }
+            },
         }
     }
 }
@@ -1568,6 +1762,9 @@ tally!(Phase { count, micros } max { max_micros });
 tally!(ByBest { confirmed, claimed_lately, claimed_earlier, said_no, unknown } max {});
 tally!(BySources { one, two_or_three, four_to_seven, eight_to_fifteen, more } max {});
 tally!(PieceChecks { passed, bad_data, not_held, busy, timed_out_connecting, timed_out_asking, timed_out_answering, failed_connecting, failed_later } max {});
+tally!(IntroductionsSent { sent, accepted, known, deferred, unanswered, unsaid, not_needed, acknowledged, not_yet, stopped, resumed } max {});
+tally!(CheckAllowance { rounds, rounds_node_spent, files_due, left_node, left_file, taken, refused_node, refused_file } max {});
+tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8, all_16 } max {});
 
 macro_rules! tally_of {
     ($t:ty { $($f:ident),* }) => {
@@ -1668,7 +1865,10 @@ tally_of!(CommunityDiag {
     work,
     conns,
     phases,
-    busy
+    busy,
+    intros_sent,
+    allowance,
+    eligible
 });
 
 impl CommunityDiag {

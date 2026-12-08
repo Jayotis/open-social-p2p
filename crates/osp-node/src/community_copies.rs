@@ -818,13 +818,25 @@ impl Core {
                 }
             }
         }
+        // The diagnostic (P12 4.6, run E): what the day's allowance leaves
+        // out before any check is chosen. It changes nothing.
+        let traced = self.sim.record_community_decisions;
+        if traced {
+            let (due, at_two, node_spent) = self.db.checks_left_out(community, now)?;
+            self.community_diag.allowance_round(due, at_two, node_spent);
+        }
         for (blob, size, peer) in self.db.claims_to_check(community, now, CHECKS_A_ROUND)? {
             if !self.db.subscription_active(community)? {
                 break;
             }
-            if self.waiting_for(&peer, BusyPath::Check)
-                || !self.db.take_estimate_check(&blob, now_ms())?
-            {
+            if self.waiting_for(&peer, BusyPath::Check) {
+                continue;
+            }
+            let refused = self.db.take_estimate_check_or_spent(&blob, now_ms())?;
+            if traced {
+                self.community_diag.allowance_take(refused);
+            }
+            if refused.is_some() {
                 continue;
             }
             self.check_copy(community, &blob, size, peer, false).await?;
