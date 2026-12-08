@@ -75,6 +75,22 @@ pub fn reset() {
     OFFSET_MS.store(0, Ordering::Relaxed);
 }
 
+/// Moves the clock forward to the next 12:00 UTC, at most a day: for a
+/// test that counts UTC days, so its run doesn't cross a midnight it
+/// didn't move to itself. Before any node starts.
+#[cfg(feature = "test-clock")]
+pub fn to_next_midday() {
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    let now = now_ms();
+    let midday = now - now.rem_euclid(DAY_MS) + DAY_MS / 2;
+    let next = if midday > now {
+        midday
+    } else {
+        midday + DAY_MS
+    };
+    OFFSET_MS.fetch_add(next - now, Ordering::Relaxed);
+}
+
 /// Sets the clock to `ms`, in Unix milliseconds, for every reader in this
 /// process: for an `osp-sim` run that starts at a fixed time, so a UTC
 /// day's allowances begin at the same hours of the run whenever it's

@@ -92,6 +92,9 @@ fn sams_profile(sam: &SecretKey, kims: &SignedObject) -> SignedObject {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_nodes_days_are_fixed_and_a_changed_answer_is_caught() {
+    // It counts UTC days: run from a midday, so no midnight comes between
+    // the days it moves to.
+    osp_proto::clock::to_next_midday();
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(83);
     let logged = SimSettings {
