@@ -476,11 +476,14 @@ impl Db {
     }
 
     /// Up to `limit` of `community`'s files, those live records use or this
-    /// node holds for it, at random: what to ask a peer `have` about.
+    /// node holds for it, those in `first` first, at random otherwise: what
+    /// to ask a peer `have` about. `first` is empty under variant A; ADR
+    /// 0051's B to E put the unresolved files there.
     pub(crate) fn files_to_ask(
         &self,
         community: &CommunityId,
         limit: usize,
+        first: &HashSet<BlobHash>,
     ) -> Result<Vec<BlobHash>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
@@ -490,12 +493,22 @@ impl Db {
                  SELECT hash FROM holds WHERE kind = 'community' AND post = ?1)
              ORDER BY random() LIMIT ?2",
         )?;
+        let all = if first.is_empty() {
+            limit
+        } else {
+            usize::MAX >> 1
+        };
         let rows = stmt
-            .query_map(params![community.to_string(), limit as i64], |r| {
+            .query_map(params![community.to_string(), all as i64], |r| {
                 r.get::<_, String>(0)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(|b| b.parse()).collect()
+        let mut files: Vec<BlobHash> =
+            rows.into_iter().map(|b| b.parse()).collect::<Result<_>>()?;
+        // Stable: those first stay at random among themselves.
+        files.sort_by_key(|b| !first.contains(b));
+        files.truncate(limit);
+        Ok(files)
     }
 
     /// Whether `peer` may be asked `have` about `community` at `now`, at
@@ -758,6 +771,17 @@ impl Db {
         files(rows)
     }
 
+    /// Bytes of the files this node holds for `community`.
+    pub(crate) fn community_held_bytes(&self, community: &CommunityId) -> Result<u64> {
+        let held: i64 = self.conn().query_row(
+            "SELECT COALESCE(SUM(b.size), 0) FROM holds h JOIN blobs b ON b.hash = h.hash
+             WHERE h.kind = 'community' AND h.post = ?1",
+            params![community.to_string()],
+            |r| r.get(0),
+        )?;
+        Ok(held.max(0) as u64)
+    }
+
     /// What `community` holds and what it wants at `now`, in bytes: what it
     /// holds, and with it the files it would fetch, those under `target`
     /// copies elsewhere: the files' part of ADR 0047 §4.5's want.
@@ -767,18 +791,12 @@ impl Db {
         now: i64,
         target: usize,
     ) -> Result<(u64, u64)> {
-        let held: i64 = self.conn().query_row(
-            "SELECT COALESCE(SUM(b.size), 0) FROM holds h JOIN blobs b ON b.hash = h.hash
-             WHERE h.kind = 'community' AND h.post = ?1",
-            params![community.to_string()],
-            |r| r.get(0),
-        )?;
+        let held = self.community_held_bytes(community)?;
         let wanted: u64 = self
             .wanted_by_scarcity(community, now, target, i64::MAX as usize)?
             .iter()
             .map(|f| f.size)
             .sum();
-        let held = held.max(0) as u64;
         Ok((held, held + wanted))
     }
 

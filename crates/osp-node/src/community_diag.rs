@@ -462,6 +462,76 @@ pub struct Eligible {
     pub all_16: u64,
 }
 
+/// ADR 0051's exploratory variants (B to E), as the rounds met them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScarcityCounts {
+    /// Files lacked, by state, summed over the rounds: counted once a
+    /// round, as files are picked.
+    pub enough: u64,
+    pub investigate: u64,
+    pub to_copy: u64,
+    pub unknown: u64,
+    /// Of those: eligible to copy; eligible with no known holder ready nor
+    /// on disk; eligible for 24 hours of the node online or more; and,
+    /// not eligible, copied early under variant E.
+    pub eligible: u64,
+    pub eligible_no_holder: u64,
+    pub aged: u64,
+    pub early: u64,
+    /// Deferrals begun; made eligible as the file was to copy, or after
+    /// 24 hours online; closed as confirmations reached the target, as the
+    /// node held the file, or as no live record used it any more.
+    pub deferrals_begun: u64,
+    pub eligible_to_copy: u64,
+    pub eligible_waited: u64,
+    pub closed_confirmed: u64,
+    pub closed_held: u64,
+    pub closed_gone: u64,
+    /// Estimating checks taken, by what they were for (variants C to E).
+    pub checks_investigate: u64,
+    pub checks_expiring: u64,
+    pub checks_other: u64,
+    /// Download attempts answered "not hosting" by the endpoint offered as
+    /// a holder, and of those within 10 minutes of its claim, its claims
+    /// then not taken for 7 days; and partial copies: a peer that sent
+    /// some of the file, then lacked a chunk. Under variants B to E.
+    pub not_hosting: u64,
+    pub not_hosting_fresh: u64,
+    pub partial: u64,
+    /// Estimating or release checks that couldn't reach a peer, its
+    /// confirmation kept, discounted (B to E).
+    pub unreachable_kept: u64,
+}
+
+/// Each count of `ScarcityCounts`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScarcityCount {
+    Enough,
+    Investigate,
+    ToCopy,
+    Unknown,
+    Eligible,
+    EligibleNoHolder,
+    Aged,
+    Early,
+    DeferralsBegun,
+    EligibleToCopy,
+    EligibleWaited,
+    ClosedConfirmed,
+    ClosedHeld,
+    ClosedGone,
+    ChecksInvestigate,
+    ChecksExpiring,
+    ChecksOther,
+    NotHosting,
+    NotHostingFresh,
+    Partial,
+    UnreachableKept,
+}
+
+/// Kinds of `ScarcityCount`.
+const SCARCITY_COUNTS: usize = ScarcityCount::UnreachableKept as usize + 1;
+
 /// What a busy answer, or a wait for a busy peer, came in, for `Diag::busy`
 /// and `Diag::busy_skipped`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -595,6 +665,8 @@ pub struct CommunityDiag {
     pub allowance: CheckAllowance,
     #[serde(default)]
     pub eligible: Eligible,
+    #[serde(default)]
+    pub scarcity: ScarcityCounts,
 }
 
 /// Why one try of a potential peer failed.
@@ -669,6 +741,7 @@ pub(crate) struct Diag {
     intros_sent: [AtomicU64; 11],
     allowance: [AtomicU64; 8],
     eligible: [AtomicU64; 9],
+    scarcity: [AtomicU64; SCARCITY_COUNTS],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1345,6 +1418,13 @@ impl Diag {
     }
 
     /// `n` words against copies, or their ends.
+    /// `n` more of `what` (ADR 0051's variants).
+    pub(crate) fn scarcity(&self, what: ScarcityCount, n: u64) {
+        if n > 0 {
+            self.scarcity[what as usize].fetch_add(n, Relaxed);
+        }
+    }
+
     pub(crate) fn noted(&self, what: Noted, n: u64) {
         if n > 0 {
             self.selection[8 + what as usize].fetch_add(n, Relaxed);
@@ -1678,6 +1758,32 @@ impl Diag {
                     all_16: e[8],
                 }
             },
+            scarcity: {
+                let c = load(&self.scarcity);
+                ScarcityCounts {
+                    enough: c[0],
+                    investigate: c[1],
+                    to_copy: c[2],
+                    unknown: c[3],
+                    eligible: c[4],
+                    eligible_no_holder: c[5],
+                    aged: c[6],
+                    early: c[7],
+                    deferrals_begun: c[8],
+                    eligible_to_copy: c[9],
+                    eligible_waited: c[10],
+                    closed_confirmed: c[11],
+                    closed_held: c[12],
+                    closed_gone: c[13],
+                    checks_investigate: c[14],
+                    checks_expiring: c[15],
+                    checks_other: c[16],
+                    not_hosting: c[17],
+                    not_hosting_fresh: c[18],
+                    partial: c[19],
+                    unreachable_kept: c[20],
+                }
+            },
         }
     }
 }
@@ -1765,6 +1871,7 @@ tally!(PieceChecks { passed, bad_data, not_held, busy, timed_out_connecting, tim
 tally!(IntroductionsSent { sent, accepted, known, deferred, unanswered, unsaid, not_needed, acknowledged, not_yet, stopped, resumed } max {});
 tally!(CheckAllowance { rounds, rounds_node_spent, files_due, left_node, left_file, taken, refused_node, refused_file } max {});
 tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8, all_16 } max {});
+tally!(ScarcityCounts { enough, investigate, to_copy, unknown, eligible, eligible_no_holder, aged, early, deferrals_begun, eligible_to_copy, eligible_waited, closed_confirmed, closed_held, closed_gone, checks_investigate, checks_expiring, checks_other, not_hosting, not_hosting_fresh, partial, unreachable_kept } max {});
 
 macro_rules! tally_of {
     ($t:ty { $($f:ident),* }) => {
@@ -1868,7 +1975,8 @@ tally_of!(CommunityDiag {
     busy,
     intros_sent,
     allowance,
-    eligible
+    eligible,
+    scarcity
 });
 
 impl CommunityDiag {

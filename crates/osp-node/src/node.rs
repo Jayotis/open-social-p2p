@@ -184,6 +184,10 @@ pub struct SimSettings {
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.
     pub community_disk_floor: u64,
+    /// Which of ADR 0051's exploratory scarcity variants the node runs:
+    /// A, as built, unless the exploratory runs set another. A sim setting
+    /// until the maintainer chooses one.
+    pub scarcity: crate::scarcity::Scarcity,
     /// A partial-file host for the exploratory run (ADR 0047 §4.6): the
     /// node serves only this share of each file's chunks, a fixed random
     /// set of its own, and refuses any request that asks for another. It
@@ -271,6 +275,7 @@ impl Default for SimSettings {
             community_copies: crate::community_copies::TARGET_COPIES,
             community_release_delay: crate::community_copies::RELEASE_DELAY,
             community_disk_floor: health::LOW_DISK_BYTES,
+            scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             record_community_decisions: false,
             record_standing_events: false,

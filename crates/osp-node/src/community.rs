@@ -21,10 +21,12 @@ use std::{
 pub use crate::community_copies::{CommunityDecision, FileEstimate, SourceTier};
 pub use crate::community_diag::{
     AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Exclusion,
-    FetchAttempts, FetchFailures, FetchSources, Phase, PieceChecks, Place, Selection, ServedFetch,
-    TryFailure,
+    FetchAttempts, FetchFailures, FetchSources, Phase, PieceChecks, Place, ScarcityCounts,
+    Selection, ServedFetch, TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
+pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
+pub use crate::scarcity::{FetchWhy, Scarcity};
 pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
@@ -481,6 +483,8 @@ impl Core {
     /// `pull_communities`, each phase timed.
     async fn pull_communities_phases(&self) -> Result<Pulled> {
         let mut timer = Timer::new(&self.community_diag);
+        // The node's own running time, for ADR 0051's deferrals.
+        self.db.advance_online(now_ms())?;
         let expired = self.db.expire_community_pending(now_ms())?;
         if expired > 0 {
             debug!("{expired} community records waited too long and were let go");
@@ -673,6 +677,7 @@ impl Core {
                         Ok(served) => {
                             answered = true;
                             self.note_not_busy(&peer);
+                            self.note_reach(community, &peer, true);
                             if is_try && !served {
                                 self.try_failed(community, &peer, false)?;
                             }
@@ -683,6 +688,7 @@ impl Core {
                             // Busy isn't unanswered: the peer waits out its
                             // delay instead of the hour (§4.2, busy peers).
                             let busy = is_busy(&e);
+                            self.note_reach(community, &peer, busy);
                             if busy {
                                 let path = if is_try {
                                     BusyPath::Try
@@ -782,6 +788,16 @@ impl Core {
             // lately, till its delay ends (§4.2, busy peers).
             let now = now_ms();
             let evidence = self.db.source_evidence(community, &blob, now)?;
+            // ADR 0051's variants B to E: known holders only, none out of
+            // reach lately.
+            let (ready, explore) = if self.sim.scarcity.states() {
+                let away = self.db.peers_away(community, now)?;
+                let mut ready = ready;
+                ready.retain(|p| !away.contains(p));
+                (ready, 0)
+            } else {
+                (ready, crate::community_copies::EXPLORE_A_FETCH)
+            };
             let (waited, ready): (Vec<EndpointId>, Vec<EndpointId>) =
                 ready.into_iter().partition(|p| self.busy.waiting(p, now));
             for p in &waited {
@@ -789,7 +805,7 @@ impl Core {
                     diag.busy_skipped(BusyPath::Fetch);
                 }
             }
-            let ranked = rank_sources(ready, &evidence, now);
+            let ranked = rank_sources(ready, &evidence, now, explore);
             let tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
             let peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             log.push(|| crate::standing_events::StandingEvent::FileAsked {
@@ -894,6 +910,7 @@ impl Core {
             .collect();
         diag.selection_attempts(&attempts);
         let now = now_ms();
+        let states = self.sim.scarcity.states();
         for (n, o) in &seen.per_source {
             // Busy says nothing of its copy: it waits out its delay (§4.2, busy peers).
             match o {
@@ -902,6 +919,33 @@ impl Core {
                     self.note_not_busy(n)
                 }
                 Outcome::Unreachable | Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
+            }
+            match o {
+                Outcome::Unreachable => self.note_reach(community, n, false),
+                Outcome::Completed
+                | Outcome::NotHosting
+                | Outcome::BadData
+                | Outcome::Stopped
+                | Outcome::Busy => self.note_reach(community, n, true),
+                Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
+            }
+            // ADR 0051's variants B to E: the endpoint offered as a holder
+            // answered that it doesn't host the file. Its copy goes, and
+            // within 10 minutes of its claim its claims aren't taken for 7
+            // days, as a failed check rules. A peer that sent part, then
+            // lacked a chunk, holds part of it: counted apart.
+            if states && *o == Outcome::NotHosting {
+                use crate::community_diag::ScarcityCount;
+                if seen.partial.contains(n) {
+                    diag.scarcity(ScarcityCount::Partial, 1);
+                } else {
+                    diag.scarcity(ScarcityCount::NotHosting, 1);
+                    let fresh_since = now - crate::db::community_copies::FRESH_CLAIM_MS;
+                    if self.db.note_not_hosting(community, blob, n, fresh_since)? {
+                        self.db.doubt_claims(community, n, now)?;
+                        diag.scarcity(ScarcityCount::NotHostingFresh, 1);
+                    }
+                }
             }
             let (why, noted) = match o {
                 Outcome::NotHosting => (Unheld::SaidNo, Noted::NoFetch),
@@ -1914,7 +1958,7 @@ fn introduction_outcome(taken: Referral) -> IntroductionOutcome {
 }
 
 /// `v` in a random order.
-pub(crate) fn shuffled(mut v: Vec<EndpointId>) -> Vec<EndpointId> {
+pub(crate) fn shuffled<T>(mut v: Vec<T>) -> Vec<T> {
     v.sort_by_cached_key(|_| {
         let mut bytes = [0; 8];
         let _ = getrandom::fill(&mut bytes);
@@ -2548,6 +2592,12 @@ impl Node {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
         )
+    }
+
+    /// The deferral clocks the node keeps (ADR 0051, variants B to E):
+    /// for `osp-sim`, to show they stay bounded.
+    pub fn community_deferrals(&self) -> Result<usize> {
+        self.core.db.deferral_count()
     }
 
     /// Notes `peer` as a confirmed copy of `blob` for `community` now, as
