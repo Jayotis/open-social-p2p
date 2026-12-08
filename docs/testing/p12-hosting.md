@@ -594,3 +594,75 @@ The harness gains diagnostics, none of them changing what a node does:
 5. **The midnight stall is described, if it recurs.** Hour by hour through day 3: which allowance was spent, how many files were left out before checks were chosen, what the picks went to by the file's age and its holders online, and how many wanted pairs were of files 3 or more others held online. One run suggests a mechanism; it doesn't establish one.
 
 Run: `osp-hosting growth --seed 101 --subscribers 300 --days 6 --wait-secs 1 --perf-hours 96,120 --clock-start 2026-12-07T13:47:48.382Z`, decisions recorded, pinned to 8 cores. Then the same binary file runs again with the same command (run E's repeat), so the differences between the two measure how much runs differ on their own. Nothing about scarcity changes before both are reviewed.
+
+### Part 1's diagnostic: run E (2026-12-07 and 08)
+
+Run E is run D2 with introductions apart from asks for referrals (#427), on D2's fixed clock: hour 0 was 2026-12-07T13:47:48.6Z, so its UTC days began at test hours 10.2, 34.2, 58.2, 82.2, 106.2 and 130.2. The same binary file ran three times with the same command. Run e2 is the measured run and e3 its repeat, one after the other on an idle machine; run e ran earlier while the machine was in use, and is a third sample. Each took about 2 hours of wall time.
+
+| Mark (part 1's, at 300 subscribers) | Run C | Run D | Run D2 | Run e2 | Run e3 | Run e |
+| --- | --- | --- | --- | --- | --- | --- |
+| The founder isn't the source, from day 3 (file bytes on days 3 / 4 / 5) | **Missed:** 15.1 / 18.5 / 18.4% | **Missed:** 12.5 / 21.1 / 16.7% | **Missed:** 11.5 / 21.5 / 26.6% | **Missed:** 8.8 / 24.7 / 16.3% | **Missed:** 11.4 / 27.0 / 17.6% | **Missed:** 8.9 / 19.0 / 18.8% |
+| The founder's upload doesn't grow | Met: 1.30× | Met: 1.14× | Met: 1.61× | Met: 0.82× | Met: 1.00× | Met: 0.88× |
+| Newcomers find 3 peers other than Alice in their first day (of 284 online all of it) | **Missed:** 214 | **Missed:** 232 | **Missed:** 213 | **Missed:** 280 | **Missed:** 280 | **Missed:** 279 |
+| Newcomers serve a record or a whole file (of 300) | **Missed:** 264 | **Missed:** 280 | **Missed:** 268 | Met: 300 | Met: 300 | Met: 300 |
+| Copies spread | Met | Met | Met | Met | Met | Met |
+| Shared fairly: the top 1% sent at most 10% on day 5 | Met: 5.9% | Met: 6.4% | Met: 6.8% | Met: 7.8% | Met: 6.8% | Met: 9.6% |
+
+**Its aims, judged.**
+
+1. **Every mark is reported against runs C, D and D2,** above, none changed. Newcomers' work is met for the first time, in all three runs. The founder's share and newcomers' peers are missed in all three.
+2. **Run D's aims 1 to 3 are met again,** in all three runs. No piece check of a peer online was out of reach with a busy close as its cause, and no potential peer was excluded. Busy checks of a confirmed copy kept it confirmed (e2: 3 on day 4 and 52 on day 5; e3: 6 and 102). One busy answer in e2 came during a wait, on day 2, to an ask made before the wait began, as run D's aim 3 allows. The unreachable checks of a peer online that failed after connecting had all been closed by the checking node before the pool handed them over (e2: 43 on days 2 to 5; e3: 27; e: 58): the pool defect recorded under run D2.
+3. **Introductions keep to the amendment.** The sending nodes counted each introduction sent and each one not sent, by why. The receivers' counts agree with theirs every day in all three runs: taken with accepted, known with known, and too many and full with deferred. The harness doesn't check the rules pair by pair; they hold by the node's code and its tests. 301 times in e2 a node stopped introducing itself at 4 peers, and none started again. At day 5's end no subscriber was still introducing itself.
+
+   | | Run D2 | Run e2 | Run e3 |
+   | --- | --- | --- | --- |
+   | Introductions received, days 0 to 5 | 98,193 | 914 | 910 |
+   | Turned away as too many | 48,040 | 10 | 6 |
+   | Newcomers with 3 peers other than Alice in their first day (of 284) | 213 | 280 | 280 |
+   | Hours to them: median / 90th | 2 / 10 | 2 / 4 | 2 / 4 |
+
+4. **The subscribers stayed one graph.** At every day's end in all three runs, with Alice left out, the subscribers formed one group, with none outside it and none without a subscriber as a peer. The most named 1% held 2.5% to 6.9% of the names (the most on day 0, with 30 subscribers). On day 5 the median subscriber was named a peer by 52 others in e2 and 50 in e3, but by 19 in run e: the run with the machine in use came out with fewer peers named, the reason the measured pair ran on an idle machine.
+5. **The midnight stall recurred, and didn't end at a UTC midnight.** From hour 75 to 77, fetches completed fell below 50 an hour and stayed there to the run's end, while the nodes went on picking files.
+
+   | | Run e2 | Run e3 | Run e |
+   | --- | --- | --- | --- |
+   | Hours with fewer than 50 fetches completed | 75 to 143 | 77 to 143 | 76 to 143 |
+   | Fetches completed an hour in them | 1 to 40 | 1 to 38 | 1 to 45 |
+   | Files picked an hour in them | 123 to 1,224 | 208 to 892 | 249 to 1,179 |
+   | Nodes with all 600 checks spent, in any hour | 0 | 0 | 0 |
+   | Checks left on the median node at hour 143 | 371 | 371 | 375 |
+   | File-rounds due a check left out as the file had had its 2, days 3 / 4 / 5 | 98.3 / 98.0 / 97.7% | 98.3 / 98.0 / 97.7% | 98.3 / 98.0 / 97.7% |
+   | Wanted pairs of a file 3 or more others held online, hours 72 to 143: the median hour (the least) | 97% (85%) | 100% (87%) | 100% (91%) |
+   | Picks of a file with no copy confirmed elsewhere, days 3 / 4 / 5 | 93 / 99 / 100% | 93 / 99 / 99% | 94 / 99 / 100% |
+   | Downloads with no known holder among their sources, days 3 / 4 / 5 | 92 / 99 / 99% | 93 / 99 / 99% | 94 / 99 / 99% |
+
+   - **It isn't the node's 600.** No node spent its 600 checks in any hour of the three runs. Run D2's likely mechanism is ruled out.
+   - **The file's 2 a UTC day is the allowance that binds.** About 98% of the file-rounds due a check on days 3 to 5 were left out as the file had had its 2 that day, the same in all three runs to 0.1%, and it refused another 22,000 to 35,000 checks a day once they were chosen.
+   - **The files wanted were mostly well held.** Nearly every wanted pair from hour 72 was of a file 3 or more other nodes held online. Nearly every pick on days 4 and 5 was of a file the picking node had confirmed no copy of, and nearly every download had no known holder among its sources, so it explored peers nothing current was known of. Those said they didn't hold it or weren't reached: on day 5 of e2, 17,091 and 17,876 of 34,973 attempts. A node that didn't know where a file was treated it as a file to fetch.
+   - **A midnight resets the file's 2, but no fetches follow.** In the hour each UTC day turned (test hours 82, 106 and 130), 30,500 to 36,700 checks passed and the wanted pairs fell (e2, hour 82: from 7,381 to 3,728), then climbed back through the day. Fetches completed in those hours: 1 to 34. In runs C, D and D2 fetches came back for an hour or two after the midnight that followed hour 73 (D2: 73 and 238 in hours 84 and 85); in run E they didn't. Why isn't known.
+   - **New files still spread.** Copies spread is met in all three runs. In e2, files posted on days 3 to 5 had 3 holders other than Alice 0 to 2 hours after posting at the median and 2 to 7 hours at the 90th, and the sampled fetches got 239 to 240 of 240 a day.
+   - **What it cost.** Failed fetches on days 2 to 5: 53,683 in e2 and 48,127 in e3, against D2's 23,845. Fewer picks found no peers to fetch from (D2: 2,872, 2,742 and 1,518 on days 3 to 5; e2: 479, 480 and 6), so more fetches started, and failed. And as the other subscribers fetched few whole files (e2: 111 on day 4 and 137 on day 5, Alice 115 and 73), Alice's share of file bytes stayed over 10%.
+   - **Hour 72, partly explained.** The picks with no peers to fetch from that began at hour 72 come at 20 an hour, one node's rate. In run E, 400 of day 3's 479 were subscriber 272's, in its first day, stranded when its only contact went away (below). It made 400 in runs C and D2 too, beside other newcomers'. Why the stall itself begins at hour 72 isn't known. In that hour the nodes online fell from 298 to 283 as day 3's absences began, the first after the last subscriber joined in hour 71, and picks rose from 215 to 1,007 (e2). The timing coincides; no cause is established.
+
+**The newcomers that stayed short.** Two are the same subscribers in every run since run C, and two circumstances account for all of them.
+
+| Subscriber | Joined (test hour) | Short in | Its contact in its first day |
+| --- | --- | --- | --- |
+| 28 | 21 | C, D, D2, e, e2, e3 | 23: online 3 of the 24 hours, away from hour 24 for more than a day |
+| 272 | 68 | C, D, D2, e, e2, e3 | 173: online 4 of the 24 hours, away from hour 72 for about 46 hours |
+| 251 | 66 | D2, e2, e3 | 126: online all of it |
+| 250 | 66 | e2 | 104: online all of it |
+| 287 | 70 | e3 | 252: online all of it |
+| 220, 260, 290 | 62, 67, 70 | e | 218, 177 and 7: online all of it |
+
+- **A contact away (28 and 272).** The seed fixes who joins when, through whom, and who goes away when, so these two meet the same absence in every run: a reproducible gap, not variation between runs. Each introduced itself to its contact, which took it, asked it for referrals once or twice, was answered empty, and then had no one else to ask until its contact came back. Subscriber 272 is the node behind the picks with no peers to fetch from on day 3: 400 in its first day, in runs C, D2 and E. Six newcomers online all their first day had a contact away for more than half of it, the same six in every run; four of them found their peers anyway.
+- **A contact online that answered empty (the others).** A subscriber refers only its reachable peers, and only to a reachable peer, which a node becomes by serving it a checked record it lacked (ADR 0047 §4.2). These newcomers' contacts took their introductions and answered all 7 asks of the day empty: none had stored a new record from the newcomer in its first day. Whether the contact tried the newcomer and found nothing new, or didn't try it, isn't recorded pair by pair. All of them joined in hours 62 to 70, the last hours of the joining. In e2 and in e3, 2 of the 51 that joined in hours 66 to 71 with a contact online stayed short, and none of the 227 that joined earlier with a contact online. Which of the late ones stay short varies from run to run.
+
+**Also in run E.**
+
+- **Two runs on their own differ about this much.** Between e2 and e3: the founder's share on day 3, 8.8% and 11.4%; Alice's upload ratio, 0.82× and 1.00×; picks on day 5, 22,307 and 16,570; failed fetches on days 2 to 5, 53,683 and 48,127. Fetches completed on days 3 to 5 (1,243, 226 and 210; 1,187, 246 and 202), introductions sent (914 and 911) and newcomers with their peers (280 and 280) came out nearly the same.
+- **A node's round took 47.2 ms of CPU in e2 and 47.9 in e3** (D2: 45.8).
+
+**Open findings in run E.** Its missed marks are recorded as missed: the founder's share and newcomers' peers. They stay open findings, not exceptions. So do the stall from hour 72, which no longer ends at a UTC midnight, the newcomers whose only contact is away, those whose contact answers empty, and the pool's closed connections.
+
+**Acceptance (the maintainer, 2026-12-08):** run E is accepted, and the introductions amendment stays. The two overnight runs establish a substantial and reproducible improvement in newcomers' participation without splitting the network. The short newcomers are looked into without delaying scarcity. Scarcity comes next, as an ADR proposal before any implementation, keeping three decisions apart: which files need investigating, their availability uncertain; which need another copy, on evidence that justifies one; and which copies can be released, on enough freshly verified copies elsewhere. Release stays strict: unverified claims are never enough to delete a copy that may be needed. The proposal addresses the file's 2 checks a day, repeated unsuccessful picks, too many copies of the back catalogue, and the hour-72 transition. Alternative policies are explored in smaller controlled runs before another full measured run, with dishonest claims, busy holders, files really scarce, subscribers leaving, and budgets nearly full. The marks, the 3-copy target and the release delay don't change unless a separate design review finds a reason. Measured runs keep the fixed clock and an idle machine, and the chosen correction is repeated before any run at 1,000 subscribers.
