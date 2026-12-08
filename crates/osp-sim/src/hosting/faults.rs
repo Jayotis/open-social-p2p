@@ -225,7 +225,9 @@ pub struct Meta {
     pub first_claims: Vec<(usize, usize, usize, i64)>,
     pub haves: usize,
     pub wall_secs: u64,
-    /// The test clock at hour 0, in Unix milliseconds.
+    /// The test clock at hour 0, in Unix milliseconds; 0 in runs before
+    /// it was kept.
+    #[serde(default)]
     pub hour0_ms: i64,
 }
 
