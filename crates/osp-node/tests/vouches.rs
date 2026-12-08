@@ -21,7 +21,7 @@ use iroh::{
     address_lookup::MemoryLookup,
     endpoint::{Connection, presets},
 };
-use osp_node::{Config, Node};
+use osp_node::{Config, Node, SimSettings};
 use osp_proto::{
     Announce, Note, ObjectId, Payload, Person, PublicKey, SOCIAL_ALPN, SignedObject, Vouch,
     VouchKind,
@@ -35,13 +35,19 @@ async fn start(root: &Path, name: &str) -> Node {
     start_with(root, name, false).await
 }
 
-/// Starts a node, with `vouchers` on or off (ADR 0029).
+/// Starts a node, with `vouchers` on or off (ADR 0029). It gathers its
+/// owner's side only when asked: on its own, it would at a random moment
+/// in its first 10 minutes, once within a test's first second.
 async fn start_with(root: &Path, name: &str, vouchers: bool) -> Node {
     let home = root.join(name.to_lowercase());
     let mut config = Config::local_test(name);
     config.replies.vouchers = vouchers;
     Node::init(&home, &config).unwrap();
-    Node::spawn(&home).await.unwrap()
+    let sim = SimSettings {
+        gather_side_daily: false,
+        ..SimSettings::default()
+    };
+    Node::spawn_sim(&home, sim).await.unwrap()
 }
 
 async fn call(node: &Node, req: ClientRequest) -> ClientResponse {

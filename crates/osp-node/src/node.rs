@@ -219,6 +219,10 @@ pub struct SimSettings {
     /// Run a community round every few minutes of real time. `osp-sim`
     /// turns it off to run every round itself, on the test clock.
     pub own_community_rounds: bool,
+    /// Gather the owner's side once a day on its own, first at a random
+    /// moment within 10 minutes of starting. Tests that see what asking does
+    /// turn it off, as it may come within their first second.
+    pub gather_side_daily: bool,
     /// The node sends and receives through this simulated network instead
     /// of IP sockets (`simnet`). Its config should have relays disabled.
     #[cfg(feature = "sim")]
@@ -276,6 +280,7 @@ impl Default for SimSettings {
             ignore_sponsoring_limits: false,
             send_unasked: false,
             own_community_rounds: true,
+            gather_side_daily: true,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
             #[cfg(feature = "sim")]
             network: None,
@@ -1038,7 +1043,14 @@ impl Node {
         let resharers = tokio::spawn(hosting::resharers_loop(core.clone()));
         let replies = tokio::spawn(replying::send_loop(core.clone()));
         let vouches = tokio::spawn(vouches::vouches_loop(core.clone()));
-        let side = tokio::spawn(vouches::gather_loop(core.clone()));
+        let side = tokio::spawn({
+            let core = core.clone();
+            async move {
+                if core.sim.gather_side_daily {
+                    vouches::gather_loop(core).await;
+                }
+            }
+        });
         let opened = tokio::spawn(crate::opened::sweep_loop(core.clone()));
         let hide_list = tokio::spawn(crate::hide_list::fetch_loop(core.clone()));
         let tag_groups = tokio::spawn(crate::groups::pass_loop(core.clone()));

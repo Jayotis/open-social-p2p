@@ -82,6 +82,9 @@ fn voucher_subjects(node: &Node, community: &CommunityId) -> Vec<osp_proto::Publ
 
 #[tokio::test(flavor = "multi_thread")]
 async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
+    // It counts UTC days: run from a midday, so no midnight comes between
+    // the days it moves to.
+    osp_proto::clock::to_next_midday();
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(79);
     let alices_node = start(dir.path(), &net, "Alice", true).await;
