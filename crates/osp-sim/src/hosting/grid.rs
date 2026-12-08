@@ -525,6 +525,12 @@ fn log(
             l.peer = index.get(&peer).copied();
             l.failed = failed;
         }
+        CommunityDecision::Eligible { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("eligible".into(), file(&blob), hour_of(at_ms))
+        }
+        CommunityDecision::DeferralClosed { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("deferral_closed".into(), file(&blob), hour_of(at_ms))
+        }
     }
     l
 }

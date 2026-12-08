@@ -45,6 +45,7 @@ pub(crate) mod partners;
 mod profiles;
 mod replies;
 mod reply_backup;
+pub(crate) mod scarcity;
 mod sent_replies;
 pub(crate) mod subscriptions;
 pub(crate) mod tags;
@@ -1629,6 +1630,29 @@ const MIGRATIONS: &[&str] = &[
     // A potential peer's tries that it answered busy (ADR 0047 §4.2, busy peers): one
     // that ran out of tries with any of them busy is dropped, not excluded.
     "ALTER TABLE community_peers ADD COLUMN busy_tries INTEGER NOT NULL DEFAULT 0;",
+    // ADR 0051's exploratory variants (`db::scarcity`): the node's own
+    // running time; a deferral clock, in that time, for each community file
+    // it lacks and can't yet tell is scarce; the estimating checks of the
+    // last 24 hours, for the rolling allowances; and when each community
+    // peer was last out of reach, not as busy.
+    "CREATE TABLE node_online (
+        id        INTEGER PRIMARY KEY CHECK (id = 0),
+        online_ms INTEGER NOT NULL,
+        last_ms   INTEGER NOT NULL
+    );
+    CREATE TABLE community_deferrals (
+        community   TEXT NOT NULL,
+        blob        TEXT NOT NULL,
+        since_ms    INTEGER NOT NULL,
+        eligible_ms INTEGER,
+        PRIMARY KEY (community, blob)
+    );
+    CREATE TABLE community_check_times (
+        at_ms INTEGER NOT NULL,
+        blob  TEXT NOT NULL
+    );
+    CREATE INDEX community_check_times_by_time ON community_check_times(at_ms);
+    ALTER TABLE community_peers ADD COLUMN unreached_ms INTEGER;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9139,6 +9163,8 @@ pub(crate) mod tests {
                      DROP TABLE tag_act_counts;
                      DROP TRIGGER tag_act_copies_held_again;
                      DROP TABLE tag_pairs_marked;
+                     DROP TABLE node_online; DROP TABLE community_deferrals;
+                     DROP TABLE community_check_times;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

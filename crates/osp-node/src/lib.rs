@@ -51,6 +51,7 @@ mod profiles;
 mod relays;
 mod replies;
 mod replying;
+mod scarcity;
 #[cfg(feature = "sim")]
 pub mod simnet;
 mod sky;

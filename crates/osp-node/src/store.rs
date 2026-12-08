@@ -454,6 +454,7 @@ impl ContentStore {
             failure,
             attempts: tally.attempts,
             per_source: std::mem::take(&mut tally.per_source),
+            partial: std::mem::take(&mut tally.partial),
         }
     }
 
@@ -1157,7 +1158,10 @@ impl ContentStore {
             bytes: 0,
             took: Duration::ZERO,
             first_byte: None,
+            partial: false,
         };
+        // Whether it ended lacking a chunk, past the blob's header.
+        let mut lacked_a_chunk = false;
         let left = || deadline.left();
         let pool = via.unwrap_or_else(|| self.pool_for(&source));
         let blob = request.hash.fmt_short();
@@ -1268,6 +1272,7 @@ impl ContentStore {
                         Ok(Some(GetProgressItem::Done(_))) => break Outcome::Completed,
                         Ok(Some(GetProgressItem::Error(e))) => {
                             debug!(node = %node.fmt_short(), "download attempt failed: {e:#}");
+                            lacked_a_chunk = partial_copy(&e);
                             break outcome_of(&e);
                         }
                     }
@@ -1287,6 +1292,7 @@ impl ContentStore {
             }
         };
         attempt.took = started.elapsed();
+        attempt.partial = lacked_a_chunk && attempt.outcome == Outcome::NotHosting;
         attempt
     }
 
@@ -1843,6 +1849,9 @@ struct Attempt {
     took: Duration,
     /// From asking to the first bytes, if any came.
     first_byte: Option<Duration>,
+    /// Not hosting, as it lacked a chunk past the blob's header: it holds
+    /// part of it, if anything.
+    partial: bool,
 }
 
 /// What a fetch's attempts brought, for its event: the bytes each node
@@ -1857,6 +1866,8 @@ struct Tally {
     attempts: AttemptCounts,
     /// Each attempt's node and how it ended, in order.
     per_source: Vec<(EndpointId, Outcome)>,
+    /// The nodes whose "not hosting" was a partial copy (`Attempt::partial`).
+    partial: Vec<EndpointId>,
     /// Why the download failed, set where it does.
     failure: Option<DownloadFailure>,
 }
@@ -1898,6 +1909,10 @@ pub(crate) struct Observed {
     pub attempts: AttemptCounts,
     /// Each attempt's node and how it ended, in order.
     pub per_source: Vec<(EndpointId, Outcome)>,
+    /// Of those that ended "not hosting", the ones that sent the blob's
+    /// header and then lacked a chunk: a partial copy, not an attributable
+    /// "not hosting" (ADR 0051).
+    pub partial: Vec<EndpointId>,
 }
 
 impl Tally {
@@ -1905,6 +1920,9 @@ impl Tally {
         self.attempts.0[attempt.outcome as usize] += 1;
         let node = attempt.source.node;
         self.per_source.push((node, attempt.outcome));
+        if attempt.partial && !self.partial.contains(&node) {
+            self.partial.push(node);
+        }
         if attempt.bytes > 0 && !self.reached_at.iter().any(|(n, _)| *n == node) {
             self.reached_at.push((node, attempt.source.endpoint));
         }
@@ -2048,6 +2066,21 @@ fn outcome_of(e: &GetError) -> Outcome {
         } => Outcome::NotHosting,
         _ => Outcome::Failed,
     }
+}
+
+/// Whether `e` shows a partial copy: the node sent the blob's header, then
+/// lacked a chunk. Its refusal of the whole blob, or an answer with none of
+/// it, is attributable "not hosting"; this isn't (ADR 0051).
+fn partial_copy(e: &GetError) -> bool {
+    matches!(
+        e,
+        GetError::Decode {
+            source: DecodeError::ChunkNotFound { .. }
+                | DecodeError::ParentNotFound { .. }
+                | DecodeError::LeafNotFound { .. },
+            ..
+        }
+    )
 }
 
 /// Holds the collector back until `ready` is set.
@@ -3684,6 +3717,12 @@ mod tests {
             attempt(just_the_size.id(), KB).await.outcome,
             Outcome::NotHosting
         );
+        // A refusal, or none of the blob, is "not hosting" from the node
+        // asked; one that sent the header and then lacked a chunk holds
+        // part of it, if anything (ADR 0051).
+        assert!(!attempt(refusing.id(), KB).await.partial);
+        assert!(!attempt(silent.id(), KB).await.partial);
+        assert!(attempt(just_the_size.id(), KB).await.partial);
         assert_eq!(attempt(nowhere, KB).await.outcome, Outcome::Unreachable);
         assert_eq!(attempt(honest.id(), KB / 2).await.outcome, Outcome::Stopped);
 

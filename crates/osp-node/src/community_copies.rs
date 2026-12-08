@@ -66,16 +66,19 @@ use tracing::{debug, info};
 
 use crate::{
     busy::is_busy,
-    community_diag::{BusyPath, Heard, Noted},
+    community_diag::{BusyPath, Heard, Noted, ScarcityCount},
     config::StorageConfig,
     db::{
         community_budget::{MAX_FORMER, RecordBytes},
         community_copies::{
-            CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence, FRESH_CLAIM_MS, File, Unheld,
+            CHECKS_PER_FILE_A_DAY, CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence, FRESH_CLAIM_MS,
+            File, Unheld,
         },
         now_ms,
+        scarcity::{ClosedWhy, EligibleWhy},
     },
     node::Core,
+    scarcity::{Check, CheckGroup, FetchWhy, Wanted},
     store::{CheckFailedAt, PieceFailure, Source},
 };
 
@@ -231,7 +234,8 @@ pub(crate) struct Ranked {
 /// `known` says of each one's copy at `now` (ADR 0047 §4.4, amended
 /// 2026-12-07): those confirmed in the last 7 days, then those that claimed
 /// it in the last 2 hours, each at random among equals; then up to
-/// `EXPLORE_A_FETCH` of those nothing current is known of, at random. A
+/// `explore` of those nothing current is known of, at random:
+/// `EXPLORE_A_FETCH` under variant A, none under ADR 0051's B to E. A
 /// peer whose latest word is against the file (`Evidence::unheld`) is left
 /// out, whatever it passed before; a claim or a confirmation after that
 /// word brings it back. Nothing here is held against a peer.
@@ -239,6 +243,7 @@ pub(crate) fn rank_sources(
     ready: Vec<EndpointId>,
     known: &HashMap<EndpointId, Evidence>,
     now: i64,
+    explore: usize,
 ) -> Ranked {
     let mut tiers: [Vec<EndpointId>; 3] = Default::default();
     let mut avoided = 0;
@@ -255,7 +260,7 @@ pub(crate) fn rank_sources(
         }
     }
     let [confirmed, claimed, unknown] = tiers.map(crate::community::shuffled);
-    let unexplored = unknown.len().saturating_sub(EXPLORE_A_FETCH);
+    let unexplored = unknown.len().saturating_sub(explore);
     let sources = confirmed
         .into_iter()
         .map(|p| (p, SourceTier::Confirmed))
@@ -263,7 +268,7 @@ pub(crate) fn rank_sources(
         .chain(
             unknown
                 .into_iter()
-                .take(EXPLORE_A_FETCH)
+                .take(explore)
                 .map(|p| (p, SourceTier::Explored)),
         )
         .collect();
@@ -284,12 +289,38 @@ pub type FileEstimate = (BlobHash, Vec<(EndpointId, i64)>);
 /// estimate the decision used, none if no copy was confirmed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommunityDecision {
-    /// A file planned to be fetched, with the copies counted elsewhere.
+    /// A file planned to be fetched, with the copies counted elsewhere,
+    /// and under ADR 0051's variants B to E the fresh claims of peers not
+    /// confirmed, and why it was eligible.
     Fetch {
         community: CommunityId,
         blob: BlobHash,
         copies: usize,
         newest_ms: Option<i64>,
+        claimed: usize,
+        why: FetchWhy,
+        at_ms: i64,
+    },
+    /// A file's deferral made it eligible to copy (ADR 0051, B to E): it
+    /// was to copy, or waited 24 hours of the node online. Online times
+    /// are the node's own running time.
+    Eligible {
+        community: CommunityId,
+        blob: BlobHash,
+        why: EligibleWhy,
+        began_online_ms: i64,
+        online_ms: i64,
+        at_ms: i64,
+    },
+    /// A file's deferral closed (ADR 0051, B to E): its confirmed copies
+    /// reached the target, the node held it, or no live record used it.
+    DeferralClosed {
+        community: CommunityId,
+        blob: BlobHash,
+        why: ClosedWhy,
+        began_online_ms: i64,
+        eligible_online_ms: Option<i64>,
+        online_ms: i64,
         at_ms: i64,
     },
     /// A wanted file with no room: the one the room is held for while
@@ -500,7 +531,7 @@ impl Core {
     }
 
     /// Keeps `decision` for the simulator, if it's recording.
-    fn record(&self, decision: impl FnOnce() -> Result<CommunityDecision>) {
+    pub(crate) fn record(&self, decision: impl FnOnce() -> Result<CommunityDecision>) {
         if !self.recording() {
             return;
         }
@@ -534,7 +565,19 @@ impl Core {
             if sub.state == SubscriptionState::Checking {
                 continue;
             }
-            let (media, media_want) = self.db.community_wants(&sub.community, now, target)?;
+            // Under ADR 0051's variants B to E, only eligible files with a
+            // known holder are wanted.
+            let (media, media_want) = if self.sim.scarcity.states() {
+                let held = self.db.community_held_bytes(&sub.community)?;
+                let wanted: u64 = self
+                    .wanted(&sub.community, now, usize::MAX, false)?
+                    .iter()
+                    .map(|w| w.file.size)
+                    .sum();
+                (held, held + wanted)
+            } else {
+                self.db.community_wants(&sub.community, now, target)?
+            };
             let records = self.db.community_record_bytes(&sub.community)?;
             let limit = sub.limit_mb.map(|mb| mb.saturating_mul(1 << 20));
             // One that passed records over for room wants more than it
@@ -584,6 +627,7 @@ impl Core {
     pub(crate) async fn fit_community_room(&self) -> Result<()> {
         let now = now_ms();
         self.db.prune_copies(now)?;
+        self.db.prune_scarcity(now)?;
         let mut freed = Vec::new();
         let floor = self.community_room.floor.load(Ordering::Relaxed);
         let under = self.store.disk_free().is_some_and(|free| free < floor);
@@ -768,6 +812,13 @@ impl Core {
     pub(crate) async fn survey_copies(&self, community: &CommunityId) -> Result<()> {
         let now = now_ms();
         let peers = crate::community::shuffled(self.db.reachable_ready(community, now)?);
+        // Under ADR 0051's variants B to E, the files that need answers
+        // are asked about first, within the same `have`s.
+        let first = if self.sim.scarcity.states() {
+            self.unresolved(community, now)?
+        } else {
+            Default::default()
+        };
         let mut asked = 0;
         for peer in peers {
             if asked == HAVE_PEERS || !self.db.subscription_active(community)? {
@@ -781,7 +832,7 @@ impl Core {
                 continue;
             }
             asked += 1;
-            let files = self.db.files_to_ask(community, MAX_HAVE_BLOBS)?;
+            let files = self.db.files_to_ask(community, MAX_HAVE_BLOBS, &first)?;
             if files.is_empty() {
                 return Ok(());
             }
@@ -825,21 +876,52 @@ impl Core {
             let (due, at_two, node_spent) = self.db.checks_left_out(community, now)?;
             self.community_diag.allowance_round(due, at_two, node_spent);
         }
-        for (blob, size, peer) in self.db.claims_to_check(community, now, CHECKS_A_ROUND)? {
+        let checks: Vec<Check> = if self.sim.scarcity.checks_reallocated() {
+            self.checks_reallocated(community, now, CHECKS_A_ROUND)?
+        } else {
+            self.db
+                .claims_to_check(community, now, CHECKS_A_ROUND)?
+                .into_iter()
+                .map(|(blob, size, peer)| Check {
+                    blob,
+                    size,
+                    peer,
+                    group: None,
+                    allowance: CHECKS_PER_FILE_A_DAY,
+                })
+                .collect()
+        };
+        for c in checks {
             if !self.db.subscription_active(community)? {
                 break;
             }
-            if self.waiting_for(&peer, BusyPath::Check) {
+            if self.waiting_for(&c.peer, BusyPath::Check) {
                 continue;
             }
-            let refused = self.db.take_estimate_check_or_spent(&blob, now_ms())?;
+            // Variants C to E count a rolling 24 hours; A and B the UTC day.
+            let refused = if c.group.is_some() {
+                self.db.take_rolling_check(&c.blob, now_ms(), c.allowance)?
+            } else {
+                self.db.take_estimate_check_or_spent(&c.blob, now_ms())?
+            };
             if traced {
                 self.community_diag.allowance_take(refused);
             }
             if refused.is_some() {
                 continue;
             }
-            self.check_copy(community, &blob, size, peer, false).await?;
+            if let Some(group) = c.group {
+                self.community_diag.scarcity(
+                    match group {
+                        CheckGroup::Investigate => ScarcityCount::ChecksInvestigate,
+                        CheckGroup::Expiring => ScarcityCount::ChecksExpiring,
+                        CheckGroup::Other => ScarcityCount::ChecksOther,
+                    },
+                    1,
+                );
+            }
+            self.check_copy(community, &c.blob, c.size, c.peer, false)
+                .await?;
         }
         Ok(())
     }
@@ -863,6 +945,11 @@ impl Core {
             Ok(_) => Err(anyhow::anyhow!("it answered `have` with something else")),
             Err(e) => Err(e),
         };
+        self.note_reach(
+            community,
+            &peer,
+            held.as_ref().map_or_else(is_busy, |_| true),
+        );
         self.record(|| {
             Ok(CommunityDecision::Have {
                 community: *community,
@@ -923,6 +1010,14 @@ impl Core {
             })
         });
         let trace = self.sim.record_community_decisions;
+        self.note_reach(
+            community,
+            &peer,
+            checked.as_ref().map_or_else(
+                |e| crate::store::piece_failure(e) != PieceFailure::Unreachable,
+                |_| true,
+            ),
+        );
         let Err(e) = checked else {
             self.note_not_busy(&peer);
             self.community_diag.piece_check(None, None);
@@ -976,7 +1071,19 @@ impl Core {
                 self.community_diag.noted(Noted::NoCheck, 1);
             }
             PieceFailure::Unreachable => {
-                self.db.note_check_unanswered(community, blob, &peer)?;
+                // Under ADR 0051's variants B to E the confirmation is kept,
+                // and not counted for copying while the peer is out of
+                // reach (`db::scarcity::AWAY_FOR_MS`).
+                if !self.sim.scarcity.states() {
+                    self.db.note_check_unanswered(community, blob, &peer)?;
+                } else if self
+                    .db
+                    .confirmed_at(community, blob, &peer)?
+                    .is_some_and(|t| t >= now - CONFIRMED_FOR_MS)
+                {
+                    self.community_diag
+                        .scarcity(ScarcityCount::UnreachableKept, 1);
+                }
                 self.db
                     .note_unheld(community, blob, &peer, Unheld::Unreachable, now)?;
                 self.community_diag.noted(Noted::UnreachableCheck, 1);
@@ -1021,6 +1128,18 @@ impl Core {
         waited: &[EndpointId],
         now: i64,
     ) -> Result<Sourcing> {
+        // ADR 0051's variants B to E: known holders only.
+        if self.sim.scarcity.states() {
+            let known = self.db.source_evidence(community, blob, now)?;
+            let holds = |p: &EndpointId| known.get(p).is_some_and(|e| known_holder(e, now));
+            return Ok(if free.iter().any(holds) {
+                Sourcing::Now
+            } else if waited.iter().any(holds) {
+                Sourcing::Waiting
+            } else {
+                Sourcing::None
+            });
+        }
         if !waited.is_empty() {
             let known = self.db.source_evidence(community, blob, now)?;
             let holds = |p: &EndpointId| known.get(p).is_some_and(|e| known_holder(e, now));
@@ -1038,14 +1157,21 @@ impl Core {
     }
 
     /// How `community` would use its room in `budget` at `now`, without
-    /// taking it.
-    fn plan_room(&self, community: &CommunityId, budget: &Budget, now: i64) -> Result<Plan> {
+    /// taking it, and why each file it would fetch is wanted. With `tally`,
+    /// the files' states are counted for the diagnostic.
+    fn plan_room(
+        &self,
+        community: &CommunityId,
+        budget: &Budget,
+        now: i64,
+        tally: bool,
+    ) -> Result<(Plan, HashMap<BlobHash, Wanted>)> {
         let target = self.target_copies();
-        let wanted = self
-            .db
-            .wanted_by_scarcity(community, now, target, WANTED_LOOKAHEAD)?;
+        let wanted = self.wanted(community, now, WANTED_LOOKAHEAD, tally)?;
+        let why = wanted.iter().map(|w| (w.file.blob, *w)).collect();
+        let files = wanted.into_iter().map(|w| w.file).collect();
         let releasable = self.db.releasable_bytes(community, now, target)?;
-        Ok(plan(community, wanted, &mut budget.clone(), releasable))
+        Ok((plan(community, files, &mut budget.clone(), releasable), why))
     }
 
     /// The files `community` fetches now, at most `at_most`, the share taken
@@ -1065,7 +1191,7 @@ impl Core {
         }
         let now = now_ms();
         let target = self.target_copies();
-        let plan = self.plan_room(community, budget, now)?;
+        let (plan, why) = self.plan_room(community, budget, now, true)?;
         // A file no reachable peer may be a source of isn't picked: each
         // said lately it doesn't hold it, or couldn't be reached for it
         // (ADR 0047 §4.4, amended 2026-12-07). It's picked again once a
@@ -1077,7 +1203,13 @@ impl Core {
         // A file whose sources all answered busy lately waits for them, and
         // is picked again once their delay ends (§4.2, busy peers): a known holder that
         // is busy isn't the same as no source.
-        let ready = self.db.reachable_ready(community, now)?;
+        let mut ready = self.db.reachable_ready(community, now)?;
+        // Under ADR 0051's variants B to E, a peer out of reach lately is no
+        // source.
+        if self.sim.scarcity.states() {
+            let away = self.db.peers_away(community, now)?;
+            ready.retain(|p| !away.contains(p));
+        }
         let (waited, free): (Vec<EndpointId>, Vec<EndpointId>) =
             ready.iter().partition(|p| self.busy.waiting(p, now));
         let mut fetch: Vec<File> = Vec::new();
@@ -1099,12 +1231,15 @@ impl Core {
         }
         for f in &fetch {
             budget.take(community, f.size);
+            let w = why.get(&f.blob);
             self.record(|| {
                 Ok(CommunityDecision::Fetch {
                     community: *community,
                     blob: f.blob,
                     copies: f.copies,
                     newest_ms: self.db.newest_confirmation(community, &f.blob, now)?,
+                    claimed: w.map_or(0, |w| w.claimed),
+                    why: w.map_or(FetchWhy::Scarce, |w| w.why),
                     at_ms: now,
                 })
             });
@@ -1167,7 +1302,7 @@ impl Core {
             }
             let left = match need.entry(c) {
                 Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => e.insert(self.plan_room(&c, &budget, now)?.need),
+                Entry::Vacant(e) => e.insert(self.plan_room(&c, &budget, now, false)?.0.need),
             };
             if *left == 0 {
                 self.db.unschedule_release(&c, &blob)?;
@@ -1372,7 +1507,7 @@ mod tests {
         ]);
         for _ in 0..20 {
             let ready: Vec<EndpointId> = (1..=8).map(ep).collect();
-            let r = rank_sources(ready, &known, now);
+            let r = rank_sources(ready, &known, now, EXPLORE_A_FETCH);
             assert_eq!(r.sources[0], (ep(1), SourceTier::Confirmed));
             assert_eq!(r.sources[1], (ep(2), SourceTier::Claimed));
             assert_eq!(r.sources.len(), 2 + EXPLORE_A_FETCH);
@@ -1384,11 +1519,27 @@ mod tests {
         }
         // Among equals, at random: each unknown peer comes first sometimes.
         let firsts: BTreeSet<EndpointId> = (0..200)
-            .map(|_| rank_sources((5..=8).map(ep).collect(), &HashMap::new(), now).sources[0].0)
+            .map(|_| {
+                rank_sources(
+                    (5..=8).map(ep).collect(),
+                    &HashMap::new(),
+                    now,
+                    EXPLORE_A_FETCH,
+                )
+                .sources[0]
+                    .0
+            })
             .collect();
         assert_eq!(firsts.len(), 4);
         // No one ready: no sources.
-        assert_eq!(rank_sources(Vec::new(), &known, now), Ranked::default());
+        assert_eq!(
+            rank_sources(Vec::new(), &known, now, EXPLORE_A_FETCH),
+            Ranked::default()
+        );
+        // ADR 0051's variants B to E explore nothing: known holders only.
+        let ready: Vec<EndpointId> = (1..=8).map(ep).collect();
+        let r = rank_sources(ready, &known, now, 0);
+        assert!(r.sources.iter().all(|(_, t)| *t != SourceTier::Explored));
     }
 
     /// A small community gets all it wants; the large ones share the rest.
