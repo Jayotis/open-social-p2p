@@ -242,6 +242,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let base = SimSettings {
         community_disk_floor: 0,
         record_community_decisions: true,
+        own_community_rounds: false,
         scarcity: s.scarcity,
         ..SimSettings::default()
     };
@@ -343,14 +344,27 @@ pub async fn run(s: &Settings) -> Result<String> {
         ..Meta::default()
     };
     let mut first_claims: BTreeMap<(usize, usize, usize), i64> = BTreeMap::new();
-    let mut held: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); NODES];
+    // What each node holds at hour 0, Sub-05 away included; and what each
+    // has sent and counted so far, the setup's work, left out of hour 0.
+    let mut held: Vec<BTreeSet<usize>> = Vec::new();
+    for p in &peers {
+        held.push(
+            p.node
+                .community_held(&community)?
+                .iter()
+                .filter_map(|b| by_blob.get(b).copied())
+                .collect(),
+        );
+    }
     let mut away_until: BTreeMap<usize, i64> = BTreeMap::new();
     let mut dropped_until: BTreeMap<usize, i64> = BTreeMap::new();
     let mut alice_until: Option<i64> = None;
     let mut late_due: Vec<(i64, BlobHash)> = Vec::new();
     let mut gone = 0u64;
-    let mut traffic_start: Vec<CommunityTraffic> = vec![CommunityTraffic::default(); NODES];
-    let mut diag_start: Vec<CommunityDiag> = vec![CommunityDiag::default(); NODES];
+    let mut traffic_start: Vec<CommunityTraffic> =
+        peers.iter().map(|p| p.node.community_traffic()).collect();
+    let mut diag_start: Vec<CommunityDiag> =
+        peers.iter().map(|p| p.node.community_diag()).collect();
     let total_hours = s.days * 24;
 
     for hour in 0..total_hours {
@@ -719,7 +733,6 @@ fn log(
             n: online_ms - began_online_ms,
             ..l("closed", &blob, at_ms)
         },
-        CommunityDecision::NoRoom { blob, at_ms, .. } => l("no_room", &blob, at_ms),
         CommunityDecision::Pick { blob, at_ms, .. } => l("pick", &blob, at_ms),
         CommunityDecision::Retire {
             blob, went, at_ms, ..
@@ -757,7 +770,9 @@ fn log(
             n: tier as i64,
             ..l("attempt", &blob, at_ms)
         },
-        CommunityDecision::Have { .. } => return None,
+        // A `have` is counted as it comes; a file with no room is asked
+        // about every round, and nothing here uses it.
+        CommunityDecision::Have { .. } | CommunityDecision::NoRoom { .. } => return None,
     })
 }
 
@@ -1239,6 +1254,7 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
     // The longest an eligible file waited for its fetch, by node.
     let mut first_eligible: HashMap<(usize, usize), i64> = HashMap::new();
     let mut waits: Vec<f64> = Vec::new();
+    let mut no_fetch_needed = 0;
     for l in logged {
         let Some(f) = l.file else { continue };
         match l.kind.as_str() {
@@ -1250,12 +1266,19 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
                     waits.push((l.min - at) as f64 / 60.0);
                 }
             }
+            // Confirmed elsewhere, or no longer used: no fetch was needed.
+            "closed"
+                if l.what.as_deref() != Some("Held")
+                    && first_eligible.remove(&(l.node, f)).is_some() =>
+            {
+                no_fetch_needed += 1;
+            }
             _ => {}
         }
     }
     let _ = writeln!(
         out,
-        "- Hours from eligible to the fetch: {}; eligible and never fetched by the node: {}",
+        "- Hours from eligible to the fetch: {}; eligible, then no fetch needed (confirmed elsewhere, or no longer used): {no_fetch_needed}; eligible and still waiting at the end: {}",
         spread(waits.clone(), waits.len()),
         first_eligible.len()
     );
@@ -1357,17 +1380,19 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
             tiers[2]
         );
     }
-    let honest_dropped = logged
-        .iter()
-        .filter(|l| {
-            l.kind == "check"
-                && l.what.as_deref() == Some("NotHeld")
-                && l.peer.is_some_and(|p| !liar(p))
-        })
-        .count();
+    let not_held = |of: &dyn Fn(usize) -> bool| {
+        logged
+            .iter()
+            .filter(|l| {
+                l.kind == "check" && l.what.as_deref() == Some("NotHeld") && l.peer.is_some_and(of)
+            })
+            .count()
+    };
+    let honest_dropped = not_held(&|p| !liar(p) && !PARTIAL.contains(&p));
+    let partial_failed = not_held(&|p| PARTIAL.contains(&p));
     let _ = writeln!(
         out,
-        "\n- Checks of honest peers answered \"not held\" (a copy let go between claim and check): {honest_dropped}"
+        "\n- Checks answered \"not held\" by honest whole-file holders (a copy let go between claim and check): {honest_dropped}; by the partial-file hosts: {partial_failed}"
     );
     // The late liar: how long Sub-03's targets took to be eligible, against
     // its controls.
@@ -1393,6 +1418,10 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
     );
     let caught_share = format!("{} of {}", caught.len(), first_claim.len());
     key.row("Sources tried at liars", at_liars);
+    key.row(
+        "Checks \"not held\" by honest whole-file holders",
+        honest_dropped,
+    );
     key.row("Liars caught, of node-liar pairs lied to", caught_share);
     key.row(
         "Targets eligible after (hours, median / most)",
