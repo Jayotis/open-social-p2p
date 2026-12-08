@@ -35,9 +35,9 @@ use iroh::{
 use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, SignedObject,
     community::{
-        COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, HeldRecord, MAX_GET_IDS,
-        MAX_GET_PAGE_BYTES, MAX_HAVE_BLOBS, MAX_IDS_PAGE, MAX_REFERRALS, Participation, Scope,
-        Withdrawal,
+        COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, HeldRecord,
+        IntroductionOutcome, MAX_GET_IDS, MAX_GET_PAGE_BYTES, MAX_HAVE_BLOBS, MAX_IDS_PAGE,
+        MAX_REFERRALS, Participation, Scope, Withdrawal,
     },
     framing::{read_frame_max, write_frame},
     rfc3339_from_ms,
@@ -58,11 +58,12 @@ use crate::{
     },
     db::{
         BlobHold,
-        community_peers::{ReferralTurn, TriesOut},
+        community_peers::{Referral, ReferralTurn, TriesOut},
         membership_outbox::{Due as OutboxDue, Leave, Outcome},
         now_ms,
         partners::Way,
     },
+    introductions::{Answer, Due},
     node::{Core, Node},
     store::{Source, Sources},
 };
@@ -409,7 +410,9 @@ impl Core {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
                 self.community_diag.introduction(asker, taken);
                 debug!(?taken, "an introduction for {}", community.fmt_short());
-                Ok(CommunityResponse::Introduced)
+                Ok(CommunityResponse::Introduced {
+                    outcome: Some(introduction_outcome(taken)),
+                })
             }
             CommunityRequest::Ids {
                 community,
@@ -938,17 +941,22 @@ impl Core {
         }
     }
 
-    /// Introduces this node to the reachable peer `peer` and asks it for
-    /// referrals, from this node's stable, relay-only media endpoint, and
-    /// takes them as potential peers within their bounds. Once a day once
-    /// it answered with one; after an unsuccessful ask, again at least an
-    /// hour apart, up to 6 times in a rolling day, within the node's
-    /// allowance (`take_referral_turn`). The
-    /// introduction is how two new subscribers with one contact in common
-    /// come to know each other: `peer` may try this node, and once this
-    /// node has served it checked records it refers this node, and others
-    /// to it. Pulls go on from throwaway viewing endpoints, and neither
-    /// shows this node's address or machine.
+    /// After a checked pull from the reachable peer `peer`: introduces this
+    /// node to it if an introduction is due, and asks it for referrals if
+    /// that ask is due, taking them as potential peers within their
+    /// bounds; both on one connection from this node's stable, relay-only
+    /// media endpoint when both are due. Pulls go on from throwaway viewing
+    /// endpoints, and neither shows this node's address or machine.
+    ///
+    /// An introduction is due while this node needs peers, fewer than 4
+    /// usable, and not to a peer that took it or knew it in the last day
+    /// (ADR 0047 §4.2, amended for run E). It's how two new subscribers
+    /// with one contact in common come to know each other: `peer` may try
+    /// this node, and once this node has served it checked records it
+    /// refers this node, and others to it. An ask for referrals is due
+    /// once a day once it answered with one; after an unsuccessful ask,
+    /// again at least an hour apart, up to 6 times in a rolling day,
+    /// within the node's allowance (`take_referral_turn`).
     async fn ask_referrals(&self, community: &CommunityId, peer: EndpointId) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
@@ -958,27 +966,47 @@ impl Core {
         if self.waiting_for(&peer, BusyPath::Referral) {
             return Ok(());
         }
-        let (id, retry) = match self.db.take_referral_turn(community, &peer, now_ms())? {
-            ReferralTurn::Ask { id, retry } => (id, retry),
-            ReferralTurn::NotDue => return Ok(()),
+        let introduce = self.introduction_due(community, &peer)?;
+        let turn = match self.db.take_referral_turn(community, &peer, now_ms())? {
+            ReferralTurn::Ask { id, retry } => Some((id, retry)),
+            ReferralTurn::NotDue => None,
             ReferralTurn::Spent => {
                 self.community_diag.ask(Ask::Spent);
-                return Ok(());
+                None
             }
             ReferralTurn::NoAllowance => {
                 let new = self.subscribed_lately(community)?;
                 self.community_diag.ask(Ask::NoAllowance { new });
-                return Ok(());
+                None
             }
         };
-        let new = retry > 0 && self.subscribed_lately(community)?;
-        self.community_diag.ask(Ask::Asked { retry, new });
-        let asked = self.ask_referrals_of(community, peer, media).await;
-        match &asked {
-            Err(e) if is_busy(e) => self.note_busy(peer, BusyPath::Referral),
-            Err(_) => {}
-            Ok(_) => self.note_not_busy(&peer),
+        if !introduce && turn.is_none() {
+            return Ok(());
         }
+        if let Some((_, retry)) = turn {
+            let new = retry > 0 && self.subscribed_lately(community)?;
+            self.community_diag.ask(Ask::Asked { retry, new });
+        }
+        let exchange = self
+            .ask_referrals_of(community, peer, media, introduce, turn.is_some())
+            .await;
+        if exchange.busy {
+            self.note_busy(peer, BusyPath::Referral);
+        } else if exchange.answered {
+            self.note_not_busy(&peer);
+        }
+        if introduce {
+            let answer = match &exchange.introduced {
+                Some(Ok(outcome)) => Answer::from(*outcome),
+                _ => Answer::Unanswered,
+            };
+            self.introductions.sent(community, peer, now_ms(), answer);
+            self.community_diag.introduction_sent(answer);
+            debug!(?answer, "introduced to {}", peer.fmt_short());
+        }
+        let (Some((id, retry)), Some(asked)) = (turn, exchange.referrals) else {
+            return Ok(());
+        };
         let referred = matches!(&asked, Ok(peers) if !peers.is_empty());
         let waited_ms = self.db.note_referral_answer(id, referred)?;
         self.community_diag.ask(match &asked {
@@ -1003,6 +1031,26 @@ impl Core {
         Ok(())
     }
 
+    /// Whether to introduce this node to `peer` in `community` now (ADR
+    /// 0047 §4.2, amended for run E): while it has fewer than 4 usable
+    /// reachable peers, and not to a peer that took it or knew it in the
+    /// last day. Every peer counts the same, whoever runs it.
+    fn introduction_due(&self, community: &CommunityId, peer: &EndpointId) -> Result<bool> {
+        let now = now_ms();
+        let usable = self.db.reachable_ready(community, now)?.len();
+        let (needed, change) = self.introductions.needs_peers(community, usable, now);
+        if let Some(c) = change {
+            self.community_diag.introductions_changed(c);
+        }
+        let due = if needed {
+            self.introductions.due(community, peer, now)
+        } else {
+            Due::NotNeeded
+        };
+        self.community_diag.introduction_skipped(due);
+        Ok(due == Due::Yes)
+    }
+
     /// Whether `community` was subscribed to less than a day ago, for the
     /// diagnostic of referral retries.
     fn subscribed_lately(&self, community: &CommunityId) -> Result<bool> {
@@ -1012,46 +1060,81 @@ impl Core {
             .is_some_and(|s| s.since_ms > now_ms() - crate::db::carriers::DAY_MS))
     }
 
-    /// The introduction and the ask of `ask_referrals`: the referrals `peer`
-    /// answered with.
+    /// The introduction and the ask of `ask_referrals`, each if asked for,
+    /// on one connection: what became of the introduction, as the peer
+    /// answered, and the referrals it answered with. If the introduction
+    /// fails, the ask isn't made and fails with it.
     async fn ask_referrals_of(
         &self,
         community: &CommunityId,
         peer: EndpointId,
         media: &crate::endpoints::OwnEndpoint,
-    ) -> Result<Vec<EndpointId>> {
-        let conn = self
+        introduce: bool,
+        ask_peers: bool,
+    ) -> Exchange {
+        let mut exchange = Exchange::default();
+        let conn = match self
             .measured_connect(
                 ConnKind::Referral,
                 media
                     .endpoint
                     .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
             )
-            .await?;
-        let introduced = ask(
-            &conn,
-            &CommunityRequest::Introduce {
-                community: *community,
-            },
-        )
-        .await;
-        let asked = match introduced {
-            Ok(_) => {
-                ask(
-                    &conn,
-                    &CommunityRequest::Peers {
-                        community: *community,
-                    },
-                )
-                .await
+            .await
+        {
+            Ok(conn) => conn,
+            Err(e) => {
+                exchange.busy = is_busy(&e);
+                exchange.introduced = introduce.then(|| Err(anyhow!("{e:#}")));
+                exchange.referrals = ask_peers.then_some(Err(e));
+                return exchange;
             }
-            Err(e) => Err(e),
         };
+        if introduce {
+            let answer = ask(
+                &conn,
+                &CommunityRequest::Introduce {
+                    community: *community,
+                },
+            )
+            .await;
+            let introduced = match answer {
+                Ok(CommunityResponse::Introduced { outcome }) => Ok(outcome),
+                Ok(_) => Err(anyhow!("it answered `introduce` with something else")),
+                Err(e) => Err(e),
+            };
+            match &introduced {
+                Ok(_) => exchange.answered = true,
+                Err(e) => {
+                    exchange.busy = is_busy(e);
+                    if ask_peers {
+                        exchange.referrals = Some(Err(anyhow!("the introduction failed: {e:#}")));
+                    }
+                }
+            }
+            exchange.introduced = Some(introduced);
+        }
+        if ask_peers && exchange.referrals.is_none() {
+            let asked = ask(
+                &conn,
+                &CommunityRequest::Peers {
+                    community: *community,
+                },
+            )
+            .await;
+            let referrals = match asked {
+                Ok(CommunityResponse::Peers { peers }) => Ok(peers),
+                Ok(_) => Err(anyhow!("it answered `peers` with something else")),
+                Err(e) => Err(e),
+            };
+            match &referrals {
+                Ok(_) => exchange.answered = true,
+                Err(e) => exchange.busy |= is_busy(e),
+            }
+            exchange.referrals = Some(referrals);
+        }
         conn.close(0u32.into(), b"done");
-        let CommunityResponse::Peers { peers } = asked? else {
-            bail!("it answered `peers` with something else");
-        };
-        Ok(peers)
+        exchange
     }
 
     /// The owner adds a contact for a community subscribed to (ADR 0047
@@ -1806,6 +1889,30 @@ impl<'a> Timer<'a> {
     }
 }
 
+/// What came of `ask_referrals_of`: the introduction's answer and the
+/// referrals, each if asked; whether the peer answered anything, and
+/// whether it answered busy.
+#[derive(Default)]
+struct Exchange {
+    introduced: Option<Result<Option<IntroductionOutcome>>>,
+    referrals: Option<Result<Vec<EndpointId>>>,
+    answered: bool,
+    busy: bool,
+}
+
+/// The answer to an introduction that came to `taken` (ADR 0047 §4.2,
+/// amended for run E). Deferred doesn't say why: too many today, the
+/// tables full, an exclusion, or no active subscription.
+fn introduction_outcome(taken: Referral) -> IntroductionOutcome {
+    match taken {
+        Referral::Taken => IntroductionOutcome::Accepted,
+        Referral::Known => IntroductionOutcome::Known,
+        Referral::Excluded | Referral::TooMany | Referral::Full | Referral::NotSubscribed => {
+            IntroductionOutcome::Deferred
+        }
+    }
+}
+
 /// `v` in a random order.
 pub(crate) fn shuffled(mut v: Vec<EndpointId>) -> Vec<EndpointId> {
     v.sort_by_cached_key(|_| {
@@ -2235,6 +2342,29 @@ impl Node {
     /// offered. For `osp-sim`.
     pub fn take_community_served(&self) -> Vec<ServedFetch> {
         self.core.community_diag.take_served()
+    }
+
+    /// Whether this node introduces itself in `community` now: not once it
+    /// has had 4 usable peers, until it has been short of them for an hour
+    /// (ADR 0047 §4.2, amended for run E). For tests and `osp-sim`.
+    pub fn community_introducing(&self, community: &CommunityId) -> bool {
+        self.core.introductions.introducing(community)
+    }
+
+    /// The estimating checks this node has had today (UTC), and the files
+    /// that have had their 2. For `osp-sim`.
+    pub fn community_checks_today(&self) -> Result<(u64, u64)> {
+        self.core.db.estimate_checks_today(now_ms())
+    }
+
+    /// Each of `community`'s files with copies elsewhere this node has
+    /// confirmed in the last 7 days, and how many: its estimate. For
+    /// `osp-sim`.
+    pub fn community_confirmed_copies(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<(osp_proto::BlobHash, usize)>> {
+        self.core.db.confirmed_copies_by_file(community, now_ms())
     }
 
     /// Rows in each community table, by table name. For `osp-sim`.

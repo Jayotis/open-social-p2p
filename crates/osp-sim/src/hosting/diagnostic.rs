@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use super::growth::{Day, FULL_DAY_H, Hour, Newcomer, Saved};
-use super::selection;
+use super::{estimates, graph, selection};
 
 /// The peer tables of the nodes online at an hour's end, summed.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -201,6 +201,10 @@ pub fn section(hours: &[Hour], saved: &Saved) -> String {
     }
 
     referral_retries(&mut out, &by_day, days, newcomers);
+    let diag_by_day: Vec<(i64, CommunityDiag)> =
+        by_day.iter().map(|(d, x, _, _)| (*d, *x)).collect();
+    graph::introductions_sent(&mut out, &diag_by_day, hours);
+    graph::graph_section(&mut out, days);
 
     let _ = writeln!(
         out,
@@ -294,11 +298,12 @@ pub fn section(hours: &[Hour], saved: &Saved) -> String {
 
     fetch_failures(&mut out, &by_day);
     fetch_sources(&mut out, &by_day);
-    let diag_by_day: Vec<(i64, CommunityDiag)> =
-        by_day.iter().map(|(d, x, _, _)| (*d, *x)).collect();
     selection::sources_section(&mut out, &diag_by_day);
     picks(&mut out, days);
+    estimates::picks_by_age(&mut out, days);
     piece_checks(&mut out, &by_day, days);
+    estimates::allowance_by_day(&mut out, &diag_by_day);
+    estimates::by_hour(&mut out, hours, saved.hour0_ms);
     busy_peers(&mut out, &by_day, days);
     newcomers_first_day(&mut out, newcomers, exclusions);
     selection::alice_section(&mut out, days, hours);

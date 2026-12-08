@@ -41,6 +41,15 @@ pub(crate) const CHECKS_PER_FILE_A_DAY: i64 = 2;
 pub(crate) const CHECKS_A_DAY: i64 = 600;
 /// Most copies of one community waiting to be let go at once.
 pub(crate) const MAX_WAITING: i64 = 8;
+
+/// Which estimating allowance refused a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spent {
+    /// The node has had its 600 today.
+    Node,
+    /// The file has had its 2 today.
+    File,
+}
 /// How long a copy whose release was cancelled is kept before it may be
 /// picked again.
 pub(crate) const KEPT_FOR_MS: i64 = 7 * DAY_MS;
@@ -583,7 +592,18 @@ impl Db {
 
     /// Takes one estimating check of `blob` from the day's budget at `now`:
     /// false if the file has had 2 today or the node 600.
+    #[cfg(test)]
     pub(crate) fn take_estimate_check(&self, blob: &BlobHash, now: i64) -> Result<bool> {
+        Ok(self.take_estimate_check_or_spent(blob, now)?.is_none())
+    }
+
+    /// `take_estimate_check`, saying which allowance was spent if refused:
+    /// the node's first.
+    pub(crate) fn take_estimate_check_or_spent(
+        &self,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<Option<Spent>> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let day = day_of(now);
@@ -593,8 +613,11 @@ impl Db {
             params![day, blob.to_string()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if node >= CHECKS_A_DAY || file >= CHECKS_PER_FILE_A_DAY {
-            return Ok(false);
+        if node >= CHECKS_A_DAY {
+            return Ok(Some(Spent::Node));
+        }
+        if file >= CHECKS_PER_FILE_A_DAY {
+            return Ok(Some(Spent::File));
         }
         tx.execute(
             "INSERT INTO community_checks (day, blob, count) VALUES (?1, ?2, 1)
@@ -602,7 +625,77 @@ impl Db {
             params![day, blob.to_string()],
         )?;
         tx.commit()?;
-        Ok(true)
+        Ok(None)
+    }
+
+    /// For the diagnostic, as `claims_to_check` meets the allowance at
+    /// `now`: the files of `community` with a claim due a check, the files
+    /// among them that have had their 2 today, and whether the node has had
+    /// its 600. Files left out before any check is chosen.
+    pub(crate) fn checks_left_out(
+        &self,
+        community: &CommunityId,
+        now: i64,
+    ) -> Result<(u64, u64, bool)> {
+        let conn = self.conn();
+        let day = day_of(now);
+        let spent: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM community_checks WHERE day = ?1",
+            params![day],
+            |r| r.get(0),
+        )?;
+        let (due, at_two): (i64, i64) = conn.query_row(
+            "WITH due AS (
+                 SELECT DISTINCT blob FROM community_copies
+                 WHERE community = ?1 AND (confirmed_ms IS NULL OR confirmed_ms < ?2))
+             SELECT COUNT(*), COALESCE(SUM(EXISTS (
+                 SELECT 1 FROM community_checks x
+                 WHERE x.day = ?3 AND x.blob = due.blob AND x.count >= ?4)), 0)
+             FROM due",
+            params![
+                community.to_string(),
+                now - RECHECK_AFTER_MS,
+                day,
+                CHECKS_PER_FILE_A_DAY
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((due as u64, at_two as u64, spent >= CHECKS_A_DAY))
+    }
+
+    /// The estimating checks this node has had in the UTC day of `now`, and
+    /// the files that have had their 2: for `osp-sim`.
+    pub(crate) fn estimate_checks_today(&self, now: i64) -> Result<(u64, u64)> {
+        let (spent, files): (i64, i64) = self.conn().query_row(
+            "SELECT COALESCE(SUM(count), 0), COALESCE(SUM(count >= ?2), 0)
+             FROM community_checks WHERE day = ?1",
+            params![day_of(now), CHECKS_PER_FILE_A_DAY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((spent as u64, files as u64))
+    }
+
+    /// Each file of `community` with copies elsewhere confirmed in the last
+    /// 7 days at `now`, and how many: this node's estimate, for `osp-sim`.
+    pub(crate) fn confirmed_copies_by_file(
+        &self,
+        community: &CommunityId,
+        now: i64,
+    ) -> Result<Vec<(BlobHash, usize)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT blob, COUNT(*) FROM community_copies
+             WHERE community = ?1 AND confirmed_ms >= ?2 GROUP BY blob",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![community.to_string(), now - CONFIRMED_FOR_MS],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(blob, n)| Ok((blob.parse()?, n.max(0) as usize)))
+            .collect()
     }
 
     /// Files live records of `community` use that this node doesn't hold
@@ -1141,6 +1234,52 @@ mod tests {
             }
         }
         assert_eq!(taken, CHECKS_A_DAY);
+    }
+
+    /// What the diagnostic reads of the allowance (P12 4.6, run E): the
+    /// files due a check, those that had their 2, whether the node had its
+    /// 600, and which allowance refused a check. It changes nothing.
+    #[test]
+    fn the_allowance_says_what_it_left_out_and_why() {
+        let (_dir, db) = temp_db();
+        let c = community(1);
+        for n in 1..=3 {
+            db.note_claims(&c, &peer(1), &[blob(n)], &[blob(n)], T0)
+                .unwrap();
+        }
+        db.note_confirmed(&c, &blob(3), &peer(2), T0).unwrap();
+        assert_eq!(db.checks_left_out(&c, T0).unwrap(), (3, 0, false));
+        assert_eq!(db.take_estimate_check_or_spent(&blob(1), T0).unwrap(), None);
+        assert_eq!(db.take_estimate_check_or_spent(&blob(1), T0).unwrap(), None);
+        assert_eq!(
+            db.take_estimate_check_or_spent(&blob(1), T0).unwrap(),
+            Some(Spent::File)
+        );
+        assert_eq!(db.checks_left_out(&c, T0).unwrap(), (3, 1, false));
+        assert_eq!(db.estimate_checks_today(T0).unwrap(), (2, 1));
+        let mut i = 0u16;
+        loop {
+            let b = BlobHash::from_bytes(blake3::hash(&i.to_le_bytes()).into());
+            i += 1;
+            match db.take_estimate_check_or_spent(&b, T0).unwrap() {
+                None | Some(Spent::File) => {}
+                Some(Spent::Node) => break,
+            }
+        }
+        assert_eq!(db.checks_left_out(&c, T0).unwrap(), (3, 1, true));
+        assert_eq!(db.estimate_checks_today(T0).unwrap().0, CHECKS_A_DAY as u64);
+        assert_eq!(db.estimate_checks_today(T0 + DAY_MS).unwrap(), (0, 0));
+        assert_eq!(
+            db.checks_left_out(&c, T0 + DAY_MS).unwrap(),
+            (3, 0, false),
+            "a new UTC day"
+        );
+        assert_eq!(db.confirmed_copies_by_file(&c, T0).unwrap(), [(blob(3), 1)]);
+        assert_eq!(
+            db.confirmed_copies_by_file(&c, T0 + CONFIRMED_FOR_MS + 1)
+                .unwrap(),
+            []
+        );
     }
 
     /// `blob` is one of `community`'s files, of `size`, as its records give.

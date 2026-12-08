@@ -43,6 +43,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::diagnostic::{self, ExclusionSeen, PeerTables};
+use super::estimates::{self, Allowance, Estimates};
+use super::graph::{self, Graph};
 use super::selection::{IntroDay, Introducer, Intros, Saturated, ServedSeen};
 use super::{
     Bits, DAY_MS, Founded, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs, dir_bytes,
@@ -184,6 +186,18 @@ pub struct Hour {
     /// The peer tables of the nodes online at the hour's end.
     #[serde(default)]
     pub peer_tables: PeerTables,
+    /// The estimating checks' allowance at the hour's end, and each node's
+    /// estimate of the files it lacks against their holders online (run E).
+    #[serde(default)]
+    pub allowance: Allowance,
+    #[serde(default)]
+    pub estimates: Estimates,
+    /// Subscribers online introducing themselves at the hour's end, and of
+    /// them those past their first day (ADR 0047 §4.2, amended for run E).
+    #[serde(default)]
+    pub introducing: usize,
+    #[serde(default)]
+    pub introducing_settled: usize,
 }
 
 /// One hour's sampled fetches: reachability, as a node outside the
@@ -313,6 +327,13 @@ pub struct Picks {
     pub pairs: usize,
     pub most: usize,
     pub pairs_10: usize,
+    /// By the file's age at the pick (`estimates::age_bucket`).
+    #[serde(default)]
+    pub by_age: [usize; 5],
+    /// By the copies confirmed (0, 1, 2), then by the holders online as
+    /// `by_holders`.
+    #[serde(default)]
+    pub confirmed_by_holders: [[usize; 5]; 3],
 }
 
 /// The bucket of `Picks::by_holders` for `n` holders.
@@ -326,18 +347,22 @@ pub fn holders_bucket(n: usize) -> usize {
     }
 }
 
-/// Notes the pick of file `f` by node `by`, with `copies` confirmed
-/// elsewhere, against the holders and those online at the last hour's end.
+/// Notes the pick of file `f`, `age` hours old, by node `by`, with
+/// `copies` confirmed elsewhere, against the holders and those online at
+/// the last hour's end.
+#[allow(clippy::too_many_arguments)]
 fn note_pick(
     picks: &mut Picks,
     pairs: &mut HashMap<(usize, usize), usize>,
     by: usize,
     f: usize,
+    age: i64,
     copies: usize,
     holders: &[Bits],
     online: &Bits,
 ) {
     picks.by_confirmed[copies.min(2)] += 1;
+    picks.by_age[estimates::age_bucket(age)] += 1;
     let n = pairs.entry((by, f)).or_default();
     *n += 1;
     let Some(h) = holders.get(f) else {
@@ -347,6 +372,7 @@ fn note_pick(
     let held = h.and(online).iter().filter(|&n| n != by).count();
     let bucket = holders_bucket(held);
     picks.by_holders[bucket] += 1;
+    picks.confirmed_by_holders[copies.min(2)][bucket] += 1;
     if *n > 1 {
         picks.again_by_holders[bucket] += 1;
     }
@@ -383,6 +409,9 @@ pub struct Day {
     /// fetchers could have asked.
     #[serde(default)]
     pub served: ServedSeen,
+    /// Who reaches whom at the day's end (run E).
+    #[serde(default)]
+    pub graph: Graph,
 }
 
 /// A file Alice posted.
@@ -631,6 +660,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                             &mut pair_picks,
                             by,
                             f,
+                            hour - saved.files[f].posted_hour,
                             *copies,
                             &last_holders,
                             &last_online,
@@ -746,6 +776,36 @@ pub async fn run(s: &Settings) -> Result<String> {
                 .collect();
             peer_tables.alice += usize::from(last_reachable[n].contains(&ALICE));
         }
+        // The midnight stall's diagnostics and the introductions (run E):
+        // each node online's check allowance, its estimate of each file it
+        // lacks against the file's holders online, and whether it
+        // introduces itself. They change nothing a node does.
+        let mut checks_today = Vec::new();
+        let mut estimate = Estimates::default();
+        let (mut introducing, mut introducing_settled) = (0, 0);
+        for (n, p) in peers.iter().enumerate().filter(|(_, p)| p.online()) {
+            checks_today.push(p.node.community_checks_today()?);
+            let confirmed: HashMap<usize, usize> = p
+                .node
+                .community_confirmed_copies(&community)?
+                .into_iter()
+                .filter_map(|(b, k)| by_blob.get(&b).map(|&f| (f, k)))
+                .collect();
+            for (f, h) in holders.iter().enumerate() {
+                if !h.contains(n) {
+                    let others = h.and(&online).iter().filter(|&m| m != n).count();
+                    estimate.note(confirmed.get(&f).copied().unwrap_or(0), others);
+                }
+            }
+            if n != ALICE && p.node.community_introducing(&community) {
+                introducing += 1;
+                let first_day = saved
+                    .newcomers
+                    .get(&n)
+                    .is_some_and(|c| hour - c.joined_hour < 24);
+                introducing_settled += usize::from(!first_day);
+            }
+        }
         let diag_now: Vec<CommunityDiag> = peers.iter().map(|p| p.node.community_diag()).collect();
         diag_hour_start.resize(diag_now.len(), CommunityDiag::default());
         for (&n, c) in saved.newcomers.iter_mut() {
@@ -781,6 +841,10 @@ pub async fn run(s: &Settings) -> Result<String> {
             fetches,
             diag,
             peer_tables,
+            allowance: Allowance::of(&checks_today),
+            estimates: estimate,
+            introducing,
+            introducing_settled,
         };
         serde_json::to_writer(&mut hours_out, &h)?;
         hours_out.write_all(b"\n")?;
@@ -866,6 +930,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                 db_rows,
                 db_bytes,
                 served: std::mem::take(&mut served),
+                graph: graph::measure(&last_reachable, ALICE),
             });
             traffic_day_start = now;
             info!(
@@ -1633,16 +1698,21 @@ mod tests {
         let holders: Vec<Bits> = vec![(1..=4).collect(), Bits::default()];
         let online: Bits = (0..=3).collect();
         // Node 3 holds file 0 itself: it's left out of its holders.
-        note_pick(&mut picks, &mut pairs, 3, 0, 0, &holders, &online);
-        note_pick(&mut picks, &mut pairs, 0, 0, 2, &holders, &online);
+        note_pick(&mut picks, &mut pairs, 3, 0, 0, 0, &holders, &online);
+        note_pick(&mut picks, &mut pairs, 0, 0, 30, 2, &holders, &online);
         for _ in 0..10 {
-            note_pick(&mut picks, &mut pairs, 0, 1, 0, &holders, &online);
+            note_pick(&mut picks, &mut pairs, 0, 1, 80, 0, &holders, &online);
         }
-        note_pick(&mut picks, &mut pairs, 0, 2, 0, &holders, &online);
+        note_pick(&mut picks, &mut pairs, 0, 2, 0, 0, &holders, &online);
         close_picks(&mut picks, &mut pairs);
         assert_eq!(picks.posted_since, 1);
         assert_eq!(picks.by_confirmed, [12, 0, 1]);
+        assert_eq!(picks.by_age, [2, 0, 0, 1, 10]);
         assert_eq!(picks.by_holders, [10, 1, 1, 0, 0]);
+        assert_eq!(
+            picks.confirmed_by_holders,
+            [[10, 1, 0, 0, 0], [0; 5], [0, 0, 1, 0, 0]]
+        );
         assert_eq!(picks.again_by_holders, [9, 0, 0, 0, 0]);
         assert_eq!((picks.pairs, picks.most, picks.pairs_10), (4, 10, 1));
         assert!(pairs.is_empty());

@@ -621,6 +621,21 @@ async fn asking_is_no_relationship_and_an_introduction_only_a_lead() {
     // Kim's partner is Alice, who served her records she lacked.
     assert_eq!(kim.community_partners(&gardeners).unwrap(), [alices_media]);
     assert!(nowhere(&alices_node));
+
+    // Kim's answer said she took Mallory's introduction (ADR 0047 §4.2,
+    // amended for run E). It made Mallory nothing to Kim but a potential
+    // peer, as above.
+    let sent = mallory.community_diag().intros_sent;
+    assert_eq!((sent.sent, sent.accepted), (1, 1), "{sent:?}");
+    // Mallory, short of peers, still introduces itself, but not again to
+    // Kim within the day: another checked pull from Kim sends none.
+    write(&kim, &note(&alice, gardeners, "Beans next"));
+    assert_eq!(pull(&mallory).await.stored, 1);
+    let sent = mallory.community_diag().intros_sent;
+    assert_eq!((sent.sent, sent.acknowledged), (1, 1), "{sent:?}");
+    assert!(mallory.community_introducing(&gardeners));
+    let (_, potential) = kim.community_peers(&gardeners).unwrap();
+    assert_eq!(potential, [mallorys_media]);
 }
 
 /// The vouchers in `community` a node holds, walked or not.

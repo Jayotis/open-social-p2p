@@ -571,3 +571,26 @@ Run D2 is run D on the fixed clock (#424): the same nodes, seed, workload and se
 **A separate defect, lower priority: the connection pool hands over connections already closed.** 24 piece checks on days 4 and 5 were given a connection the checking node had itself closed. The pool (iroh-util 0.7's `ConnectionPool`) dials again when a peer's connection has closed by the time a request reaches it, so these closed after that, or by a path it doesn't cover. Which isn't established. Such a check counts as unreachable, which ends the copy's confirmation, so a peer online loses a confirmation it shouldn't. 24 of the days' 113,568 checks.
 
 **Acceptance (the maintainer, 2026-12-07):** run D2 is accepted. Its missed marks and the midnight stall stay open findings. Run E comes next, before any change to scarcity, and adds diagnostics of the check allowances. After run E, the same binary runs again with the same clock, seed, workload and settings, to measure how much two runs differ on their own. The scarcity amendment then gets targeted exploratory runs, then full measured runs and their repeats, to establish that the correction works reliably before stage 4.6 is completed. The pool's closed connections are a separate, lower-priority defect. The resource limits and the marks don't change.
+
+### Part 1's diagnostic: run E, introductions apart from asks for referrals (aims, before it runs)
+
+Run E is run D2 with one change to what a node does: introductions apart from asks for referrals (ADR 0047 §4.2, amended 2026-12-07). A node introduces itself only while it has fewer than 4 usable reachable peers. At 4 it stops, and it starts again after an hour with fewer. It still asks for referrals as before. The founder's endpoint is counted as any other. An introduction is answered accepted, already known or deferred. An accepted or known introduction isn't sent to that peer again for 24 hours. A deferred or unanswered one may be sent again an hour later, at most 7 times in 24 hours. The receiver's limits and checks don't change, and the mark is still 3 peers other than Alice. The seed, workload, settings and fixed clock are D2's, so run E against run D2 changes only the introductions.
+
+The harness gains diagnostics, none of them changing what a node does:
+
+- **Introductions sent,** counted where they were sent: by answer, by why one wasn't sent (the node had its peers, the peer had acknowledged it, or it was too soon or too often), the times nodes stopped and resumed, and the subscribers still introducing themselves at each day's end.
+- **Who reaches whom,** at each day's end: the groups of subscribers joined by reachable peers with Alice left out, the largest, the subscribers outside it and those with no subscriber as a peer; how many subscribers name each one a peer, and the share of those names that goes to the most named 1%; and the subscribers naming Alice.
+- **The checks' allowance.** By day, the survey rounds, the files due a check in them, and of those the ones left out before any check was chosen, as the node's 600 were spent or the file had had its 2; then the checks taken, and those refused as one allowance was spent meanwhile. By hour, over the nodes online: those with all 600 spent, the checks left on the median node, the files that had had their 2, and the files left out.
+- **Picks by the file's age,** and by the copies the picking node had confirmed against the nodes holding the file online at the last hour's end.
+- **Estimates against holders,** at each hour's end: pairs of a node online and a file it lacks and wants (fewer than 3 copies confirmed elsewhere), and of them those 3 or more other nodes held online.
+- **Each download's eligible sources:** the known holders among them, and all of them.
+
+**Its aims:**
+
+1. **Every mark of part 1 is reported against runs C, D and D2,** met or missed, none changed.
+2. **Run D's aims 1 to 3 are judged again.**
+3. **Introductions keep to the amendment.** None is sent while the node has 4 usable reachable peers, none to a peer that accepted or knew it in the last 24 hours, and none to a peer more than once an hour or 7 times a day. Introductions sent and turned away, against run D2, and newcomers' first-day peers and the hours to them, against all three runs.
+4. **The subscribers stay one graph.** At each day's end, any group of subscribers that reaches the others only through Alice, any subscriber with no subscriber as a peer, and how evenly they're named, are reported. Run E is the first run to record this, so no earlier run compares.
+5. **The midnight stall is described, if it recurs.** Hour by hour through day 3: which allowance was spent, how many files were left out before checks were chosen, what the picks went to by the file's age and its holders online, and how many wanted pairs were of files 3 or more others held online. One run suggests a mechanism; it doesn't establish one.
+
+Run: `osp-hosting growth --seed 101 --subscribers 300 --days 6 --wait-secs 1 --perf-hours 96,120 --clock-start 2026-12-07T13:47:48.382Z`, decisions recorded, pinned to 8 cores. Then the same binary file runs again with the same command (run E's repeat), so the differences between the two measure how much runs differ on their own. Nothing about scarcity changes before both are reviewed.
