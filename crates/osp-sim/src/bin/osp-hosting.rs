@@ -63,6 +63,9 @@ enum Part {
         days: i64,
         #[arg(long, default_value = "a")]
         scarcity: Scarcity,
+        /// When the test clock starts, as with `growth`.
+        #[arg(long, value_parser = clock_start)]
+        clock_start: Option<i64>,
     },
     /// The measured run's part 1: one community growing to 1,000
     /// subscribers. With `--trial-hours`, a trial that says how long the
@@ -122,6 +125,9 @@ enum Part {
         quota_mb: u64,
         #[arg(long, default_value = "a")]
         scarcity: Scarcity,
+        /// When the test clock starts, as with `growth`.
+        #[arg(long, value_parser = clock_start)]
+        clock_start: Option<i64>,
     },
     /// The fault world's report again, from what a run under `--dir` saved.
     FaultsTable {
@@ -220,6 +226,7 @@ async fn main() -> Result<()> {
             delay,
             days,
             scarcity,
+            clock_start,
         } => {
             empty(&dir)?;
             let s = scale::Settings {
@@ -229,6 +236,7 @@ async fn main() -> Result<()> {
                 delay_hours: delay,
                 days,
                 scarcity,
+                clock_start,
             };
             println!("{}", scale::report(&scale::run(&s).await?));
         }
@@ -268,6 +276,7 @@ async fn main() -> Result<()> {
             days,
             quota_mb,
             scarcity,
+            clock_start,
         } => {
             empty(&dir)?;
             let s = faults::Settings {
@@ -276,6 +285,7 @@ async fn main() -> Result<()> {
                 days,
                 quota_mb,
                 scarcity,
+                clock_start,
             };
             println!("{}", faults::run(&s).await?);
         }

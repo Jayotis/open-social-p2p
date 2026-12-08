@@ -110,6 +110,10 @@ pub struct Settings {
     pub days: i64,
     pub quota_mb: u64,
     pub scarcity: Scarcity,
+    /// When the test clock starts, in Unix milliseconds, so variant A's
+    /// UTC days begin at the same hours in every run; None starts it at
+    /// the time the run is launched.
+    pub clock_start: Option<i64>,
 }
 
 fn bit(n: usize) -> u64 {
@@ -221,12 +225,17 @@ pub struct Meta {
     pub first_claims: Vec<(usize, usize, usize, i64)>,
     pub haves: usize,
     pub wall_secs: u64,
+    /// The test clock at hour 0, in Unix milliseconds.
+    pub hour0_ms: i64,
 }
 
 /// Runs the world into `s.dir`, and returns its report.
 pub async fn run(s: &Settings) -> Result<String> {
     let started = Instant::now();
     osp_proto::clock::reset();
+    if let Some(ms) = s.clock_start {
+        osp_proto::clock::start_at(ms);
+    }
     osp_node::community::set_network_wait(NETWORK_WAIT);
     let net = SimNet::new(s.seed);
     let mut rng = Rng::new(s.seed);
@@ -330,6 +339,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         days: s.days,
         quota_mb: s.quota_mb,
         scarcity: s.scarcity.to_string(),
+        hour0_ms: t0,
         ..Meta::default()
     };
     let mut first_claims: BTreeMap<(usize, usize, usize), i64> = BTreeMap::new();
@@ -830,10 +840,11 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "# ADR 0051's fault world, variant {}\n\nSeed {}, {} hours, {} files, budgets {} MiB, {} s of wall time. The correlated departure: {} (back after {RETURN_AFTER_HOURS} hours: {}).\n",
+        "# ADR 0051's fault world, variant {}\n\nSeed {}, {} hours from {} UTC, {} files, budgets {} MiB, {} s of wall time. The correlated departure: {} (back after {RETURN_AFTER_HOURS} hours: {}).\n",
         meta.scarcity.to_uppercase(),
         meta.seed,
         hours.len(),
+        osp_proto::rfc3339_from_ms(meta.hour0_ms.max(0) as u64),
         files.len(),
         meta.quota_mb,
         meta.wall_secs,
@@ -1466,7 +1477,7 @@ mod tests {
             scarcity: "b".into(),
             ..Meta::default()
         };
-        let (_, key) = analyze(&meta, &[file.clone()], &hours, &[]);
+        let (_, key) = analyze(&meta, std::slice::from_ref(&file), &hours, &[]);
         assert_eq!(row(&key, "New copies useful"), "1");
         assert_eq!(row(&key, "New copies unneeded"), "1");
         assert_eq!(

@@ -55,6 +55,10 @@ pub struct Settings {
     pub days: i64,
     /// ADR 0051's variant the nodes run.
     pub scarcity: Scarcity,
+    /// When the test clock starts, in Unix milliseconds, so variant A's
+    /// UTC days begin at the same hours in every run; None starts it at
+    /// the time the run is launched.
+    pub clock_start: Option<i64>,
 }
 
 /// What part 1b found.
@@ -125,6 +129,9 @@ struct Hour {
 pub async fn run(s: &Settings) -> Result<Summary> {
     let started = Instant::now();
     osp_proto::clock::reset();
+    if let Some(ms) = s.clock_start {
+        osp_proto::clock::start_at(ms);
+    }
     osp_node::community::set_network_wait(NETWORK_WAIT);
     let net = SimNet::new(s.seed);
     let mut rng = Rng::new(s.seed);
