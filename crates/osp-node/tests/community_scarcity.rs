@@ -3,12 +3,15 @@
 //! fetches a file only from a peer it has reason to think holds it, and a
 //! file with no holder known waits, without a fetch, until one is.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use iroh::EndpointId;
 use osp_node::{
-    Config, Node, SimSettings,
-    community::{Received, Scarcity},
+    Config, FalseClaims, Node, SimSettings,
+    community::{CommunityDecision, Received, Scarcity},
     simnet::{Link, SimNet},
 };
 use osp_proto::{
@@ -23,14 +26,18 @@ fn home(root: &Path, name: &str) -> PathBuf {
 }
 
 async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
-    let mut config = Config::local_test(name);
-    config.endpoints.enabled = true;
-    Node::init(&home(root, name), &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
         scarcity: Scarcity::B,
         ..SimSettings::default()
     };
+    start_with(root, name, sim).await
+}
+
+async fn start_with(root: &Path, name: &str, sim: SimSettings) -> Node {
+    let mut config = Config::local_test(name);
+    config.endpoints.enabled = true;
+    Node::init(&home(root, name), &config).unwrap();
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
 }
 
@@ -165,6 +172,85 @@ async fn a_file_with_no_holder_known_is_never_fetched() {
     assert_eq!(kim.community_deferrals().unwrap(), 0);
     let (reachable, _) = kim.community_peers(&id).unwrap();
     assert!(reachable.contains(&bobs));
+}
+
+/// The fault world's liar (`SimSettings::false_claims`): Mallory's node
+/// claims every file in its `have` answers and, with no room, holds none.
+/// Kim's node, under variant C, subscribes through her, its only peer. It
+/// hears her claim, and catches it at once: a piece check she fails as "not
+/// held", or a download she answers "not hosting", either within 10 minutes
+/// of the claim. Her claim goes, and Kim's node doesn't try her for the
+/// file again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_false_claim_is_answered_and_caught() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let net = SimNet::new(83);
+    let (alice, id, one) = gardeners(root, &net).await;
+    let sim = |false_claims: Option<FalseClaims>| SimSettings {
+        network: Some(net.link(Link::default())),
+        scarcity: Scarcity::C,
+        false_claims,
+        record_community_decisions: true,
+        ..SimSettings::default()
+    };
+    let lies = FalseClaims(Arc::new(|_, _| true));
+    let mallory = start_with(root, "Mallory", sim(Some(lies))).await;
+    mallory.set_community_quota(MB).await.unwrap();
+    mallory
+        .subscribe_community(&id, Some(media(&alice).await))
+        .await
+        .unwrap();
+    mallory.pull_communities().await.unwrap();
+    assert!(
+        !held(&mallory, &one.blob).await,
+        "Mallory had no room for it"
+    );
+    let mallorys = media(&mallory).await;
+
+    let kim = start_with(root, "Kim", sim(None)).await;
+    kim.subscribe_community(&id, Some(mallorys)).await.unwrap();
+    let mut decisions = Vec::new();
+    for _ in 0..3 {
+        kim.pull_communities().await.unwrap();
+        decisions.extend(kim.take_community_decisions());
+    }
+    let claimed = decisions.iter().any(|d| {
+        matches!(d, CommunityDecision::Have { peer, held, .. }
+            if *peer == mallorys && held.contains(&one.blob))
+    });
+    assert!(claimed, "Mallory's answer didn't claim it: {decisions:?}");
+    let caught = |d: &CommunityDecision| match d {
+        CommunityDecision::Check { peer, failed, .. } => {
+            *peer == mallorys && failed.as_deref() == Some("NotHeld")
+        }
+        CommunityDecision::Attempt {
+            peer,
+            outcome,
+            partial,
+            ..
+        } => *peer == mallorys && outcome == "NotHosting" && !partial,
+        _ => false,
+    };
+    assert!(
+        decisions.iter().any(caught),
+        "Kim didn't catch it: {decisions:?}"
+    );
+    assert!(!held(&kim, &one.blob).await);
+
+    // No more tries of her.
+    let tries = |ds: &[CommunityDecision]| {
+        ds.iter()
+            .filter(|d| matches!(d, CommunityDecision::Attempt { peer, .. } if *peer == mallorys))
+            .count()
+    };
+    let before = tries(&decisions);
+    let mut later = Vec::new();
+    for _ in 0..2 {
+        kim.pull_communities().await.unwrap();
+        later.extend(kim.take_community_decisions());
+    }
+    assert_eq!(tries(&later), 0, "tried her again ({before} before)");
 }
 
 /// Fetch attempts of peers nothing current was known of.

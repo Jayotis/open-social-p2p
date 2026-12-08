@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use osp_sim::hosting::{grid, growth, scale};
+use osp_node::community::Scarcity;
+use osp_sim::hosting::{self, faults, grid, growth, scale};
 
 #[derive(Parser)]
 #[command(version)]
@@ -32,6 +33,9 @@ enum Part {
         /// Fewer days, to try the harness.
         #[arg(long, default_value_t = 10)]
         days: i64,
+        /// ADR 0051's scarcity variant: a (as built), b, c, d, e or de.
+        #[arg(long, default_value = "a")]
+        scarcity: Scarcity,
     },
     /// Part 1a, the grid: targets 3, 5 and 8 and delays of 6, 24 and 72
     /// hours, each cell in its own directory under `--dir`.
@@ -42,6 +46,8 @@ enum Part {
         seed: u64,
         #[arg(long, default_value_t = 10)]
         days: i64,
+        #[arg(long, default_value = "a")]
+        scarcity: Scarcity,
     },
     /// Part 1b: Kim's estimates with 3,000 files.
     Scale {
@@ -55,6 +61,8 @@ enum Part {
         delay: u64,
         #[arg(long, default_value_t = 10)]
         days: i64,
+        #[arg(long, default_value = "a")]
+        scarcity: Scarcity,
     },
     /// The measured run's part 1: one community growing to 1,000
     /// subscribers. With `--trial-hours`, a trial that says how long the
@@ -88,9 +96,41 @@ enum Part {
         /// at the time the run is launched.
         #[arg(long, value_parser = clock_start)]
         clock_start: Option<i64>,
+        #[arg(long, default_value = "a")]
+        scarcity: Scarcity,
+        /// The day by whose start every subscriber has joined: 3 as
+        /// planned, 2 to end the joining a day earlier.
+        #[arg(long, default_value_t = 3)]
+        join_days: i64,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// ADR 0051's fault world: part 1a's world with dishonest claims, busy
+    /// holders, files really scarce, departures and tight budgets.
+    Faults {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 51)]
+        seed: u64,
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+        /// Each ordinary subscriber's budget.
+        #[arg(long, default_value_t = 20)]
+        quota_mb: u64,
+        #[arg(long, default_value = "a")]
+        scarcity: Scarcity,
+    },
+    /// The fault world's report again, from what a run under `--dir` saved.
+    FaultsTable {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Every run's headline numbers under `--dir` (to two levels down), side
+    /// by side, a table for each world.
+    Compare {
         #[arg(long)]
         dir: PathBuf,
     },
@@ -135,6 +175,7 @@ async fn main() -> Result<()> {
             target,
             delay,
             days,
+            scarcity,
         } => {
             empty(&dir)?;
             let s = grid::Settings {
@@ -143,11 +184,17 @@ async fn main() -> Result<()> {
                 target,
                 delay_hours: delay,
                 days,
+                scarcity,
             };
             let summary = grid::run(&s).await?;
             println!("{}", grid::report(&[summary]));
         }
-        Part::Grid { dir, seed, days } => {
+        Part::Grid {
+            dir,
+            seed,
+            days,
+            scarcity,
+        } => {
             empty(&dir)?;
             for target in [3, 5, 8] {
                 for delay in [6, 24, 72] {
@@ -159,6 +206,7 @@ async fn main() -> Result<()> {
                         target,
                         delay_hours: delay,
                         days,
+                        scarcity,
                     };
                     grid::run(&s).await?;
                 }
@@ -171,6 +219,7 @@ async fn main() -> Result<()> {
             target,
             delay,
             days,
+            scarcity,
         } => {
             empty(&dir)?;
             let s = scale::Settings {
@@ -179,6 +228,7 @@ async fn main() -> Result<()> {
                 target,
                 delay_hours: delay,
                 days,
+                scarcity,
             };
             println!("{}", scale::report(&scale::run(&s).await?));
         }
@@ -192,6 +242,8 @@ async fn main() -> Result<()> {
             no_decision_record,
             perf_hours,
             clock_start,
+            scarcity,
+            join_days,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -204,10 +256,35 @@ async fn main() -> Result<()> {
                 decision_record: !no_decision_record,
                 perf_hours,
                 clock_start,
+                scarcity,
+                join_days,
             };
             println!("{}", growth::run(&s).await?);
         }
         Part::GrowthTable { dir } => println!("{}", growth::table(&dir)?),
+        Part::Faults {
+            dir,
+            seed,
+            days,
+            quota_mb,
+            scarcity,
+        } => {
+            empty(&dir)?;
+            let s = faults::Settings {
+                dir,
+                seed,
+                days,
+                quota_mb,
+                scarcity,
+            };
+            println!("{}", faults::run(&s).await?);
+        }
+        Part::FaultsTable { dir } => println!("{}", faults::table(&dir)?),
+        Part::Compare { dir } => {
+            let text = hosting::compare(&dir)?;
+            std::fs::write(dir.join("compare.md"), &text)?;
+            println!("{text}");
+        }
         Part::Table { dir } => println!("{}", table(&dir)?),
     }
     Ok(())

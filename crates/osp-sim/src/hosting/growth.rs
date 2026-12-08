@@ -35,7 +35,7 @@ use anyhow::{Context, Result};
 use iroh::EndpointId;
 use osp_node::{
     SimSettings,
-    community::{ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic},
+    community::{ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, Scarcity},
     simnet::SimNet,
 };
 use osp_proto::BlobHash;
@@ -47,8 +47,8 @@ use super::estimates::{self, Allowance, Estimates};
 use super::graph::{self, Graph};
 use super::selection::{IntroDay, Introducer, Intros, Saturated, ServedSeen};
 use super::{
-    Bits, DAY_MS, Founded, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs, dir_bytes,
-    file_bytes, found, import, memory, pct, post, quantile, show,
+    Bits, DAY_MS, Founded, HOUR_MS, Key, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs,
+    dir_bytes, file_bytes, found, import, label, memory, pct, post, quantile, show,
 };
 use crate::month::rng::Rng;
 
@@ -103,18 +103,26 @@ pub struct Settings {
     /// day's allowances begin at the same hours of every run. None starts
     /// it at the time the run is launched.
     pub clock_start: Option<i64>,
+    /// ADR 0051's variant the nodes run.
+    pub scarcity: Scarcity,
+    /// The day by whose start every subscriber has joined: 3 as built; 2
+    /// ends the joining a day earlier (ADR 0051, the hour-72 transition).
+    pub join_days: i64,
 }
 
 impl Settings {
     /// Subscribers joined by the start of day `d`: a 50th at the start, a
-    /// tenth by day 1, three tenths by day 2, all by day 3.
+    /// tenth by day 1, three tenths by day 2, all by day `join_days` (3,
+    /// unless set otherwise).
     fn by_day(&self, d: i64) -> usize {
         let n = self.subscribers;
+        if d >= self.join_days {
+            return n;
+        }
         match d {
             ..=0 => (n / 50).max(1),
             1 => n / 10,
-            2 => 3 * n / 10,
-            _ => n,
+            _ => 3 * n / 10,
         }
     }
 
@@ -146,7 +154,7 @@ impl Settings {
         }
         let (d, hh) = (hour / 24, hour % 24);
         let (from, to) = (self.by_day(d), self.by_day(d + 1));
-        if d >= 3 {
+        if d >= self.join_days {
             return self.subscribers;
         }
         from + (to - from) * (hh as usize + 1) / 24
@@ -286,6 +294,19 @@ pub struct Decisions {
     /// Who turned others away as busy in the day (ADR 0047 §4.2, busy peers).
     #[serde(default)]
     pub refusers: Refusers,
+    /// Whole files fetched by subscribers (ADR 0051): useful when fewer
+    /// than the target of other nodes held the file online at the last
+    /// hour's end, unneeded otherwise.
+    #[serde(default)]
+    pub downloads_useful: usize,
+    #[serde(default)]
+    pub downloads_unneeded: usize,
+    /// Sources tried for fetches, and those that didn't send the file, by
+    /// how they ended.
+    #[serde(default)]
+    pub attempts: usize,
+    #[serde(default)]
+    pub attempts_failed: BTreeMap<String, usize>,
 }
 
 /// One day's busy refusals, by the node refusing (ADR 0047 §4.2, busy peers).
@@ -454,6 +475,16 @@ pub struct Saved {
     pub intro_days: Vec<IntroDay>,
     #[serde(default)]
     pub saturated: Vec<Saturated>,
+    /// ADR 0051's variant ("a" to "de"; empty in runs before it), and the
+    /// day joining ended by.
+    #[serde(default)]
+    pub scarcity: String,
+    #[serde(default = "three")]
+    pub join_days: i64,
+}
+
+fn three() -> i64 {
+    3
 }
 
 pub async fn run(s: &Settings) -> Result<String> {
@@ -469,6 +500,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         community_disk_floor: 0,
         record_community_decisions: s.decision_record,
         own_community_rounds: false,
+        scarcity: s.scarcity,
         ..SimSettings::default()
     };
     let homes = s.dir.join("homes");
@@ -485,6 +517,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         trial_hours: s.trial_hours,
         wait_ms: s.wait.as_millis() as u64,
         decision_record: s.decision_record,
+        scarcity: s.scarcity.to_string(),
+        join_days: s.join_days,
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -701,6 +735,14 @@ pub async fn run(s: &Settings) -> Result<String> {
                         .get(&by)
                         .is_some_and(|c| hour - c.joined_hour < 24);
                     served.note(n == ALICE, &s, theirs.len(), other_holders, newcomer);
+                    let elsewhere = last_holders.get(f).map_or(0, |h| {
+                        h.and(&last_online).iter().filter(|&m| m != by).count()
+                    });
+                    if elsewhere < TARGET {
+                        decisions.downloads_useful += 1;
+                    } else {
+                        decisions.downloads_unneeded += 1;
+                    }
                 }
                 for e in p.node.take_community_exclusions() {
                     let peer = index.get(&e.peer).copied();
@@ -979,6 +1021,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let hours = read_hours(&s.dir)?;
     let text = report(&saved, &hours);
     std::fs::write(s.dir.join("report.md"), &text)?;
+    key(&saved, &hours).write(&s.dir)?;
     Ok(text)
 }
 
@@ -1164,6 +1207,12 @@ fn tally(
         CommunityDecision::Pick { .. } => d.picks += 1,
         CommunityDecision::Retire { went: true, .. } => d.retired += 1,
         CommunityDecision::AtOnce { .. } => d.at_once += 1,
+        CommunityDecision::Attempt { outcome, .. } => {
+            d.attempts += 1;
+            if outcome != "Completed" {
+                *d.attempts_failed.entry(outcome).or_default() += 1;
+            }
+        }
         _ => {}
     }
 }
@@ -1181,6 +1230,7 @@ pub fn table(dir: &Path) -> Result<String> {
     let hours = read_hours(dir)?;
     let text = report(&saved, &hours);
     std::fs::write(dir.join("report.md"), &text)?;
+    key(&saved, &hours).write(dir)?;
     Ok(text)
 }
 
@@ -1618,8 +1668,267 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             "no (the decision counts above are empty)"
         }
     );
+    scarcity_section(&mut out, saved, hours);
     out.push_str(&diagnostic::section(hours, saved));
     out
+}
+
+/// Each day's whole downloads, and what the nodes counted, together.
+fn diag_by_day(hours: &[Hour]) -> BTreeMap<i64, CommunityDiag> {
+    let mut days: BTreeMap<i64, CommunityDiag> = BTreeMap::new();
+    for h in hours {
+        let d = days.entry(h.hour / 24).or_default();
+        *d = d.plus(&h.diag);
+    }
+    days
+}
+
+/// Each file's reachable copies other than Alice's, `after` hours after it
+/// was posted; None if the run ended first.
+fn copies_after(saved: &Saved, hours: &[Hour], after: i64) -> Vec<f64> {
+    let mut v: Vec<f64> = saved
+        .files
+        .iter()
+        .enumerate()
+        .filter_map(|(f, file)| {
+            let at = file.posted_hour + after;
+            hours
+                .iter()
+                .find(|h| h.hour == at)
+                .map(|h| copies(h, f).0 as f64)
+        })
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v
+}
+
+/// ADR 0051's measures (`docs/decisions/0051-...`): what the downloads did,
+/// the states and deferrals the nodes met, and how new files spread.
+fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
+    let _ = writeln!(
+        out,
+        "\n## Scarcity (ADR 0051), variant {}, joining ended by day {}\n",
+        if saved.scarcity.is_empty() {
+            "A".into()
+        } else {
+            saved.scarcity.to_uppercase()
+        },
+        saved.join_days
+    );
+    let _ = writeln!(
+        out,
+        "Downloads are useful when fewer than {TARGET} other nodes held the file online at the last hour's end. Picks are files planned to fetch, by the holders online other than the picker then.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Picks | Of files with < {TARGET} holders online | Picked again that day | Fetches started | Done | Failed | Downloads useful | Unneeded | Sources that didn't send |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let days = diag_by_day(hours);
+    for d in &saved.days_seen {
+        let x = &d.decisions;
+        let p = &x.picks_seen;
+        let few = p.by_holders[0] + p.by_holders[1];
+        let again: usize = p.again_by_holders.iter().sum();
+        let f = days.get(&d.day).map(|c| c.fetches).unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            d.day,
+            x.fetches,
+            few,
+            again,
+            f.started,
+            f.done,
+            f.failed,
+            x.downloads_useful,
+            x.downloads_unneeded,
+            x.attempts_failed.values().sum::<usize>()
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\nFiles the nodes lacked, by state, in file-rounds; deferrals and their ends; checks by what they were for (variant A keeps none of these).\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Enough | Investigate | To copy | Unknown | Eligible, no holder | Aged | Early | Deferrals begun | Eligible: to copy / waited | Closed: confirmed / held / gone | Checks: investigate / expiring / other | Not hosting (fresh) | Partial | Unreachable kept |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    for (day, c) in &days {
+        let k = &c.scarcity;
+        let _ = writeln!(
+            out,
+            "| {day} | {} | {} | {} | {} | {} | {} | {} | {} | {} / {} | {} / {} / {} | {} / {} / {} | {} ({}) | {} | {} |",
+            k.enough,
+            k.investigate,
+            k.to_copy,
+            k.unknown,
+            k.eligible_no_holder,
+            k.aged,
+            k.early,
+            k.deferrals_begun,
+            k.eligible_to_copy,
+            k.eligible_waited,
+            k.closed_confirmed,
+            k.closed_held,
+            k.closed_gone,
+            k.checks_investigate,
+            k.checks_expiring,
+            k.checks_other,
+            k.not_hosting,
+            k.not_hosting_fresh,
+            k.partial,
+            k.unreachable_kept
+        );
+    }
+    let at6 = copies_after(saved, hours, 6);
+    let at24 = copies_after(saved, hours, 24);
+    let _ = writeln!(
+        out,
+        "\n- New files' reachable copies other than Alice's, 6 hours after posting: median {}, 10th percentile {} ({} files); 24 hours after: median {}, 10th {} ({} files)",
+        show(quantile(&at6, 0.5)),
+        show(quantile(&at6, 0.1)),
+        at6.len(),
+        show(quantile(&at24, 0.5)),
+        show(quantile(&at24, 0.1)),
+        at24.len()
+    );
+}
+
+/// The headline numbers for `compare`.
+fn key(saved: &Saved, hours: &[Hour]) -> Key {
+    let variant: Scarcity = saved.scarcity.parse().unwrap_or_default();
+    let mut label = label(variant, saved.seed);
+    if saved.join_days != 3 {
+        label.push_str(&format!(", joined by day {}", saved.join_days));
+    }
+    let mut k = Key::new("growth", label);
+    let all: CommunityDiag = hours
+        .iter()
+        .fold(CommunityDiag::default(), |a, h| a.plus(&h.diag));
+    let sum = |f: fn(&Decisions) -> usize| -> usize {
+        saved.days_seen.iter().map(|d| f(&d.decisions)).sum()
+    };
+    k.row("Subscribers", saved.subscribers);
+    k.row("Picks", sum(|x| x.fetches));
+    k.row(
+        &format!("Picks of files with < {TARGET} holders online"),
+        sum(|x| x.picks_seen.by_holders[0] + x.picks_seen.by_holders[1]),
+    );
+    k.row(
+        "Picked again the same day",
+        sum(|x| x.picks_seen.again_by_holders.iter().sum()),
+    );
+    k.row("Fetches started", all.fetches.started);
+    k.row("Fetches done", all.fetches.done);
+    k.row("Fetches failed", all.fetches.failed);
+    k.row("Downloads useful", sum(|x| x.downloads_useful));
+    k.row("Downloads unneeded", sum(|x| x.downloads_unneeded));
+    k.row(
+        "Sources that didn't send",
+        sum(|x| x.attempts_failed.values().sum()),
+    );
+    for day in [2, 3, 4] {
+        let done: u64 = hours
+            .iter()
+            .filter(|h| h.hour / 24 == day)
+            .map(|h| h.diag.fetches.done)
+            .sum();
+        k.row(&format!("Fetches done, day {day}"), done);
+    }
+    let at6 = copies_after(saved, hours, 6);
+    let at24 = copies_after(saved, hours, 24);
+    k.row(
+        "New file's copies at 6 h (median)",
+        show(quantile(&at6, 0.5)),
+    );
+    k.row(
+        "New file's copies at 24 h (median)",
+        show(quantile(&at24, 0.5)),
+    );
+    k.row(
+        "New file's copies at 24 h (10th)",
+        show(quantile(&at24, 0.1)),
+    );
+    if let Some(h) = hours.last() {
+        let n = h.holders.len();
+        k.row(
+            &format!("Files with {TARGET} reachable at the end"),
+            format!(
+                "{} of {n}",
+                (0..n).filter(|&f| copies(h, f).0 >= TARGET).count()
+            ),
+        );
+        k.row(
+            "Files with none reachable at the end",
+            (0..n).filter(|&f| copies(h, f).0 == 0).count(),
+        );
+    }
+    let total = saved
+        .days_seen
+        .iter()
+        .flat_map(|d| d.sent.iter())
+        .fold(CommunityTraffic::default(), |a, b| add(&a, b));
+    let alice = saved
+        .days_seen
+        .iter()
+        .filter_map(|d| d.sent.first())
+        .fold(CommunityTraffic::default(), |a, b| add(&a, b));
+    k.row(
+        "Alice's upload (MiB)",
+        format!("{:.1}", upload(&alice) as f64 / (1 << 20) as f64),
+    );
+    k.row(
+        "Alice's share of file bytes",
+        pct(alice.media_bytes as usize, total.media_bytes as usize),
+    );
+    let first_day: Vec<&Newcomer> = saved
+        .newcomers
+        .values()
+        .filter(|c| c.first_day_online_h >= FULL_DAY_H)
+        .collect();
+    k.row(
+        &format!("Newcomers with {PEERS_WANTED} peers in a day"),
+        format!(
+            "{} of {}",
+            first_day
+                .iter()
+                .filter(|c| c.peers_at_hour.is_some())
+                .count(),
+            first_day.len()
+        ),
+    );
+    k.row("`have` questions", sum(|x| x.haves));
+    k.row("Piece checks", sum(|x| x.checks));
+    let rounds: usize = hours.iter().map(|h| h.rounds).sum();
+    let cpu: f64 = hours.iter().map(|h| h.cpu_secs).sum();
+    k.row(
+        "CPU a round (ms)",
+        format!("{:.1}", 1000.0 * cpu / rounds.max(1) as f64),
+    );
+    let s = &all.scarcity;
+    k.row("Eligible, no holder (file-rounds)", s.eligible_no_holder);
+    k.row("Deferrals begun", s.deferrals_begun);
+    k.row(
+        "Eligible: to copy / waited",
+        format!("{} / {}", s.eligible_to_copy, s.eligible_waited),
+    );
+    k.row("Early copies", s.early);
+    k.row(
+        "Not hosting (fresh) / partial",
+        format!(
+            "{} ({}) / {}",
+            s.not_hosting, s.not_hosting_fresh, s.partial
+        ),
+    );
+    k
 }
 
 /// A home's database file, with its write-ahead log.
@@ -1675,6 +1984,8 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         decision_record: true,
         perf_hours: Vec::new(),
         clock_start: None,
+        scarcity: Scarcity::A,
+        join_days: saved.join_days,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -1689,6 +2000,37 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings(join_days: i64) -> Settings {
+        Settings {
+            dir: PathBuf::new(),
+            seed: 1,
+            subscribers: 60,
+            days: 5,
+            trial_hours: None,
+            wait: NETWORK_WAIT,
+            decision_record: true,
+            perf_hours: Vec::new(),
+            clock_start: None,
+            scarcity: Scarcity::A,
+            join_days,
+        }
+    }
+
+    #[test]
+    fn joining_can_end_a_day_earlier() {
+        let planned = settings(3);
+        let by_day = |s: &Settings| (0..4).map(|d| s.by_day(d)).collect::<Vec<_>>();
+        assert_eq!(by_day(&planned), [1, 6, 18, 60]);
+        assert_eq!(planned.joined_by(47), 18);
+        assert_eq!(planned.joined_by(71), 60);
+        let earlier = settings(2);
+        assert_eq!(by_day(&earlier), [1, 6, 60, 60]);
+        assert_eq!(earlier.joined_by(23), 6);
+        assert_eq!(earlier.joined_by(35), 33);
+        assert_eq!(earlier.joined_by(47), 60);
+        assert_eq!(earlier.joined_by(48), 60);
+    }
 
     #[test]
     fn picks_are_counted_against_holders_and_again() {

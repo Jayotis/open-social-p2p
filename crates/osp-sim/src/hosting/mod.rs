@@ -13,9 +13,19 @@
 //! The measured run (the same document's marks) adds a part each:
 //!
 //! - `growth`: part 1, one community growing to 1,000 subscribers.
+//!
+//! ADR 0051's exploratory runs compare its scarcity variants
+//! (`osp_node::community::Scarcity`) in these worlds and one more:
+//!
+//! - `faults`: part 1a's world for 7 days, with dishonest claims, busy
+//!   holders, files really scarce, departures and tight budgets.
+//!
+//! Each run writes its headline numbers to `key.json`; `compare` sets the
+//! runs under a directory side by side.
 
 pub mod diagnostic;
 pub mod estimates;
+pub mod faults;
 pub mod graph;
 pub mod grid;
 pub mod growth;
@@ -355,11 +365,125 @@ pub async fn import(
 
 /// Alice's node posts a note naming `media` in her community.
 pub fn post(founder: &Node, founded: &Founded, text: &str, media: CommunityMedia) -> Result<()> {
+    post_to(&[founder], founded, text, media)
+}
+
+/// Alice's note naming `media`, signed with her key and written into each
+/// of `nodes`: a note she posted through another node, or one several
+/// nodes already have.
+pub fn post_to(
+    nodes: &[&Node],
+    founded: &Founded,
+    text: &str,
+    media: CommunityMedia,
+) -> Result<()> {
     let body = CommunityBody::FixtureNote(FixtureNote {
         content: text.into(),
         media: vec![media],
     });
-    write(founder, &sign(&founded.key, Some(founded.id), body)?)
+    let note = sign(&founded.key, Some(founded.id), body)?;
+    for node in nodes {
+        write(node, &note)?;
+    }
+    Ok(())
+}
+
+/// A run's headline numbers, for `compare`: one column of its world's
+/// table.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Key {
+    /// The world ("faults", "growth", "scale"), and the run, as "B, seed 47".
+    pub world: String,
+    pub label: String,
+    pub rows: Vec<(String, String)>,
+}
+
+impl Key {
+    pub fn new(world: &str, label: String) -> Self {
+        Self {
+            world: world.into(),
+            label,
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn row(&mut self, name: &str, value: impl std::fmt::Display) {
+        self.rows.push((name.into(), value.to_string()));
+    }
+
+    /// Writes it to `dir`'s `key.json`.
+    pub fn write(&self, dir: &Path) -> Result<()> {
+        std::fs::write(dir.join("key.json"), serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+}
+
+/// The label of a run of variant `scarcity` on `seed`.
+pub fn label(scarcity: osp_node::community::Scarcity, seed: u64) -> String {
+    format!("{}, seed {seed}", scarcity.to_string().to_uppercase())
+}
+
+/// Every run's `key.json` under `dir`, at most two levels down, side by
+/// side: a table for each world, a column for each run, ordered by label.
+pub fn compare(dir: &Path) -> Result<String> {
+    let mut keys: Vec<Key> = Vec::new();
+    let mut look = |d: &Path| -> Result<()> {
+        let path = d.join("key.json");
+        if path.exists() {
+            let text = std::fs::read_to_string(&path)?;
+            keys.push(serde_json::from_str(&text).with_context(|| path.display().to_string())?);
+        }
+        Ok(())
+    };
+    look(dir)?;
+    for e in std::fs::read_dir(dir)? {
+        let d = e?.path();
+        if d.is_dir() {
+            look(&d)?;
+            for e in std::fs::read_dir(&d)? {
+                let d = e?.path();
+                if d.is_dir() {
+                    look(&d)?;
+                }
+            }
+        }
+    }
+    keys.sort_by(|a, b| (&a.world, &a.label).cmp(&(&b.world, &b.label)));
+    let mut out = String::new();
+    let mut worlds: Vec<&str> = keys.iter().map(|k| k.world.as_str()).collect();
+    worlds.dedup();
+    for world in worlds {
+        let runs: Vec<&Key> = keys.iter().filter(|k| k.world == world).collect();
+        let mut names: Vec<&str> = Vec::new();
+        for k in &runs {
+            for (name, _) in &k.rows {
+                if !names.contains(&name.as_str()) {
+                    names.push(name);
+                }
+            }
+        }
+        out.push_str(&format!("## {world}\n\n| Measure |"));
+        for k in &runs {
+            out.push_str(&format!(" {} |", k.label));
+        }
+        out.push_str("\n| --- |");
+        out.push_str(&" --- |".repeat(runs.len()));
+        out.push('\n');
+        for name in names {
+            out.push_str(&format!("| {name} |"));
+            for k in &runs {
+                let v = k
+                    .rows
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or("–", |(_, v)| v);
+                out.push_str(&format!(" {v} |"));
+            }
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// The value at `q` (0 to 1) of `sorted`, nearest rank.
