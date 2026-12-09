@@ -26,6 +26,18 @@ fn home(root: &Path, name: &str) -> PathBuf {
 /// A node aiming for `copies` confirmed copies elsewhere, its copies
 /// waiting an hour before they're checked again: tests make them due.
 async fn start(root: &Path, net: &SimNet, name: &str, copies: usize) -> Node {
+    let room_files = SimSettings::default().community_room_files;
+    start_with(root, net, name, copies, room_files).await
+}
+
+/// As `start`, its plan holding room for up to `room_files` files at once.
+async fn start_with(
+    root: &Path,
+    net: &SimNet,
+    name: &str,
+    copies: usize,
+    room_files: usize,
+) -> Node {
     let mut config = Config::local_test(name);
     config.endpoints.enabled = true;
     Node::init(&home(root, name), &config).unwrap();
@@ -33,6 +45,7 @@ async fn start(root: &Path, net: &SimNet, name: &str, copies: usize) -> Node {
         network: Some(net.link(Link::default())),
         community_copies: copies,
         community_release_delay: std::time::Duration::from_secs(3600),
+        community_room_files: room_files,
         record_standing_events: true,
         ..SimSettings::default()
     };
@@ -436,4 +449,64 @@ async fn a_waiting_copy_stays_when_its_room_isnt_needed() {
     assert!(held(&kim, &one.blob).await, "file 1 went though not needed");
     assert!(held(&kim, &two.blob).await, "file 2 didn't come");
     assert_eq!(kim.community_releases_due_now().unwrap(), 0);
+}
+
+/// Kim's and Lee's budgets each hold files 1 and 2, both with the target of
+/// copies confirmed elsewhere. Alice posts files 3 and 4, scarcer. Lee's
+/// node holds room for one file at a time, as built: one copy waits to be
+/// let go. Kim's may hold room for two at once (a sim setting since the
+/// late-files run of 2026-12-09): both copies wait, side by side.
+#[tokio::test(flavor = "multi_thread")]
+async fn room_is_held_for_several_files_only_when_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(76);
+    let gardeners = Gardeners::found(dir.path(), &net, 2).await;
+    let early = [
+        gardeners.post(dir.path(), "one", 2).await,
+        gardeners.post(dir.path(), "two", 2).await,
+    ];
+    let others: Vec<EndpointId> = (1..=2u8)
+        .map(|b| SecretKey::from_bytes(&[b; 32]).public())
+        .collect();
+    let mut nodes = Vec::new();
+    for (name, room_files) in [("Kim", 2), ("Lee", 1)] {
+        let node = start_with(dir.path(), &net, name, 2, room_files).await;
+        node.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+            .await
+            .unwrap();
+        node.pull_communities().await.unwrap();
+        node.pull_communities().await.unwrap();
+        for f in &early {
+            assert!(held(&node, &f.blob).await, "{name} didn't fetch a file");
+            for peer in &others {
+                node.note_community_copy(&gardeners.id, &f.blob, peer)
+                    .unwrap();
+            }
+        }
+        // Room for the two files and the records, not a third file.
+        node.set_community_quota(5 * MB).await.unwrap();
+        for f in &early {
+            assert!(held(&node, &f.blob).await, "{name}'s file went at once");
+        }
+        nodes.push((name, node));
+    }
+
+    let later = [
+        gardeners.post(dir.path(), "three", 2).await,
+        gardeners.post(dir.path(), "four", 2).await,
+    ];
+    for ((name, node), waiting) in nodes.iter().zip([2, 1]) {
+        node.pull_communities().await.unwrap();
+        for f in &later {
+            assert!(
+                !held(node, &f.blob).await,
+                "{name}: a file came past the budget"
+            );
+        }
+        assert_eq!(
+            node.community_releases_due_now().unwrap(),
+            waiting,
+            "{name}'s copies waiting"
+        );
+    }
 }

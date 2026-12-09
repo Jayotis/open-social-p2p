@@ -72,7 +72,7 @@ use crate::{
         community_budget::{MAX_FORMER, RecordBytes},
         community_copies::{
             CHECKS_PER_FILE_A_DAY, CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence, FRESH_CLAIM_MS,
-            File, Unheld,
+            File, MAX_WAITING, Unheld,
         },
         now_ms,
         scarcity::{ClosedWhy, EligibleWhy},
@@ -89,6 +89,12 @@ pub(crate) const TARGET_COPIES: usize = 3;
 /// Longest a copy picked to be let go waits before it's checked again
 /// (choice 2, from the exploratory run, 2026-12-03).
 pub(crate) const RELEASE_DELAY: Duration = Duration::from_secs(72 * 60 * 60);
+/// Wanted files a community's plan holds room for at once, while copies
+/// are let go for them: one as built (ADR 0047 §4.4). A sim setting
+/// (`community_room_files`) tries more, up to the copies that may wait
+/// (`MAX_WAITING`), after the late-files run of 2026-12-09 found room freed
+/// one file a node at a time.
+pub(crate) const ROOM_FILES: usize = 1;
 /// Reachable peers asked `have` a community a round.
 const HAVE_PEERS: usize = 3;
 /// Estimating checks a community a round, within the day's budget.
@@ -487,13 +493,19 @@ pub(crate) fn shares_of(wants: &[(CommunityId, u64)], quota: u64) -> HashMap<Com
 pub(crate) struct Plan {
     /// Files that fit, in order.
     pub fetch: Vec<File>,
-    /// The scarcest file that doesn't fit now but can, once copies with the
-    /// target are let go: the free room is held for it, and smaller files
-    /// after it wait.
-    pub waiting_for: Option<File>,
-    /// Bytes to let go: what `waiting_for` lacks, and anything held past
-    /// the community's share.
+    /// The files that don't fit now but can, once copies with the target
+    /// are let go, in order. The free room is held for the first, and
+    /// smaller files after it wait. Those after the first hold room to come
+    /// from copies let go, up to the node's `community_room_files` in all:
+    /// one as built.
+    pub waiting_for: Vec<File>,
+    /// Bytes to let go: what the files in `waiting_for` lack, and anything
+    /// held past the community's share.
     pub need: u64,
+    /// The part of `need` for the first file in `waiting_for`, with
+    /// anything held past the share: until copies waiting to go cover it,
+    /// the scarcest file can't get room.
+    pub first_need: u64,
     /// Whether a wanted file can't fit even with every copy that could go
     /// gone: smaller files go on past it, and it's first when room comes.
     pub too_large: bool,
@@ -505,25 +517,47 @@ pub(crate) struct Plan {
 /// that fits. One that doesn't fit holds the free room only while letting
 /// go of `releasable` bytes could make it fit; otherwise it's passed over
 /// for now, so an oversized file never leaves the room unused, and it's
-/// still first whenever room comes.
-fn plan(community: &CommunityId, wanted: Vec<File>, budget: &mut Budget, releasable: u64) -> Plan {
+/// still first whenever room comes. After the first that holds room, the
+/// next ones in order hold room too, each while what's left of
+/// `releasable` covers it, up to `holds` files in all; the first that
+/// can't stops them.
+fn plan(
+    community: &CommunityId,
+    wanted: Vec<File>,
+    budget: &mut Budget,
+    releasable: u64,
+    holds: usize,
+) -> Plan {
     let mut plan = Plan {
         need: budget.over(community),
         ..Plan::default()
     };
+    let mut releasable = releasable;
     for f in wanted {
-        if budget.take(community, f.size) {
-            plan.fetch.push(f);
+        if plan.waiting_for.is_empty() {
+            if budget.take(community, f.size) {
+                plan.fetch.push(f);
+                continue;
+            }
+            let free = budget.free(community);
+            if f.size <= free + releasable {
+                let lack = f.size.saturating_sub(free);
+                plan.need += lack;
+                plan.first_need = plan.need;
+                releasable -= lack;
+                plan.waiting_for.push(f);
+            } else {
+                plan.too_large = true;
+                plan.passed_over.push(f.blob);
+            }
             continue;
         }
-        let free = budget.free(community);
-        if f.size <= free + releasable {
-            plan.need += f.size - free;
-            plan.waiting_for = Some(f);
+        if plan.waiting_for.len() >= holds || f.size > releasable {
             break;
         }
-        plan.too_large = true;
-        plan.passed_over.push(f.blob);
+        plan.need += f.size;
+        releasable -= f.size;
+        plan.waiting_for.push(f);
     }
     plan
 }
@@ -1183,7 +1217,11 @@ impl Core {
         let why = wanted.iter().map(|w| (w.file.blob, *w)).collect();
         let files = wanted.into_iter().map(|w| w.file).collect();
         let releasable = self.db.releasable_bytes(community, now, target)?;
-        Ok((plan(community, files, &mut budget.clone(), releasable), why))
+        let holds = self.sim.community_room_files.clamp(1, MAX_WAITING as usize);
+        Ok((
+            plan(community, files, &mut budget.clone(), releasable, holds),
+            why,
+        ))
     }
 
     /// The files `community` fetches now, at most `at_most`, the share taken
@@ -1291,7 +1329,7 @@ impl Core {
             });
             waiting += f.size;
         }
-        let stuck = plan.waiting_for.is_some() && waiting < plan.need;
+        let stuck = !plan.waiting_for.is_empty() && waiting < plan.first_need;
         self.community_room
             .set_short(community, plan.too_large || stuck);
         Ok(fetch)
@@ -1602,11 +1640,11 @@ mod tests {
             file(4, 200, 1),
         ];
         let mut budget = room(500);
-        let p = plan(&c(1), wanted.clone(), &mut budget, 0);
+        let p = plan(&c(1), wanted.clone(), &mut budget, 0, 1);
         assert_eq!(p.fetch, [wanted[1], wanted[2]]);
-        assert!(p.too_large && p.waiting_for.is_none());
+        assert!(p.too_large && p.waiting_for.is_empty());
         assert_eq!(p.need, 0);
-        let p = plan(&c(1), wanted.clone(), &mut room(1_000), 0);
+        let p = plan(&c(1), wanted.clone(), &mut room(1_000), 0, 1);
         assert_eq!(p.fetch[0], wanted[0]);
     }
 
@@ -1615,15 +1653,59 @@ mod tests {
     #[test]
     fn room_that_can_come_is_held_for_the_scarcest_file() {
         let wanted = vec![file(1, 800, 0), file(2, 200, 0)];
-        let p = plan(&c(1), wanted.clone(), &mut room(500), 300 << 20);
+        let p = plan(&c(1), wanted.clone(), &mut room(500), 300 << 20, 1);
         assert!(p.fetch.is_empty());
-        assert_eq!(p.waiting_for, Some(wanted[0]));
+        assert_eq!(p.waiting_for, [wanted[0]]);
         assert_eq!(p.need, 300 << 20);
+        assert_eq!(p.first_need, p.need);
         // A file that fits before it still comes first.
         let wanted = vec![file(3, 100, 0), file(1, 800, 0), file(2, 50, 0)];
-        let p = plan(&c(1), wanted.clone(), &mut room(500), 1_000 << 20);
+        let p = plan(&c(1), wanted.clone(), &mut room(500), 1_000 << 20, 1);
         assert_eq!(p.fetch, [wanted[0]]);
         assert_eq!(p.need, 400 << 20);
+    }
+
+    /// Allowed to hold room for 3 files: the first takes the free room, and
+    /// the next two hold room to come from copies let go, while they can.
+    /// None of them is fetched until room comes.
+    #[test]
+    fn room_can_be_held_for_several_files_in_order() {
+        let wanted = vec![
+            file(1, 300, 0),
+            file(2, 200, 0),
+            file(3, 200, 1),
+            file(4, 200, 1),
+        ];
+        let p = plan(&c(1), wanted.clone(), &mut room(100), 1_000 << 20, 3);
+        assert!(p.fetch.is_empty());
+        assert_eq!(p.waiting_for, wanted[..3]);
+        assert_eq!(p.first_need, 200 << 20);
+        assert_eq!(p.need, 600 << 20);
+        // What could be let go covers the first two only: the third stops
+        // them, and isn't counted too large.
+        let p = plan(&c(1), wanted.clone(), &mut room(100), 450 << 20, 3);
+        assert_eq!(p.waiting_for, wanted[..2]);
+        assert_eq!(p.need, 400 << 20);
+        assert!(!p.too_large && p.passed_over.is_empty());
+        // Held past the share counts in the first file's need.
+        let mut budget = room(100);
+        budget.shares.get_mut(&c(1)).unwrap().held = 50 << 20;
+        budget.shares.get_mut(&c(1)).unwrap().share = 0;
+        budget.left = 0;
+        let p = plan(&c(1), wanted.clone(), &mut budget, 1_000 << 20, 2);
+        assert_eq!(p.waiting_for, wanted[..2]);
+        assert_eq!(p.first_need, (50 + 300) << 20);
+        assert_eq!(p.need, (50 + 300 + 200) << 20);
+    }
+
+    /// Allowed one file, as built: the plan is what it always was.
+    #[test]
+    fn one_file_holds_room_as_built() {
+        let wanted = vec![file(1, 300, 0), file(2, 200, 0)];
+        let p = plan(&c(1), wanted.clone(), &mut room(100), 1_000 << 20, 1);
+        assert_eq!(p.waiting_for, [wanted[0]]);
+        assert_eq!(p.need, 200 << 20);
+        assert_eq!(p.first_need, p.need);
     }
 
     /// Held past its share, as others grew, is a need of its own.
@@ -1642,7 +1724,7 @@ mod tests {
             left: 0,
             ..Budget::default()
         };
-        let p = plan(&c(1), Vec::new(), &mut budget, 0);
+        let p = plan(&c(1), Vec::new(), &mut budget, 0, 1);
         assert_eq!(p.need, 200);
     }
 
