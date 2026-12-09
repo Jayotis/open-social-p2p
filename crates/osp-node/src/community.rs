@@ -26,7 +26,7 @@ pub use crate::community_diag::{
 };
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
-pub use crate::scarcity::{FetchWhy, Scarcity};
+pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
 pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
@@ -2620,6 +2620,13 @@ impl Node {
     /// for `osp-sim`, to show they stay bounded.
     pub fn community_deferrals(&self) -> Result<usize> {
         self.core.db.deferral_count()
+    }
+
+    /// Every file this node lacks for `community`: what it knows of each,
+    /// its state and its deferral (ADR 0051), read without moving anything
+    /// on. For `osp-sim`, to follow files step by step.
+    pub fn community_lacked(&self, community: &CommunityId) -> Result<Vec<LackedSeen>> {
+        self.core.lacked_seen(community, now_ms())
     }
 
     /// Notes `peer` as a confirmed copy of `blob` for `community` now, as

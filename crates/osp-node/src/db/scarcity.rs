@@ -140,6 +140,33 @@ pub(crate) struct Deferrals {
     pub closed: Vec<(BlobHash, Clock, ClosedWhy)>,
 }
 
+/// Community `community`'s open deferral clocks, as they stand.
+fn clocks_of(conn: &rusqlite::Connection, community: &str) -> Result<HashMap<BlobHash, Clock>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT blob, since_ms, eligible_ms FROM community_deferrals WHERE community = ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![community], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(b, since_ms, eligible_ms)| {
+            Ok((
+                b.parse()?,
+                Clock {
+                    since_ms,
+                    eligible_ms,
+                },
+            ))
+        })
+        .collect()
+}
+
 /// A claim due an estimating check under variants C to E, with what the
 /// checks' order needs of its file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,31 +372,7 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
-        let mut open: HashMap<BlobHash, Clock> = {
-            let mut stmt = tx.prepare_cached(
-                "SELECT blob, since_ms, eligible_ms FROM community_deferrals WHERE community = ?1",
-            )?;
-            let rows = stmt
-                .query_map(params![c], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, Option<i64>>(2)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows.into_iter()
-                .map(|(b, since_ms, eligible_ms)| {
-                    Ok((
-                        b.parse()?,
-                        Clock {
-                            since_ms,
-                            eligible_ms,
-                        },
-                    ))
-                })
-                .collect::<Result<_>>()?
-        };
+        let mut open = clocks_of(&tx, &c)?;
         let mut out = Deferrals::default();
         {
             let mut put = tx.prepare_cached(
@@ -426,6 +429,15 @@ impl Db {
         }
         tx.commit()?;
         Ok(out)
+    }
+
+    /// `community`'s open deferral clocks, read without moving them on: for
+    /// `osp-sim`.
+    pub(crate) fn deferral_clocks(
+        &self,
+        community: &CommunityId,
+    ) -> Result<HashMap<BlobHash, Clock>> {
+        clocks_of(&self.conn(), &community.to_string())
     }
 
     /// Deferral clocks of all communities, for `osp-sim` and tests.
@@ -789,6 +801,8 @@ mod tests {
         let d = db.update_deferrals(&c, &states, 0).unwrap();
         assert_eq!(d.began.len(), 3);
         assert_eq!(db.deferral_count().unwrap(), 3);
+        // Read as they stand, for osp-sim, without moving them.
+        assert_eq!(db.deferral_clocks(&c).unwrap(), d.clocks);
         // Again, nothing changes.
         let d = db.update_deferrals(&c, &states, 5).unwrap();
         assert!(d.began.is_empty() && d.closed.is_empty());

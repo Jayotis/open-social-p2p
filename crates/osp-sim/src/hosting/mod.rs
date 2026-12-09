@@ -29,6 +29,7 @@ pub mod faults;
 pub mod graph;
 pub mod grid;
 pub mod growth;
+pub mod late;
 pub mod scale;
 pub mod selection;
 
