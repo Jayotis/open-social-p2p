@@ -82,6 +82,20 @@ pub struct WorkerQuestion {
 /// or None for the honest answer.
 pub type WorkerAnswerFn = dyn Fn(&WorkerQuestion) -> Option<iroh::PublicKey> + Send + Sync;
 
+/// Whether a dishonest node claims, in its `have` answers, a community's
+/// file it doesn't hold.
+pub type FalseClaimFn = dyn Fn(&osp_proto::CommunityId, &osp_proto::BlobHash) -> bool + Send + Sync;
+
+/// `SimSettings::false_claims`.
+#[derive(Clone)]
+pub struct FalseClaims(pub Arc<FalseClaimFn>);
+
+impl std::fmt::Debug for FalseClaims {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FalseClaims(..)")
+    }
+}
+
 /// `SimSettings::worker_answer`.
 #[derive(Clone)]
 pub struct WorkerAnswer(pub Arc<WorkerAnswerFn>);
@@ -193,6 +207,14 @@ pub struct SimSettings {
     /// set of its own, and refuses any request that asks for another. It
     /// holds and claims the files as any node does.
     pub serve_share: Option<f64>,
+    /// A dishonest node for ADR 0051's fault world: its `have` answers
+    /// also claim each file this says, held or not. Downloads and piece
+    /// checks are answered honestly, from what it holds.
+    pub false_claims: Option<FalseClaims>,
+    /// Places for strangers' connections at once (`strangers.rs`): fewer
+    /// than `MAX_CONNECTIONS` makes a node that often answers busy, for
+    /// ADR 0051's fault world.
+    pub stranger_places: usize,
     /// Keep a record of the node's community fetch, release and check
     /// decisions, with the estimates they used, for `osp-sim`
     /// (`Node::take_community_decisions`).
@@ -277,6 +299,8 @@ impl Default for SimSettings {
             community_disk_floor: health::LOW_DISK_BYTES,
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
+            false_claims: None,
+            stranger_places: crate::strangers::MAX_CONNECTIONS,
             record_community_decisions: false,
             record_standing_events: false,
             ask_workers: true,
@@ -904,7 +928,7 @@ impl Node {
             directories_answered_at: Mutex::new(None),
             hide_list_on: std::sync::atomic::AtomicBool::new(hide_on),
             fetch_hide_list_now: Notify::new(),
-            strangers: Default::default(),
+            strangers: crate::strangers::Strangers::with_places(sim.stranger_places),
             busy: Default::default(),
             introductions: Default::default(),
             hops: tokio::sync::watch::Sender::new(hops),

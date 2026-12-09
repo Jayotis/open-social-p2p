@@ -399,9 +399,16 @@ impl Core {
                     blobs.len() <= MAX_HAVE_BLOBS,
                     "ask about at most {MAX_HAVE_BLOBS} files at once"
                 );
-                Ok(CommunityResponse::Have {
-                    blobs: self.db.holds_for_community(community, blobs)?,
-                })
+                let mut held = self.db.holds_for_community(community, blobs)?;
+                if let Some(claims) = &self.sim.false_claims {
+                    let lies: Vec<_> = blobs
+                        .iter()
+                        .filter(|b| !held.contains(b) && (claims.0)(community, b))
+                        .copied()
+                        .collect();
+                    held.extend(lies);
+                }
+                Ok(CommunityResponse::Have { blobs: held })
             }
             CommunityRequest::Deliver { community, record } => {
                 self.answer_deliver(community, record, asker)
@@ -954,6 +961,21 @@ impl Core {
             };
             self.db.note_unheld(community, blob, n, why, now)?;
             diag.noted(noted, 1);
+        }
+        for (n, o) in &seen.per_source {
+            if *o != Outcome::NotTried {
+                self.record(|| {
+                    Ok(CommunityDecision::Attempt {
+                        community: *community,
+                        blob: *blob,
+                        peer: *n,
+                        tier: tier_of(n),
+                        outcome: format!("{o:?}"),
+                        partial: seen.partial.contains(n),
+                        at_ms: now,
+                    })
+                });
+            }
         }
         if self.sim.record_community_decisions && seen.result.is_ok() {
             for (position, (n, o)) in seen.per_source.iter().enumerate() {

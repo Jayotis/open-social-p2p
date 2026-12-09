@@ -39,6 +39,9 @@ pub(crate) const BUSY: VarInt = VarInt::from_u32(503);
 
 pub(crate) struct Strangers {
     connections: Arc<Semaphore>,
+    /// Places for strangers' connections: `MAX_CONNECTIONS`, unless a
+    /// simulation sets fewer (`SimSettings::stranger_places`).
+    places: usize,
     questions: Mutex<Questions>,
 }
 
@@ -53,8 +56,16 @@ struct Questions {
 
 impl Default for Strangers {
     fn default() -> Self {
+        Self::with_places(MAX_CONNECTIONS)
+    }
+}
+
+impl Strangers {
+    /// `places` connections for strangers at once, all together.
+    pub(crate) fn with_places(places: usize) -> Self {
         Self {
-            connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            connections: Arc::new(Semaphore::new(places)),
+            places,
             questions: Mutex::new(Questions {
                 since: None,
                 asked: 0,
@@ -62,9 +73,7 @@ impl Default for Strangers {
             }),
         }
     }
-}
 
-impl Strangers {
     /// A place for one more stranger's connection, held while it lasts, if
     /// there's one.
     pub(crate) fn connection(&self) -> Option<OwnedSemaphorePermit> {
@@ -73,7 +82,12 @@ impl Strangers {
 
     /// Strangers' connections held now.
     pub(crate) fn held(&self) -> usize {
-        MAX_CONNECTIONS - self.connections.available_permits()
+        self.places - self.connections.available_permits()
+    }
+
+    /// Places for strangers' connections in all.
+    pub(crate) fn places(&self) -> usize {
+        self.places
     }
 
     /// Whether a question from `key` about `blob` at `now` is let through,
@@ -118,7 +132,7 @@ impl Core {
 }
 
 /// A handler on the media endpoint that holds a stranger's connection to its
-/// share, `MAX_CONNECTIONS`, for as long as it lasts.
+/// share, `MAX_CONNECTIONS` (`Strangers::places`), for as long as it lasts.
 #[derive(Clone)]
 pub(crate) struct Limited<H> {
     core: Arc<Core>,
@@ -145,7 +159,7 @@ impl<H: ProtocolHandler> ProtocolHandler for Limited<H> {
                 Some(place) => {
                     self.core
                         .community_diag
-                        .strangers_held(self.core.strangers.held(), MAX_CONNECTIONS);
+                        .strangers_held(self.core.strangers.held(), self.core.strangers.places());
                     Some(place)
                 }
                 None => {
@@ -223,5 +237,17 @@ mod tests {
         assert!(strangers.connection().is_none());
         drop(held);
         assert!(strangers.connection().is_some());
+    }
+
+    #[test]
+    fn a_simulation_can_give_strangers_fewer_places() {
+        let strangers = Strangers::with_places(2);
+        let held: Vec<_> = (0..2)
+            .map(|_| strangers.connection().expect("a place"))
+            .collect();
+        assert_eq!((strangers.held(), strangers.places()), (2, 2));
+        assert!(strangers.connection().is_none());
+        drop(held);
+        assert_eq!(strangers.held(), 0);
     }
 }

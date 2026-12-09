@@ -323,6 +323,18 @@ pub enum CommunityDecision {
         online_ms: i64,
         at_ms: i64,
     },
+    /// One source tried for a fetch: what the node knew of it, and how
+    /// the attempt ended ("Completed", "NotHosting", "Busy", ...); with
+    /// "NotHosting", whether it sent part of the file first.
+    Attempt {
+        community: CommunityId,
+        blob: BlobHash,
+        peer: EndpointId,
+        tier: SourceTier,
+        outcome: String,
+        partial: bool,
+        at_ms: i64,
+    },
     /// A wanted file with no room: the one the room is held for while
     /// copies wait to go, or one too large to fit.
     NoRoom {

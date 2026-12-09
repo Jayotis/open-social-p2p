@@ -25,7 +25,11 @@ use std::{
 use anyhow::{Context, Result};
 use iroh::EndpointId;
 use n0_future::join_all;
-use osp_node::{SimSettings, community::CommunityDecision, simnet::SimNet};
+use osp_node::{
+    SimSettings,
+    community::{CommunityDecision, Scarcity},
+    simnet::SimNet,
+};
 use osp_proto::BlobHash;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
@@ -60,6 +64,8 @@ pub struct Settings {
     pub target: usize,
     pub delay_hours: u64,
     pub days: i64,
+    /// ADR 0051's variant the nodes run.
+    pub scarcity: Scarcity,
 }
 
 fn bit(n: usize) -> u32 {
@@ -190,11 +196,22 @@ pub struct Summary {
     #[serde(default)]
     pub checks_timed_out_online: usize,
     pub wall_secs: u64,
+    /// ADR 0051's variant ("a" to "de"); empty in cells run before it.
+    #[serde(default)]
+    pub scarcity: String,
 }
 
 impl Summary {
     pub fn cell(&self) -> String {
-        format!("{} copies, {} h", self.target, self.delay_hours)
+        match self.scarcity.as_str() {
+            "" | "a" => format!("{} copies, {} h", self.target, self.delay_hours),
+            v => format!(
+                "{} copies, {} h, {}",
+                self.target,
+                self.delay_hours,
+                v.to_uppercase()
+            ),
+        }
     }
 }
 
@@ -210,6 +227,7 @@ pub async fn run(s: &Settings) -> Result<Summary> {
         community_release_delay: Duration::from_secs(s.delay_hours * 3600),
         community_disk_floor: 0,
         record_community_decisions: true,
+        scarcity: s.scarcity,
         ..SimSettings::default()
     };
     let mut peers = Vec::new();
@@ -531,6 +549,17 @@ fn log(
         CommunityDecision::DeferralClosed { blob, at_ms, .. } => {
             (l.kind, l.file, l.hour) = ("deferral_closed".into(), file(&blob), hour_of(at_ms))
         }
+        CommunityDecision::Attempt {
+            blob,
+            peer,
+            outcome,
+            at_ms,
+            ..
+        } => {
+            (l.kind, l.file, l.hour) = ("attempt".into(), file(&blob), hour_of(at_ms));
+            l.peer = index.get(&peer).copied();
+            l.failed = (outcome != "Completed").then_some(outcome);
+        }
     }
     l
 }
@@ -556,6 +585,7 @@ fn analyze(s: &Settings, files: &[File], hours: &[Hour], logged: &[Logged]) -> S
         target: t,
         delay_hours: s.delay_hours,
         seed: s.seed,
+        scarcity: s.scarcity.to_string(),
         files: files.len(),
         hours: hours.len() as i64,
         ..Summary::default()
@@ -1087,6 +1117,7 @@ fn reanalyze(cell: &Path, old: Summary) -> Result<Summary> {
         target: old.target,
         delay_hours: old.delay_hours,
         days: 0,
+        scarcity: old.scarcity.parse().unwrap_or_default(),
     };
     let mut summary = analyze(&s, &files, &hours, &logged);
     summary.wall_secs = old.wall_secs;
@@ -1110,6 +1141,13 @@ pub fn summaries(dir: &Path) -> Result<Vec<Summary>> {
             out.push(reanalyze(&cell, old)?);
         }
     }
-    out.sort_by_key(|c: &Summary| (c.seed, c.target, c.delay_hours));
+    out.sort_by(|a, b| {
+        (a.seed, a.target, a.delay_hours, &a.scarcity).cmp(&(
+            b.seed,
+            b.target,
+            b.delay_hours,
+            &b.scarcity,
+        ))
+    });
     Ok(out)
 }

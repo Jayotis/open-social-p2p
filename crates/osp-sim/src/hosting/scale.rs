@@ -23,14 +23,18 @@ use std::{
 use anyhow::{Result, ensure};
 use iroh::EndpointId;
 use n0_future::join_all;
-use osp_node::{SimSettings, community::CommunityDecision, simnet::SimNet};
+use osp_node::{
+    SimSettings,
+    community::{CommunityDecision, Scarcity, ScarcityCounts},
+    simnet::SimNet,
+};
 use osp_proto::BlobHash;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info};
 
 use super::{
-    DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, add_contact, clock_to, file_bytes, found,
-    import, pct, post, quantile, show,
+    DAY_MS, HOUR_MS, Key, NETWORK_WAIT, Peer, ROUND_MS, add_contact, clock_to, file_bytes, found,
+    import, label, pct, post, quantile, show,
 };
 use crate::month::rng::Rng;
 
@@ -49,6 +53,12 @@ pub struct Settings {
     pub target: usize,
     pub delay_hours: u64,
     pub days: i64,
+    /// ADR 0051's variant the nodes run.
+    pub scarcity: Scarcity,
+    /// When the test clock starts, in Unix milliseconds, so variant A's
+    /// UTC days begin at the same hours in every run; None starts it at
+    /// the time the run is launched.
+    pub clock_start: Option<i64>,
 }
 
 /// What part 1b found.
@@ -86,6 +96,24 @@ pub struct Summary {
     pub checks_timed_out_online: usize,
     pub haves: usize,
     pub wall_secs: u64,
+    /// ADR 0051's variant ("a" to "de"), and Kim's counts of its states
+    /// and decisions over the run.
+    #[serde(default)]
+    pub scarcity: String,
+    #[serde(default)]
+    pub kim: ScarcityCounts,
+    /// Kim's fetches: started, done, failed; and the sources she tried,
+    /// those that didn't send the file, by how they ended.
+    #[serde(default)]
+    pub fetches: (u64, u64, u64),
+    #[serde(default)]
+    pub attempts: usize,
+    #[serde(default)]
+    pub attempts_failed: BTreeMap<String, usize>,
+    /// For each file, the hour Kim first asked a peer about it in a
+    /// `have`; -1 if she never did.
+    #[serde(default)]
+    pub first_asked: Vec<i64>,
 }
 
 /// One hour's view of every file.
@@ -101,6 +129,9 @@ struct Hour {
 pub async fn run(s: &Settings) -> Result<Summary> {
     let started = Instant::now();
     osp_proto::clock::reset();
+    if let Some(ms) = s.clock_start {
+        osp_proto::clock::start_at(ms);
+    }
     osp_node::community::set_network_wait(NETWORK_WAIT);
     let net = SimNet::new(s.seed);
     let mut rng = Rng::new(s.seed);
@@ -109,6 +140,7 @@ pub async fn run(s: &Settings) -> Result<Summary> {
         community_release_delay: Duration::from_secs(s.delay_hours * 3600),
         community_disk_floor: 0,
         record_community_decisions: true,
+        scarcity: s.scarcity,
         ..SimSettings::default()
     };
     // 0: Kim; 1..=6 the others; 7: Alice.
@@ -206,6 +238,8 @@ pub async fn run(s: &Settings) -> Result<Summary> {
     let mut sum = Summary {
         target: s.target,
         seed: s.seed,
+        scarcity: s.scarcity.to_string(),
+        first_asked: vec![-1; FILES],
         ..Summary::default()
     };
     // Files changed, with the hour they changed.
@@ -320,7 +354,16 @@ pub async fn run(s: &Settings) -> Result<Summary> {
                         for b in asked {
                             if let Some(&f) = by_blob.get(&b) {
                                 looked[f].push(at_ms);
+                                if sum.first_asked[f] < 0 {
+                                    sum.first_asked[f] = (at_ms - t0).div_euclid(HOUR_MS);
+                                }
                             }
+                        }
+                    }
+                    CommunityDecision::Attempt { outcome, .. } => {
+                        sum.attempts += 1;
+                        if outcome != "Completed" {
+                            *sum.attempts_failed.entry(outcome).or_default() += 1;
                         }
                     }
                     CommunityDecision::Check {
@@ -463,12 +506,16 @@ pub async fn run(s: &Settings) -> Result<Summary> {
             }
         }
     }
+    let diag = nodes[0].node.community_diag();
+    sum.kim = diag.scarcity;
+    sum.fetches = (diag.fetches.started, diag.fetches.done, diag.fetches.failed);
     sum.wall_secs = started.elapsed().as_secs();
     std::fs::write(
         s.dir.join("summary.json"),
         serde_json::to_string_pretty(&sum)?,
     )?;
     std::fs::write(s.dir.join("report.md"), report(&sum))?;
+    key(&sum).write(&s.dir)?;
     for p in nodes {
         p.shutdown().await.ok();
     }
@@ -569,5 +616,127 @@ pub fn report(s: &Summary) -> String {
         "- `have` questions: {}; piece checks: {}, {} of them to a peer out of reach ({} of those online, which should be none)",
         s.haves, s.checks, s.checks_unreachable, s.checks_timed_out_online
     );
+    scarcity_section(&mut out, s);
     out
+}
+
+/// ADR 0051's measures at scale: how long files stay unknown, and how
+/// Kim's survey covers them.
+fn scarcity_section(out: &mut String, s: &Summary) {
+    let _ = writeln!(
+        out,
+        "\n## Scarcity (ADR 0051), variant {}\n",
+        s.scarcity.to_uppercase()
+    );
+    let k = &s.kim;
+    let rounds = ROUNDS_AN_HOUR as f64;
+    let _ = writeln!(
+        out,
+        "- Files Kim lacked, by state, in file-hours (each counted once a round, {ROUNDS_AN_HOUR} rounds an hour; variant A keeps no states): enough {:.0}, to investigate {:.0}, to copy {:.0}, unknown {:.0}",
+        k.enough as f64 / rounds,
+        k.investigate as f64 / rounds,
+        k.to_copy as f64 / rounds,
+        k.unknown as f64 / rounds
+    );
+    let _ = writeln!(
+        out,
+        "- Deferrals begun {}; eligible as to copy {}, after waiting {}; closed: confirmed {}, held {}, gone {}. Eligible with no holder known, file-rounds: {}",
+        k.deferrals_begun,
+        k.eligible_to_copy,
+        k.eligible_waited,
+        k.closed_confirmed,
+        k.closed_held,
+        k.closed_gone,
+        k.eligible_no_holder
+    );
+    let mut asked: Vec<f64> = s
+        .first_asked
+        .iter()
+        .filter(|&&h| h >= 0)
+        .map(|&h| h as f64)
+        .collect();
+    asked.sort_by(f64::total_cmp);
+    let _ = writeln!(
+        out,
+        "- Survey: hours until Kim first asked about a file in a `have`: median {}, 90th {}, max {}; never asked: {} of {}",
+        show(quantile(&asked, 0.5)),
+        show(quantile(&asked, 0.9)),
+        show(asked.last().copied()),
+        s.first_asked.len() - asked.len(),
+        s.first_asked.len()
+    );
+    let failed: usize = s.attempts_failed.values().sum();
+    let _ = writeln!(
+        out,
+        "- Fetches started {}, done {}, failed {}; sources tried {}, {} didn't send the file ({})",
+        s.fetches.0,
+        s.fetches.1,
+        s.fetches.2,
+        s.attempts,
+        failed,
+        s.attempts_failed
+            .iter()
+            .map(|(o, n)| format!("{o} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let _ = writeln!(
+        out,
+        "- Checks: to investigate {}, expiring {}, others {}; kept on an unreachable check {}",
+        k.checks_investigate, k.checks_expiring, k.checks_other, k.unreachable_kept
+    );
+}
+
+/// The headline numbers for `compare`.
+fn key(s: &Summary) -> Key {
+    let mut k = Key::new(
+        "scale",
+        label(s.scarcity.parse().unwrap_or_default(), s.seed),
+    );
+    let rounds = ROUNDS_AN_HOUR as f64;
+    let c = &s.kim;
+    k.row(
+        "File-hours unknown",
+        format!("{:.0}", c.unknown as f64 / rounds),
+    );
+    k.row(
+        "File-hours to investigate",
+        format!("{:.0}", c.investigate as f64 / rounds),
+    );
+    k.row(
+        "File-hours to copy",
+        format!("{:.0}", c.to_copy as f64 / rounds),
+    );
+    let mut asked: Vec<f64> = s
+        .first_asked
+        .iter()
+        .filter(|&&h| h >= 0)
+        .map(|&h| h as f64)
+        .collect();
+    asked.sort_by(f64::total_cmp);
+    k.row("First asked, hours (90th)", show(quantile(&asked, 0.9)));
+    k.row("Never asked", s.first_asked.len() - asked.len());
+    k.row("Fetches started", s.fetches.0);
+    k.row("Fetches done", s.fetches.1);
+    k.row(
+        "Sources that didn't send",
+        s.attempts_failed.values().sum::<usize>(),
+    );
+    k.row("`have` questions", s.haves);
+    k.row("Piece checks", s.checks);
+    k.row("Fetch/pick on no confirmation", s.decisions_unconfirmed);
+    for (label, n) in &s.still_at_target_end {
+        k.row(&format!("Still counted at target, {label}"), n);
+    }
+    k.row("A new copy, day 5 (hours: median)", {
+        let mut v: Vec<f64> = s
+            .copied_hours
+            .iter()
+            .filter(|&&h| h >= 0)
+            .map(|&h| h as f64)
+            .collect();
+        v.sort_by(f64::total_cmp);
+        show(quantile(&v, 0.5))
+    });
+    k
 }
