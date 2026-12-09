@@ -180,6 +180,26 @@ impl Lacked {
     }
 }
 
+/// A file the node lacks, as `osp-sim` reads it at one moment without
+/// moving anything on: what the node knows of it, its state by ADR 0051's
+/// rules, and its deferral (variants B to E keep one; A none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LackedSeen {
+    pub blob: BlobHash,
+    /// Copies confirmed elsewhere, less peers out of reach lately; fresh
+    /// claims of peers not confirmed.
+    pub confirmed: usize,
+    pub claimed: usize,
+    /// A known holder is ready, or the file is on disk already: what an
+    /// eligible file needs to take room.
+    pub holder: bool,
+    pub state: FileState,
+    /// Eligible to copy; and eligible for a day of the node online or more,
+    /// so it takes room before any file eligible since.
+    pub eligible: bool,
+    pub aged: bool,
+}
+
 /// A file planned to be fetched, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wanted {
@@ -434,6 +454,31 @@ impl Core {
             }
         }
         Ok(lacked)
+    }
+
+    /// Every file `community` lacks at `now`, as `scarcity_view` sees it,
+    /// read without moving a deferral clock or counting anything: for
+    /// `osp-sim`. The clocks are as the node's last round left them.
+    pub(crate) fn lacked_seen(&self, community: &CommunityId, now: i64) -> Result<Vec<LackedSeen>> {
+        let target = self.sim.community_copies.max(1);
+        let (ready, known) = self.db.lacked_files(community, now)?;
+        let clocks = self.db.deferral_clocks(community)?;
+        let online = self.db.online_ms()?;
+        Ok(known
+            .into_iter()
+            .map(|k| {
+                let eligible_ms = clocks.get(&k.blob).and_then(|c| c.eligible_ms);
+                LackedSeen {
+                    blob: k.blob,
+                    confirmed: k.confirmed,
+                    claimed: k.claimed,
+                    holder: k.holder || k.stored,
+                    state: state_of(&k, target, ready),
+                    eligible: eligible_ms.is_some(),
+                    aged: eligible_ms.is_some_and(|at| at + AGED_AFTER_MS <= online),
+                }
+            })
+            .collect())
     }
 
     /// The files `community` would fetch at `now`, in order, at most

@@ -15,6 +15,8 @@
 //! The harness keeps, each hour, who's online and who holds each file
 //! (a node away keeps what it held), and each day what every node sent, by
 //! kind. A newcomer's reachable peers are read each hour of its first day.
+//! Files posted from day 2 on are followed step by step at each subscriber
+//! (`late`).
 //! Each hour a node outside the community samples fetches from the
 //! subscribers (`sample_fetches`). `report` turns that into the part's
 //! marks.
@@ -35,7 +37,9 @@ use anyhow::{Context, Result};
 use iroh::EndpointId;
 use osp_node::{
     SimSettings,
-    community::{ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, Scarcity},
+    community::{
+        ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, LackedSeen, Scarcity,
+    },
     simnet::SimNet,
 };
 use osp_proto::BlobHash;
@@ -45,6 +49,7 @@ use tracing::{debug, info, warn};
 use super::diagnostic::{self, ExclusionSeen, PeerTables};
 use super::estimates::{self, Allowance, Estimates};
 use super::graph::{self, Graph};
+use super::late::{self, Follow, Late};
 use super::selection::{IntroDay, Introducer, Intros, Saturated, ServedSeen};
 use super::{
     Bits, DAY_MS, Founded, HOUR_MS, Key, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs,
@@ -52,7 +57,7 @@ use super::{
 };
 use crate::month::rng::Rng;
 
-const ALICE: usize = 0;
+pub(super) const ALICE: usize = 0;
 const FILE_BYTES: usize = 256 * 1024;
 const DAILY_FILES: i64 = 20;
 /// About 40 files, and room for the records.
@@ -68,7 +73,7 @@ const PEERS_WANTED: usize = 3;
 /// "Online for 24 hours" allows this much short of it.
 pub(super) const FULL_DAY_H: f64 = 24.0 - 1.0 / 60.0;
 /// Copies of a file, elsewhere than its holder, the nodes aim for.
-const TARGET: usize = 3;
+pub(super) const TARGET: usize = 3;
 /// A community's potential peers when full (ADR 0047 §4.2).
 const POTENTIAL_FULL: usize = 32;
 /// Distinct causes of unreachable checks of a peer online kept a day; the
@@ -481,6 +486,9 @@ pub struct Saved {
     pub scarcity: String,
     #[serde(default = "three")]
     pub join_days: i64,
+    /// The late files, step by step (`late`).
+    #[serde(default)]
+    pub late: Late,
 }
 
 fn three() -> i64 {
@@ -560,6 +568,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut intros = Intros::default();
     // Each node's reachable peers at the last hour's end, by number.
     let mut last_reachable: Vec<Vec<usize>> = Vec::new();
+    let mut follow = Follow::new(s.scarcity != Scarcity::A);
 
     for hour in 0..total_hours {
         let (day, hh) = (hour / 24, hour % 24);
@@ -590,6 +599,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                 &mut by_blob,
             )
             .await?;
+            follow.posted(saved.files.len() - 1, hour, peers.len());
         }
 
         let mut rounds = 0;
@@ -700,6 +710,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                             &last_online,
                         );
                     }
+                    follow.decision(by, hour, &d, &by_blob, &saved.files, || {
+                        p.node.community_lacked(&community)
+                    })?;
                     tally(&mut decisions, d, &index, &peers);
                 }
                 for (from, taken) in p.node.take_community_introductions() {
@@ -776,6 +789,15 @@ pub async fn run(s: &Settings) -> Result<String> {
             .collect();
         last_holders.clone_from(&holders);
         last_online.clone_from(&online);
+        // The late files: what each subscriber online knows of the files it
+        // lacks, read without moving anything on.
+        let mut lacked: HashMap<usize, Vec<LackedSeen>> = HashMap::new();
+        for (n, p) in peers.iter().enumerate().skip(ALICE + 1) {
+            if p.online() {
+                lacked.insert(n, p.node.community_lacked(&community)?);
+            }
+        }
+        follow.hour_end(hour, &held, &lacked, &saved.files);
         // Newcomers in their first day: their reachable peers.
         for (&n, c) in saved.newcomers.iter_mut() {
             if hour - c.joined_hour >= 24 || !peers[n].online() {
@@ -975,6 +997,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                 graph: graph::measure(&last_reachable, ALICE),
             });
             traffic_day_start = now;
+            saved.late.days.push(follow.day_end(day));
             info!(
                 day,
                 secs = started.elapsed().as_secs(),
@@ -985,6 +1008,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     }
     hours_out.flush()?;
     diagnostic::finish_perf(profiles);
+    saved.late.pairs = follow.pairs();
 
     // Each subscriber's time online, and who names it.
     let end = t0 + total_hours * HOUR_MS;
@@ -1800,6 +1824,12 @@ fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         show(quantile(&at24, 0.1)),
         at24.len()
     );
+    late::section(out, &saved.late, &saved.files, hours, states_kept(saved));
+}
+
+/// Whether the run's nodes kept ADR 0051's states: variants B to E.
+fn states_kept(saved: &Saved) -> bool {
+    !saved.scarcity.is_empty() && saved.scarcity != "a"
 }
 
 /// The headline numbers for `compare`.
@@ -1928,6 +1958,7 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
             s.not_hosting, s.not_hosting_fresh, s.partial
         ),
     );
+    late::key_rows(&mut k, &saved.late, states_kept(saved));
     k
 }
 
