@@ -531,6 +531,12 @@ fn log(
         CommunityDecision::AtOnce { blob, at_ms, .. } => {
             (l.kind, l.file, l.hour) = ("at_once".into(), file(&blob), hour_of(at_ms))
         }
+        CommunityDecision::OwnKept { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("own_kept".into(), file(&blob), hour_of(at_ms))
+        }
+        CommunityDecision::OwnLetGo { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("own_let_go".into(), file(&blob), hour_of(at_ms))
+        }
         CommunityDecision::Have { at_ms, .. } => (l.kind, l.hour) = ("have".into(), hour_of(at_ms)),
         CommunityDecision::Check {
             blob,

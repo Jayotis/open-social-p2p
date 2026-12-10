@@ -2426,6 +2426,7 @@ async fn enforce_serving_rules(
     let stopping: Arc<Mutex<HashSet<(u64, u64)>>> = Arc::default();
     while let Some(msg) = rx.recv().await {
         let mut community_only = false;
+        let mut community_file = false;
         let mut request_id = None;
         // The blob's size and the bytes asked for, for `sends`.
         let mut asked = None;
@@ -2444,8 +2445,9 @@ async fn enforce_serving_rules(
                     .is_blob()
                     .then(|| rules.serving(&db, request.hash, peer))
                     .flatten();
-                community_only = serving.is_some_and(|(_, c)| c);
-                let size = serving.map(|(size, _)| size);
+                community_only = serving.is_some_and(|s| s.community_only);
+                community_file = serving.is_some_and(|s| s.community);
+                let size = serving.map(|s| s.size);
                 let whole = matches!(request.ranges.as_single(), Some((0, r)) if r.is_all());
                 let ranges = request
                     .ranges
@@ -2532,7 +2534,7 @@ async fn enforce_serving_rules(
         // another holder. A piece check isn't a copy; the owner's
         // followers and devices aren't held to it.
         if let (true, false, Some(hash), Some((size, bytes))) =
-            (community_only, check, served, asked)
+            (community_file, check, served, asked)
             && !is_follower_or_device(&db, peer)
             && !places.sends.take(hash, size, bytes, now_ms())
         {
@@ -3119,13 +3121,11 @@ impl Rules {
     /// The blob's size, if `peer` may download it. A refusal is the same
     /// whether the blob is held or not.
     fn may_serve(&self, db: &Db, hash: Hash, peer: Option<EndpointId>) -> Option<u64> {
-        self.serving(db, hash, peer).map(|(size, _)| size)
+        self.serving(db, hash, peer).map(|s| s.size)
     }
 
-    /// As `may_serve`, and whether it's served only because a community
-    /// this node actively subscribes to holds it (ADR 0047 §4.3), so the
-    /// transfer stops if the subscription is paused or ended meanwhile.
-    fn serving(&self, db: &Db, hash: Hash, peer: Option<EndpointId>) -> Option<(u64, bool)> {
+    /// As `may_serve`, and how a community holds it.
+    fn serving(&self, db: &Db, hash: Hash, peer: Option<EndpointId>) -> Option<Serving> {
         // A blocked file is let go, but one still in the store isn't served.
         let blob = to_blob_hash(hash);
         if db
@@ -3163,8 +3163,26 @@ impl Rules {
             debug!(hash = %hash.fmt_short(), ?peer, ?held, list = ?self.list, "refused blob request");
             return None;
         }
-        Some((size, for_community))
+        Some(Serving {
+            size,
+            community_only: for_community,
+            community: held.contains(&BlobClass::Community),
+        })
     }
+}
+
+/// A file a request may have (`Rules::serving`).
+#[derive(Debug, Clone, Copy)]
+struct Serving {
+    size: u64,
+    /// Served only because a community this node actively subscribes to
+    /// holds it (ADR 0047 §4.3), so the transfer stops if the subscription
+    /// is paused or ended meanwhile.
+    community_only: bool,
+    /// Held for a community, whatever else holds it: the author's own
+    /// files of a community post are too, and the copies of one file sent
+    /// an hour count them (`FileSends`).
+    community: bool,
 }
 
 #[cfg(test)]

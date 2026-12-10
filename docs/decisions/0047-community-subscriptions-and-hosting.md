@@ -27,7 +27,7 @@ These are responsibilities, not kinds of node: one node can have several.
 
 Stage 4 covers ordinary distribution, actual demand, finding sources, the first spread of new content and storage turnover. It also shows that content goes on being served by participants while its author is temporarily offline.
 
-1. **The author keeps her files.** Alice's node holds the files of her own posts under an own-post hold as well as the community's, so turnover, a lower community budget or the disk floor never takes them; only her delete does. As built, they're under the community hold only, so her node could let them go like anyone's.
+1. **The author keeps her files.** Alice's node holds the files of her own posts under an own-post hold as well as the community's, so turnover, a lower community budget or the disk floor never takes them; only her delete does. A post is hers on her node when it was written through it rather than received from a peer, and the hold is tied to that post: a delete takes it only when signed by the post's author, however it arrives. Unsubscribing or pausing keeps the files, served as her own posts are: leaving isn't deleting. They don't use the community budget, and the per-file upload limit counts them (built in part A, 2026-12-10).
 2. **The first spread.** Kim's node fetches a new post's media when its record arrives, within her budget, as followers' nodes do for authors they follow ([Doc 13](../13-hosting-roles-and-follower-swarm.md)). Alice's node sends at most a set number of whole copies of one file an hour (amended 2026-12-09); stage 4's run sets the number.
 3. **Demand.** A file's demand on Kim's node is what happened to it there lately: downloads other nodes made of it, and Kim herself opening it. Being asked whether she holds it isn't demand, and neither is a piece check. Her node counts this for itself and publishes none of it.
 4. **Finding a source.** Kim knows a file exists from its post's record, which reaches every subscriber while the file itself doesn't. Her node asks first the peers that sent it a checked copy lately, then those that said lately that they hold the file, then a few peers at random, as amended 2026-12-07. Asking a peer for the file is the question: a peer that holds it starts sending, and one that doesn't says so at once, as briefly as it would answer "do you hold it?". So no question goes before a download, and nobody asks about the whole catalogue on a timer (choice B below). When none of them has it, she asks Alice's node.
@@ -95,8 +95,8 @@ Left for its spec:
 
 **New for stage 4,** built in this order, one PR each, each with its diagnostic events:
 
-1. The own-post hold on the author's community files, and the timed survey and counted releases off for ordinary subscribers.
-2. Turnover by recent use, with transfers recorded by cause.
+1. The own-post hold on the author's community files (part A).
+2. The timed survey and counted releases off for ordinary subscribers, with turnover by recent use in their place and transfers recorded by cause (part B). They go together: with the releases off and nothing else letting go, a subscriber's room would fill and take no new posts.
 3. The first fill, its bounds and its progress kept across restarts.
 4. Authors' profiles passed on by peers, and asking the author's node.
 5. A busy author's node naming holders within the community.

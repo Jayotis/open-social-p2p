@@ -387,6 +387,22 @@ pub enum CommunityDecision {
         blob: BlobHash,
         at_ms: i64,
     },
+    /// A file of `post`, written through this node, held as its own: kept
+    /// whatever turnover, the budget or the disk floor do (ADR 0047,
+    /// amended 2026-12-10).
+    OwnKept {
+        community: CommunityId,
+        blob: BlobHash,
+        post: osp_proto::ObjectId,
+        at_ms: i64,
+    },
+    /// The own hold on a file of `post` let go: its author deleted it.
+    OwnLetGo {
+        community: CommunityId,
+        blob: BlobHash,
+        post: osp_proto::ObjectId,
+        at_ms: i64,
+    },
     /// A `have` asked of a peer: the files asked about, and those it
     /// claimed. None claimed if it didn't answer.
     Have {

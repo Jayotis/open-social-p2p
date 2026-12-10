@@ -28,7 +28,7 @@ use iroh::EndpointId;
 use osp_proto::{BlobHash, community::CommunityId};
 use rusqlite::{OptionalExtension, params};
 
-use super::{Db, day_of, refresh_class};
+use super::{Db, community_holds::NOT_OWN, day_of, refresh_class};
 use crate::db::carriers::DAY_MS;
 
 /// How long a passed check or a checked download confirms a copy.
@@ -757,7 +757,7 @@ impl Db {
         let sql = format!(
             "SELECT b.hash, b.size, {} AS copies
              FROM holds h JOIN blobs b ON b.hash = h.hash
-             WHERE h.kind = 'community' AND h.post = ?1
+             WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}
              ORDER BY copies DESC, random()",
             copies_of("b.hash")
         );
@@ -774,8 +774,10 @@ impl Db {
     /// Bytes of the files this node holds for `community`.
     pub(crate) fn community_held_bytes(&self, community: &CommunityId) -> Result<u64> {
         let held: i64 = self.conn().query_row(
-            "SELECT COALESCE(SUM(b.size), 0) FROM holds h JOIN blobs b ON b.hash = h.hash
-             WHERE h.kind = 'community' AND h.post = ?1",
+            &format!(
+                "SELECT COALESCE(SUM(b.size), 0) FROM holds h JOIN blobs b ON b.hash = h.hash
+                 WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}"
+            ),
             params![community.to_string()],
             |r| r.get(0),
         )?;
@@ -840,7 +842,7 @@ impl Db {
         let sql = format!(
             "SELECT b.hash, b.size, {} AS copies
              FROM holds h JOIN blobs b ON b.hash = h.hash
-             WHERE h.kind = 'community' AND h.post = ?1
+             WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}
                AND NOT EXISTS (SELECT 1 FROM community_releases r
                                WHERE r.community = h.post AND r.blob = h.hash)
                AND copies >= ?3
@@ -870,7 +872,7 @@ impl Db {
             "SELECT COALESCE(SUM(size), 0) FROM (
                  SELECT b.size, {} AS copies
                  FROM holds h JOIN blobs b ON b.hash = h.hash
-                 WHERE h.kind = 'community' AND h.post = ?1
+                 WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}
                    AND NOT EXISTS (SELECT 1 FROM community_releases r
                                    WHERE r.community = h.post AND r.blob = h.hash
                                      AND r.due_ms IS NULL))
@@ -1011,8 +1013,10 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, b) = (community.to_string(), blob.to_string());
+        // The author's own files stay, whatever let go of them.
         let dropped = tx.execute(
-            "DELETE FROM holds WHERE kind = 'community' AND post = ?1 AND hash = ?2",
+            "DELETE FROM holds WHERE kind = 'community' AND post = ?1 AND hash = ?2
+               AND NOT EXISTS (SELECT 1 FROM holds o WHERE o.hash = ?2 AND o.kind = 'own')",
             params![c, b],
         )?;
         tx.execute(

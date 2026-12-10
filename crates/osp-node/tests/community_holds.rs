@@ -9,7 +9,7 @@ use std::{
 
 use iroh::EndpointId;
 use osp_node::{
-    Config, Node, SimSettings,
+    BlobClass, Config, Node, SimSettings,
     community::Received,
     simnet::{Link, SimNet},
 };
@@ -259,4 +259,117 @@ async fn a_communitys_files_stop_with_its_subscription_and_go_with_their_records
     )
     .await;
     assert!(kim.community_file(&b.blob).await.unwrap().1.is_empty());
+}
+
+/// The author keeps her files (ADR 0047, amended 2026-12-10). Alice posts
+/// file A in one Gardeners note and B in another, through her node; Kim's
+/// node fetches both. With both nodes' disk floors past any disk, and their
+/// community budgets at 1 MB, room for the records and not the 2 MB files,
+/// Kim's copies go and Alice's stay. A
+/// delete of the note with A signed by Mallory takes nothing; Alice's own
+/// lets A go from her node. Alice leaving Gardeners keeps B: leaving isn't
+/// deleting.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_authors_node_keeps_her_files_until_she_deletes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(59);
+    let fast = Link::default();
+    let alices_node = start(dir.path(), &net, "Alice", fast).await;
+    let kim = start(dir.path(), &net, "Kim", fast).await;
+    let alices_media = media(&alices_node).await;
+
+    let alice = SecretKey::generate();
+    let (garden, gardeners) = founding(&alice, "Gardeners");
+    write(&alices_node, &garden);
+    let a = alices_node
+        .import_community_file(&gardeners, &some_file(dir.path(), "a", 2))
+        .await
+        .unwrap();
+    let b = alices_node
+        .import_community_file(&gardeners, &some_file(dir.path(), "b", 2))
+        .await
+        .unwrap();
+    let with_a = note(&alice, gardeners, "Tomatoes", &[a]);
+    write(&alices_node, &with_a);
+    write(&alices_node, &note(&alice, gardeners, "Beans", &[b]));
+    alices_node
+        .subscribe_community(&gardeners, None)
+        .await
+        .unwrap();
+    kim.subscribe_community(&gardeners, Some(alices_media))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    for f in [a, b] {
+        assert!(kim.community_file(&f.blob).await.unwrap().0);
+    }
+
+    // The disk under its floor, and no room for files, on both nodes.
+    for node in [&alices_node, &kim] {
+        node.set_community_disk_floor(u64::MAX);
+        node.set_community_quota(1 << 20).await.unwrap();
+        node.pull_communities().await.unwrap();
+    }
+    for f in [a, b] {
+        assert_eq!(kim.blob_class(&f.blob).unwrap(), None, "Kim's copy stayed");
+        assert_eq!(
+            alices_node.community_file(&f.blob).await.unwrap(),
+            (true, vec![gardeners]),
+            "Alice's copy went"
+        );
+        assert_eq!(
+            alices_node.blob_class(&f.blob).unwrap(),
+            Some(BlobClass::Own)
+        );
+    }
+
+    // A delete by someone else takes nothing.
+    let mallory = SecretKey::generate();
+    let forged = sign(
+        &mallory,
+        Some(gardeners),
+        CommunityBody::Delete(CommunityDelete {
+            object: with_a.id(),
+        }),
+    );
+    let _ = alices_node.receive_community(&forged, None);
+    alices_node.pull_communities().await.unwrap();
+    assert_eq!(
+        alices_node.blob_class(&a.blob).unwrap(),
+        Some(BlobClass::Own)
+    );
+
+    // Alice's own delete lets A go; B stays.
+    let taken_back = sign(
+        &alice,
+        Some(gardeners),
+        CommunityBody::Delete(CommunityDelete {
+            object: with_a.id(),
+        }),
+    );
+    write(&alices_node, &taken_back);
+    alices_node.pull_communities().await.unwrap();
+    assert_eq!(alices_node.blob_class(&a.blob).unwrap(), None);
+    assert_eq!(
+        alices_node.blob_class(&b.blob).unwrap(),
+        Some(BlobClass::Own)
+    );
+
+    // Leaving isn't deleting: B stays on Alice's node, no longer held for
+    // the community.
+    ok(
+        &alices_node,
+        ClientRequest::CommunityUnsubscribe {
+            community: gardeners,
+        },
+    )
+    .await;
+    assert_eq!(
+        alices_node.community_file(&b.blob).await.unwrap(),
+        (true, Vec::new())
+    );
+    assert_eq!(
+        alices_node.blob_class(&b.blob).unwrap(),
+        Some(BlobClass::Own)
+    );
 }
