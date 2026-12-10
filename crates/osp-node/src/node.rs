@@ -204,8 +204,11 @@ pub struct SimSettings {
     /// it.
     pub community_disk_floor: u64,
     /// How long a copy stays after the node told a peer it holds it, or
-    /// after the node started (`community_copies::CLAIM_HOLD`). Tests that
-    /// let copies go at once set none.
+    /// after the node started. None by default (ADR 0047 §4.4, amended
+    /// 2026-12-10): every `have` answer naming the copy starts it again, so
+    /// a node asked often could seldom let anything go. Tests of the
+    /// mechanism set 11 minutes, a minute past the 10 in which a peer takes
+    /// "not held" for a lie (ADR 0051).
     pub community_claim_hold: Duration,
     /// Most whole copies of one community file the node sends an hour, to
     /// nodes other than its owner's followers and devices; past them it
@@ -313,7 +316,7 @@ impl Default for SimSettings {
             community_release_delay: crate::community_copies::RELEASE_DELAY,
             community_room_files: crate::community_copies::ROOM_FILES,
             community_disk_floor: health::LOW_DISK_BYTES,
-            community_claim_hold: crate::community_copies::CLAIM_HOLD,
+            community_claim_hold: Duration::ZERO,
             community_file_copies_an_hour: 0,
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,

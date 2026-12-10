@@ -104,12 +104,6 @@ const CHECKS_A_ROUND: usize = 16;
 const RELEASES_AT_ONCE: usize = 8;
 /// Release checks beyond the target: up to the target plus 2.
 const RELEASE_SPARE_CHECKS: usize = 2;
-/// How long a copy stays after this node told a peer it holds it, or after
-/// the node started: a peer that hears "not held" within 10 minutes of the
-/// claim (`FRESH_CLAIM_MS`) takes the claim for a lie (ADR 0051), and an
-/// honest node mustn't trip that by letting the copy go just after. A
-/// minute past the 10, for clocks and the network.
-pub(crate) const CLAIM_HOLD: Duration = Duration::from_secs(11 * 60);
 /// Wanted files of a community looked at a round, the scarcest first.
 const WANTED_LOOKAHEAD: usize = 64;
 
@@ -1551,8 +1545,8 @@ impl Core {
 
     /// Whether `blob`, due to be let go from `community`, must stay a
     /// little longer, as this node told a peer lately that it holds it or
-    /// started lately (`CLAIM_HOLD`). If so, its release waits until the
-    /// hold ends.
+    /// started lately (`SimSettings::community_claim_hold`, off by
+    /// default). If so, its release waits until the hold ends.
     fn hold_after_claim(&self, community: &CommunityId, blob: &BlobHash, now: i64) -> Result<bool> {
         let claimed = self
             .community_room
