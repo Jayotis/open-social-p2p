@@ -28,6 +28,7 @@ pub(crate) mod community;
 pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_distribution;
+pub(crate) mod community_fill;
 pub(crate) mod community_holds;
 pub(crate) mod community_peers;
 pub(crate) mod community_sponsorship;
@@ -1668,6 +1669,26 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, blob)
     );
     CREATE INDEX community_use_by_blob ON community_use(blob);",
+    // A newcomer's first fill (ADR 0047, amended 2026-12-10,
+    // `db::community_fill`): one a subscription, with the node's online
+    // time as it began, when a peer's list of posts was first read to its
+    // end, and how it ended; and what each peer asked said of each file.
+    "CREATE TABLE community_fill (
+        community  TEXT PRIMARY KEY,
+        began_ms   INTEGER NOT NULL,
+        online_ms  INTEGER NOT NULL,
+        listed_ms  INTEGER,
+        ended_ms   INTEGER,
+        ended      TEXT
+    );
+    CREATE TABLE community_fill_answers (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        held      INTEGER NOT NULL,
+        at_ms     INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, peer)
+    );",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9181,6 +9202,7 @@ pub(crate) mod tests {
                      DROP TABLE node_online; DROP TABLE community_deferrals;
                      DROP TABLE community_check_times;
                      DROP TABLE community_use;
+                     DROP TABLE community_fill; DROP TABLE community_fill_answers;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

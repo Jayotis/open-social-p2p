@@ -228,6 +228,13 @@ pub struct SimSettings {
     /// How long after it's published a community post's files count as new,
     /// fetched as their records arrive (ADR 0047, amended 2026-12-10).
     pub community_new_for: Duration,
+    /// A newcomer's first fill (ADR 0047, amended 2026-12-10): how many
+    /// peers are asked about a file before what they said counts. A file
+    /// asked of fewer is unknown, not scarce. 4.6's spec sets it.
+    pub community_fill_peers: usize,
+    /// How much of the node's online time after subscribing its first fill
+    /// may take, at most. 4.6's spec sets it.
+    pub community_fill_for: Duration,
     /// Which of ADR 0051's exploratory scarcity variants the node runs:
     /// A, as built, unless the exploratory runs set another. A sim setting
     /// until the maintainer chooses one.
@@ -332,6 +339,8 @@ impl Default for SimSettings {
             community_file_copies_an_hour: 0,
             community_counting: false,
             community_new_for: crate::community_distribution::NEW_FOR,
+            community_fill_peers: crate::community_fill::FILL_PEERS,
+            community_fill_for: crate::community_fill::FILL_FOR,
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             false_claims: None,

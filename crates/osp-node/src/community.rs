@@ -21,10 +21,11 @@ use std::{
 pub use crate::community_copies::{CommunityDecision, FileEstimate, SourceTier};
 pub use crate::community_diag::{
     AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Distribution,
-    Exclusion, FetchAttempts, FetchFailures, FetchSources, Phase, PieceChecks, Place,
+    Exclusion, FetchAttempts, FetchFailures, FetchSources, Fills, Phase, PieceChecks, Place,
     ScarcityCounts, Selection, ServedFetch, TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
+pub use crate::db::community_fill::FillEnd;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
 pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
 pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
@@ -611,9 +612,11 @@ impl Core {
             self.pull_places(community, &mut pulled).await?;
             timer.lap(PhaseKind::PullPlaces);
             // Counting copies is for preservation now (ADR 0047, amended
-            // 2026-12-10): ordinary subscribers don't survey.
+            // 2026-12-10): ordinary subscribers ask only in a first fill.
             if self.sim.community_counting {
                 self.survey_copies(community).await?;
+            } else {
+                self.fill_survey(community).await?;
             }
             timer.lap(PhaseKind::SurveyCopies);
             // One batch of its vouchers' walks a round, so a long walk
@@ -1580,6 +1583,7 @@ impl Core {
             }
         };
         self.db.set_declaration(community, &declared)?;
+        self.begin_fill(community)?;
         info!(%community, "subscribed");
         Ok(())
     }
@@ -1731,6 +1735,7 @@ impl Core {
             // from now and its bytes go (§4.3).
             let freed = self.db.release_community(community)?;
             self.db.forget_use(community)?;
+            self.db.forget_fill(community)?;
             // A declaration removed for room has nothing to withdraw.
             let declaration = match ended.declaration {
                 Some(d) if self.db.community_stored(&d)? => Some(d),
@@ -2152,6 +2157,11 @@ impl Pull<'_> {
                 if !more {
                     if scope == Scope::Membership {
                         db.membership_read(self.community)?;
+                    }
+                    // A first fill knows of every file from here (ADR
+                    // 0047, amended 2026-12-10).
+                    if scope == Scope::Content {
+                        db.fill_posts_listed(self.community, now_ms())?;
                     }
                     if db.scope_read(self.community, scope)? {
                         info!(community = %self.community.fmt_short(), "caught up");
@@ -2841,6 +2851,12 @@ impl Node {
     #[cfg(feature = "community-fixtures")]
     pub fn rejoin_community_now(&self, community: &CommunityId) -> Result<()> {
         self.core.rejoin_if_due(community)
+    }
+
+    /// How this subscription's first fill of `community` ended (ADR 0047,
+    /// amended 2026-12-10), if it began and has. For tests and `osp-sim`.
+    pub fn community_fill_ended(&self, community: &CommunityId) -> Result<Option<FillEnd>> {
+        self.core.db.fill_ended(community)
     }
 
     /// Notes that the owner opened `blob` of `community` now, as the app

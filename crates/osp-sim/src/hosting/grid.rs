@@ -544,6 +544,9 @@ fn log(
             (l.kind, l.file, l.hour) = ("own_let_go".into(), file(&blob), hour_of(at_ms))
         }
         CommunityDecision::Have { at_ms, .. } => (l.kind, l.hour) = ("have".into(), hour_of(at_ms)),
+        CommunityDecision::FillEnded { at_ms, .. } => {
+            (l.kind, l.hour) = ("fill_ended".into(), hour_of(at_ms))
+        }
         CommunityDecision::Check {
             blob,
             peer,

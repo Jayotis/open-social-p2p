@@ -21,7 +21,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     community_copies::{Ranked, SourceTier},
-    db::{community_copies::Spent, community_distribution::Why, community_peers::Referral},
+    db::{
+        community_copies::Spent,
+        community_distribution::Why,
+        community_fill::{Coverage, FillEnd},
+        community_peers::Referral,
+    },
     introductions::{Answer, Change, Due},
     store::{AttemptCounts, CheckFailedAt, CheckStage, DownloadFailure, Outcome},
 };
@@ -518,11 +523,44 @@ pub struct Distribution {
     pub opened_picked: u64,
     pub opened_done: u64,
     pub opened_bytes: u64,
+    /// The same of files a newcomer's first fill found.
+    #[serde(default)]
+    pub fill_picked: u64,
+    #[serde(default)]
+    pub fill_done: u64,
+    #[serde(default)]
+    pub fill_bytes: u64,
     /// Copies let go at once for a wanted file's room, and their bytes.
     pub turned_over: u64,
     pub turned_over_bytes: u64,
     /// Wanted files passed over as no copy could go for them.
     pub no_room: u64,
+}
+
+/// Newcomers' first fills (ADR 0047, amended 2026-12-10): their questions,
+/// and how they ended with what they knew then.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fills {
+    pub begun: u64,
+    /// `have` questions asked for a fill, answered, about how many files,
+    /// and how many of those were said to be held.
+    pub asked: u64,
+    pub answered: u64,
+    pub files_asked: u64,
+    pub files_held: u64,
+    /// Fills ended: a file didn't fit, every file was asked about, or the
+    /// time ran out.
+    pub ended_full: u64,
+    pub ended_covered: u64,
+    pub ended_deadline: u64,
+    /// Summed over the fills ended: files asked of enough peers, and of
+    /// those held by none and by one; files left unknown; and the online
+    /// time they took, in milliseconds.
+    pub known: u64,
+    pub held_by_none: u64,
+    pub held_by_one: u64,
+    pub unknown: u64,
+    pub online_ms: u64,
 }
 
 /// Each count of `ScarcityCounts`, in its order.
@@ -691,6 +729,8 @@ pub struct CommunityDiag {
     pub scarcity: ScarcityCounts,
     #[serde(default)]
     pub distribution: Distribution,
+    #[serde(default)]
+    pub fills: Fills,
 }
 
 /// Why one try of a potential peer failed.
@@ -767,7 +807,9 @@ pub(crate) struct Diag {
     eligible: [AtomicU64; 9],
     scarcity: [AtomicU64; SCARCITY_COUNTS],
     /// `Distribution`'s counts, in its order.
-    distribution: [AtomicU64; 9],
+    distribution: [AtomicU64; 12],
+    /// `Fills`' counts, in its order.
+    fills: [AtomicU64; 13],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -871,6 +913,15 @@ struct PhaseCounters {
     count: AtomicU64,
     micros: AtomicU64,
     max_micros: AtomicU64,
+}
+
+/// Where `why`'s three counts begin in `Diag::distribution`.
+fn cause(why: Why) -> usize {
+    match why {
+        Why::New => 0,
+        Why::Opened => 3,
+        Why::Fill => 6,
+    }
 }
 
 fn load<const N: usize>(a: &[AtomicU64; N]) -> [u64; N] {
@@ -1137,26 +1188,63 @@ impl Diag {
 
     /// A file picked to fetch by ordinary distribution, for `why`.
     pub(crate) fn distribution_picked(&self, why: Why) {
-        bump(&self.distribution[if why == Why::New { 0 } else { 3 }]);
+        bump(&self.distribution[cause(why)]);
     }
 
     /// A file picked by ordinary distribution came from another node:
     /// `bytes` of it, for `why`.
     pub(crate) fn distribution_done(&self, why: Why, bytes: u64) {
-        let i = if why == Why::New { 1 } else { 4 };
-        bump(&self.distribution[i]);
-        self.distribution[i + 1].fetch_add(bytes, Relaxed);
+        let i = cause(why);
+        bump(&self.distribution[i + 1]);
+        self.distribution[i + 2].fetch_add(bytes, Relaxed);
+    }
+
+    /// A first fill began.
+    pub(crate) fn fill_begun(&self) {
+        bump(&self.fills[0]);
+    }
+
+    /// A first fill's `have` about `files`, `held` of them said held if it
+    /// was answered.
+    pub(crate) fn fill_asked(&self, files: usize, held: Option<usize>) {
+        bump(&self.fills[1]);
+        self.fills[3].fetch_add(files as u64, Relaxed);
+        if let Some(held) = held {
+            bump(&self.fills[2]);
+            self.fills[4].fetch_add(held as u64, Relaxed);
+        }
+    }
+
+    /// A first fill ended, `why`, knowing `seen`, after `online_ms` of the
+    /// node's online time.
+    pub(crate) fn fill_ended(&self, why: FillEnd, seen: &Coverage, online_ms: i64) {
+        bump(
+            &self.fills[match why {
+                FillEnd::Full => 5,
+                FillEnd::Covered => 6,
+                FillEnd::Deadline => 7,
+            }],
+        );
+        for (i, n) in [
+            (8, seen.known),
+            (9, seen.held_by_none),
+            (10, seen.held_by_one),
+            (11, seen.unknown),
+        ] {
+            self.fills[i].fetch_add(n as u64, Relaxed);
+        }
+        self.fills[12].fetch_add(online_ms.max(0) as u64, Relaxed);
     }
 
     /// A copy of `bytes` let go at once for a wanted file's room.
     pub(crate) fn turned_over(&self, bytes: u64) {
-        bump(&self.distribution[6]);
-        self.distribution[7].fetch_add(bytes, Relaxed);
+        bump(&self.distribution[9]);
+        self.distribution[10].fetch_add(bytes, Relaxed);
     }
 
     /// A wanted file passed over as no copy could go for it.
     pub(crate) fn no_room(&self) {
-        bump(&self.distribution[8]);
+        bump(&self.distribution[11]);
     }
 
     /// A file not picked to fetch, as every peer that might send it was
@@ -1843,9 +1931,30 @@ impl Diag {
                     opened_picked: d[3],
                     opened_done: d[4],
                     opened_bytes: d[5],
-                    turned_over: d[6],
-                    turned_over_bytes: d[7],
-                    no_room: d[8],
+                    fill_picked: d[6],
+                    fill_done: d[7],
+                    fill_bytes: d[8],
+                    turned_over: d[9],
+                    turned_over_bytes: d[10],
+                    no_room: d[11],
+                }
+            },
+            fills: {
+                let f = load(&self.fills);
+                Fills {
+                    begun: f[0],
+                    asked: f[1],
+                    answered: f[2],
+                    files_asked: f[3],
+                    files_held: f[4],
+                    ended_full: f[5],
+                    ended_covered: f[6],
+                    ended_deadline: f[7],
+                    known: f[8],
+                    held_by_none: f[9],
+                    held_by_one: f[10],
+                    unknown: f[11],
+                    online_ms: f[12],
                 }
             },
         }
@@ -1935,7 +2044,8 @@ tally!(PieceChecks { passed, bad_data, not_held, busy, timed_out_connecting, tim
 tally!(IntroductionsSent { sent, accepted, known, deferred, unanswered, unsaid, not_needed, acknowledged, not_yet, stopped, resumed } max {});
 tally!(CheckAllowance { rounds, rounds_node_spent, files_due, left_node, left_file, taken, refused_node, refused_file } max {});
 tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8, all_16 } max {});
-tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, turned_over, turned_over_bytes, no_room } max {});
+tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room } max {});
+tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
 tally!(ScarcityCounts { enough, investigate, to_copy, unknown, eligible, eligible_no_holder, aged, early, deferrals_begun, eligible_to_copy, eligible_waited, closed_confirmed, closed_held, closed_gone, checks_investigate, checks_expiring, checks_other, not_hosting, not_hosting_fresh, partial, unreachable_kept } max {});
 
 macro_rules! tally_of {
@@ -2042,7 +2152,8 @@ tally_of!(CommunityDiag {
     allowance,
     eligible,
     scarcity,
-    distribution
+    distribution,
+    fills
 });
 
 impl CommunityDiag {

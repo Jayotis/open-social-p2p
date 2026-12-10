@@ -152,6 +152,9 @@ pub enum FetchWhy {
     New,
     /// The owner opened it.
     Opened,
+    /// A newcomer's first fill found few peers hold it; `claimed` is how
+    /// many of those asked said they do.
+    Fill,
 }
 
 /// A file the node lacks, as it stands this round.

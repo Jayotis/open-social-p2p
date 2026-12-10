@@ -7,7 +7,7 @@
 //! (`SimSettings::community_new_for`), the newest first, each once: the
 //! first spread. A file of a new post let go later comes back only if Kim
 //! opens it. Older files come when opened, or in a newcomer's first fill
-//! (part C).
+//! (`community_fill`), after these and in the room left.
 //!
 //! **What it lets go.** When a wanted file doesn't fit the community's
 //! share, the node lets go at once of the copies used least lately, served
@@ -143,6 +143,7 @@ impl Core {
                     why: match w.why {
                         Why::New => FetchWhy::New,
                         Why::Opened => FetchWhy::Opened,
+                        Why::Fill => FetchWhy::Fill,
                     },
                     at_ms: now,
                 })
@@ -153,6 +154,12 @@ impl Core {
                 copies: 0,
             });
         }
+        // Then a newcomer's first fill, in the room left.
+        let left = at_most - fetch.len();
+        let found = self
+            .fill_picks(community, budget, left, (&ready, &free, &waited))
+            .await?;
+        fetch.extend(found);
         self.store.let_go(&freed).await;
         self.community_room.set_short(community, short);
         Ok(fetch)

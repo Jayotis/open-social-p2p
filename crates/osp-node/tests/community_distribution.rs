@@ -2,7 +2,8 @@
 //! 2026-12-10): Kim's node fetches the files of the last week's posts once,
 //! and older ones when Kim opens them; when a wanted file doesn't fit, it
 //! lets go at once of the copy used least lately. It counts nobody's
-//! copies: no `have` is asked.
+//! copies: the only `have` it asks is a newcomer's first fill's
+//! (`community_first_fill`).
 
 use std::path::{Path, PathBuf};
 
@@ -154,9 +155,10 @@ fn turned_over(decisions: &[CommunityDecision]) -> Vec<BlobHash> {
 }
 
 /// Alice posted a note 10 days ago and one now. Kim's node, subscribing,
-/// fetches the new note's file and not the old one's, asking nobody who
-/// holds what; once Kim opens the old note, its file comes too. The
-/// diagnostic keeps the two causes apart.
+/// fetches the new note's file and not the old one's: its first fill asks
+/// Alice's node, its only peer, which leaves the old file unknown, as 3
+/// peers must be asked. Once Kim opens the old note, its file comes too.
+/// The diagnostic keeps the two causes apart.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_subscriber_fetches_the_last_weeks_files_and_older_ones_once_opened() {
     let dir = tempfile::tempdir().unwrap();
@@ -180,9 +182,11 @@ async fn a_subscriber_fetches_the_last_weeks_files_and_older_ones_once_opened() 
         "the old note's file came unasked"
     );
     let diag = kim.community_diag();
-    assert_eq!(diag.haves.asked, 0, "Kim's node asked who holds what");
+    assert_eq!(diag.haves.asked, 1, "Kim's node asked beyond its fill");
+    assert_eq!((diag.fills.begun, diag.fills.asked), (1, 1));
     let d = diag.distribution;
     assert_eq!((d.new_picked, d.new_done, d.new_bytes), (1, 1, MB));
+    assert_eq!(d.fill_picked, 0, "the fill took an unknown file for scarce");
 
     kim.open_community_file(&gardeners.id, &old.blob).unwrap();
     kim.pull_communities().await.unwrap();
@@ -193,7 +197,8 @@ async fn a_subscriber_fetches_the_last_weeks_files_and_older_ones_once_opened() 
         fetched(&kim.take_community_decisions()),
         vec![(new.blob, FetchWhy::New), (old.blob, FetchWhy::Opened)]
     );
-    assert_eq!(kim.community_diag().haves.asked, 0);
+    // Alice's node isn't asked again within the hour.
+    assert_eq!(kim.community_diag().haves.asked, 1);
 }
 
 /// Kim's share holds two 2 MB files, 1 and 2, fetched in that order. Bob

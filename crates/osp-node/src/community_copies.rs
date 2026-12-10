@@ -411,6 +411,19 @@ pub enum CommunityDecision {
         used_ms: Option<i64>,
         at_ms: i64,
     },
+    /// A newcomer's first fill ended (ADR 0047, amended 2026-12-10), with
+    /// what it knew: files asked of enough peers, of those held by none and
+    /// by one, files left unknown, and the online time it took.
+    FillEnded {
+        community: CommunityId,
+        why: crate::db::community_fill::FillEnd,
+        known: usize,
+        held_by_none: usize,
+        held_by_one: usize,
+        unknown: usize,
+        online_ms: i64,
+        at_ms: i64,
+    },
     /// The own hold on a file of `post` let go: its author deleted it.
     OwnLetGo {
         community: CommunityId,
@@ -683,7 +696,9 @@ impl Core {
                     .iter()
                     .map(|w| w.size)
                     .sum();
-                (held, held + wanted)
+                // A newcomer's first fill wants the files it found too.
+                let found = self.fill_wanted_bytes(&sub.community)?;
+                (held, held + wanted + found)
             } else if self.sim.scarcity.states() {
                 let held = self.db.community_held_bytes(&sub.community)?;
                 let wanted: u64 = self
@@ -1046,7 +1061,7 @@ impl Core {
     }
 
     /// Which of `blobs` `peer` holds for `community`.
-    async fn ask_have(
+    pub(crate) async fn ask_have(
         &self,
         community: &CommunityId,
         peer: EndpointId,
