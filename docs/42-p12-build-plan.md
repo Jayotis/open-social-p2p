@@ -1,6 +1,6 @@
 # P12 build plan: Front Page communities
 
-**Status:** Approved by the maintainer 2026-11-29, with all six proposed changes accepted and the rare paths after the core. It turns the agreed product scope ([Docs 20–30](20-p12-organic-communities-working-design.md)) and technical direction ([Docs 31–41](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development), decisions 1–90) into an order of work. It doesn't reopen those decisions. Where checking the code suggested a change, the change is listed under [Proposed changes](#proposed-changes); the maintainer accepted each. Nothing in P12 is built yet. **Amendment proposed 2026-12-10, for the maintainer's review:** stage 4 becomes ordinary distribution, and long-term preservation moves to a new stage 9b after founding ([ADR 0047's proposed amendment](decisions/0047-community-subscriptions-and-hosting.md#proposed-amendment-2026-12-10-ordinary-distribution-now-preservation-later)).
+**Status:** Approved by the maintainer 2026-11-29, with all six proposed changes accepted and the rare paths after the core. It turns the agreed product scope ([Docs 20–30](20-p12-organic-communities-working-design.md)) and technical direction ([Docs 31–41](20-p12-organic-communities-working-design.md#11-next-stage--technical-architecture-review-before-development), decisions 1–90) into an order of work. It doesn't reopen those decisions. Where checking the code suggested a change, the change is listed under [Proposed changes](#proposed-changes); the maintainer accepted each. Nothing in P12 is built yet. **Amended 2026-12-10 (accepted the same day):** stage 4 becomes ordinary distribution, and long-term preservation moves to a new stage 9b after founding ([ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later)).
 
 ## What approving this plan meant
 
@@ -71,7 +71,7 @@ graph TD
   S8[8 Elections] --> S9
   S8 --> S10
   S9[9 Founding] --> S10
-  S9 --> S9b[9b Preservation, proposed]
+  S9 --> S9b[9b Preservation]
   S6 --> S9b
   S9b --> S12
   S10[10 Moderation and appeals] --> S11
@@ -92,7 +92,7 @@ graph TD
 | 7 | Governance revisions, named approvals, consensus, rosters | ADR 0050 | 6 |
 | 8 | Election definitions, ballots, ballot ledger, validation ledger, results | ADR 0051 | 8–10 |
 | 9 | Descriptors and matching, proposals, founding electorate and election, activation | ADR 0052 | 6 |
-| 9b (proposed) | Departures, preservation storage, hosting requests and commitments, checks of keepers, succession | a new ADR | 5–7 |
+| 9b | Departures, preservation storage, hosting requests and commitments, checks of keepers, succession | a new ADR | 5–7 |
 | 10 | Membership proofs (Semaphore wrapper), actions, reports and threshold hides, removal, restrictions, appeals | ADR 0053 | 7 |
 | 11 | Confidence registers, rule changes and review, vacancies, annual review | ADR 0054 | 5 |
 | 12 | Lifecycle indicators, history retention, forks and related communities, limited governance | ADR 0055 | 4 |
@@ -164,14 +164,14 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 - **4.1 Subscriptions.** Explicit and revocable, with pause and unsubscribe; subscribing twice does nothing new. Includes the community's descriptor check (a test-only proof until stage 9) and the signed participation declaration (decision 35).
 - **4.2 Community partners.** First contacts come from the descriptor and known participants. After that, partners come first, per community ID, reusing ADR 0023's tables with the community as the swarm, with places kept for newcomers. Peer tables are bounded.
 - **4.3 Community holds.** A community hold kind on ADR 0026's holds. A file is served only under a hold that allows it, and deleting one hold leaves the others in place.
-- **4.4 Distribution and turnover** (as amended 2026-12-10, proposed; built first as scarcity first, which moves to stage 9b). The author's node always keeps her own files. New posts spread to subscribers as their records arrive, with the poster's upload limited per file. A node finds sources from what it has heard and downloaded, then the author's node, found from her profile, which peers pass on with her posts; asking for a file is the download itself. A busy author's node names holders, and only to the community's participating nodes. A new subscriber surveys the files once, in steps within the old survey's allowance, fills its room with those few peers hold (unknown isn't scarce), then stops; nobody surveys the whole catalogue on a timer. When room is needed, a node lets go first of what was used least lately, the oldest first, at once. Real disk pressure, the owner's limits, author deletes and unsubscribing let copies go as before.
+- **4.4 Distribution and turnover** (as amended 2026-12-10; built first as scarcity first, which moves to stage 9b). The author's node always keeps her own files. New posts spread to subscribers as their records arrive, with the poster's upload limited per file. A node finds sources from what it has heard and downloaded, then the author's node, found from her profile, which peers pass on with her posts; asking for a file is the download itself. A busy author's node names holders, and only to the community's participating nodes. A new subscriber surveys the files once, in steps within the old survey's allowance, fills its room with those few peers hold (unknown isn't scarce), then stops; nobody surveys the whole catalogue on a timer. When room is needed, a node lets go first of what was used least lately, the oldest first, at once. Real disk pressure, the owner's limits, author deletes and unsubscribing let copies go as before.
 - **4.5 One budget.** One community storage budget, shared out automatically, with optional limits per community. It runs on the node's existing scheduler and limits; no community gets its own workers.
 - **4.6 Measured run.** 20 to 1,000 subscribers, 20 communities on one node, new posts spreading by demand, storage turning over, and the author and founders temporarily offline. Also a newcomer's first fill, a file held only outside Kim's peers while its author is offline, and how well the bounded introductions connect the community. Report: `docs/testing/p12-hosting.md`, which keeps the results of the scarcity design tried first.
 - **4.7 App.** The subscribe sheet says plainly what the node will contribute. The community budget sits under You → Home node.
 
-**Exit:** the rows of Doc 23's table that don't need standing, governance or preservation (amended 2026-12-10, proposed: authors and founders leaving, and keeping old content, move to stage 9b).
+**Exit:** the rows of Doc 23's table that don't need standing, governance or preservation (amended 2026-12-10: authors and founders leaving, and keeping old content, move to stage 9b).
 
-**Decided in the spec:** the default budget (leaning: derived from the node profile's storage limit); the starting number of copies to aim for, explored first; partner places (leaning: ADR 0023's tested one in three). Amended 2026-12-10, proposed: the per-file upload limit and what "lately" means for demand, set by 4.6's runs.
+**Decided in the spec:** the default budget (leaning: derived from the node profile's storage limit); the starting number of copies to aim for, explored first; partner places (leaning: ADR 0023's tested one in three). Amended 2026-12-10: the per-file upload limit and what "lately" means for demand, set by 4.6's runs.
 
 ## Stage 5 — standing and sponsorship (Docs 24, 35; ADR 0048)
 
@@ -244,9 +244,9 @@ The maintainer's design, corrected 2026-11-30 (Doc 26, "Correction"): anonymous 
 
 **Decided in the spec:** the outreach channel for proposals, the exact founding qualification evidence, and the wording of rules template v1 (the maintainer writes it or approves a draft).
 
-## Stage 9b — community preservation (proposed 2026-12-10; a new ADR)
+## Stage 9b — community preservation (added 2026-12-10; a new ADR)
 
-Keeping a community's content after its authors have gone, moved out of stage 4 ([ADR 0047's proposed amendment](decisions/0047-community-subscriptions-and-hosting.md#proposed-amendment-2026-12-10-ordinary-distribution-now-preservation-later)). It needs real administrators, so it follows founding. It needs posts with media and their receipts, so it follows stage 6.
+Keeping a community's content after its authors have gone, moved out of stage 4 ([ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later)). It needs real administrators, so it follows founding. It needs posts with media and their receipts, so it follows stage 6.
 
 - **9b.1 Departures.** A departing author tells the administrators whether she is leaving or deleting. A signed delete is honoured; leaving starts preservation of what stays published.
 - **9b.2 Preservation storage.** A volunteer's own limit for files it agreed to keep, apart from the community budget, never turned over by demand. Administrators' nodes keep some.
@@ -317,6 +317,6 @@ Specified in Docs 27 and 29 and scheduled after the public release (change 6, ac
 - **Governance needs more than two-thirds of members' nodes reachable at the same time.** A member whose node is off counts against the quorum until their roster entry is removed, which can take up to their voucher's 30 days. Always-on home nodes make this workable, but stage 7 measures it. Doc 32's smaller certification committee is the fallback.
 - **Election and certification work grows with the electorate.** Each node handles a few signed messages per member per event: consensus votes, ballots, validations. Doc 41 asks for this to be measured separately; stages 7 and 8 do.
 - **A failed consensus trial stops stage 7** (and so 8 onward) until the maintainer picks an alternative. Trial 1a passed through OSP's own wrapper, which stage 10.0 builds. The stages before 7 don't depend on the trials.
-- **Old content between stage 4 and stage 9b** (amended 2026-12-10, proposed). Once every subscriber's room has turned over, an old file may be on its author's node only, and goes if she leaves. Until stage 9 founds real communities this touches only test communities, and stage 9b comes before the public release.
+- **Old content between stage 4 and stage 9b** (amended 2026-12-10). Once every subscriber's room has turned over, an old file may be on its author's node only, and goes if she leaves. Until stage 9 founds real communities this touches only test communities, and stage 9b comes before the public release.
 - **Build weight and disk.** The cryptography crates are heavy to compile. Trials build outside the workspace, builds go one crate at a time, and disk space is checked first.
 - **Lab size.** Three home nodes plus relay1. Most multi-node runs use simulated nodes. The SBC arrives in December, and arm64 timings until then are stand-ins.
