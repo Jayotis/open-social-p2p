@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     community_copies::{Ranked, SourceTier},
-    db::{community_copies::Spent, community_peers::Referral},
+    db::{community_copies::Spent, community_distribution::Why, community_peers::Referral},
     introductions::{Answer, Change, Due},
     store::{AttemptCounts, CheckFailedAt, CheckStage, DownloadFailure, Outcome},
 };
@@ -503,6 +503,28 @@ pub struct ScarcityCounts {
     pub unreachable_kept: u64,
 }
 
+/// Ordinary distribution's transfers by cause (ADR 0047, amended
+/// 2026-12-10): files of new posts, fetched before anyone looks at them,
+/// apart from files the owner opened. Counted while copies aren't
+/// (`SimSettings::community_counting` off).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Distribution {
+    /// Files of new posts picked to fetch, fetched from another node, and
+    /// the bytes of those.
+    pub new_picked: u64,
+    pub new_done: u64,
+    pub new_bytes: u64,
+    /// The same of files the owner opened.
+    pub opened_picked: u64,
+    pub opened_done: u64,
+    pub opened_bytes: u64,
+    /// Copies let go at once for a wanted file's room, and their bytes.
+    pub turned_over: u64,
+    pub turned_over_bytes: u64,
+    /// Wanted files passed over as no copy could go for them.
+    pub no_room: u64,
+}
+
 /// Each count of `ScarcityCounts`, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScarcityCount {
@@ -667,6 +689,8 @@ pub struct CommunityDiag {
     pub eligible: Eligible,
     #[serde(default)]
     pub scarcity: ScarcityCounts,
+    #[serde(default)]
+    pub distribution: Distribution,
 }
 
 /// Why one try of a potential peer failed.
@@ -742,6 +766,8 @@ pub(crate) struct Diag {
     allowance: [AtomicU64; 8],
     eligible: [AtomicU64; 9],
     scarcity: [AtomicU64; SCARCITY_COUNTS],
+    /// `Distribution`'s counts, in its order.
+    distribution: [AtomicU64; 9],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1107,6 +1133,30 @@ impl Diag {
     /// An ask by `path` passed over as its peer was waited for.
     pub(crate) fn busy_skipped(&self, path: BusyPath) {
         bump(&self.busy[10 + path as usize]);
+    }
+
+    /// A file picked to fetch by ordinary distribution, for `why`.
+    pub(crate) fn distribution_picked(&self, why: Why) {
+        bump(&self.distribution[if why == Why::New { 0 } else { 3 }]);
+    }
+
+    /// A file picked by ordinary distribution came from another node:
+    /// `bytes` of it, for `why`.
+    pub(crate) fn distribution_done(&self, why: Why, bytes: u64) {
+        let i = if why == Why::New { 1 } else { 4 };
+        bump(&self.distribution[i]);
+        self.distribution[i + 1].fetch_add(bytes, Relaxed);
+    }
+
+    /// A copy of `bytes` let go at once for a wanted file's room.
+    pub(crate) fn turned_over(&self, bytes: u64) {
+        bump(&self.distribution[6]);
+        self.distribution[7].fetch_add(bytes, Relaxed);
+    }
+
+    /// A wanted file passed over as no copy could go for it.
+    pub(crate) fn no_room(&self) {
+        bump(&self.distribution[8]);
     }
 
     /// A file not picked to fetch, as every peer that might send it was
@@ -1784,6 +1834,20 @@ impl Diag {
                     unreachable_kept: c[20],
                 }
             },
+            distribution: {
+                let d = load(&self.distribution);
+                Distribution {
+                    new_picked: d[0],
+                    new_done: d[1],
+                    new_bytes: d[2],
+                    opened_picked: d[3],
+                    opened_done: d[4],
+                    opened_bytes: d[5],
+                    turned_over: d[6],
+                    turned_over_bytes: d[7],
+                    no_room: d[8],
+                }
+            },
         }
     }
 }
@@ -1871,6 +1935,7 @@ tally!(PieceChecks { passed, bad_data, not_held, busy, timed_out_connecting, tim
 tally!(IntroductionsSent { sent, accepted, known, deferred, unanswered, unsaid, not_needed, acknowledged, not_yet, stopped, resumed } max {});
 tally!(CheckAllowance { rounds, rounds_node_spent, files_due, left_node, left_file, taken, refused_node, refused_file } max {});
 tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8, all_16 } max {});
+tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, turned_over, turned_over_bytes, no_room } max {});
 tally!(ScarcityCounts { enough, investigate, to_copy, unknown, eligible, eligible_no_holder, aged, early, deferrals_begun, eligible_to_copy, eligible_waited, closed_confirmed, closed_held, closed_gone, checks_investigate, checks_expiring, checks_other, not_hosting, not_hosting_fresh, partial, unreachable_kept } max {});
 
 macro_rules! tally_of {
@@ -1976,7 +2041,8 @@ tally_of!(CommunityDiag {
     intros_sent,
     allowance,
     eligible,
-    scarcity
+    scarcity,
+    distribution
 });
 
 impl CommunityDiag {

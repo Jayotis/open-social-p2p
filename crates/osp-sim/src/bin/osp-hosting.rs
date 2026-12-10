@@ -115,6 +115,10 @@ enum Part {
         /// unless set.
         #[arg(long, default_value_t = SimSettings::default().community_file_copies_an_hour)]
         file_copies: usize,
+        /// Nodes count copies, as before ADR 0047's amendment of 2026-12-10
+        /// (stage 9b's counting). Variants B to E count whatever this says.
+        #[arg(long)]
+        counting: bool,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -273,6 +277,7 @@ async fn main() -> Result<()> {
             join_days,
             room_files,
             file_copies,
+            counting,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -289,6 +294,7 @@ async fn main() -> Result<()> {
                 join_days,
                 room_files,
                 file_copies,
+                counting,
             };
             println!("{}", growth::run(&s).await?);
         }

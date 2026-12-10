@@ -20,9 +20,9 @@ use std::{
 
 pub use crate::community_copies::{CommunityDecision, FileEstimate, SourceTier};
 pub use crate::community_diag::{
-    AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Exclusion,
-    FetchAttempts, FetchFailures, FetchSources, Phase, PieceChecks, Place, ScarcityCounts,
-    Selection, ServedFetch, TryFailure,
+    AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Distribution,
+    Exclusion, FetchAttempts, FetchFailures, FetchSources, Phase, PieceChecks, Place,
+    ScarcityCounts, Selection, ServedFetch, TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
@@ -610,7 +610,11 @@ impl Core {
         for community in &active {
             self.pull_places(community, &mut pulled).await?;
             timer.lap(PhaseKind::PullPlaces);
-            self.survey_copies(community).await?;
+            // Counting copies is for preservation now (ADR 0047, amended
+            // 2026-12-10): ordinary subscribers don't survey.
+            if self.sim.community_counting {
+                self.survey_copies(community).await?;
+            }
             timer.lap(PhaseKind::SurveyCopies);
             // One batch of its vouchers' walks a round, so a long walk
             // takes turns with sync and never crowds it out (ADR 0048,
@@ -659,7 +663,9 @@ impl Core {
             self.fetch_community_files(community, &mut budget).await?;
         }
         timer.lap(PhaseKind::FetchFiles);
-        self.run_due_releases().await?;
+        if self.sim.community_counting {
+            self.run_due_releases().await?;
+        }
         timer.lap(PhaseKind::Releases);
         Ok(pulled)
     }
@@ -836,6 +842,7 @@ impl Core {
             diag.fetch(Fetch::Picked);
             let log = self.db.standing_log();
             if self.store.hold_if_complete(&blob, hold).await? {
+                self.db.note_community_fetched(community, &blob, now_ms())?;
                 diag.fetch(Fetch::AlreadyHeld);
                 log.push(|| crate::standing_events::StandingEvent::FileAsked {
                     community: *community,
@@ -924,6 +931,16 @@ impl Core {
                     }
                     match seen.result {
                         Ok(_) => {
+                            match self.db.note_community_fetched(community, &blob, now_ms()) {
+                                // Transfers by cause (ADR 0047, amended
+                                // 2026-12-10), while nobody's copies are
+                                // counted.
+                                Ok(why) if !self.sim.community_counting => {
+                                    diag.distribution_done(why, size);
+                                }
+                                Ok(_) => {}
+                                Err(e) => debug!("noting a community file's coming: {e:#}"),
+                            }
                             diag.fetch(Fetch::Done(seen.attempts));
                             debug!(blob = %blob.fmt_short(), "fetched a community's file")
                         }
@@ -1713,6 +1730,7 @@ impl Core {
             // Its holds go at once; a file nothing else keeps is refused
             // from now and its bytes go (§4.3).
             let freed = self.db.release_community(community)?;
+            self.db.forget_use(community)?;
             // A declaration removed for room has nothing to withdraw.
             let declaration = match ended.declaration {
                 Some(d) if self.db.community_stored(&d)? => Some(d),
@@ -2823,6 +2841,21 @@ impl Node {
     #[cfg(feature = "community-fixtures")]
     pub fn rejoin_community_now(&self, community: &CommunityId) -> Result<()> {
         self.core.rejoin_if_due(community)
+    }
+
+    /// Notes that the owner opened `blob` of `community` now, as the app
+    /// will when Kim opens a post's file (ADR 0047, amended 2026-12-10):
+    /// fetched if the node lacks it, kept as used if it holds it. For tests
+    /// and `osp-sim` until the app's reading path (stage 6, 6.4 and 6.6).
+    #[cfg(feature = "community-fixtures")]
+    pub fn open_community_file(
+        &self,
+        community: &CommunityId,
+        blob: &osp_proto::BlobHash,
+    ) -> Result<()> {
+        self.core
+            .db
+            .note_community_opened(community, blob, now_ms())
     }
 
     /// Signs a note in `community` as the node's owner, naming `media`

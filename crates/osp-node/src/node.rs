@@ -216,6 +216,18 @@ pub struct SimSettings {
     /// built, for no such limit. A sim setting until the maintainer
     /// chooses (ADR 0047 §4.4, 2026-12-09).
     pub community_file_copies_an_hour: usize,
+    /// Whether the node counts copies of its communities' files: the timed
+    /// `have` survey, the estimating checks, fetching the scarcest first and
+    /// the checked, delayed releases (ADR 0047 §4.4 as first built). Off by
+    /// default since ADR 0047's amendment of 2026-12-10: ordinary
+    /// subscribers fetch new posts and let go of what was used least lately
+    /// (`community_distribution`), and counting comes back for preservation
+    /// (stage 9b). Tests of the counting, and the simulator's runs of it,
+    /// turn it on.
+    pub community_counting: bool,
+    /// How long after it's published a community post's files count as new,
+    /// fetched as their records arrive (ADR 0047, amended 2026-12-10).
+    pub community_new_for: Duration,
     /// Which of ADR 0051's exploratory scarcity variants the node runs:
     /// A, as built, unless the exploratory runs set another. A sim setting
     /// until the maintainer chooses one.
@@ -318,6 +330,8 @@ impl Default for SimSettings {
             community_disk_floor: health::LOW_DISK_BYTES,
             community_claim_hold: Duration::ZERO,
             community_file_copies_an_hour: 0,
+            community_counting: false,
+            community_new_for: crate::community_distribution::NEW_FOR,
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             false_claims: None,

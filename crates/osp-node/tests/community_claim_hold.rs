@@ -3,6 +3,10 @@
 //! test clock. Alone in its own test binary: moving the clock would make
 //! other tests' waiting copies due. The hold is off by default since
 //! 2026-12-10; this tests the mechanism with it set.
+//!
+//! Counting copies is for the preservation stage since ADR 0047's
+//! amendment of 2026-12-10 (stage 9b); these tests turn it on
+//! (`SimSettings::community_counting`).
 
 use std::{
     path::{Path, PathBuf},
@@ -43,6 +47,7 @@ async fn start(root: &Path, net: &SimNet, name: &str, hold: Duration) -> Node {
         community_copies: 2,
         community_release_delay: Duration::from_secs(3600),
         community_claim_hold: hold,
+        community_counting: true,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home(root, name), sim).await.unwrap()

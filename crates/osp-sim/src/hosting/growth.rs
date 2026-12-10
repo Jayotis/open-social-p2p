@@ -119,9 +119,18 @@ pub struct Settings {
     /// Most whole copies of one file a node sends an hour: the node's own
     /// (none) unless set.
     pub file_copies: usize,
+    /// Whether nodes count copies, as before ADR 0047's amendment of
+    /// 2026-12-10 (stage 9b's counting): on for variants B to E whatever
+    /// this says.
+    pub counting: bool,
 }
 
 impl Settings {
+    /// Whether the nodes count copies.
+    fn counts(&self) -> bool {
+        self.counting || self.scarcity != Scarcity::A
+    }
+
     /// Subscribers joined by the start of day `d`: a 50th at the start, a
     /// tenth by day 1, three tenths by day 2, all by day `join_days` (3,
     /// unless set otherwise).
@@ -503,6 +512,14 @@ pub struct Saved {
     /// The late files, step by step (`late`).
     #[serde(default)]
     pub late: Late,
+    /// Whether the nodes counted copies, as every run did before ADR 0047's
+    /// amendment of 2026-12-10.
+    #[serde(default = "yes")]
+    pub counting: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn three() -> i64 {
@@ -527,6 +544,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: s.decision_record,
         own_community_rounds: false,
         scarcity: s.scarcity,
+        community_counting: s.counts(),
         community_room_files: s.room_files,
         community_file_copies_an_hour: s.file_copies,
         ..SimSettings::default()
@@ -549,6 +567,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         join_days: s.join_days,
         room_files: s.room_files,
         file_copies: s.file_copies,
+        counting: s.counts(),
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -1758,16 +1777,24 @@ fn copies_after(saved: &Saved, hours: &[Hour], after: i64) -> Vec<f64> {
 /// ADR 0051's measures (`docs/decisions/0051-...`): what the downloads did,
 /// the states and deferrals the nodes met, and how new files spread.
 fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
-    let _ = writeln!(
-        out,
-        "\n## Scarcity (ADR 0051), variant {}, joining ended by day {}\n",
-        if saved.scarcity.is_empty() {
-            "A".into()
-        } else {
-            saved.scarcity.to_uppercase()
-        },
-        saved.join_days
-    );
+    if saved.counting {
+        let _ = writeln!(
+            out,
+            "\n## Scarcity (ADR 0051), variant {}, joining ended by day {}\n",
+            if saved.scarcity.is_empty() {
+                "A".into()
+            } else {
+                saved.scarcity.to_uppercase()
+            },
+            saved.join_days
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\n## Ordinary distribution, nobody's copies counted (ADR 0047, amended 2026-12-10), joining ended by day {}\n",
+            saved.join_days
+        );
+    }
     let _ = writeln!(
         out,
         "Downloads are useful when fewer than {TARGET} other nodes held the file online at the last hour's end. Picks are files planned to fetch, by the holders online other than the picker then.\n"
@@ -1802,6 +1829,28 @@ fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
             x.attempts_failed.values().sum::<usize>()
         );
     }
+    if saved.counting {
+        states_table(out, &days);
+    } else {
+        distribution_table(out, &days);
+    }
+    let at6 = copies_after(saved, hours, 6);
+    let at24 = copies_after(saved, hours, 24);
+    let _ = writeln!(
+        out,
+        "\n- New files' reachable copies other than Alice's, 6 hours after posting: median {}, 10th percentile {} ({} files); 24 hours after: median {}, 10th {} ({} files)",
+        show(quantile(&at6, 0.5)),
+        show(quantile(&at6, 0.1)),
+        at6.len(),
+        show(quantile(&at24, 0.5)),
+        show(quantile(&at24, 0.1)),
+        at24.len()
+    );
+    late::section(out, &saved.late, &saved.files, hours, states_kept(saved));
+}
+
+/// The states the nodes met, by day: kept while they count copies.
+fn states_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
     let _ = writeln!(
         out,
         "\nFiles the nodes lacked, by state, in file-rounds; deferrals and their ends; checks by what they were for (variant A keeps none of these).\n"
@@ -1814,7 +1863,7 @@ fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         out,
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
-    for (day, c) in &days {
+    for (day, c) in days {
         let k = &c.scarcity;
         let _ = writeln!(
             out,
@@ -1841,19 +1890,38 @@ fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
             k.unreachable_kept
         );
     }
-    let at6 = copies_after(saved, hours, 6);
-    let at24 = copies_after(saved, hours, 24);
+}
+
+/// Ordinary distribution's transfers by cause, by day (ADR 0047, amended
+/// 2026-12-10): files of new posts fetched before anyone looked, apart
+/// from files their owners opened, and copies let go for room.
+fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
     let _ = writeln!(
         out,
-        "\n- New files' reachable copies other than Alice's, 6 hours after posting: median {}, 10th percentile {} ({} files); 24 hours after: median {}, 10th {} ({} files)",
-        show(quantile(&at6, 0.5)),
-        show(quantile(&at6, 0.1)),
-        at6.len(),
-        show(quantile(&at24, 0.5)),
-        show(quantile(&at24, 0.1)),
-        at24.len()
+        "\nTransfers by cause: files of new posts, fetched before anyone looks at them, and files owners opened; picked, fetched from another node, and MB fetched. Copies let go at once for a wanted file's room, and wanted files no copy could go for.\n"
     );
-    late::section(out, &saved.late, &saved.files, hours, states_kept(saved));
+    let _ = writeln!(
+        out,
+        "| Day | New: picked / fetched / MB | Opened: picked / fetched / MB | Let go for room (MB) | No room |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    for (day, c) in days {
+        let d = &c.distribution;
+        let _ = writeln!(
+            out,
+            "| {day} | {} / {} / {:.0} | {} / {} / {:.0} | {} ({:.0}) | {} |",
+            d.new_picked,
+            d.new_done,
+            mb(d.new_bytes),
+            d.opened_picked,
+            d.opened_done,
+            mb(d.opened_bytes),
+            d.turned_over,
+            mb(d.turned_over_bytes),
+            d.no_room
+        );
+    }
 }
 
 /// Whether the run's nodes kept ADR 0051's states: variants B to E.
@@ -1873,6 +1941,9 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
     }
     if saved.file_copies != 0 {
         label.push_str(&format!(", {} copies of a file an hour", saved.file_copies));
+    }
+    if !saved.counting {
+        label.push_str(", no counting");
     }
     let mut k = Key::new("growth", label);
     let all: CommunityDiag = hours
@@ -2074,6 +2145,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         join_days: saved.join_days,
         room_files: saved.room_files,
         file_copies: saved.file_copies,
+        counting: saved.counting,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -2104,6 +2176,7 @@ mod tests {
             join_days,
             room_files: 1,
             file_copies: 0,
+            counting: false,
         }
     }
 

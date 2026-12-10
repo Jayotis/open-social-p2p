@@ -2641,6 +2641,16 @@ async fn enforce_serving_rules(
                         (false, false) => Sent::Other,
                     };
                     traffic.blob(kind, bytes);
+                    // A community file another node took is in use there:
+                    // turnover lets it go after those nobody took (ADR
+                    // 0047, amended 2026-12-10). A piece check isn't use.
+                    if completed
+                        && matches!(kind, Sent::Community { .. })
+                        && let Some(hash) = served
+                        && let Err(e) = db.note_community_served(&to_blob_hash(hash), now_ms())
+                    {
+                        debug!("noting a community file's use: {e:#}");
+                    }
                 }
                 if let (Some(hash), Some(bytes)) = (served, sent)
                     && bytes > 0

@@ -147,6 +147,11 @@ pub enum FetchWhy {
     Aged,
     /// Unknown, posted in the last day, a known holder ready (variant E).
     Early,
+    /// Ordinary distribution (ADR 0047, amended 2026-12-10): a post
+    /// published lately, fetched as its record arrives.
+    New,
+    /// The owner opened it.
+    Opened,
 }
 
 /// A file the node lacks, as it stands this round.

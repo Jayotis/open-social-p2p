@@ -228,6 +228,9 @@ pub async fn run(s: &Settings) -> Result<Summary> {
         community_disk_floor: 0,
         record_community_decisions: true,
         scarcity: s.scarcity,
+        // A world of counted copies: stage 9b's counting (ADR 0047,
+        // amended 2026-12-10).
+        community_counting: true,
         ..SimSettings::default()
     };
     let mut peers = Vec::new();
@@ -530,6 +533,9 @@ fn log(
         }
         CommunityDecision::AtOnce { blob, at_ms, .. } => {
             (l.kind, l.file, l.hour) = ("at_once".into(), file(&blob), hour_of(at_ms))
+        }
+        CommunityDecision::TurnedOver { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("turned_over".into(), file(&blob), hour_of(at_ms))
         }
         CommunityDecision::OwnKept { blob, at_ms, .. } => {
             (l.kind, l.file, l.hour) = ("own_kept".into(), file(&blob), hour_of(at_ms))

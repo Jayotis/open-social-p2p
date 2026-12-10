@@ -141,6 +141,9 @@ pub async fn run(s: &Settings) -> Result<Summary> {
         community_disk_floor: 0,
         record_community_decisions: true,
         scarcity: s.scarcity,
+        // A world of counted copies: stage 9b's counting (ADR 0047,
+        // amended 2026-12-10).
+        community_counting: true,
         ..SimSettings::default()
     };
     // 0: Kim; 1..=6 the others; 7: Alice.

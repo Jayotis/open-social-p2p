@@ -27,6 +27,7 @@ pub(crate) mod carriers;
 pub(crate) mod community;
 pub(crate) mod community_budget;
 pub(crate) mod community_copies;
+pub(crate) mod community_distribution;
 pub(crate) mod community_holds;
 pub(crate) mod community_peers;
 pub(crate) mod community_sponsorship;
@@ -1653,6 +1654,20 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX community_check_times_by_time ON community_check_times(at_ms);
     ALTER TABLE community_peers ADD COLUMN unreached_ms INTEGER;",
+    // Ordinary distribution (ADR 0047, amended 2026-12-10,
+    // `db::community_distribution`): for each community file this node
+    // fetched, or its owner opened, why it's wanted, when it came, and when
+    // it was last used: served to another node, or opened.
+    "CREATE TABLE community_use (
+        community  TEXT NOT NULL,
+        blob       TEXT NOT NULL,
+        why        TEXT NOT NULL,
+        wanted_ms  INTEGER NOT NULL,
+        fetched_ms INTEGER,
+        used_ms    INTEGER,
+        PRIMARY KEY (community, blob)
+    );
+    CREATE INDEX community_use_by_blob ON community_use(blob);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9165,6 +9180,7 @@ pub(crate) mod tests {
                      DROP TABLE tag_pairs_marked;
                      DROP TABLE node_online; DROP TABLE community_deferrals;
                      DROP TABLE community_check_times;
+                     DROP TABLE community_use;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

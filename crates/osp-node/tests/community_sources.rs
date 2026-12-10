@@ -108,11 +108,12 @@ async fn gardeners(root: &Path, net: &SimNet) -> (Node, CommunityId, CommunityMe
 }
 
 /// Bob subscribes through Alice with room for records but not the file.
-/// Kim subscribes through Bob, so Bob is her only peer: he says he doesn't
-/// hold the file, and she stops picking it, round after round, without
-/// asking him again. Bob then fetches it, which Kim can't know yet: she
-/// still doesn't pick it. Once he claims it, as his next `have` answer
-/// would, she fetches it from him at once, a holder she knows. He stays her
+/// Kim subscribes through Bob, so Bob is her only peer: asked for the file,
+/// he says he doesn't hold it (ADR 0047, amended 2026-12-10: asking for the
+/// file is the question), and she stops picking it, round after round,
+/// without asking him again. Bob then fetches it, which Kim can't know yet:
+/// she still doesn't pick it. Once he claims it, as a `have` answer would,
+/// she fetches it from him at once, a holder she knows. He stays her
 /// reachable peer throughout, his claims taken.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_no_peer_holds_waits_for_new_evidence() {
@@ -157,8 +158,8 @@ async fn a_file_no_peer_holds_waits_for_new_evidence() {
     assert!(!held(&kim, &one.blob).await);
     assert_eq!(kim.community_diag().fetches.started, first.fetches.started);
 
-    // His claim comes: new evidence. Her round checks a piece of it
-    // before fetching, so she fetches from a holder she knows, confirmed.
+    // His claim comes: new evidence. She fetches from a holder she knows;
+    // the one explored attempt is her first ask, which he said no to.
     kim.note_community_claim(&id, &one.blob, &bobs).unwrap();
     kim.pull_communities().await.unwrap();
     assert!(held(&kim, &one.blob).await, "Kim didn't fetch it");
@@ -166,9 +167,10 @@ async fn a_file_no_peer_holds_waits_for_new_evidence() {
     assert_eq!(
         (
             done.confirmed.completed + done.claimed.completed,
-            attempts(&done.explored)
+            attempts(&done.explored),
+            done.explored.not_hosting
         ),
-        (1, 0),
+        (1, 1, 1),
         "{done:?}"
     );
 

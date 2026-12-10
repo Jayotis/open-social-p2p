@@ -2,6 +2,10 @@
 //! exploration, 2026-12-08): not knowing never causes a download. Kim's node
 //! fetches a file only from a peer it has reason to think holds it, and a
 //! file with no holder known waits, without a fetch, until one is.
+//!
+//! Counting copies is for the preservation stage since ADR 0047's
+//! amendment of 2026-12-10 (stage 9b); these tests turn it on
+//! (`SimSettings::community_counting`).
 
 use std::{
     path::{Path, PathBuf},
@@ -29,6 +33,7 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
         scarcity: Scarcity::B,
+        community_counting: true,
         ..SimSettings::default()
     };
     start_with(root, name, sim).await
@@ -192,6 +197,7 @@ async fn a_false_claim_is_answered_and_caught() {
         scarcity: Scarcity::C,
         false_claims,
         record_community_decisions: true,
+        community_counting: true,
         ..SimSettings::default()
     };
     let lies = FalseClaims(Arc::new(|_, _| true));

@@ -264,6 +264,9 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: true,
         own_community_rounds: false,
         scarcity: s.scarcity,
+        // A world of counted copies: stage 9b's counting (ADR 0047,
+        // amended 2026-12-10).
+        community_counting: true,
         community_room_files: s.room_files,
         community_file_copies_an_hour: s.file_copies,
         ..SimSettings::default()
@@ -766,6 +769,7 @@ fn log(
         },
         CommunityDecision::Unneeded { blob, at_ms, .. } => l("unneeded", &blob, at_ms),
         CommunityDecision::AtOnce { blob, at_ms, .. } => l("at_once", &blob, at_ms),
+        CommunityDecision::TurnedOver { blob, at_ms, .. } => l("turned_over", &blob, at_ms),
         CommunityDecision::OwnKept { blob, at_ms, .. } => l("own_kept", &blob, at_ms),
         CommunityDecision::OwnLetGo { blob, at_ms, .. } => l("own_let_go", &blob, at_ms),
         CommunityDecision::Check {
