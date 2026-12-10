@@ -1,6 +1,143 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each.
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10).
+
+## Amendment (2026-12-10): ordinary distribution now, preservation later
+
+### Why
+
+Stage 4 as accepted gave every subscriber two jobs: help spread a community's content, and keep all of it alive after its author has gone. The second job is why every subscriber counts every file's copies. Each round, Kim's node asks 3 of its peers which of up to 256 of the community's files they hold, each peer once an hour, so every subscriber ends up asking every other about the whole catalogue every hour: about 1,100 questions a node a day at 60 subscribers. It then checks the answers a piece at a time. None of those questions is demand. Jimmy asks Kim about a file he usually holds already, to count it.
+
+Two rules exist only because of the counting. If Kim answers "not held" within 10 minutes of saying she holds a file, Jimmy takes it for a lie and ignores her claims for 7 days. The claim hold of 2026-12-09 tried to keep honest nodes clear of that rule, and in a busy community it stopped them letting anything go ([results](../testing/p12-hosting.md#the-claim-hold-and-the-per-file-upload-limit-2026-12-09-and-10)).
+
+The maintainer's review of 2026-12-10 gives the two jobs to different people, as [Doc 20 §7](../20-p12-organic-communities-working-design.md#7-replication-growth-and-fading) and [Doc 23 P12.3D](../23-p12-3-subscriptions-synchronization-and-hosting.md) first set out: founders/admin and moderators maintain the community, and subscribers host within their resources.
+
+### Who does what
+
+| Who | In stage 4 | In the preservation stage, later |
+| --- | --- | --- |
+| **Alice, the author** | Her node always keeps her own files. | Tells the administrators when she's leaving, and whether she's deleting her posts. |
+| **Kim, a subscriber** | Keeps what she fetched, serves it to anyone, and lets it go freely when she needs the room. Nobody counts her copies. | The same. |
+| **Jimmy, a volunteer** | As Kim. | Offers storage, takes on files the administrators ask him to keep, and keeps them until he's released from it. |
+| **The administrators** (Founder/Admin, Doc 20) | Not there yet: stage 9 founds communities. | Know which files need keeping and who keeps them, ask volunteers, and check that what's kept is still kept. |
+
+These are responsibilities, not kinds of node: one node can have several.
+
+### Stage 4: ordinary distribution
+
+Stage 4 covers ordinary distribution, actual demand, finding sources, the first spread of new content and storage turnover. It also shows that content goes on being served by participants while its author is temporarily offline.
+
+1. **The author keeps her files.** Alice's node holds the files of her own posts under an own-post hold as well as the community's, so turnover, a lower community budget or the disk floor never takes them; only her delete does. As built, they're under the community hold only, so her node could let them go like anyone's.
+2. **The first spread.** Kim's node fetches a new post's media when its record arrives, within her budget, as followers' nodes do for authors they follow ([Doc 13](../13-hosting-roles-and-follower-swarm.md)). Alice's node sends at most a set number of whole copies of one file an hour (amended 2026-12-09); stage 4's run sets the number.
+3. **Demand.** A file's demand on Kim's node is what happened to it there lately: downloads other nodes made of it, and Kim herself opening it. Being asked whether she holds it isn't demand, and neither is a piece check. Her node counts this for itself and publishes none of it.
+4. **Finding a source.** Kim knows a file exists from its post's record, which reaches every subscriber while the file itself doesn't. Her node asks first the peers that sent it a checked copy lately, then those that said lately that they hold the file, then a few peers at random, as amended 2026-12-07. Asking a peer for the file is the question: a peer that holds it starts sending, and one that doesn't says so at once, as briefly as it would answer "do you hold it?". So no question goes before a download, and nobody asks about the whole catalogue on a timer (choice B below). When none of them has it, she asks Alice's node.
+5. **Reaching the author.** The post's signature names Alice. Her signed profile names her node and its media endpoint, with a binding the endpoint signed (ADR 0024): it's how her followers reach her, so no new address is published. Kim's node gets the profile from its peers, with no directory: a peer that serves a community's records also answers, for an author of posts it holds, with the newest signed profile of hers it holds, and Alice's node answers with her own. A node that takes a post whose author's profile it lacks asks the sender for it, so the profile spreads with the posts. Kim checks it as a follower checks an author who moved (ADRs 0009, 0010): signed by Alice, newer than any she holds and not dated ahead of her clock, by a key Alice hasn't revoked, with the endpoint's binding. When Alice changes her node or endpoint, her newer profile replaces the old one as it spreads. If her node doesn't answer where Kim's copy says, Kim asks her peers for a newer profile before giving up on it. As built, a node passes on no profile but its own: this is new. Alice's node serves the file, or when it's busy names holders as [below](#who-can-be-named-as-a-holder).
+6. **A newcomer's first fill.** When Kim's node first subscribes to a community, or comes back after unsubscribing with its room empty again, it surveys the community's files once and fills its room with the files fewest of its peers hold. The survey goes in steps within the allowance the timed survey had: 3 questions a round, each peer asked at most hourly, 256 files to a question. It asks about each file a set number of peers, not all of them, and stops when the room is full or every file has been asked about once. A file counts as scarce only once that many peers have been asked about it and few said they hold it. A file not yet asked about is unknown, not scarce, and isn't fetched as scarce. With 100,000 files and 8 peers a file, covering everything once would take about 3,100 questions over two days, and a newcomer's room usually fills long before. The timed survey asked about 1,100 questions a node a day, with no end. A newcomer with a small circle asks every peer it has, each at most hourly, so its survey goes slower: with 3 peers, 3 questions an hour. A file asked of fewer peers than the set number stays unknown until new peers join the circle, and they're asked in turn. The survey's progress is kept across restarts. It's one bounded operation: it ends when the room is full, when every file has been asked about the set number of times, or at a deadline after subscribing, whichever comes first, and it never starts again for that subscription. 4.6's spec sets the number of peers a file, the order and the deadline. The copies make the newcomer useful early: a member who wants one of those files may get it from her node, and serving it, requested, needed and checked, is the work that earns standing (ADR 0048). Asking and holding earn nothing. The answers are hints, not counts: a peer that later says it no longer holds a file isn't doubted for it, as it lets copies go freely. A peer that lies can only change which files a newcomer fetches first (choice C below).
+7. **Turnover.** When Kim's room is needed for a new post or a file she opened, her node lets go first of the copies used least lately, the oldest first. A copy from her first fill counts as used when another node downloads it from her, so scarce files still wanted stay and those nobody asks for go first. Turnover happens at once, with no wait and no check, as nobody is counting anyone's copies. The owner's limits, the disk floor, an author's delete and unsubscribing let copies go as they do now.
+8. **The author temporarily offline.** While Alice's node is away, her files stay reachable from the subscribers that hold them. Stage 4 shows this for content in circulation. It doesn't promise it for every old file: once all the subscribers' room has turned over, an old file may be on its author's node only, until the preservation stage.
+
+**The measured run (4.6), amended.** Beside new posts spreading, turnover and the author and founders temporarily offline, it measures:
+
+- A newcomer's first fill: the questions it sends, how many files it found scarce and how many it left unknown, and how soon its room fills.
+- With Alice offline, a file Kim wants that only subscribers outside her peers hold: whether and how soon she gets it.
+- How well the bounded introductions connect the community: of the subscribers holding a file, how many a newcomer can reach after 1, 7 and 30 days.
+- Transfers by cause: the automatic ones (the first spread and the first fill) kept apart from viewing demand (Kim opening a file), so prefetching is never counted as demand.
+
+Introductions stay as bounded as they are: nobody needs to reach every subscriber. The structured diagnostic events that explain each mark are built with each part's code, not after the runs.
+
+**The aims, amended.** Aim 1 becomes: *content doesn't depend on its author or the founders being online.* Content in circulation stays reachable from subscribers while they're away, and nothing goes through them once a subscriber has other peers. Surviving an author's departure moves to the preservation stage. Aim 2 becomes: *content spreads by real demand.* New posts reach subscribers quickly without overloading their poster, a newcomer's first fill goes to the files with the fewest holders, and turnover lets go of what's least wanted first. Keeping scarce files for good moves to the preservation stage. Aims 3 to 5 stay as they are.
+
+### Who can be named as a holder
+
+Subscribing is taking part in the community's distribution, within the limits Kim sets, with no separate consent for each file (the maintainer, 2026-12-10). It makes her node discoverable as a holder inside the community, not outside it. Doc 20 keeps community replication apart from private viewing: the line falls at subscribing, not at each file.
+
+| Who | Named as a holder |
+| --- | --- |
+| A private visitor, reading without subscribing | Never. It downloads privately, through throwaway endpoints, and holds nothing for others. |
+| A subscriber | To the community's participating nodes only, within the limits referrals have. |
+| A resharer that hosts | Outside the community too, under Doc 13's rules. |
+| A preservation volunteer | In the published list of keepers, for the files it agreed to keep (stage 9b). |
+
+When Alice's node is busy, it names a small random sample of subscribers that took a whole copy from it lately, by their relay-only community media endpoints and nothing else. It names them to any node that asks as a participant, by the participation 4.2 already establishes: from its own community media endpoint, as a node sending `introduce` does. That includes a newcomer that isn't yet Alice's peer: restricting names to existing peers would hold newcomers back, and recognized membership isn't needed (the maintainer, 2026-12-10). The sample is small, rate-limited across all files together rather than per file, and stays the same to that asker for a bounded period, as a day's referrals do, so asking again, or about other files, doesn't keep exposing new holders. A private visitor is pointed only at hosts public by choice, as Doc 13's interim rules point strangers. A name is a lead, not proof: Kim moves on when that node no longer has the file.
+
+**Accepted:** a participating node can, over time, learn of a good part of a community's other participants this way, as with referrals ([4.2](#42-community-peers-and-partners), "What referrals don't stop"). The bounds slow it and make it cost participation; they don't prevent it.
+
+A file Kim opens as a subscriber is held and served like any other community file, and named only inside the community. Holding a file isn't proof that she watched it: her node also fetches new posts and its first fill on its own.
+
+### The preservation stage
+
+Long-term preservation, authors leaving and the administrators' coordination move to a stage of their own after founding, with their own ADR ([Doc 42](../42-p12-build-plan.md)). Settled now (the maintainer, 2026-12-10):
+
+- **Administrators coordinate preservation; they don't control distribution.** Participants go on exchanging records and media directly with every administrator offline, and no download goes through an administrator.
+- **Leaving isn't deleting.** A signed delete is honoured and spreads. An author leaving, or her node shutting down, starts the preservation of what she leaves published. She tells the administrators first if she can.
+- **Two kinds of storage, kept apart.** Ordinary storage is the community budget, Kim's to turn over freely. Preservation storage holds files a volunteer agreed to keep. It has its own limit, isn't turned over by demand, and is let go only when the commitment ends or the owner lowers the limit: the owner's limit is still a limit. Administrators' nodes need some of it too.
+- **Accepting a hosting request earns no standing.** ADR 0048 stands: only serving a member something its node requested, needed, received and checked counts. Accepting an assignment, downloading the files, offering storage and passing availability checks don't. Administrators must never be able to make members by handing out hosting work.
+- **Where a departed author's files are kept is published.** The administrators publish which files of departed authors are kept, and by which nodes, as a community record every subscriber syncs. Kim looks a file up on her own node and asks a keeper, so the administrators never learn who wants what, and it works with every administrator offline.
+- **A receipt isn't a hosting commitment.** Stage 6's receipt signers are natural helpers in a new post's first spread, but signing a receipt and taking on a file to keep are separate acts. A member short of storage can still sign for a legitimate post. Stage 6 sets the rules.
+
+Left for its spec:
+
+- **An author who vanishes without warning.** Alice's disk fails before anyone copied an unpopular file. How the administrators notice (her node away for days: an offline node is a fault), what they can still find, and how much protection a community gives a file before anyone leaves, such as one kept copy of each file once it's a few days old. What each level costs.
+- **Administrative succession.** What the administrators know (files needing keepers, commitments, departures) is kept by every administrator, so losing one loses nothing. A vacancy is filled by stage 8's replacement election, and coordination waits meanwhile while commitments go on being kept.
+- **Checking keepers.** The copy counting and piece checks built for stage 4 come back here, for administrators and volunteers, about committed files only.
+- **Steering credit.** An administrator who chooses who keeps rare files also chooses who serves them when a member later downloads one, and serving counts as work. How keepers are chosen so that can't grow sock-puppet members.
+- **The keepers list.** A keeper agreeing to have its endpoint published, withdrawing, or changing endpoints; administrators replacing stale commitments; an author's signed delete overriding preservation; conflicting or outdated entries. The list is a lead for finding a source, not proof that a keeper is online or still holds the file: Kim moves to the next keeper.
+
+### What becomes of the code and tests
+
+**Stays for stage 4,** as built, with its tests running as now:
+
+- Subscriptions, pausing, unsubscribing and declarations (4.1). Peers, partners, referrals, introductions and busy peers (4.2, `busy.rs`). Holds and serving (4.3). The budget and records within it (4.5, `community_budget.rs`). Tests `community_sync`, `community_holds`, `community_peers`, `community_budget`, `community_leaving`, `community_rejoining`, and stage 5's.
+- Picking sources (`rank_sources`), a checked download confirming a copy, and the evidence against sources with its retry controls: a peer that said it doesn't hold a file avoided for that file, the penalty for bad data, busy waits and the referral retry. Test `community_sources`.
+- Room for several files at once (`ROOM_FILES`) and the per-file upload limit (`FileSends` in `store.rs`), with the files wanted now being new posts, opened ones and a newcomer's first fill.
+- The `have` question and the claims it records, asked once for a newcomer's first fill, and fetching the files with the fewest holders first, ranked by what peers said rather than by confirmed copies.
+- Part 1's harness (`osp-sim` `growth.rs`), the diagnostic counters (`community_diag.rs`, `diagnostic.rs`, `graph.rs`, `selection.rs`) and the fixed test clock.
+
+**New for stage 4,** built in this order, one PR each, each with its diagnostic events:
+
+1. The own-post hold on the author's community files, and the timed survey and counted releases off for ordinary subscribers.
+2. Turnover by recent use, with transfers recorded by cause.
+3. The first fill, its bounds and its progress kept across restarts.
+4. Authors' profiles passed on by peers, and asking the author's node.
+5. A busy author's node naming holders within the community.
+
+Then 4.6's run.
+
+**Moves to the preservation stage,** kept in the code and in CI, and off for ordinary subscribers:
+
+- The survey on a timer (`survey_copies`): `have` to 3 peers every round about up to 256 files. The estimating checks (600 a day, 2 a file), claims and confirmations (`db/community_copies.rs`), and the 10-minute rule.
+- Letting go of a counted copy: the random delay of up to 72 hours, the fresh `have` and piece checks before it goes, and a cancelled release kept 7 days (`run_due_releases`, `release_checked`). Also the target of 3 confirmed copies.
+- ADR 0051's scarcity variants (`scarcity.rs`, `db/scarcity.rs`), none chosen.
+- Tests `community_copies`, `community_scarcity` and `community_claim_hold`. The fault world, the grid, estimates at scale and the late-files diagnostic in `osp-sim` (`faults.rs`, `grid.rs`, `scale.rs`, `estimates.rs`, `late.rs`), with the liars and partial-file hosts they model.
+
+**Superseded for stage 4:**
+
+- Every subscriber counting every file's copies all the time. Fetching by fewest copies stays only for a newcomer's first fill, from what peers said once.
+- Scarcity ranked over age and popularity (Doc 23's row on old unpopular and new scarce content): turnover now goes by demand and age.
+- Letting go first the copy with the most confirmed copies elsewhere.
+- The claim hold, off by default since 2026-12-10.
+- The parts of 4.6's marks that test scarcity: part 4 (many nodes letting go at once), part 5 (subscribers telling lies), and estimates and decisions. They come back, rewritten, in the preservation stage.
+
+Every result in [the measured run's report](../testing/p12-hosting.md) stays, as the record of the design that was tried and why it changed.
+
+### Choices in this amendment
+
+The maintainer answered all three on 2026-12-10.
+
+- **A. Where the preservation stage goes.** **Right after stage 9**, as stage 9b. Founding brings the first real administrators and stage 8's vacancy elections, and every later stage, and the integrated run, can then count on preservation. Not chosen: after stage 11, once vacancies and confidence reviews have their full rules.
+- **B. A file Kim wants with no holder she knows of.** The maintainer asked how Kim can know of a file nobody has. She knows it from its post's record, which reaches every subscriber, but not who holds it. And, as the maintainer put it, the ask for a file should be the download: **Kim asks peers for the file itself**, and one without it says so as briefly as it would answer a question. Not chosen: a separate question about the one file first.
+- **C. What a subscriber fetches beyond new posts.** **New posts as they arrive, and once, when it first subscribes, the files its peers hold fewest copies of** ([item 6](#stage-4-ordinary-distribution)). In the maintainer's words, the best time to poll is on first joining a community: a newcomer wants to earn standing, and polling shouldn't go on forever. Older files otherwise come when opened. Not chosen: filling the room from the newest posts back, and new posts and opened files only.
+
+### The maintainer's acceptance (2026-12-10)
+
+Accepted, with these clarifications, made above:
+
+- **Naming holders** ([who can be named](#who-can-be-named-as-a-holder)). Alice's node names them to any participating node, newcomers included, by the participation mechanisms that exist; recognized membership isn't needed. Samples are small, rate-limited across files, stable for a bounded period, and name relay-only media endpoints only. Participants gradually learning of other participants is accepted and stated.
+- **The first fill** ([item 6](#stage-4-ordinary-distribution)). It allows for small circles and the hourly allowance a peer, keeps its progress across restarts, and stays one bounded operation.
+- **Sources.** The evidence against sources and the retry controls stay.
+- **Measuring** ([4.6](#stage-4-ordinary-distribution)). Automatic transfers are counted apart from viewing demand, and the diagnostic events are built with the code.
+- **Holding isn't proof of viewing.**
+- **Stage 9b's** detailed design waits for that stage.
 
 ## Context
 

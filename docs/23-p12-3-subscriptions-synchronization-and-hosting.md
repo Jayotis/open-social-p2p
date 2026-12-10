@@ -1,6 +1,6 @@
 # P12.3 — Subscriptions, synchronization and hosting
 
-**Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Approved for building 2026-11-29, in the order of [Doc 42](42-p12-build-plan.md); not yet implemented. Parent: [Doc 20 — P12 organic communities](20-p12-organic-communities-working-design.md). Predecessors: [P12.1](21-p12-1-discovery-and-organic-formation.md) and [P12.2](22-p12-2-community-identity-and-founding-agreement.md). Exact algorithms, wire records and measured gates remain to be specified.
+**Status:** Scoped design agreed in maintainer discussion, 2026-11-29. Approved for building 2026-11-29, in the order of [Doc 42](42-p12-build-plan.md); not yet implemented. **Amended 2026-12-10** by [ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later): scarcity-based retention, staggered retirement and keeping content after its author leaves move to stage 9b's preservation, for files volunteers agreed to keep. In stage 4, ordinary subscribers let go of what was used least lately, and a newcomer's one-time first fill goes to the files fewest peers hold. Parent: [Doc 20 — P12 organic communities](20-p12-organic-communities-working-design.md). Predecessors: [P12.1](21-p12-1-discovery-and-organic-formation.md) and [P12.2](22-p12-2-community-identity-and-founding-agreement.md). Exact algorithms, wire records and measured gates remain to be specified.
 
 **Technical review:** [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) records agreed decisions 11–20. Extend existing OSP infrastructure; exact sync/authorization contracts, resource policies and measured gates remain open.
 
@@ -119,7 +119,7 @@ Extend existing swarm simulation and real-node lab rather than build an unrelate
 | Author or founders offline | Content with available authorized replicas remains reachable |
 | Growth from 20 to 5,000 subscribers | Bounded sync/peer tables/traffic, not a full mesh |
 | Node joins 20 communities | Automatic fair allocation within overall budget |
-| Storage pressure; old unpopular and new scarce content | Scarcity priority over recency/popularity |
+| Storage pressure; old unpopular and new scarce content | Scarcity priority over recency/popularity (amended 2026-12-10: for kept files in stage 9b; stage 4 turns over by recent use) |
 | Multiple nodes retire copies simultaneously | Fresh checks and staggered retirement mitigate correlated loss; measure remaining availability |
 | Same media under several communities and unrelated holds | One physical copy; independent quotas/serving commitments |
 | Unsubscribe under normal and urgent pressure | Immediate local withdrawal, independent holds preserved, eventual peer update |
