@@ -115,7 +115,7 @@ pub struct Settings {
     /// the time the run is launched.
     pub clock_start: Option<i64>,
     /// Files a node's plan may hold room for at once, while copies are let
-    /// go for them: 1 as built.
+    /// go for them: the node's own (8) unless set.
     pub room_files: usize,
 }
 

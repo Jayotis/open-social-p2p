@@ -453,9 +453,9 @@ async fn a_waiting_copy_stays_when_its_room_isnt_needed() {
 
 /// Kim's and Lee's budgets each hold files 1 and 2, both with the target of
 /// copies confirmed elsewhere. Alice posts files 3 and 4, scarcer. Lee's
-/// node holds room for one file at a time, as built: one copy waits to be
-/// let go. Kim's may hold room for two at once (a sim setting since the
-/// late-files run of 2026-12-09): both copies wait, side by side.
+/// node is set to hold room for one file at a time, as before the amendment
+/// of 2026-12-09: one copy waits to be let go. Kim's holds room for two at
+/// once: both copies wait, side by side.
 #[tokio::test(flavor = "multi_thread")]
 async fn room_is_held_for_several_files_only_when_allowed() {
     let dir = tempfile::tempdir().unwrap();

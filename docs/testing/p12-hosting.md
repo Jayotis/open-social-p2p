@@ -666,3 +666,42 @@ Run E is run D2 with introductions apart from asks for referrals (#427), on D2's
 **Open findings in run E.** Its missed marks are recorded as missed: the founder's share and newcomers' peers. They stay open findings, not exceptions. So do the stall from hour 72, which no longer ends at a UTC midnight, the newcomers whose only contact is away, those whose contact answers empty, and the pool's closed connections.
 
 **Acceptance (the maintainer, 2026-12-08):** run E is accepted, and the introductions amendment stays. The two overnight runs establish a substantial and reproducible improvement in newcomers' participation without splitting the network. The short newcomers are looked into without delaying scarcity. Scarcity comes next, as an ADR proposal before any implementation, keeping three decisions apart: which files need investigating, their availability uncertain; which need another copy, on evidence that justifies one; and which copies can be released, on enough freshly verified copies elsewhere. Release stays strict: unverified claims are never enough to delete a copy that may be needed. The proposal addresses the file's 2 checks a day, repeated unsuccessful picks, too many copies of the back catalogue, and the hour-72 transition. Alternative policies are explored in smaller controlled runs before another full measured run, with dishonest claims, busy holders, files really scarce, subscribers leaving, and budgets nearly full. The marks, the 3-copy target and the release delay don't change unless a separate design review finds a reason. Measured runs keep the fixed clock and an idle machine, and the chosen correction is repeated before any run at 1,000 subscribers.
+
+### Room for several files (2026-12-09)
+
+ADR 0051's exploratory runs found files posted once the budgets were full getting few copies. A diagnostic then followed each such file at each subscriber (`late.rs`), in part 1's world at 60 subscribers for 5 days (seed 101, run E's fixed clock), under variants A and B.
+
+**What it found.** Each late file's record and a holder were known within hours, and nearly every node held room for it, but few fetched it. The plan held room for one file at a time, so a node waited for one copy to be let go (0 to 72 hours) before the next file could come. On days 3 and 4 the 60 nodes picked 33 to 41 copies a day to go, against the 60 copies a day the 20 new files needed. At the end, 89% (A) and 92% (B) of the copies held were past the target. No release was cancelled, so the leading guess, claims expiring before the release, didn't hold. Under B, files eligible for a day or more took room first: by day 4 a median of 12 sat ahead of each new file, and no file posted on day 4 got a copy besides Alice's.
+
+**Room for 8 files.** The same world, with room for 1 file and for 8:
+
+| | A, room for 1 | A, room for 8 | B, room for 1 (the diagnostic) | B, room for 8 |
+| --- | --- | --- | --- | --- |
+| Files with 3 reachable copies at the end, of 100 | 81 | 100 | 57 | 100 |
+| Copies spread: files a day old with 3 reachable copies at 95% of hours, of 80 | **Missed:** 74 | Met: 80 | **Missed:** 52 | Met: 80 |
+| Copies let go / of them, those that left their file under 3 copies | 81 / 0 | 518 / 0 | 77 / – | 512 / 0 |
+| Files let go by two or more nodes in the same hour | 2 | 51 | – | 42 |
+| The founder isn't the source: file bytes on day 4 | 15.0% | 26.2% | 8.7% | 32.1% |
+| Downloads unneeded | 2,192 | 2,456 | 2,327 | 2,614 |
+
+- Files posted on days 3 and 4 reached 3 holders within 3 hours at the most under A and within 1 hour under B. B's files ahead fell to a median of 0.
+- The new files' copies came fast, but past the target: under A with room for 8, late files ended with about 16 copies each, and their first copies came from Alice's node. On day 4, 126 of the 241 whole files fetched came from her, 81 of them with no other holder known to the fetcher. That is why the founder's share rose.
+
+**The fault world.** ADR 0051's fault world, variant A, for 7 days on seeds 51 and 52, with room for 1 file and for 8:
+
+| | Seed 51, room for 1 | Seed 51, room for 8 | Seed 52, room for 1 | Seed 52, room for 8 |
+| --- | --- | --- | --- | --- |
+| Copies let go / of them, those that left their file under 3 copies | 40 / 0 | 148 / 0 | 29 / 0 | 135 / 0 |
+| Let go, then the file had none reachable within a day | 1 | 2 | 0 | 0 |
+| Files lost at the end | 1 | 1 | 1 | 1 |
+| New files: hours to a third holder (median) | 16 | 0 | 22 | 0 |
+| File-hours with no reachable copy | 933 | 815 | 388 | 367 |
+| Files under the target after the correlated departure (never back) | 22 (17) | 31 (18) | 17 (6) | 20 (8) |
+| The founder's share of file bytes | 67.6% | 57.3% | 71.4% | 55.4% |
+| New copies unneeded | 20 | 95 | 22 | 76 |
+
+- The file lost in every run is the world's older file, whose only holder left before anyone copied it.
+- Seed 51's correlated departure took 3 nodes with room for 1 and 4 with room for 8. Seed 52's took 2 in both.
+- Honest holders answered "not held" to more checks (9 and 16 with room for 1, 22 and 23 with room for 8): each had let its copy go after it claimed it. In 5 of them, the copy went less than 10 minutes before the check, so a claim made in those minutes could have been taken for a lie (ADR 0051's 10-minute rule). The runs don't keep the claims' times, so 5 is the most it could be.
+
+**Decided (2026-12-09):** room for 8 files is the node's default ([ADR 0047 §4.4, amended](../decisions/0047-community-subscriptions-and-hosting.md)). Left open: copies of new files far past the target, the founder's share, and the 10-minute rule's effect on honest holders.
