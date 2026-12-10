@@ -766,6 +766,8 @@ fn log(
         },
         CommunityDecision::Unneeded { blob, at_ms, .. } => l("unneeded", &blob, at_ms),
         CommunityDecision::AtOnce { blob, at_ms, .. } => l("at_once", &blob, at_ms),
+        CommunityDecision::OwnKept { blob, at_ms, .. } => l("own_kept", &blob, at_ms),
+        CommunityDecision::OwnLetGo { blob, at_ms, .. } => l("own_let_go", &blob, at_ms),
         CommunityDecision::Check {
             blob,
             peer,

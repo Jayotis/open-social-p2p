@@ -327,6 +327,16 @@ impl Core {
         obj: &SignedObject,
         from: Option<EndpointId>,
     ) -> Result<Received> {
+        // A delete takes the own holds of the post it names only if it's by
+        // the post's author: who that is, read before the delete is stored.
+        let deleted_by_author = match obj.stored_payload() {
+            Ok(Payload::Community(record)) => match record.deletes() {
+                Some(target) => (self.db.community_record_actor(&target)? == Some(record.actor))
+                    .then_some(target),
+                None => None,
+            },
+            _ => None,
+        };
         // Every record, the owner's own too, comes in only within its
         // community's room (§4.5), taken before it's checked; anything
         // removed for it goes only once it has passed its checks.
@@ -354,7 +364,63 @@ impl Core {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .extend(freed);
         }
+        if let Received::Stored { .. } = received
+            && let Ok(Payload::Community(record)) = obj.stored_payload()
+        {
+            self.own_post_files(obj.id(), &record, from, deleted_by_author)?;
+        }
         Ok(received)
+    }
+
+    /// The author's own files (ADR 0047, amended 2026-12-10): a post
+    /// written through this node, not received from a peer, holds the files
+    /// of it the node has as its own; its author's delete, however it came,
+    /// lets them go.
+    fn own_post_files(
+        &self,
+        id: ObjectId,
+        record: &CommunityRecord,
+        from: Option<EndpointId>,
+        deleted_by_author: Option<ObjectId>,
+    ) -> Result<()> {
+        let community = record.community_of(id);
+        let now = now_ms();
+        if let Some(post) = deleted_by_author {
+            let (released, freed) = self.db.release_own_post_files(&post)?;
+            for blob in released {
+                self.record(|| {
+                    Ok(CommunityDecision::OwnLetGo {
+                        community,
+                        blob,
+                        post,
+                        at_ms: now,
+                    })
+                });
+            }
+            self.letting_go
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(freed);
+            return Ok(());
+        }
+        if from.is_some() || record.deletes().is_some() {
+            return Ok(());
+        }
+        let blobs: Vec<osp_proto::BlobHash> = record.media().iter().map(|m| m.blob).collect();
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        for blob in self.db.hold_own_post_files(&id, &blobs)? {
+            self.record(|| {
+                Ok(CommunityDecision::OwnKept {
+                    community,
+                    blob,
+                    post: id,
+                    at_ms: now,
+                })
+            });
+        }
+        Ok(())
     }
 
     /// One answer on `osp/community/0`. Asking is never a relationship:
