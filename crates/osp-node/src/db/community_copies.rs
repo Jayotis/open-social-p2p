@@ -942,6 +942,22 @@ impl Db {
         Ok(true)
     }
 
+    /// `blob`, waiting to be let go from `community`, is due at `due`
+    /// instead.
+    pub(crate) fn postpone_release(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        due: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_releases SET due_ms = ?3
+             WHERE community = ?1 AND blob = ?2 AND due_ms IS NOT NULL",
+            params![community.to_string(), blob.to_string(), due],
+        )?;
+        Ok(())
+    }
+
     /// Copies due to be checked and let go at `now`, the earliest due first.
     pub(crate) fn due_releases(&self, now: i64) -> Result<Vec<(CommunityId, BlobHash)>> {
         let conn = self.conn();

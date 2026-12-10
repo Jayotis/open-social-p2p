@@ -203,6 +203,10 @@ pub struct SimSettings {
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.
     pub community_disk_floor: u64,
+    /// How long a copy stays after the node told a peer it holds it, or
+    /// after the node started (`community_copies::CLAIM_HOLD`). Tests that
+    /// let copies go at once set none.
+    pub community_claim_hold: Duration,
     /// Which of ADR 0051's exploratory scarcity variants the node runs:
     /// A, as built, unless the exploratory runs set another. A sim setting
     /// until the maintainer chooses one.
@@ -303,6 +307,7 @@ impl Default for SimSettings {
             community_release_delay: crate::community_copies::RELEASE_DELAY,
             community_room_files: crate::community_copies::ROOM_FILES,
             community_disk_floor: health::LOW_DISK_BYTES,
+            community_claim_hold: crate::community_copies::CLAIM_HOLD,
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             false_claims: None,

@@ -400,6 +400,8 @@ impl Core {
                     "ask about at most {MAX_HAVE_BLOBS} files at once"
                 );
                 let mut held = self.db.holds_for_community(community, blobs)?;
+                // Told now: none of these copies goes for a while.
+                self.note_claimed(community, &held, now_ms());
                 if let Some(claims) = &self.sim.false_claims {
                     let lies: Vec<_> = blobs
                         .iter()
