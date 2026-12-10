@@ -310,6 +310,12 @@ pub struct Selection {
     pub offered_author: u64,
     #[serde(default)]
     pub author: AttemptsByOutcome,
+    /// Hosts a busy author's node named (part E), offered after the peers
+    /// and before the authors' nodes, and their attempts.
+    #[serde(default)]
+    pub offered_named: u64,
+    #[serde(default)]
+    pub named: AttemptsByOutcome,
 }
 
 /// A whole community file fetched, and the source that sent it, while
@@ -597,6 +603,91 @@ pub struct Profiles {
     pub stale: u64,
 }
 
+/// Hosting notifications and the holders a busy author names (ADR 0047,
+/// amended 2026-12-10, stage 4 part E).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hosting {
+    /// As a subscriber: notifications queued, and dropped as the queue was
+    /// full; sent, answered, and kept by the author's node; tried again;
+    /// dropped as the file wasn't held for the community any more, as the
+    /// author's profile didn't come in time, or after the last try; and
+    /// waits for a profile.
+    pub queued: u64,
+    pub queue_full: u64,
+    pub sent: u64,
+    pub answered: u64,
+    pub kept: u64,
+    pub retried: u64,
+    pub not_held: u64,
+    pub no_profile: u64,
+    pub out_of_tries: u64,
+    pub profile_waits: u64,
+    /// As an author: notifications received; given nothing as not from a
+    /// bound media endpoint, or not of the owner's file; announcers new and
+    /// announced again; piece checks passed, failed, and deferred (out of
+    /// reach or busy); announcements expired, and of those never checked.
+    pub received: u64,
+    pub unbound: u64,
+    pub not_own: u64,
+    pub announcers_new: u64,
+    pub announcers_renewed: u64,
+    pub checks_passed: u64,
+    pub checks_failed: u64,
+    pub checks_deferred: u64,
+    pub expired: u64,
+    pub expired_unchecked: u64,
+    /// As an author: `who_hosts` answered, the names given, questions given
+    /// none (unbound, not the owner's file), and names held back by the
+    /// day's limits (an asker's 8, a file's 16).
+    pub who_hosts_served: u64,
+    pub names_given: u64,
+    pub who_hosts_refused: u64,
+    pub names_held_back: u64,
+    /// As a subscriber: `who_hosts` made due by a busy author's node, asked,
+    /// answered, failed, and the names received.
+    pub who_hosts_due: u64,
+    pub who_hosts_asked: u64,
+    pub who_hosts_answered: u64,
+    pub who_hosts_failed: u64,
+    pub names_received: u64,
+}
+
+/// Each count of `Hosting`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostingCount {
+    Queued,
+    QueueFull,
+    Sent,
+    Answered,
+    Kept,
+    Retried,
+    NotHeld,
+    NoProfile,
+    OutOfTries,
+    ProfileWaits,
+    Received,
+    Unbound,
+    NotOwn,
+    AnnouncersNew,
+    AnnouncersRenewed,
+    ChecksPassed,
+    ChecksFailed,
+    ChecksDeferred,
+    Expired,
+    ExpiredUnchecked,
+    WhoHostsServed,
+    NamesGiven,
+    WhoHostsRefused,
+    NamesHeldBack,
+    WhoHostsDue,
+    WhoHostsAsked,
+    WhoHostsAnswered,
+    WhoHostsFailed,
+    NamesReceived,
+}
+
+const HOSTING_COUNTS: usize = HostingCount::NamesReceived as usize + 1;
+
 /// What became of one profile in an answer to `profiles`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProfileTaken {
@@ -701,6 +792,9 @@ pub struct ConnsByKind {
     /// `profiles` questions: from the media endpoint.
     #[serde(default)]
     pub profile: Conns,
+    /// Hosting notifications and `who_hosts`: from the media endpoint.
+    #[serde(default)]
+    pub hosting: Conns,
 }
 
 /// Time in one phase of `pull_communities`, over the rounds.
@@ -778,6 +872,8 @@ pub struct CommunityDiag {
     pub fills: Fills,
     #[serde(default)]
     pub profiles: Profiles,
+    #[serde(default)]
+    pub hosting: Hosting,
 }
 
 /// Why one try of a potential peer failed.
@@ -817,7 +913,7 @@ pub(crate) struct Diag {
     fetch_attempts: [[AtomicU64; Outcome::COUNT]; 2],
     haves: [AtomicU64; 6],
     work: [AtomicU64; 11],
-    conns: [ConnCounters; 4],
+    conns: [ConnCounters; 5],
     phases: [PhaseCounters; 11],
     /// Each potential peer's failed tries since its last success.
     failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
@@ -835,8 +931,8 @@ pub(crate) struct Diag {
     failed_by_sources: [AtomicU64; 5],
     piece_checks: [AtomicU64; 9],
     /// `Selection`'s counts, in its order, then its attempts by tier.
-    selection: [AtomicU64; 15],
-    selection_attempts: [[AtomicU64; Outcome::COUNT]; 4],
+    selection: [AtomicU64; 16],
+    selection_attempts: [[AtomicU64; Outcome::COUNT]; 5],
     /// Whole files fetched and who sent them, while decisions are
     /// recorded, until `osp-sim` takes them.
     served: Mutex<Vec<ServedFetch>>,
@@ -859,6 +955,8 @@ pub(crate) struct Diag {
     fills: [AtomicU64; 13],
     /// `Profiles`' counts, in its order.
     profiles: [AtomicU64; 12],
+    /// `Hosting`'s counts, in `HostingCount`'s order.
+    hosting: [AtomicU64; HOSTING_COUNTS],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1005,6 +1103,7 @@ pub(crate) enum ConnKind {
     Have = 1,
     Referral = 2,
     Profile = 3,
+    Hosting = 4,
 }
 
 /// How a connection attempt ended.
@@ -1561,6 +1660,18 @@ impl Diag {
         self.selection[14].fetch_add(n as u64, Relaxed);
     }
 
+    /// Named hosts offered as sources of a download (part E).
+    pub(crate) fn offered_named(&self, n: usize) {
+        self.selection[15].fetch_add(n as u64, Relaxed);
+    }
+
+    /// One more of `what` (part E's hosting notifications).
+    pub(crate) fn hosting(&self, what: HostingCount, n: u64) {
+        if n > 0 {
+            self.hosting[what as usize].fetch_add(n, Relaxed);
+        }
+    }
+
     /// A download's sources, as ranked.
     pub(crate) fn selected(&self, r: &Ranked) {
         let n = |t: SourceTier| r.sources.iter().filter(|(_, x)| *x == t).count() as u64;
@@ -1885,6 +1996,8 @@ impl Diag {
                     superseded: c[13],
                     offered_author: c[14],
                     author: by(3),
+                    offered_named: c[15],
+                    named: by(4),
                 }
             },
             haves: Haves {
@@ -1913,6 +2026,7 @@ impl Diag {
                 have: conn(1),
                 referral: conn(2),
                 profile: conn(3),
+                hosting: conn(4),
             },
             phases: Phases {
                 expire: phase(0),
@@ -2077,6 +2191,42 @@ impl Diag {
                     stale: p[11],
                 }
             },
+            hosting: {
+                let h = load(&self.hosting);
+                let n = |c: HostingCount| h[c as usize];
+                use HostingCount as C;
+                Hosting {
+                    queued: n(C::Queued),
+                    queue_full: n(C::QueueFull),
+                    sent: n(C::Sent),
+                    answered: n(C::Answered),
+                    kept: n(C::Kept),
+                    retried: n(C::Retried),
+                    not_held: n(C::NotHeld),
+                    no_profile: n(C::NoProfile),
+                    out_of_tries: n(C::OutOfTries),
+                    profile_waits: n(C::ProfileWaits),
+                    received: n(C::Received),
+                    unbound: n(C::Unbound),
+                    not_own: n(C::NotOwn),
+                    announcers_new: n(C::AnnouncersNew),
+                    announcers_renewed: n(C::AnnouncersRenewed),
+                    checks_passed: n(C::ChecksPassed),
+                    checks_failed: n(C::ChecksFailed),
+                    checks_deferred: n(C::ChecksDeferred),
+                    expired: n(C::Expired),
+                    expired_unchecked: n(C::ExpiredUnchecked),
+                    who_hosts_served: n(C::WhoHostsServed),
+                    names_given: n(C::NamesGiven),
+                    who_hosts_refused: n(C::WhoHostsRefused),
+                    names_held_back: n(C::NamesHeldBack),
+                    who_hosts_due: n(C::WhoHostsDue),
+                    who_hosts_asked: n(C::WhoHostsAsked),
+                    who_hosts_answered: n(C::WhoHostsAnswered),
+                    who_hosts_failed: n(C::WhoHostsFailed),
+                    names_received: n(C::NamesReceived),
+                }
+            },
         }
     }
 }
@@ -2167,6 +2317,7 @@ tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8
 tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room } max {});
 tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
+tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});
 tally!(ScarcityCounts { enough, investigate, to_copy, unknown, eligible, eligible_no_holder, aged, early, deferrals_begun, eligible_to_copy, eligible_waited, closed_confirmed, closed_held, closed_gone, checks_investigate, checks_expiring, checks_other, not_hosting, not_hosting_fresh, partial, unreachable_kept } max {});
 
 macro_rules! tally_of {
@@ -2213,7 +2364,8 @@ tally_of!(ConnsByKind {
     pull,
     have,
     referral,
-    profile
+    profile,
+    hosting
 });
 tally_of!(Phases {
     expire,
@@ -2251,6 +2403,8 @@ impl Tally for Selection {
             superseded: n(self.superseded, o.superseded),
             offered_author: n(self.offered_author, o.offered_author),
             author: self.author.combine(&o.author, sub),
+            offered_named: n(self.offered_named, o.offered_named),
+            named: self.named.combine(&o.named, sub),
         }
     }
 }
@@ -2278,7 +2432,8 @@ tally_of!(CommunityDiag {
     scarcity,
     distribution,
     fills,
-    profiles
+    profiles,
+    hosting
 });
 
 impl CommunityDiag {

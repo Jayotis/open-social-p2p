@@ -123,6 +123,9 @@ pub struct Settings {
     /// 2026-12-10 (stage 9b's counting): on for variants B to E whatever
     /// this says.
     pub counting: bool,
+    /// Whether subscribers send hosting notifications and ask a busy
+    /// author `who_hosts` (ADR 0047, part E): off for 4.6's control.
+    pub notifications: bool,
 }
 
 impl Settings {
@@ -516,6 +519,10 @@ pub struct Saved {
     /// amendment of 2026-12-10.
     #[serde(default = "yes")]
     pub counting: bool,
+    /// Whether subscribers sent hosting notifications (part E): none did
+    /// before it was built.
+    #[serde(default)]
+    pub notifications: bool,
 }
 
 fn yes() -> bool {
@@ -547,6 +554,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         community_counting: s.counts(),
         community_room_files: s.room_files,
         community_file_copies_an_hour: s.file_copies,
+        community_hosting_notes: s.notifications,
         ..SimSettings::default()
     };
     let homes = s.dir.join("homes");
@@ -568,6 +576,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         room_files: s.room_files,
         file_copies: s.file_copies,
         counting: s.counts(),
+        notifications: s.notifications && !s.counts(),
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -1969,6 +1978,47 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
         a.unreachable,
         p.stale
     );
+    let h = all.hosting;
+    let n = all.selection.named;
+    let _ = writeln!(
+        out,
+        "- Hosting notifications (ADR 0047, part E). Sent by subscribers: {} queued ({} dropped as the queue was full), {} sent, {} answered, {} kept by the author's node, {} tried again; dropped as no longer held {}, with no author's profile in time {}, after the last try {}; {} waits for a profile. At the author's node: {} received, {} given nothing as not from a bound media endpoint and {} as not the owner's file; {} announcers new and {} announced again; piece checks {} passed, {} failed, {} deferred; {} announcements expired, {} of them never checked. `who_hosts`: {} made due by a busy author, {} asked, {} answered with {} names, {} failed; the author's node answered {} with {} names, {} refused, {} names held back by the day's limits. Named hosts offered as sources {} times; {} attempts sent {} files, {} no longer held it, {} couldn't be reached, {} busy.",
+        h.queued,
+        h.queue_full,
+        h.sent,
+        h.answered,
+        h.kept,
+        h.retried,
+        h.not_held,
+        h.no_profile,
+        h.out_of_tries,
+        h.profile_waits,
+        h.received,
+        h.unbound,
+        h.not_own,
+        h.announcers_new,
+        h.announcers_renewed,
+        h.checks_passed,
+        h.checks_failed,
+        h.checks_deferred,
+        h.expired,
+        h.expired_unchecked,
+        h.who_hosts_due,
+        h.who_hosts_asked,
+        h.who_hosts_answered,
+        h.names_received,
+        h.who_hosts_failed,
+        h.who_hosts_served,
+        h.names_given,
+        h.who_hosts_refused,
+        h.names_held_back,
+        all.selection.offered_named,
+        super::selection::attempts(&n),
+        n.completed,
+        n.not_hosting,
+        n.unreachable,
+        n.busy
+    );
 }
 
 /// Whether the run's nodes kept ADR 0051's states: variants B to E.
@@ -1991,6 +2041,9 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
     }
     if !saved.counting {
         label.push_str(", no counting");
+        if !saved.notifications {
+            label.push_str(", no hosting notifications");
+        }
     }
     let mut k = Key::new("growth", label);
     let all: CommunityDiag = hours
@@ -2193,6 +2246,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         room_files: saved.room_files,
         file_copies: saved.file_copies,
         counting: saved.counting,
+        notifications: saved.notifications,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -2224,6 +2278,7 @@ mod tests {
             room_files: 1,
             file_copies: 0,
             counting: false,
+            notifications: true,
         }
     }
 

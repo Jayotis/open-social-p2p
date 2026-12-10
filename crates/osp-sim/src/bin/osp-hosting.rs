@@ -119,6 +119,10 @@ enum Part {
         /// (stage 9b's counting). Variants B to E count whatever this says.
         #[arg(long)]
         counting: bool,
+        /// Subscribers send no hosting notifications and ask no busy
+        /// author `who_hosts` (ADR 0047, part E): 4.6's control.
+        #[arg(long)]
+        no_notifications: bool,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -278,6 +282,7 @@ async fn main() -> Result<()> {
             room_files,
             file_copies,
             counting,
+            no_notifications,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -295,6 +300,7 @@ async fn main() -> Result<()> {
                 room_files,
                 file_copies,
                 counting,
+                notifications: !no_notifications,
             };
             println!("{}", growth::run(&s).await?);
         }

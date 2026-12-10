@@ -31,6 +31,7 @@ pub(crate) mod community_copies;
 pub(crate) mod community_distribution;
 pub(crate) mod community_fill;
 pub(crate) mod community_holds;
+pub(crate) mod community_hosting;
 pub(crate) mod community_peers;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
@@ -1706,6 +1707,45 @@ const MIGRATIONS: &[&str] = &[
         due_ms INTEGER NOT NULL,
         tries  INTEGER NOT NULL,
         stale  INTEGER NOT NULL
+    );",
+    // Hosting notifications (ADR 0047, part E, `db::community_hosting`):
+    // those waiting to go; who announced a copy of the owner's files, and
+    // when its piece check passed; authors' nodes to ask `who_hosts`; and
+    // the hosts they named.
+    "CREATE TABLE community_hosting_out (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        author    TEXT NOT NULL,
+        queued_ms INTEGER NOT NULL,
+        due_ms    INTEGER NOT NULL,
+        tries     INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, author)
+    );
+    CREATE INDEX community_hosting_out_due ON community_hosting_out(community, due_ms);
+    CREATE TABLE community_announcers (
+        community    TEXT NOT NULL,
+        blob         TEXT NOT NULL,
+        endpoint     TEXT NOT NULL,
+        announced_ms INTEGER NOT NULL,
+        checked_ms   INTEGER,
+        tried_ms     INTEGER,
+        PRIMARY KEY (community, blob, endpoint)
+    );
+    CREATE INDEX community_announcers_by_time ON community_announcers(announced_ms);
+    CREATE TABLE community_who_hosts (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        author    TEXT NOT NULL,
+        due_ms    INTEGER,
+        asked_ms  INTEGER,
+        PRIMARY KEY (community, blob, author)
+    );
+    CREATE TABLE community_named (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        host      TEXT NOT NULL,
+        named_ms  INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, host)
     );",
 ];
 
@@ -9223,6 +9263,8 @@ pub(crate) mod tests {
                      DROP TABLE community_use;
                      DROP TABLE community_fill; DROP TABLE community_fill_answers;
                      DROP TABLE community_authors; DROP TABLE community_author_asks;
+                     DROP TABLE community_hosting_out; DROP TABLE community_announcers;
+                     DROP TABLE community_who_hosts; DROP TABLE community_named;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
