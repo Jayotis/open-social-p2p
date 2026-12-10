@@ -207,6 +207,12 @@ pub struct SimSettings {
     /// after the node started (`community_copies::CLAIM_HOLD`). Tests that
     /// let copies go at once set none.
     pub community_claim_hold: Duration,
+    /// Most whole copies of one community file the node sends an hour, to
+    /// nodes other than its owner's followers and devices; past them it
+    /// answers busy, so later fetchers copy from the first copies. 0, as
+    /// built, for no such limit. A sim setting until the maintainer
+    /// chooses (ADR 0047 §4.4, 2026-12-09).
+    pub community_file_copies_an_hour: usize,
     /// Which of ADR 0051's exploratory scarcity variants the node runs:
     /// A, as built, unless the exploratory runs set another. A sim setting
     /// until the maintainer chooses one.
@@ -308,6 +314,7 @@ impl Default for SimSettings {
             community_room_files: crate::community_copies::ROOM_FILES,
             community_disk_floor: health::LOW_DISK_BYTES,
             community_claim_hold: crate::community_copies::CLAIM_HOLD,
+            community_file_copies_an_hour: 0,
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             false_claims: None,
@@ -966,6 +973,10 @@ impl Node {
         core.community_room.set_floor(core.sim.community_disk_floor);
         if let Some(share) = core.sim.serve_share {
             core.store.serve_only(share);
+        }
+        if core.sim.community_file_copies_an_hour > 0 {
+            core.store
+                .limit_file_copies(core.sim.community_file_copies_an_hour);
         }
         // Each community's room for records, before any record comes in
         // (ADR 0047 §4.5).

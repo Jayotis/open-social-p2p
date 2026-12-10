@@ -138,7 +138,17 @@ struct Gardeners {
 
 impl Gardeners {
     async fn found(root: &Path, net: &SimNet, copies: usize) -> Self {
-        let node = start(root, net, "Alice", copies).await;
+        Self::found_with(root, net, copies, |_| {}).await
+    }
+
+    /// As `found`, with `tweak` made to Alice's node's settings.
+    async fn found_with(
+        root: &Path,
+        net: &SimNet,
+        copies: usize,
+        tweak: impl FnOnce(&mut SimSettings),
+    ) -> Self {
+        let node = start_with(root, net, "Alice", copies, tweak).await;
         let alice = SecretKey::generate();
         let (founded, id) = founding(&alice, "Gardeners");
         write(&node, &founded);
@@ -577,5 +587,69 @@ async fn a_copy_waits_a_while_after_its_node_says_it_holds_it() {
             still_waiting,
             "{name}'s copies still waiting"
         );
+    }
+}
+
+/// Alice's node sends at most one whole copy of a file an hour. Kim's node
+/// fetches files 1 to 4 from it. Lee's, aiming for 3 copies elsewhere so
+/// the 2 it finds don't do, fetches them next: it finds Alice's busy for
+/// each and gets them from Kim's. Alice's node sent one copy of each.
+/// (With no limit, Lee's node takes each from Alice's or Kim's at random.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_past_its_copies_for_the_hour_comes_from_another_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(82);
+    let gardeners = Gardeners::found_with(dir.path(), &net, 2, |s| {
+        s.community_file_copies_an_hour = 1;
+    })
+    .await;
+    let mut files = Vec::new();
+    for name in ["one", "two", "three", "four"] {
+        files.push(gardeners.post(dir.path(), name, 1).await);
+    }
+    let alices = media(&gardeners.node).await;
+    let kim = start(dir.path(), &net, "Kim", 2).await;
+    kim.subscribe_community(&gardeners.id, Some(alices))
+        .await
+        .unwrap();
+    pull_until_held(&kim, &files).await;
+    for f in &files {
+        assert!(held(&kim, &f.blob).await, "Kim didn't fetch a file");
+    }
+    let sent = gardeners.node.community_traffic();
+    assert_eq!((sent.whole_files, sent.media_bytes), (4, 4 * MB));
+
+    let lee = start(dir.path(), &net, "Lee", 3).await;
+    lee.subscribe_community(&gardeners.id, Some(alices))
+        .await
+        .unwrap();
+    let contact = ClientRequest::CommunityContact {
+        community: gardeners.id,
+        endpoint: media(&kim).await,
+    };
+    assert!(matches!(lee.handle(contact).await, ClientResponse::Ok));
+    pull_until_held(&lee, &files).await;
+    for f in &files {
+        assert!(held(&lee, &f.blob).await, "Lee didn't get a file");
+    }
+    let sent = gardeners.node.community_traffic();
+    assert_eq!(
+        (sent.whole_files, sent.media_bytes),
+        (4, 4 * MB),
+        "Alice's node sent more than one copy of a file within the hour"
+    );
+}
+
+/// Pulls, at most 6 times, until `node` holds every one of `files`.
+async fn pull_until_held(node: &Node, files: &[CommunityMedia]) {
+    for _ in 0..6 {
+        node.pull_communities().await.unwrap();
+        let mut all = true;
+        for f in files {
+            all &= held(node, &f.blob).await;
+        }
+        if all {
+            return;
+        }
     }
 }

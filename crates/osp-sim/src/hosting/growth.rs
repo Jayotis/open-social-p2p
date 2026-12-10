@@ -116,6 +116,9 @@ pub struct Settings {
     /// Files a node's plan may hold room for at once, while copies are let
     /// go for them: the node's own (8) unless set.
     pub room_files: usize,
+    /// Most whole copies of one file a node sends an hour: the node's own
+    /// (none) unless set.
+    pub file_copies: usize,
 }
 
 impl Settings {
@@ -493,6 +496,10 @@ pub struct Saved {
     /// setting).
     #[serde(default = "one")]
     pub room_files: usize,
+    /// Most whole copies of one file a node sends an hour, 0 for no limit
+    /// (none in runs before the setting).
+    #[serde(default)]
+    pub file_copies: usize,
     /// The late files, step by step (`late`).
     #[serde(default)]
     pub late: Late,
@@ -521,6 +528,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         own_community_rounds: false,
         scarcity: s.scarcity,
         community_room_files: s.room_files,
+        community_file_copies_an_hour: s.file_copies,
         ..SimSettings::default()
     };
     let homes = s.dir.join("homes");
@@ -540,6 +548,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         scarcity: s.scarcity.to_string(),
         join_days: s.join_days,
         room_files: s.room_files,
+        file_copies: s.file_copies,
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -1363,7 +1372,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     );
     let _ = writeln!(
         out,
-        "Seed {}, {} hours of test clock, {} files, {} s of wall time.{} Files a node's plan may hold room for at once: {}.\n",
+        "Seed {}, {} hours of test clock, {} files, {} s of wall time.{} Files a node's plan may hold room for at once: {}. Whole copies of one file a node sends an hour: {}.\n",
         saved.seed,
         hours.len(),
         saved.files.len(),
@@ -1376,7 +1385,12 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         } else {
             String::new()
         },
-        saved.room_files
+        saved.room_files,
+        if saved.file_copies == 0 {
+            "no limit".to_string()
+        } else {
+            saved.file_copies.to_string()
+        }
     );
     if trial {
         trial_report(&mut out, saved, hours);
@@ -1857,6 +1871,9 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
     if saved.room_files != 1 {
         label.push_str(&format!(", room for {} files", saved.room_files));
     }
+    if saved.file_copies != 0 {
+        label.push_str(&format!(", {} copies of a file an hour", saved.file_copies));
+    }
     let mut k = Key::new("growth", label);
     let all: CommunityDiag = hours
         .iter()
@@ -1936,6 +1953,26 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
     k.row(
         "Alice's share of file bytes",
         pct(alice.media_bytes as usize, total.media_bytes as usize),
+    );
+    // Once every subscriber has joined: whole copies sent for each file
+    // posted, by Alice's node and by all.
+    let from = saved.join_days * 24;
+    let posted = saved.files.iter().filter(|f| f.posted_hour >= from).count();
+    let per_file = |whole: u64| {
+        if posted == 0 {
+            "–".to_string()
+        } else {
+            format!("{:.1}", whole as f64 / posted as f64)
+        }
+    };
+    let joined: Vec<&Hour> = hours.iter().filter(|h| h.hour >= from).collect();
+    k.row(
+        "Whole copies sent a file posted, all joined: Alice's",
+        per_file(joined.iter().map(|h| h.alice_sent.whole_files).sum()),
+    );
+    k.row(
+        "Whole copies sent a file posted, all joined: all",
+        per_file(joined.iter().map(|h| h.sent.whole_files).sum()),
     );
     let first_day: Vec<&Newcomer> = saved
         .newcomers
@@ -2036,6 +2073,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         scarcity: Scarcity::A,
         join_days: saved.join_days,
         room_files: saved.room_files,
+        file_copies: saved.file_copies,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -2065,6 +2103,7 @@ mod tests {
             scarcity: Scarcity::A,
             join_days,
             room_files: 1,
+            file_copies: 0,
         }
     }
 
