@@ -105,6 +105,10 @@ enum Part {
         /// planned, 2 to end the joining a day earlier.
         #[arg(long, default_value_t = 3)]
         join_days: i64,
+        /// Files a node's plan may hold room for at once, while copies are
+        /// let go for them: 1 as built, up to the 8 copies that may wait.
+        #[arg(long, default_value_t = 1)]
+        room_files: usize,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -170,6 +174,7 @@ fn table(dir: &Path) -> Result<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
@@ -252,6 +257,7 @@ async fn main() -> Result<()> {
             clock_start,
             scarcity,
             join_days,
+            room_files,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -266,6 +272,7 @@ async fn main() -> Result<()> {
                 clock_start,
                 scarcity,
                 join_days,
+                room_files,
             };
             println!("{}", growth::run(&s).await?);
         }

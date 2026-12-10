@@ -195,6 +195,10 @@ pub struct SimSettings {
     /// tests shorten the wait.
     pub community_copies: usize,
     pub community_release_delay: Duration,
+    /// Wanted files a community's plan may hold room for at once, while
+    /// copies are let go for them: one as built, up to the 8 copies that
+    /// may wait. A sim setting for the runs after the late-files run.
+    pub community_room_files: usize,
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.
     pub community_disk_floor: u64,
@@ -296,6 +300,7 @@ impl Default for SimSettings {
             groups_every: crate::groups::PASS_EVERY,
             community_copies: crate::community_copies::TARGET_COPIES,
             community_release_delay: crate::community_copies::RELEASE_DELAY,
+            community_room_files: crate::community_copies::ROOM_FILES,
             community_disk_floor: health::LOW_DISK_BYTES,
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,

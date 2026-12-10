@@ -113,6 +113,9 @@ pub struct Settings {
     /// The day by whose start every subscriber has joined: 3 as built; 2
     /// ends the joining a day earlier (ADR 0051, the hour-72 transition).
     pub join_days: i64,
+    /// Files a node's plan may hold room for at once, while copies are let
+    /// go for them: 1 as built (after the late-files run of 2026-12-09).
+    pub room_files: usize,
 }
 
 impl Settings {
@@ -175,7 +178,7 @@ fn name(n: usize) -> String {
 }
 
 /// The end of one hour.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Hour {
     pub hour: i64,
     /// Nodes started so far: Alice and the subscribers joined.
@@ -486,6 +489,10 @@ pub struct Saved {
     pub scarcity: String,
     #[serde(default = "three")]
     pub join_days: i64,
+    /// Files a node's plan may hold room for at once (1 in runs before the
+    /// setting).
+    #[serde(default = "one")]
+    pub room_files: usize,
     /// The late files, step by step (`late`).
     #[serde(default)]
     pub late: Late,
@@ -493,6 +500,10 @@ pub struct Saved {
 
 fn three() -> i64 {
     3
+}
+
+fn one() -> usize {
+    1
 }
 
 pub async fn run(s: &Settings) -> Result<String> {
@@ -509,6 +520,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: s.decision_record,
         own_community_rounds: false,
         scarcity: s.scarcity,
+        community_room_files: s.room_files,
         ..SimSettings::default()
     };
     let homes = s.dir.join("homes");
@@ -527,6 +539,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         decision_record: s.decision_record,
         scarcity: s.scarcity.to_string(),
         join_days: s.join_days,
+        room_files: s.room_files,
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -1009,6 +1022,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     hours_out.flush()?;
     diagnostic::finish_perf(profiles);
     saved.late.pairs = follow.pairs();
+    saved.late.let_go = follow.let_go();
 
     // Each subscriber's time online, and who names it.
     let end = t0 + total_hours * HOUR_MS;
@@ -1349,7 +1363,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     );
     let _ = writeln!(
         out,
-        "Seed {}, {} hours of test clock, {} files, {} s of wall time.{}\n",
+        "Seed {}, {} hours of test clock, {} files, {} s of wall time.{} Files a node's plan may hold room for at once: {}.\n",
         saved.seed,
         hours.len(),
         saved.files.len(),
@@ -1361,7 +1375,8 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             )
         } else {
             String::new()
-        }
+        },
+        saved.room_files
     );
     if trial {
         trial_report(&mut out, saved, hours);
@@ -1839,6 +1854,9 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
     if saved.join_days != 3 {
         label.push_str(&format!(", joined by day {}", saved.join_days));
     }
+    if saved.room_files != 1 {
+        label.push_str(&format!(", room for {} files", saved.room_files));
+    }
     let mut k = Key::new("growth", label);
     let all: CommunityDiag = hours
         .iter()
@@ -1958,7 +1976,7 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
             s.not_hosting, s.not_hosting_fresh, s.partial
         ),
     );
-    late::key_rows(&mut k, &saved.late, states_kept(saved));
+    late::key_rows(&mut k, &saved.late, hours, states_kept(saved));
     k
 }
 
@@ -2017,6 +2035,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         clock_start: None,
         scarcity: Scarcity::A,
         join_days: saved.join_days,
+        room_files: saved.room_files,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -2045,6 +2064,7 @@ mod tests {
             clock_start: None,
             scarcity: Scarcity::A,
             join_days,
+            room_files: 1,
         }
     }
 

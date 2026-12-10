@@ -6,13 +6,16 @@
 //! to E), its room held (`NoRoom`), planned to be fetched (`Fetch`), held.
 //! Releases are counted with what had become, when a copy picked to make
 //! room ended its wait unneeded, of the file the room was last held for.
+//! Each copy let go is kept with its file and hour, so the report can say
+//! whether letting go left a file under the target: several nodes letting
+//! go of one file at once, each counting the others' copies.
 //!
 //! Nothing here changes what a node does: the harness reads the node's own
 //! decisions, and at each hour's end what it knows of the files it lacks
 //! (`community_lacked`, which moves nothing on).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Write as _,
 };
 
@@ -77,11 +80,24 @@ pub struct LateDay {
     pub aged_ahead: Option<[f64; 3]>,
 }
 
+/// A copy let go after its checks: by node `node`, of file `file`, in
+/// hour `hour`.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct LetGo {
+    pub file: usize,
+    pub node: usize,
+    pub hour: i64,
+}
+
 /// What a run keeps of the late files.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Late {
     pub pairs: Vec<LatePair>,
     pub days: Vec<LateDay>,
+    /// Every copy let go after its checks (none in runs before it was
+    /// kept).
+    #[serde(default)]
+    pub let_go: Vec<LetGo>,
 }
 
 /// The late files followed through a run.
@@ -89,8 +105,11 @@ pub struct Late {
 pub struct Follow {
     /// By (file, node).
     pairs: HashMap<(usize, usize), LatePair>,
-    /// Each node's file its room was last held for.
+    /// Each node's file its room was last held for: the first held in the
+    /// node's latest round that held room, by the round's time.
     room_for: HashMap<usize, usize>,
+    room_at: HashMap<usize, i64>,
+    let_go: Vec<LetGo>,
     day: LateDay,
     aged: Vec<f64>,
     waits: Vec<f64>,
@@ -136,9 +155,14 @@ impl Follow {
         lacked: impl FnOnce() -> Result<Vec<LackedSeen>>,
     ) -> Result<()> {
         match d {
-            CommunityDecision::NoRoom { blob, .. } => {
+            CommunityDecision::NoRoom { blob, at_ms, .. } => {
                 if let Some(&f) = by_blob.get(blob) {
-                    self.room_for.insert(n, f);
+                    // A round records the files holding room first, in
+                    // order, then those passed over: the first is the
+                    // one the free room is held for.
+                    if self.room_at.insert(n, *at_ms) != Some(*at_ms) {
+                        self.room_for.insert(n, f);
+                    }
                     if let Some(p) = self.pairs.get_mut(&(f, n)) {
                         p.room.get_or_insert(hour);
                     }
@@ -153,7 +177,18 @@ impl Follow {
                 self.day.picked += 1;
                 self.waits.push((due_ms - at_ms) as f64 / HOUR_MS as f64);
             }
-            CommunityDecision::Retire { went: true, .. } => self.day.let_go += 1,
+            CommunityDecision::Retire {
+                blob, went: true, ..
+            } => {
+                self.day.let_go += 1;
+                if let Some(&file) = by_blob.get(blob) {
+                    self.let_go.push(LetGo {
+                        file,
+                        node: n,
+                        hour,
+                    });
+                }
+            }
             CommunityDecision::Retire { went: false, .. } => self.day.kept += 1,
             CommunityDecision::Unneeded { .. } => {
                 let why = match self.room_for.get(&n) {
@@ -249,6 +284,52 @@ impl Follow {
         v.sort_by_key(|p| (p.file, p.node));
         v
     }
+
+    /// The copies let go after their checks, in the order they went.
+    pub fn let_go(&self) -> Vec<LetGo> {
+        self.let_go.clone()
+    }
+}
+
+/// What letting go did to the files' copies.
+#[derive(Debug, Default, PartialEq)]
+struct AfterLetGo {
+    /// Copies let go after their checks.
+    let_go: usize,
+    /// Of them, those that left their file with fewer than the target's
+    /// copies held at the hour's end, by any node: Alice's counted, and a
+    /// node away by what it held.
+    under: usize,
+    /// The files those were of, and the fewest copies one left.
+    files_under: usize,
+    fewest: Option<usize>,
+    /// Files let go by 2 or more nodes in the same hour (file-hours).
+    same_hour: usize,
+}
+
+fn after_let_go(late: &Late, hours: &[Hour]) -> AfterLetGo {
+    let by_hour: HashMap<i64, &Hour> = hours.iter().map(|h| (h.hour, h)).collect();
+    let mut out = AfterLetGo {
+        let_go: late.let_go.len(),
+        ..AfterLetGo::default()
+    };
+    let mut files = BTreeSet::new();
+    let mut same: HashMap<(usize, i64), usize> = HashMap::new();
+    for g in &late.let_go {
+        *same.entry((g.file, g.hour)).or_default() += 1;
+        let Some(h) = by_hour.get(&g.hour) else {
+            continue;
+        };
+        let left = h.holders.get(g.file).map_or(0, |b| b.len());
+        if left < TARGET {
+            out.under += 1;
+            files.insert(g.file);
+            out.fewest = Some(out.fewest.map_or(left, |m| m.min(left)));
+        }
+    }
+    out.files_under = files.len();
+    out.same_hour = same.values().filter(|&&n| n >= 2).count();
+    out
 }
 
 fn state_name(s: FileState) -> &'static str {
@@ -455,6 +536,16 @@ pub fn section(out: &mut String, late: &Late, files: &[File], hours: &[Hour], st
             list(&unneeded),
         );
     }
+    let a = after_let_go(late, hours);
+    let _ = writeln!(
+        out,
+        "\n- Copies let go after their checks: {}; of them, those that left their file with fewer than {TARGET} copies held at the hour's end (by any node, Alice's counted, a node away by what it held): {} ({} files, fewest left {}). Files let go by two or more nodes in the same hour: {}",
+        a.let_go,
+        a.under,
+        a.files_under,
+        a.fewest.map_or("–".into(), |n| n.to_string()),
+        a.same_hour
+    );
 }
 
 /// "a 2; b 1", or "–".
@@ -492,7 +583,7 @@ fn copies_at_day_end(hours: &[Hour], files: &[File], day: i64) -> (usize, usize,
 }
 
 /// The headline numbers for `compare`.
-pub fn key_rows(k: &mut Key, late: &Late, states: bool) {
+pub fn key_rows(k: &mut Key, late: &Late, hours: &[Hour], states: bool) {
     if late.pairs.is_empty() {
         return;
     }
@@ -521,6 +612,11 @@ pub fn key_rows(k: &mut Key, late: &Late, states: bool) {
         "Copies picked to go / cancelled as unneeded",
         format!("{picked} / {cancelled}"),
     );
+    let a = after_let_go(late, hours);
+    k.row(
+        format!("Let go / left a file under {TARGET} / same file, same hour").as_str(),
+        format!("{} / {} / {}", a.let_go, a.under, a.same_hour),
+    );
 }
 
 #[cfg(test)]
@@ -548,6 +644,55 @@ mod tests {
             eligible,
             aged: false,
         }
+    }
+
+    /// Letting go is judged by what it left at the hour's end, Alice's
+    /// copy counted: a copy that left its file under the target counts, and
+    /// two nodes letting go of one file in one hour count once.
+    #[test]
+    fn letting_go_is_judged_by_the_copies_it_left() {
+        let holders = |nodes: &[usize]| {
+            let mut b = Bits::default();
+            for &n in nodes {
+                b.insert(n);
+            }
+            b
+        };
+        let hours = vec![
+            Hour {
+                hour: 60,
+                holders: vec![holders(&[0, 1, 2, 3]), holders(&[0, 4])],
+                ..Hour::default()
+            },
+            Hour {
+                hour: 61,
+                holders: vec![holders(&[0, 1, 2]), holders(&[0, 4])],
+                ..Hour::default()
+            },
+        ];
+        let go = |file, node, hour| LetGo { file, node, hour };
+        let late = Late {
+            let_go: vec![
+                // Leaves 4 copies of file 1.
+                go(0, 5, 60),
+                // Nodes 5 and 6 let go of file 2 at once: 2 copies left.
+                go(1, 5, 60),
+                go(1, 6, 60),
+                // Leaves file 1 at the target.
+                go(0, 3, 61),
+            ],
+            ..Late::default()
+        };
+        assert_eq!(
+            after_let_go(&late, &hours),
+            AfterLetGo {
+                let_go: 4,
+                under: 2,
+                files_under: 1,
+                fewest: Some(2),
+                same_hour: 1,
+            }
+        );
     }
 
     /// A release ended unneeded is put down to what had become of the file
