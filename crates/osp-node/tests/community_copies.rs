@@ -2,6 +2,10 @@
 //! counts the copies other subscribers hold, fetches the scarce files first,
 //! and lets a copy go only when enough others check out now, or at once when
 //! the owner's limits say so.
+//!
+//! Counting copies is for the preservation stage since ADR 0047's
+//! amendment of 2026-12-10 (stage 9b); these tests turn it on
+//! (`SimSettings::community_counting`).
 
 use std::path::{Path, PathBuf};
 
@@ -47,6 +51,7 @@ async fn start_with(
         community_release_delay: std::time::Duration::from_secs(3600),
         community_claim_hold: std::time::Duration::ZERO,
         record_standing_events: true,
+        community_counting: true,
         ..SimSettings::default()
     };
     tweak(&mut sim);

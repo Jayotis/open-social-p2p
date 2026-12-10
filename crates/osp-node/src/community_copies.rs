@@ -159,8 +159,14 @@ impl Room {
         self.quota.load(Ordering::Relaxed)
     }
 
-    fn set_short(&self, community: &CommunityId, short: bool) {
+    pub(crate) fn set_short(&self, community: &CommunityId, short: bool) {
         mark(&self.short, community, short);
+    }
+
+    /// Whether the disk was under its floor in the last round: nothing
+    /// comes in.
+    pub(crate) fn under_floor(&self) -> bool {
+        self.under_floor.load(Ordering::Relaxed)
     }
 
     /// Whether `community` wants more room than its share for its files.
@@ -223,7 +229,7 @@ pub(crate) fn known_holder(e: &Evidence, now: i64) -> bool {
 
 /// Where a file to fetch may come from just now (`Core::sourcing`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sourcing {
+pub(crate) enum Sourcing {
     /// A ready peer may send it.
     Now,
     /// Only peers waiting out a busy delay may (§4.2, busy peers).
@@ -396,6 +402,15 @@ pub enum CommunityDecision {
         post: osp_proto::ObjectId,
         at_ms: i64,
     },
+    /// A copy let go at once to make room for a wanted file, the least
+    /// lately used (ADR 0047, amended 2026-12-10): when it was last used,
+    /// served or opened, or came.
+    TurnedOver {
+        community: CommunityId,
+        blob: BlobHash,
+        used_ms: Option<i64>,
+        at_ms: i64,
+    },
     /// The own hold on a file of `post` let go: its author deleted it.
     OwnLetGo {
         community: CommunityId,
@@ -470,7 +485,7 @@ pub(crate) struct Budget {
 
 impl Budget {
     /// Room `community` has free now: within its share and the quota.
-    fn free(&self, community: &CommunityId) -> u64 {
+    pub(crate) fn free(&self, community: &CommunityId) -> u64 {
         self.shares
             .get(community)
             .map_or(0, |s| s.share.saturating_sub(s.held).min(self.left))
@@ -483,8 +498,17 @@ impl Budget {
             .map_or(0, |s| s.held.saturating_sub(s.share))
     }
 
+    /// Gives back `size` that `community` held, let go.
+    pub(crate) fn give_back(&mut self, community: &CommunityId, size: u64) {
+        if let Some(s) = self.shares.get_mut(community) {
+            let size = size.min(s.held);
+            s.held -= size;
+            self.left += size;
+        }
+    }
+
     /// Takes `size` from `community`'s share and the quota if both have it.
-    fn take(&mut self, community: &CommunityId, size: u64) -> bool {
+    pub(crate) fn take(&mut self, community: &CommunityId, size: u64) -> bool {
         let Some(s) = self.shares.get_mut(community) else {
             return false;
         };
@@ -648,7 +672,19 @@ impl Core {
             }
             // Under ADR 0051's variants B to E, only eligible files with a
             // known holder are wanted.
-            let (media, media_want) = if self.sim.scarcity.states() {
+            let (media, media_want) = if !self.sim.community_counting {
+                // Ordinary distribution: what it holds, and the new and
+                // opened files it lacks.
+                let held = self.db.community_held_bytes(&sub.community)?;
+                let since = now - self.sim.community_new_for.as_millis() as i64;
+                let wanted: u64 = self
+                    .db
+                    .distribution_wanted(&sub.community, since, usize::MAX)?
+                    .iter()
+                    .map(|w| w.size)
+                    .sum();
+                (held, held + wanted)
+            } else if self.sim.scarcity.states() {
                 let held = self.db.community_held_bytes(&sub.community)?;
                 let wanted: u64 = self
                     .wanted(&sub.community, now, usize::MAX, false)?
@@ -709,6 +745,8 @@ impl Core {
         let now = now_ms();
         self.db.prune_copies(now)?;
         self.db.prune_scarcity(now)?;
+        self.db
+            .prune_use(now, self.sim.community_new_for.as_millis() as i64)?;
         let mut freed = Vec::new();
         let floor = self.community_room.floor.load(Ordering::Relaxed);
         let under = self.store.disk_free().is_some_and(|free| free < floor);
@@ -1201,7 +1239,7 @@ impl Core {
     /// for the ready peers `waited`, which answered busy lately (§4.2, busy peers): its
     /// known holders are all among them, or, with none known, every peer
     /// that may be a source is. Otherwise no ready peer may be one.
-    fn sourcing(
+    pub(crate) fn sourcing(
         &self,
         community: &CommunityId,
         blob: &BlobHash,
@@ -1270,6 +1308,10 @@ impl Core {
         budget: &mut Budget,
         at_most: usize,
     ) -> Result<Vec<File>> {
+        // Ordinary distribution unless the node counts copies.
+        if !self.sim.community_counting {
+            return self.files_to_distribute(community, budget, at_most).await;
+        }
         // Under the disk floor nothing comes in.
         if self.community_room.under_floor.load(Ordering::Relaxed) {
             return Ok(Vec::new());
