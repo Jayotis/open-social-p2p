@@ -59,7 +59,7 @@ Subscribing is taking part in the community's distribution, within the limits Ki
 
 When Alice's node is busy, it names a small random sample of subscribers that took a whole copy from it lately, by their community media endpoints, rate-limited as referrals are (4.2). It names them only to a node that asks as a participant, from its own community media endpoint. A private visitor is pointed only at hosts public by choice, as Doc 13's interim rules point strangers. A name is a lead, not proof: Kim moves on when that node no longer has the file.
 
-A file Kim opens as a subscriber is held and served like any other community file, and named only inside the community. Holding a file isn't evidence that she watched it: her node also fetches new posts and its first fill on its own.
+A file Kim opens as a subscriber is held and served like any other community file, and named only inside the community. Holding a file isn't proof that she watched it: her node also fetches new posts and its first fill on its own.
 
 ### The preservation stage
 
