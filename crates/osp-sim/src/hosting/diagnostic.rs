@@ -323,6 +323,7 @@ pub fn section(hours: &[Hour], saved: &Saved) -> String {
             ("pull", &x.conns.pull),
             ("have", &x.conns.have),
             ("referral", &x.conns.referral),
+            ("profile", &x.conns.profile),
         ] {
             let _ = writeln!(
                 out,
@@ -884,7 +885,10 @@ fn newcomers_first_day(
             d.introductions.taken
         }),
         ("Connections timed out", |d, _, _| {
-            d.conns.pull.timed_out + d.conns.have.timed_out + d.conns.referral.timed_out
+            d.conns.pull.timed_out
+                + d.conns.have.timed_out
+                + d.conns.referral.timed_out
+                + d.conns.profile.timed_out
         }),
         ("Fetches failed", |d, _, _| d.fetches.failed),
     ];
@@ -896,12 +900,11 @@ fn newcomers_first_day(
         let _ = writeln!(out, "| {name} | {} | {} |", cell(&sums[0]), cell(&sums[1]));
     }
     let conn = |(d, _, _, n): &(CommunityDiag, ByReferral, u64, usize)| {
-        format!(
-            "{} ({:.1})",
-            d.conns.pull.attempts + d.conns.have.attempts + d.conns.referral.attempts,
-            (d.conns.pull.attempts + d.conns.have.attempts + d.conns.referral.attempts) as f64
-                / (*n).max(1) as f64
-        )
+        let all = d.conns.pull.attempts
+            + d.conns.have.attempts
+            + d.conns.referral.attempts
+            + d.conns.profile.attempts;
+        format!("{all} ({:.1})", all as f64 / (*n).max(1) as f64)
     };
     let _ = writeln!(
         out,

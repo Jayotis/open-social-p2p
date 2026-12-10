@@ -11,7 +11,7 @@ use std::{
 };
 
 use osp_node::community::{
-    AttemptsByOutcome, ByReferral, CommunityDiag, CommunityTraffic, ServedFetch,
+    AttemptsByOutcome, ByReferral, CommunityDiag, CommunityTraffic, ServedFetch, SourceTier,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,9 @@ pub struct ServedBy {
     pub files: usize,
     /// By what the fetcher knew of the source: confirmed, claimed, explored.
     pub by_tier: [usize; 3],
+    /// Sent by an author's node, offered after the peers (ADR 0047 item 5).
+    #[serde(default)]
+    pub by_author: usize,
     /// Asked first among the sources.
     pub first: usize,
     /// Others offered that the fetcher knew as holders, summed, and the
@@ -73,7 +76,10 @@ impl ServedSeen {
             &mut self.others
         };
         b.files += 1;
-        b.by_tier[s.tier as usize] += 1;
+        match s.tier {
+            SourceTier::Author => b.by_author += 1,
+            t => b.by_tier[t as usize] += 1,
+        }
         b.first += usize::from(s.position == 0);
         b.known_others += s.known_others;
         b.no_known_other += usize::from(s.known_others == 0);
@@ -168,7 +174,7 @@ impl Intros {
     }
 }
 
-fn attempts(a: &AttemptsByOutcome) -> u64 {
+pub(super) fn attempts(a: &AttemptsByOutcome) -> u64 {
     a.completed
         + a.busy
         + a.not_hosting
@@ -193,7 +199,7 @@ fn per(a: usize, b: usize) -> String {
 pub fn sources_section(out: &mut String, by_day: &[(i64, CommunityDiag)]) {
     let _ = writeln!(
         out,
-        "\n### Picking sources\n\nAs amended 2026-12-07: a fetch asks the peers whose copy it confirmed in the last 7 days first, then those that claimed it in the last 2 hours, each at random among equals, then up to 3 peers nothing current is known of. A peer that said in the last 2 hours that it doesn't hold the file, or couldn't be reached for it, is left out unless it claimed the file or a piece checked out since; a file every ready peer is left out for isn't picked. Nothing is held against those peers.\n"
+        "\n### Picking sources\n\nAs amended 2026-12-07: a fetch asks the peers whose copy it confirmed in the last 7 days first, then those that claimed it in the last 2 hours, each at random among equals, then up to 3 peers nothing current is known of, then, with no counting, the nodes of the file's authors as their profiles name them (ADR 0047 item 5). A peer or an author's node that said in the last 2 hours that it doesn't hold the file, or couldn't be reached for it, is left out unless it claimed the file or a piece checked out since; a file every ready peer is left out for isn't picked. Nothing is held against those peers.\n"
     );
     if by_day
         .iter()
@@ -207,20 +213,21 @@ pub fn sources_section(out: &mut String, by_day: &[(i64, CommunityDiag)]) {
     }
     let _ = writeln!(
         out,
-        "| Day | Files passed over, no source | Downloads with a known holder / exploring only | Offered: confirmed / claimed / explored | Left out: said no or unreachable / unknown past 3 | Attempts: confirmed (done) | Claimed (done) | Explored (done, not hosting) |"
+        "| Day | Files passed over, no source | Downloads with a known holder / exploring only | Offered: confirmed / claimed / explored / author | Left out: said no or unreachable / unknown past 3 | Attempts: confirmed (done) | Claimed (done) | Explored (done, not hosting) | Author's node (done, unreachable) |"
     );
-    let _ = writeln!(out, "|{}", " --- |".repeat(8));
+    let _ = writeln!(out, "|{}", " --- |".repeat(9));
     for (d, x) in by_day {
         let s = &x.selection;
         let _ = writeln!(
             out,
-            "| {d} | {} | {} / {} | {} / {} / {} | {} / {} | {} ({}) | {} ({}) | {} ({}, {}) |",
+            "| {d} | {} | {} / {} | {} / {} / {} / {} | {} / {} | {} ({}) | {} ({}) | {} ({}, {}) | {} ({}, {}) |",
             s.no_source,
             s.with_known,
             s.exploring,
             s.offered_confirmed,
             s.offered_claimed,
             s.offered_explored,
+            s.offered_author,
             s.avoided,
             s.unexplored,
             attempts(&s.confirmed),
@@ -230,6 +237,9 @@ pub fn sources_section(out: &mut String, by_day: &[(i64, CommunityDiag)]) {
             attempts(&s.explored),
             s.explored.completed,
             s.explored.not_hosting,
+            attempts(&s.author),
+            s.author.completed,
+            s.author.unreachable,
         );
     }
     let _ = writeln!(
@@ -318,23 +328,24 @@ pub fn alice_section(out: &mut String, days: &[Day], hours: &[Hour]) {
     }
     let _ = writeln!(
         out,
-        "\nWhole files subscribers fetched, by the source that sent them: what the fetcher knew of it (confirmed / claimed / explored), whether it was asked first, the other known holders the fetch was offered (a mean, and files with none), and the other subscribers among the fetcher's reachable peers holding the file online at the last hour's end (a mean, and files with none); then the fetchers by their reachable peers then (under 3 / 3–9 / 10–29 / 30+) and those in their first day.\n"
+        "\nWhole files subscribers fetched, by the source that sent them: what the fetcher knew of it (confirmed / claimed / explored / the author's node), whether it was asked first, the other known holders the fetch was offered (a mean, and files with none), and the other subscribers among the fetcher's reachable peers holding the file online at the last hour's end (a mean, and files with none); then the fetchers by their reachable peers then (under 3 / 3–9 / 10–29 / 30+) and those in their first day.\n"
     );
     let _ = writeln!(
         out,
-        "| Day | Sent by | Files | Confirmed / claimed / explored | Asked first | Known others offered (none) | Other holders among its peers (none) | Fetcher's peers <3 / 3–9 / 10–29 / 30+ | Fetcher in its first day |"
+        "| Day | Sent by | Files | Confirmed / claimed / explored / author | Asked first | Known others offered (none) | Other holders among its peers (none) | Fetcher's peers <3 / 3–9 / 10–29 / 30+ | Fetcher in its first day |"
     );
     let _ = writeln!(out, "|{}", " --- |".repeat(9));
     for d in days {
         for (who, b) in [("Alice", &d.served.alice), ("others", &d.served.others)] {
             let _ = writeln!(
                 out,
-                "| {} | {who} | {} | {} / {} / {} | {} | {} ({}) | {} ({}) | {} / {} / {} / {} | {} |",
+                "| {} | {who} | {} | {} / {} / {} / {} | {} | {} ({}) | {} ({}) | {} / {} / {} / {} | {} |",
                 d.day,
                 b.files,
                 b.by_tier[0],
                 b.by_tier[1],
                 b.by_tier[2],
+                b.by_author,
                 b.first,
                 per(b.known_others, b.files),
                 b.no_known_other,
@@ -466,7 +477,6 @@ pub fn introductions_section(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osp_node::community::SourceTier;
 
     fn ep(n: u8) -> iroh::EndpointId {
         iroh::SecretKey::from_bytes(&[n; 32]).public()
@@ -523,5 +533,8 @@ mod tests {
         assert_eq!((a.other_holders, a.no_other_holder), (5, 1));
         assert_eq!((a.by_fetcher_peers, a.newcomers), ([1, 0, 0, 1], 1));
         assert_eq!(s.others.by_fetcher_peers, [0, 0, 1, 0]);
+        // Sent by an author's node, offered after the peers.
+        s.note(false, &fetch(SourceTier::Author, 2, 0), 12, 0, false);
+        assert_eq!((s.others.by_tier, s.others.by_author), ([0, 0, 1], 1));
     }
 }

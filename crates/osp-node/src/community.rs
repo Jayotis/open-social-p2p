@@ -22,7 +22,7 @@ pub use crate::community_copies::{CommunityDecision, FileEstimate, SourceTier};
 pub use crate::community_diag::{
     AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Distribution,
     Exclusion, FetchAttempts, FetchFailures, FetchSources, Fills, Phase, PieceChecks, Place,
-    ScarcityCounts, Selection, ServedFetch, TryFailure,
+    Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::db::community_fill::FillEnd;
@@ -444,9 +444,9 @@ impl Core {
                     .sum();
                 traffic.records(bytes, records.len());
             }
-            CommunityResponse::Ids { .. } | CommunityResponse::Peers { .. } => {
-                traffic.records(size(), 0)
-            }
+            CommunityResponse::Ids { .. }
+            | CommunityResponse::Peers { .. }
+            | CommunityResponse::Profiles { .. } => traffic.records(size(), 0),
             _ => {}
         }
         Ok(resp)
@@ -484,6 +484,11 @@ impl Core {
             }
             // Answered with the endpoint's key, in `accept`.
             CommunityRequest::Worker { .. } => bail!("asked on an endpoint that can't sign"),
+            CommunityRequest::Profiles {
+                community,
+                authors,
+                from,
+            } => self.answer_profiles(community, authors, from, asker),
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
                 self.community_diag.introduction(asker, taken);
@@ -588,6 +593,8 @@ impl Core {
         // The owner's limits first, at once (§4.4).
         self.fit_community_room().await?;
         timer.lap(PhaseKind::FitRoom);
+        // Authors with no post here any more: their profiles go.
+        self.db.prune_community_authors()?;
         let forgotten = self.db.forget_quiet_peers(now_ms())?;
         if forgotten > 0 {
             debug!("{forgotten} community peers served nothing checked for 14 days");
@@ -610,6 +617,11 @@ impl Core {
         }
         for community in &active {
             self.pull_places(community, &mut pulled).await?;
+            // The authors of posts it holds whose profile it lacks, asked
+            // about from one of its peers (ADR 0047 item 5).
+            if let Err(e) = self.ask_profiles(community).await {
+                debug!("asking about authors' profiles: {e:#}");
+            }
             timer.lap(PhaseKind::PullPlaces);
             // Counting copies is for preservation now (ADR 0047, amended
             // 2026-12-10): ordinary subscribers ask only in a first fill.
@@ -891,7 +903,12 @@ impl Core {
                 }
             }
             let ranked = rank_sources(ready, &evidence, now, explore);
-            let tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
+            let mut tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
+            // Then the nodes of the file's authors, as their profiles name
+            // them (ADR 0047 item 5): asked after every peer.
+            let ranked_peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
+            let authors = self.author_sources(community, &blob, &ranked_peers, now)?;
+            tiers.extend(authors.iter().map(|(e, _)| (*e, SourceTier::Author)));
             let peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             log.push(|| crate::standing_events::StandingEvent::FileAsked {
                 community: *community,
@@ -906,6 +923,7 @@ impl Core {
                 continue;
             }
             diag.selected(&ranked);
+            diag.offered_authors(authors.len());
             diag.fetch(Fetch::Started {
                 sources: peers.len(),
             });
@@ -931,6 +949,9 @@ impl Core {
                     }
                     if let Err(e) = self.note_sources(community, &blob, &tiers, &seen) {
                         debug!("noting a fetch's sources: {e:#}");
+                    }
+                    if let Err(e) = self.note_author_sources(&authors, &seen) {
+                        debug!("noting a fetch's authors' nodes: {e:#}");
                     }
                     match seen.result {
                         Ok(_) => {
@@ -1493,7 +1514,7 @@ impl Core {
 
     /// `connect` within the pull wait, counted by `kind`. A failure says
     /// whether it timed out (`ConnectFailure`).
-    async fn measured_connect<E>(
+    pub(crate) async fn measured_connect<E>(
         &self,
         kind: ConnKind,
         connect: impl std::future::Future<Output = std::result::Result<Connection, E>>,
@@ -2365,7 +2386,7 @@ pub fn set_network_wait(wait: Duration) {
 }
 
 /// One request in its own stream, and its answer.
-async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityResponse> {
+pub(crate) async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityResponse> {
     let asked = async {
         let (mut send, mut recv) = conn.open_bi().await?;
         write_frame(&mut send, req).await?;

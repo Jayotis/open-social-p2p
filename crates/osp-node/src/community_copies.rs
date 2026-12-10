@@ -217,6 +217,10 @@ pub enum SourceTier {
     Claimed = 1,
     /// Nothing current known of its copy: tried to find out.
     Explored = 2,
+    /// Not a peer: the media endpoint of the node of an author of a post
+    /// using the file, as the newest profile of theirs held names it (ADR
+    /// 0047 item 5). Asked after the peers.
+    Author = 3,
 }
 
 /// Whether `e` makes its peer a known holder of the file at `now`: one
@@ -1285,6 +1289,9 @@ impl Core {
             Ok(Sourcing::Now)
         } else if !waited.is_empty() && self.has_source(community, blob, waited, now)? {
             Ok(Sourcing::Waiting)
+        } else if !self.author_sources(community, blob, &[], now)?.is_empty() {
+            // No peer, but an author's node (ADR 0047 item 5).
+            Ok(Sourcing::Now)
         } else {
             Ok(Sourcing::None)
         }

@@ -25,6 +25,7 @@ mod activity;
 mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
+pub(crate) mod community_authors;
 pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_distribution;
@@ -1689,6 +1690,23 @@ const MIGRATIONS: &[&str] = &[
         at_ms     INTEGER NOT NULL,
         PRIMARY KEY (community, blob, peer)
     );",
+    // Authors' profiles passed on within communities (ADR 0047 item 5,
+    // `db::community_authors`): the newest checked profile of each author
+    // of posts held, apart from `profiles`; and when each author lacking
+    // one, or whose node didn't answer where it said, is due to be asked
+    // about.
+    "CREATE TABLE community_authors (
+        actor        TEXT PRIMARY KEY,
+        published_ms INTEGER NOT NULL,
+        signed       TEXT NOT NULL,
+        at_ms        INTEGER NOT NULL
+    );
+    CREATE TABLE community_author_asks (
+        actor  TEXT PRIMARY KEY,
+        due_ms INTEGER NOT NULL,
+        tries  INTEGER NOT NULL,
+        stale  INTEGER NOT NULL
+    );",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -1720,6 +1738,7 @@ CREATE TABLE community_live (
     seq          INTEGER NOT NULL
 );
 CREATE INDEX community_live_by_community ON community_live(community, seq);
+CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
 CREATE TABLE community_media (
     record    TEXT NOT NULL,
     community TEXT NOT NULL,
@@ -9203,6 +9222,7 @@ pub(crate) mod tests {
                      DROP TABLE community_check_times;
                      DROP TABLE community_use;
                      DROP TABLE community_fill; DROP TABLE community_fill_answers;
+                     DROP TABLE community_authors; DROP TABLE community_author_asks;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
