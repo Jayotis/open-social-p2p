@@ -132,6 +132,9 @@ enum Part {
         /// When the test clock starts, as with `growth`.
         #[arg(long, value_parser = clock_start)]
         clock_start: Option<i64>,
+        /// Files a node's plan may hold room for at once, as with `growth`.
+        #[arg(long, default_value_t = 1)]
+        room_files: usize,
     },
     /// The fault world's report again, from what a run under `--dir` saved.
     FaultsTable {
@@ -284,6 +287,7 @@ async fn main() -> Result<()> {
             quota_mb,
             scarcity,
             clock_start,
+            room_files,
         } => {
             empty(&dir)?;
             let s = faults::Settings {
@@ -293,6 +297,7 @@ async fn main() -> Result<()> {
                 quota_mb,
                 scarcity,
                 clock_start,
+                room_files,
             };
             println!("{}", faults::run(&s).await?);
         }

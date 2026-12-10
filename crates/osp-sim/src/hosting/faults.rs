@@ -114,6 +114,9 @@ pub struct Settings {
     /// UTC days begin at the same hours in every run; None starts it at
     /// the time the run is launched.
     pub clock_start: Option<i64>,
+    /// Files a node's plan may hold room for at once, while copies are let
+    /// go for them: 1 as built.
+    pub room_files: usize,
 }
 
 fn bit(n: usize) -> u64 {
@@ -229,6 +232,14 @@ pub struct Meta {
     /// it was kept.
     #[serde(default)]
     pub hour0_ms: i64,
+    /// Files a node's plan may hold room for at once (1 in runs before the
+    /// setting).
+    #[serde(default = "one")]
+    pub room_files: usize,
+}
+
+fn one() -> usize {
+    1
 }
 
 /// Runs the world into `s.dir`, and returns its report.
@@ -246,6 +257,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: true,
         own_community_rounds: false,
         scarcity: s.scarcity,
+        community_room_files: s.room_files,
         ..SimSettings::default()
     };
     // What the colluders claim, and the late liar: Sub-03's targets, as
@@ -342,6 +354,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         days: s.days,
         quota_mb: s.quota_mb,
         scarcity: s.scarcity.to_string(),
+        room_files: s.room_files,
         hour0_ms: t0,
         ..Meta::default()
     };
@@ -815,6 +828,44 @@ fn held_anywhere(h: &Hour, f: usize) -> usize {
         .map_or(0, |&m| (m & !h.gone).count_ones() as usize)
 }
 
+/// What releases left behind.
+#[derive(Debug, Default, PartialEq)]
+struct AfterLetGo {
+    /// Releases that left their file with fewer than the target's copies
+    /// held at the hour's end, the files they were of, and the fewest one
+    /// left.
+    under: usize,
+    files_under: usize,
+    fewest: Option<usize>,
+    /// Files released by 2 or more nodes in the same hour (file-hours).
+    same_hour: usize,
+}
+
+/// `went`: the copies released after their checks.
+fn after_let_go(went: &[&Logged], hours: &[Hour]) -> AfterLetGo {
+    let by_hour: HashMap<i64, &Hour> = hours.iter().map(|h| (h.hour, h)).collect();
+    let mut out = AfterLetGo::default();
+    let mut files = BTreeSet::new();
+    let mut same: HashMap<(usize, i64), usize> = HashMap::new();
+    for l in went {
+        let Some(f) = l.file else { continue };
+        let hour = l.min.div_euclid(60);
+        *same.entry((f, hour)).or_default() += 1;
+        let Some(h) = by_hour.get(&hour) else {
+            continue;
+        };
+        let left = held_anywhere(h, f);
+        if left < TARGET {
+            out.under += 1;
+            files.insert(f);
+            out.fewest = Some(out.fewest.map_or(left, |m| m.min(left)));
+        }
+    }
+    out.files_under = files.len();
+    out.same_hour = same.values().filter(|&&n| n >= 2).count();
+    out
+}
+
 /// Median, 90th percentile and most of `v`, and how many of `all` never got
 /// there.
 fn spread(mut v: Vec<f64>, all: usize) -> String {
@@ -853,11 +904,15 @@ fn hours_until(
 /// ADR 0051's measures for one run, as a report and its headline numbers.
 pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -> (String, Key) {
     let variant: Scarcity = meta.scarcity.parse().unwrap_or_default();
-    let mut key = Key::new("faults", label(variant, meta.seed));
+    let mut run = label(variant, meta.seed);
+    if meta.room_files != 1 {
+        run.push_str(&format!(", room for {} files", meta.room_files));
+    }
+    let mut key = Key::new("faults", run);
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "# ADR 0051's fault world, variant {}\n\nSeed {}, {} hours from {} UTC, {} files, budgets {} MiB, {} s of wall time. The correlated departure: {} (back after {RETURN_AFTER_HOURS} hours: {}).\n",
+        "# ADR 0051's fault world, variant {}\n\nSeed {}, {} hours from {} UTC, {} files, budgets {} MiB, {} s of wall time. The correlated departure: {} (back after {RETURN_AFTER_HOURS} hours: {}). Files a node's plan may hold room for at once: {}.\n",
         meta.scarcity.to_uppercase(),
         meta.seed,
         hours.len(),
@@ -874,7 +929,8 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
             .iter()
             .map(|&n| name(n))
             .collect::<Vec<_>>()
-            .join(", ")
+            .join(", "),
+        meta.room_files
     );
     let Some(last) = hours.last() else {
         return (out, key);
@@ -944,6 +1000,19 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
     key.row(
         "Released, then none reachable within a day",
         format!("{released_then_none} of {}", went.len()),
+    );
+    let a = after_let_go(&went, hours);
+    let _ = writeln!(
+        out,
+        "- Of the released copies, those that left their file with fewer than {TARGET} copies held at the hour's end (online or away, not by a node gone for good; copies dropped at once in that hour count against it too): {} ({} files, fewest left {}). Files released by two or more nodes in the same hour: {}",
+        a.under,
+        a.files_under,
+        a.fewest.map_or("–".into(), |n| n.to_string()),
+        a.same_hour
+    );
+    key.row(
+        format!("Released, left a file under {TARGET} / same file, same hour").as_str(),
+        format!("{} / {}", a.under, a.same_hour),
     );
 
     // Scarce files' hours to the target, and to a first copy.
@@ -1482,6 +1551,38 @@ mod tests {
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
             .unwrap_or_else(|| panic!("no row {name}"))
+    }
+
+    /// A release is judged by the copies it left at the hour's end, a node
+    /// gone for good not counted; two nodes releasing one file in one hour
+    /// count once.
+    #[test]
+    fn releases_are_judged_by_the_copies_they_left() {
+        let hours = vec![
+            hour(10, &[0, 1, 2, 3, 4], &[0, 1, 2, 3], &[]),
+            hour(11, &[0, 1, 2, 3, 4], &[0, 1, 2], &[2]),
+        ];
+        let went = |node, min| Logged {
+            node,
+            min,
+            kind: "retire".into(),
+            file: Some(0),
+            went: true,
+            ..Logged::default()
+        };
+        // Nodes 4 and 5 in hour 10 leave 4 copies; node 3 in hour 11
+        // leaves 2, as node 2 is gone for good.
+        let logged = [went(4, 600), went(5, 610), went(3, 670)];
+        let went: Vec<&Logged> = logged.iter().collect();
+        assert_eq!(
+            after_let_go(&went, &hours),
+            AfterLetGo {
+                under: 1,
+                files_under: 1,
+                fewest: Some(2),
+                same_hour: 1,
+            }
+        );
     }
 
     /// Nodes 0 to 2 hold a file. Nodes 1 and 2 go away; node 3 copies it
