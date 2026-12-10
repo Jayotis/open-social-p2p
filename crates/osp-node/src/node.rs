@@ -196,8 +196,9 @@ pub struct SimSettings {
     pub community_copies: usize,
     pub community_release_delay: Duration,
     /// Wanted files a community's plan may hold room for at once, while
-    /// copies are let go for them: one as built, up to the 8 copies that
-    /// may wait. A sim setting for the runs after the late-files run.
+    /// copies are let go for them: 8 as built, as many as copies may wait
+    /// (ADR 0047 §4.4, amended 2026-12-09). Tests and the simulator may set
+    /// fewer.
     pub community_room_files: usize,
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.

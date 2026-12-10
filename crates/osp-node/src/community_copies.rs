@@ -90,11 +90,12 @@ pub(crate) const TARGET_COPIES: usize = 3;
 /// (choice 2, from the exploratory run, 2026-12-03).
 pub(crate) const RELEASE_DELAY: Duration = Duration::from_secs(72 * 60 * 60);
 /// Wanted files a community's plan holds room for at once, while copies
-/// are let go for them: one as built (ADR 0047 §4.4). A sim setting
-/// (`community_room_files`) tries more, up to the copies that may wait
-/// (`MAX_WAITING`), after the late-files run of 2026-12-09 found room freed
-/// one file a node at a time.
-pub(crate) const ROOM_FILES: usize = 1;
+/// are let go for them: as many as copies may wait (`MAX_WAITING`), by ADR
+/// 0047 §4.4 as amended 2026-12-09. Holding room for one file at a time had
+/// freed room one file a node every 36 hours or so, too slow for a full
+/// community's new files. Tests and the simulator may set fewer
+/// (`community_room_files`).
+pub(crate) const ROOM_FILES: usize = MAX_WAITING as usize;
 /// Reachable peers asked `have` a community a round.
 const HAVE_PEERS: usize = 3;
 /// Estimating checks a community a round, within the day's budget.
@@ -496,8 +497,8 @@ pub(crate) struct Plan {
     /// The files that don't fit now but can, once copies with the target
     /// are let go, in order. The free room is held for the first, and
     /// smaller files after it wait. Those after the first hold room to come
-    /// from copies let go, up to the node's `community_room_files` in all:
-    /// one as built.
+    /// from copies let go, up to the node's `community_room_files` in all
+    /// (`ROOM_FILES`).
     pub waiting_for: Vec<File>,
     /// Bytes to let go: what the files in `waiting_for` lack, and anything
     /// held past the community's share.
@@ -1698,9 +1699,10 @@ mod tests {
         assert_eq!(p.need, (50 + 300 + 200) << 20);
     }
 
-    /// Allowed one file, as built: the plan is what it always was.
+    /// Allowed one file, as before the amendment of 2026-12-09: room is
+    /// held for the scarcest file only.
     #[test]
-    fn one_file_holds_room_as_built() {
+    fn one_file_holds_room_when_set_to_one() {
         let wanted = vec![file(1, 300, 0), file(2, 200, 0)];
         let p = plan(&c(1), wanted.clone(), &mut room(100), 1_000 << 20, 1);
         assert_eq!(p.waiting_for, [wanted[0]]);

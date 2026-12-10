@@ -114,7 +114,7 @@ pub struct Settings {
     /// ends the joining a day earlier (ADR 0051, the hour-72 transition).
     pub join_days: i64,
     /// Files a node's plan may hold room for at once, while copies are let
-    /// go for them: 1 as built (after the late-files run of 2026-12-09).
+    /// go for them: the node's own (8) unless set.
     pub room_files: usize,
 }
 

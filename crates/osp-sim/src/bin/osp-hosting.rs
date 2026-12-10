@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use osp_node::community::Scarcity;
+use osp_node::{SimSettings, community::Scarcity};
 use osp_sim::hosting::{self, faults, grid, growth, scale};
 
 #[derive(Parser)]
@@ -106,8 +106,9 @@ enum Part {
         #[arg(long, default_value_t = 3)]
         join_days: i64,
         /// Files a node's plan may hold room for at once, while copies are
-        /// let go for them: 1 as built, up to the 8 copies that may wait.
-        #[arg(long, default_value_t = 1)]
+        /// let go for them: the node's own (8) unless set; 1 as before the
+        /// amendment of 2026-12-09.
+        #[arg(long, default_value_t = SimSettings::default().community_room_files)]
         room_files: usize,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
@@ -133,7 +134,7 @@ enum Part {
         #[arg(long, value_parser = clock_start)]
         clock_start: Option<i64>,
         /// Files a node's plan may hold room for at once, as with `growth`.
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = SimSettings::default().community_room_files)]
         room_files: usize,
     },
     /// The fault world's report again, from what a run under `--dir` saved.
