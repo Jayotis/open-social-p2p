@@ -219,8 +219,12 @@ pub enum SourceTier {
     Explored = 2,
     /// Not a peer: the media endpoint of the node of an author of a post
     /// using the file, as the newest profile of theirs held names it (ADR
-    /// 0047 item 5). Asked after the peers.
+    /// 0047 item 5). Asked after the peers and the named hosts.
     Author = 3,
+    /// Not a peer: a host an author's node named when it was busy for the
+    /// file (ADR 0047, part E), for that file only. Asked after the peers,
+    /// before the authors' nodes.
+    Named = 4,
 }
 
 /// Whether `e` makes its peer a known holder of the file at `now`: one
@@ -413,6 +417,25 @@ pub enum CommunityDecision {
         community: CommunityId,
         blob: BlobHash,
         used_ms: Option<i64>,
+        at_ms: i64,
+    },
+    /// Hosts an author's node named for a file it answered busy for (ADR
+    /// 0047, part E), from `author`, its media endpoint.
+    Named {
+        community: CommunityId,
+        blob: BlobHash,
+        author: EndpointId,
+        hosts: Vec<EndpointId>,
+        at_ms: i64,
+    },
+    /// A piece check of an announced copy of one of the owner's files (ADR
+    /// 0047, part E): passed, failed, or `None` when it couldn't reach the
+    /// announcer or found it busy.
+    AnnouncerChecked {
+        community: CommunityId,
+        blob: BlobHash,
+        announcer: EndpointId,
+        passed: Option<bool>,
         at_ms: i64,
     },
     /// A newcomer's first fill ended (ADR 0047, amended 2026-12-10), with
@@ -1289,8 +1312,11 @@ impl Core {
             Ok(Sourcing::Now)
         } else if !waited.is_empty() && self.has_source(community, blob, waited, now)? {
             Ok(Sourcing::Waiting)
-        } else if !self.author_sources(community, blob, &[], now)?.is_empty() {
-            // No peer, but an author's node (ADR 0047 item 5).
+        } else if !self.named_sources(community, blob, &[], now)?.is_empty()
+            || !self.author_sources(community, blob, &[], now)?.is_empty()
+        {
+            // No peer, but a host a busy author's node named (part E), or
+            // an author's node (ADR 0047 item 5).
             Ok(Sourcing::Now)
         } else {
             Ok(Sourcing::None)

@@ -309,6 +309,9 @@ pub struct Founded {
 }
 
 /// `founder`'s node founds a community called `name` and subscribes to it.
+/// The founding key and the node's owner are members, so the node's owner
+/// posts as herself, with her signed profile, and other nodes reach her
+/// node from it (ADR 0047 items 5, part D, and part E).
 pub async fn found(founder: &Node, name: &str) -> Result<Founded> {
     let key = SecretKey::generate();
     let founded = sign(
@@ -316,7 +319,7 @@ pub async fn found(founder: &Node, name: &str) -> Result<Founded> {
         None,
         CommunityBody::FixtureFounding(FixtureFounding {
             name: name.into(),
-            members: vec![key.public()],
+            members: vec![key.public(), founder.identity()],
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
@@ -364,9 +367,11 @@ pub async fn import(
     Ok(media)
 }
 
-/// Alice's node posts a note naming `media` in her community.
+/// Alice's node posts a note naming `media` in her community, signed by
+/// her, the node's owner, whose profile names her node.
 pub fn post(founder: &Node, founded: &Founded, text: &str, media: CommunityMedia) -> Result<()> {
-    post_to(&[founder], founded, text, media)
+    founder.post_community_note(&founded.id, text, vec![media])?;
+    Ok(())
 }
 
 /// Alice's note naming `media`, signed with her key and written into each

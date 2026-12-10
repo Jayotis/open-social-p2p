@@ -21,8 +21,8 @@ use std::{
 pub use crate::community_copies::{CommunityDecision, FileEstimate, SourceTier};
 pub use crate::community_diag::{
     AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Distribution,
-    Exclusion, FetchAttempts, FetchFailures, FetchSources, Fills, Phase, PieceChecks, Place,
-    Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
+    Exclusion, FetchAttempts, FetchFailures, FetchSources, Fills, Hosting, Phase, PieceChecks,
+    Place, Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::db::community_fill::FillEnd;
@@ -446,7 +446,9 @@ impl Core {
             }
             CommunityResponse::Ids { .. }
             | CommunityResponse::Peers { .. }
-            | CommunityResponse::Profiles { .. } => traffic.records(size(), 0),
+            | CommunityResponse::Profiles { .. }
+            | CommunityResponse::Hosting { .. }
+            | CommunityResponse::WhoHosts { .. } => traffic.records(size(), 0),
             _ => {}
         }
         Ok(resp)
@@ -489,6 +491,16 @@ impl Core {
                 authors,
                 from,
             } => self.answer_profiles(community, authors, from, asker),
+            CommunityRequest::Hosting {
+                community,
+                blob,
+                from,
+            } => self.answer_hosting(community, blob, from, asker),
+            CommunityRequest::WhoHosts {
+                community,
+                blob,
+                from,
+            } => self.answer_who_hosts(community, blob, from, asker),
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
                 self.community_diag.introduction(asker, taken);
@@ -622,6 +634,11 @@ impl Core {
             if let Err(e) = self.ask_profiles(community).await {
                 debug!("asking about authors' profiles: {e:#}");
             }
+            // Hosting notifications due, and `who_hosts` of busy authors'
+            // nodes (ADR 0047, part E).
+            if let Err(e) = self.hosting_round(community).await {
+                debug!("hosting notifications: {e:#}");
+            }
             timer.lap(PhaseKind::PullPlaces);
             // Counting copies is for preservation now (ADR 0047, amended
             // 2026-12-10): ordinary subscribers ask only in a first fill.
@@ -673,6 +690,11 @@ impl Core {
         // Shares by what each community wants now, with the copies just
         // counted; then each community's scarcest files in turn.
         let mut budget = self.community_budget(now_ms())?;
+        // As an author: announced copies of the owner's files checked,
+        // within the hour's allowance (ADR 0047, part E).
+        if let Err(e) = self.check_announcers().await {
+            debug!("checking announced copies: {e:#}");
+        }
         timer.lap(PhaseKind::Owner);
         for community in &active {
             self.fetch_community_files(community, &mut budget).await?;
@@ -858,6 +880,7 @@ impl Core {
             let log = self.db.standing_log();
             if self.store.hold_if_complete(&blob, hold).await? {
                 self.db.note_community_fetched(community, &blob, now_ms())?;
+                self.queue_hosting(community, &blob)?;
                 diag.fetch(Fetch::AlreadyHeld);
                 log.push(|| crate::standing_events::StandingEvent::FileAsked {
                     community: *community,
@@ -904,10 +927,14 @@ impl Core {
             }
             let ranked = rank_sources(ready, &evidence, now, explore);
             let mut tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
-            // Then the nodes of the file's authors, as their profiles name
-            // them (ADR 0047 item 5): asked after every peer.
+            // Then the hosts a busy author's node named for it (ADR 0047,
+            // part E), then the nodes of the file's authors, as their
+            // profiles name them (item 5): asked after every peer.
             let ranked_peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
-            let authors = self.author_sources(community, &blob, &ranked_peers, now)?;
+            let named = self.named_sources(community, &blob, &ranked_peers, now)?;
+            tiers.extend(named.iter().map(|e| (*e, SourceTier::Named)));
+            let offered: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
+            let authors = self.author_sources(community, &blob, &offered, now)?;
             tiers.extend(authors.iter().map(|(e, _)| (*e, SourceTier::Author)));
             let peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             log.push(|| crate::standing_events::StandingEvent::FileAsked {
@@ -924,6 +951,7 @@ impl Core {
             }
             diag.selected(&ranked);
             diag.offered_authors(authors.len());
+            diag.offered_named(named.len());
             diag.fetch(Fetch::Started {
                 sources: peers.len(),
             });
@@ -953,6 +981,13 @@ impl Core {
                     if let Err(e) = self.note_author_sources(&authors, &seen) {
                         debug!("noting a fetch's authors' nodes: {e:#}");
                     }
+                    // An author's node busy for it is asked who else holds
+                    // it, once its wait ends (part E).
+                    if seen.result.is_err()
+                        && let Err(e) = self.note_busy_authors(community, &blob, &seen)
+                    {
+                        debug!("noting busy authors' nodes: {e:#}");
+                    }
                     match seen.result {
                         Ok(_) => {
                             match self.db.note_community_fetched(community, &blob, now_ms()) {
@@ -964,6 +999,11 @@ impl Core {
                                 }
                                 Ok(_) => {}
                                 Err(e) => debug!("noting a community file's coming: {e:#}"),
+                            }
+                            // Its authors' nodes told, after a random wait
+                            // (ADR 0047, part E).
+                            if let Err(e) = self.queue_hosting(community, &blob) {
+                                debug!("queueing a hosting notification: {e:#}");
                             }
                             diag.fetch(Fetch::Done(seen.attempts));
                             debug!(blob = %blob.fmt_short(), "fetched a community's file")
@@ -1499,7 +1539,12 @@ impl Core {
         peer: EndpointId,
         kind: ConnKind,
     ) -> Result<(crate::viewing::Lease<'_>, Connection)> {
-        let lease = self.viewing.lease(peer, || self.viewing_endpoint()).await?;
+        let lease = self
+            .viewing
+            .lease(crate::viewing::ViewingFor::Peer(peer), || {
+                self.viewing_endpoint()
+            })
+            .await?;
         let conn = self
             .measured_connect(
                 kind,
@@ -1757,6 +1802,7 @@ impl Core {
             let freed = self.db.release_community(community)?;
             self.db.forget_use(community)?;
             self.db.forget_fill(community)?;
+            self.db.forget_hosting(community)?;
             // A declaration removed for room has nothing to withdraw.
             let declaration = match ended.declaration {
                 Some(d) if self.db.community_stored(&d)? => Some(d),

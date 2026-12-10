@@ -547,6 +547,12 @@ fn log(
         CommunityDecision::FillEnded { at_ms, .. } => {
             (l.kind, l.hour) = ("fill_ended".into(), hour_of(at_ms))
         }
+        CommunityDecision::Named { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("named".into(), file(&blob), hour_of(at_ms))
+        }
+        CommunityDecision::AnnouncerChecked { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("announcer_checked".into(), file(&blob), hour_of(at_ms))
+        }
         CommunityDecision::Check {
             blob,
             peer,

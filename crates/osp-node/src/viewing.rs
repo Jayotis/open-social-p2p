@@ -81,7 +81,8 @@ pub(crate) struct ViewingEndpoint {
 }
 
 struct Slot {
-    author: PublicKey,
+    /// Whose media it fetches: an author's, or a community peer's.
+    of: ViewingFor,
     made: Instant,
     /// Fetches using it now.
     users: Arc<AtomicUsize>,
@@ -96,6 +97,18 @@ impl Slot {
     fn in_use(&self) -> bool {
         self.users.load(Ordering::Acquire) > 0
     }
+}
+
+/// What a viewing endpoint is for. A private viewing of an author's posts
+/// and a community's fetches from a peer never share one, even for the
+/// same key, so what one does can't be tied to the other through the
+/// endpoint (ADR 0047, part E). Timing and the relay's view still can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewingFor {
+    /// Watching an author's posts privately (ADR 0024).
+    Author(PublicKey),
+    /// A community's records and files from one peer's media endpoint.
+    Peer(iroh::EndpointId),
 }
 
 /// The node's viewing endpoints.
@@ -148,14 +161,11 @@ impl Viewing {
         self.made.load(Ordering::Relaxed)
     }
 
-    /// The viewing endpoint for a new request for `author`'s media: the one
-    /// made for them in the last `reuse_for`, or a new one. With
-    /// `MAX_VIEWING` in use for others, waits for one to be free.
-    pub(crate) async fn lease<F>(
-        &self,
-        author: PublicKey,
-        make: impl Fn() -> F,
-    ) -> Result<Lease<'_>>
+    /// The viewing endpoint for a new request `of` an author's media, or of
+    /// a community peer's: the one made for it in the last `reuse_for`, or
+    /// a new one. With `MAX_VIEWING` in use for others, waits for one to be
+    /// free.
+    pub(crate) async fn lease<F>(&self, of: ViewingFor, make: impl Fn() -> F) -> Result<Lease<'_>>
     where
         F: Future<Output = Result<Endpoint>>,
     {
@@ -173,7 +183,7 @@ impl Viewing {
             close(gone);
             if let Some(slot) = slots
                 .iter()
-                .find(|s| s.author == author && s.takes_new_requests(self.reuse_for))
+                .find(|s| s.of == of && s.takes_new_requests(self.reuse_for))
             {
                 return Ok(self.hold(slot));
             }
@@ -193,7 +203,7 @@ impl Viewing {
                 });
                 self.end_at_life(&inner);
                 slots.push(Slot {
-                    author,
+                    of,
                     made: Instant::now(),
                     users: Arc::default(),
                     inner,
@@ -302,7 +312,7 @@ impl Core {
         }
         let lease = self
             .viewing
-            .lease(note.actor, || self.viewing_endpoint())
+            .lease(ViewingFor::Author(note.actor), || self.viewing_endpoint())
             .await
             .context(NO_PRIVATE_SOURCE)?;
         // The resharers its author names (ADR 0025), asked through the
@@ -472,7 +482,7 @@ impl Core {
         );
         let lease = self
             .viewing
-            .lease(*actor, || self.viewing_endpoint())
+            .lease(ViewingFor::Author(*actor), || self.viewing_endpoint())
             .await
             .context(NO_PRIVATE_PICTURE)?;
         let sources = Sources {
@@ -574,35 +584,82 @@ mod tests {
     #[tokio::test]
     async fn one_author_shares_an_endpoint_and_another_gets_their_own() {
         let viewing = Viewing::new(REUSE_FOR, MAX_LIFE);
-        let thumbnail = viewing.lease(author(1), endpoint).await.unwrap();
-        let video = viewing.lease(author(1), endpoint).await.unwrap();
+        let thumbnail = viewing
+            .lease(ViewingFor::Author(author(1)), endpoint)
+            .await
+            .unwrap();
+        let video = viewing
+            .lease(ViewingFor::Author(author(1)), endpoint)
+            .await
+            .unwrap();
         assert_eq!(id(&thumbnail), id(&video));
         // And after both are done, for that author's other posts.
         let first = id(&thumbnail);
         drop((thumbnail, video));
         assert_eq!(
-            id(&viewing.lease(author(1), endpoint).await.unwrap()),
+            id(&viewing
+                .lease(ViewingFor::Author(author(1)), endpoint)
+                .await
+                .unwrap()),
             first
         );
-        let other = viewing.lease(author(2), endpoint).await.unwrap();
+        let other = viewing
+            .lease(ViewingFor::Author(author(2)), endpoint)
+            .await
+            .unwrap();
         assert_ne!(id(&other), first);
         assert_eq!(viewing.made(), 2);
+        viewing.close_all().await;
+    }
+
+    /// A community's fetches from a peer never share an endpoint with a
+    /// private viewing, even of the same key: they're kept apart by what
+    /// they're for.
+    #[tokio::test]
+    async fn community_fetches_and_private_viewing_never_share_an_endpoint() {
+        let viewing = Viewing::new(REUSE_FOR, MAX_LIFE);
+        let key = author(1);
+        let watching = viewing
+            .lease(ViewingFor::Author(key), endpoint)
+            .await
+            .unwrap();
+        let fetching = viewing
+            .lease(ViewingFor::Peer(key), endpoint)
+            .await
+            .unwrap();
+        assert_ne!(id(&watching), id(&fetching));
+        let again = viewing
+            .lease(ViewingFor::Peer(key), endpoint)
+            .await
+            .unwrap();
+        assert_eq!(id(&again), id(&fetching));
         viewing.close_all().await;
     }
 
     #[tokio::test]
     async fn a_new_request_after_the_reuse_time_gets_a_new_key_and_a_transfer_goes_on() {
         let viewing = Viewing::new(Duration::from_millis(200), MAX_LIFE);
-        let under_way = viewing.lease(author(1), endpoint).await.unwrap();
+        let under_way = viewing
+            .lease(ViewingFor::Author(author(1)), endpoint)
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let later = viewing.lease(author(1), endpoint).await.unwrap();
+        let later = viewing
+            .lease(ViewingFor::Author(author(1)), endpoint)
+            .await
+            .unwrap();
         assert_ne!(id(&later), id(&under_way));
         // The transfer under way keeps its endpoint.
         assert!(!under_way.inner.endpoint.is_closed());
         // Once it's done, its endpoint goes, at the next look.
         let old = under_way.inner.clone();
         drop(under_way);
-        drop(viewing.lease(author(2), endpoint).await.unwrap());
+        drop(
+            viewing
+                .lease(ViewingFor::Author(author(2)), endpoint)
+                .await
+                .unwrap(),
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(old.endpoint.is_closed());
         viewing.close_all().await;
@@ -613,9 +670,14 @@ mod tests {
         let viewing = Arc::new(Viewing::new(REUSE_FOR, MAX_LIFE));
         let mut held = Vec::new();
         for byte in 1..=MAX_VIEWING as u8 {
-            held.push(viewing.lease(author(byte), endpoint).await.unwrap());
+            held.push(
+                viewing
+                    .lease(ViewingFor::Author(author(byte)), endpoint)
+                    .await
+                    .unwrap(),
+            );
         }
-        let fifth = viewing.lease(author(9), endpoint);
+        let fifth = viewing.lease(ViewingFor::Author(author(9)), endpoint);
         let waited = tokio::time::timeout(Duration::from_millis(300), fifth).await;
         assert!(
             waited.is_err(),
@@ -628,7 +690,10 @@ mod tests {
         let waiting = {
             let viewing = viewing.clone();
             tokio::spawn(async move {
-                let lease = viewing.lease(author(9), endpoint).await.unwrap();
+                let lease = viewing
+                    .lease(ViewingFor::Author(author(9)), endpoint)
+                    .await
+                    .unwrap();
                 id(&lease)
             })
         };
@@ -647,10 +712,16 @@ mod tests {
     #[tokio::test]
     async fn an_endpoint_ends_at_its_longest_life_even_in_use() {
         let viewing = Viewing::new(REUSE_FOR, Duration::from_millis(200));
-        let lease = viewing.lease(author(1), endpoint).await.unwrap();
+        let lease = viewing
+            .lease(ViewingFor::Author(author(1)), endpoint)
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(lease.inner.endpoint.is_closed());
-        let next = viewing.lease(author(1), endpoint).await.unwrap();
+        let next = viewing
+            .lease(ViewingFor::Author(author(1)), endpoint)
+            .await
+            .unwrap();
         assert_ne!(id(&next), id(&lease));
         viewing.close_all().await;
     }

@@ -235,6 +235,14 @@ pub struct SimSettings {
     /// How much of the node's online time after subscribing its first fill
     /// may take, at most. 4.6's spec sets it.
     pub community_fill_for: Duration,
+    /// Whether a subscriber's node sends hosting notifications and asks a
+    /// busy author's node `who_hosts` (ADR 0047, part E). On, as built; off
+    /// for 4.6's control.
+    pub community_hosting_notes: bool,
+    /// The longest random wait before a hosting notification goes, after
+    /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
+    /// Tests set none.
+    pub community_hosting_delay: Duration,
     /// Which of ADR 0051's exploratory scarcity variants the node runs:
     /// A, as built, unless the exploratory runs set another. A sim setting
     /// until the maintainer chooses one.
@@ -341,6 +349,8 @@ impl Default for SimSettings {
             community_new_for: crate::community_distribution::NEW_FOR,
             community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
+            community_hosting_notes: true,
+            community_hosting_delay: Duration::from_secs(60 * 60),
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             false_claims: None,
@@ -552,6 +562,9 @@ pub(crate) struct Core {
     /// The community budget and what the owner is told of it (ADR 0047
     /// §4.4).
     pub community_room: crate::community_copies::Room,
+    /// Hosting notifications (ADR 0047, part E): an author's node's piece
+    /// checks this hour and the names it gave each asker today.
+    pub hosting: crate::community_hosting::HostingState,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
     pub sim: SimSettings,
@@ -982,6 +995,7 @@ impl Node {
             subscribing: std::sync::Mutex::new(()),
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_room,
+            hosting: Default::default(),
             trying_replies: Default::default(),
             sim,
             #[cfg(feature = "sim")]

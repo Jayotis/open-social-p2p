@@ -165,7 +165,9 @@ impl Core {
         );
         let lease = self
             .viewing
-            .lease(note.actor, || self.viewing_endpoint())
+            .lease(crate::viewing::ViewingFor::Author(note.actor), || {
+                self.viewing_endpoint()
+            })
             .await
             .context(NO_PRIVATE_THREAD)?;
         let mut failed = anyhow!("its creator gives no media endpoint");
