@@ -545,10 +545,11 @@ async fn a_copy_waits_a_while_after_its_node_says_it_holds_it() {
     let others: Vec<EndpointId> = (1..=2u8)
         .map(|b| SecretKey::from_bytes(&[b; 32]).public())
         .collect();
-    let built = SimSettings::default().community_claim_hold;
-    assert!(!built.is_zero());
+    // The hold as amended 2026-12-09; off by default since 2026-12-10.
+    let set = std::time::Duration::from_secs(11 * 60);
+    assert!(SimSettings::default().community_claim_hold.is_zero());
     let mut nodes = Vec::new();
-    for (name, hold) in [("Kim", built), ("Lee", std::time::Duration::ZERO)] {
+    for (name, hold) in [("Kim", set), ("Lee", std::time::Duration::ZERO)] {
         let node = start_with(dir.path(), &net, name, 2, |s| {
             s.community_claim_hold = hold;
         })

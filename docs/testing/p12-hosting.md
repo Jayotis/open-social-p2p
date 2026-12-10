@@ -705,3 +705,49 @@ ADR 0051's exploratory runs found files posted once the budgets were full gettin
 - Honest holders answered "not held" to more checks (9 and 16 with room for 1, 22 and 23 with room for 8): each had let its copy go after it claimed it. In 5 of them, the copy went less than 10 minutes before the check, so a claim made in those minutes could have been taken for a lie (ADR 0051's 10-minute rule). The runs don't keep the claims' times, so 5 is the most it could be.
 
 **Decided (2026-12-09):** room for 8 files is the node's default ([ADR 0047 §4.4, amended](../decisions/0047-community-subscriptions-and-hosting.md)). Left open: copies of new files far past the target, the founder's share, and the 10-minute rule's effect on honest holders.
+
+### The claim hold and the per-file upload limit (2026-12-09 and 10)
+
+These runs failed, and they're kept as the evidence for the change of direction that followed them.
+
+**What was tried.** Two amendments of 2026-12-09 ([ADR 0047 §4.4](../decisions/0047-community-subscriptions-and-hosting.md)):
+
+1. **The claim hold.** Kim's copy waiting to go stays until 11 minutes after she last named it in a `have` answer, so Jimmy, checking her claim, never hears "not held" within the 10 minutes in which he would take it for a lie.
+2. **The per-file upload limit.** Alice's node sends at most 1 or 3 whole copies of one file an hour, and answers busy past that, so later fetchers copy from the first holders.
+
+**What the hold did.** Every `have` answer that named the copy started the hold again, whoever had asked. Each subscriber asks each of its peers about every file of the community once an hour, so the busier the community, the less often a copy is ever left unnamed for 11 minutes:
+
+- In part 1's world at 60 subscribers, each node was asked about 45 times an hour by day 4, and named each copy it held about every 80 seconds. Copies picked to go almost never went: they kept their room, and new and late files found none.
+- In the fault world, with 23 nodes asked about 11 times an hour each, copies went hours late (the median wait from being picked to going rose by 4 hours on seed 51 and 11 on seed 52), and fewer new copies were made.
+
+The cause is in the rule itself, not in the run: a node asked about a copy more often than every 11 minutes can't let it go.
+
+**The fault world.** Variant A, room for 8 files, 7 days, without the hold (the runs above) and with it:
+
+| | Seed 51 | Seed 51, hold | Seed 52 | Seed 52, hold |
+| --- | --- | --- | --- | --- |
+| Copies let go | 148 | 116 | 135 | 93 |
+| New copies useful | 60 | 45 | 85 | 61 |
+| File-hours with no reachable copy | 815 | 949 | 367 | 798 |
+| "Not held" from honest holders, after a copy let go by the checked path | 17 | 2 | 6 | 8 |
+| Of them, the copy let go less than 10 minutes before the check | 4 | 1 | 1 | 0 |
+| "Not held" after a copy let go for the owner's lower budget | 5 | 5 | 17 | 13 |
+| "Not held" after unsubscribing | 0 | 2 | 0 | 2 |
+
+The hold did what it was for on the checked path, and wasn't meant to cover the owner's limits or unsubscribing. The "not held" answers the earlier runs couldn't place were all copies let go for the owner's lower budget, which the world sets on one node at the start of each day.
+
+**Part 1's world.** 60 subscribers, 5 days, seed 101, variant A, room for 8 files. Without the hold (the run above), and with it under three upload limits:
+
+| | No hold, no limit | Hold, no limit | Hold, 3 copies an hour | Hold, 1 copy an hour |
+| --- | --- | --- | --- | --- |
+| Copies let go | 518 | 80 | 112 | 94 |
+| Files with 3 reachable copies at the end, of 100 | 100 | 79 | 82 | 76 |
+| Files with no reachable copy at the end | 0 | 9 | 2 | 7 |
+| New files' copies 6 hours after posting (median) | 10 | 4 | 4 | 4 |
+| Fetches failed | 1,009 | 1,407 | 1,835 | 4,297 |
+| Alice's upload (MiB) | 143.2 | 110.6 | 102.4 | 90.0 |
+
+- With the hold, 558 copies were picked to go in the run without a limit; 80 went, none were cancelled, and the rest were still waiting at the end.
+- The limit cut Alice's upload by 7% at 3 copies an hour and by 19% at 1, with 30% and three times as many failed fetches, and didn't change how fast new files spread. As every one of these runs had the hold, they can't choose the limit's number.
+
+**Decided (2026-12-10):** the hold is off by default, a setting for tests only ([ADR 0047 §4.4, amended](../decisions/0047-community-subscriptions-and-hosting.md)). Reviewing these runs, the maintainer asked why every subscriber polls every other about every file. Ordinary subscribers counting each file's copies to keep 3 of everything is what made both the hold and the 10-minute rule necessary. The review that followed moves long-term preservation to administrative nodes in a later stage; stage 4 keeps ordinary distribution. The per-file limit waits for that stage 4.

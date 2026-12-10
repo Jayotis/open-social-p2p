@@ -1,7 +1,8 @@
 //! A copy stays a while after its node tells a peer it holds it (ADR 0047
 //! §4.4, amended 2026-12-09), on the simulated network, over an hour of
 //! test clock. Alone in its own test binary: moving the clock would make
-//! other tests' waiting copies due.
+//! other tests' waiting copies due. The hold is off by default since
+//! 2026-12-10; this tests the mechanism with it set.
 
 use std::{
     path::{Path, PathBuf},
@@ -21,6 +22,9 @@ use osp_proto::{
 };
 
 const MB: u64 = 1 << 20;
+/// The hold as amended 2026-12-09: a minute past the 10 in which a peer
+/// takes "not held" for a lie.
+const HOLD: Duration = Duration::from_secs(11 * 60);
 
 fn home(root: &Path, name: &str) -> PathBuf {
     root.join(name.to_lowercase())
@@ -167,8 +171,8 @@ async fn contact(of: &Node, node: &Node, community: CommunityId) {
 async fn a_copy_stays_a_while_after_its_node_says_it_holds_it() {
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(81);
-    let hold = SimSettings::default().community_claim_hold;
-    assert!(!hold.is_zero());
+    let hold = HOLD;
+    assert!(SimSettings::default().community_claim_hold.is_zero());
     let gardeners = Gardeners::found(dir.path(), &net).await;
     let early = [
         gardeners.post(dir.path(), "one", 2).await,
