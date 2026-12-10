@@ -104,6 +104,12 @@ const CHECKS_A_ROUND: usize = 16;
 const RELEASES_AT_ONCE: usize = 8;
 /// Release checks beyond the target: up to the target plus 2.
 const RELEASE_SPARE_CHECKS: usize = 2;
+/// How long a copy stays after this node told a peer it holds it, or after
+/// the node started: a peer that hears "not held" within 10 minutes of the
+/// claim (`FRESH_CLAIM_MS`) takes the claim for a lie (ADR 0051), and an
+/// honest node mustn't trip that by letting the copy go just after. A
+/// minute past the 10, for clocks and the network.
+pub(crate) const CLAIM_HOLD: Duration = Duration::from_secs(11 * 60);
 /// Wanted files of a community looked at a round, the scarcest first.
 const WANTED_LOOKAHEAD: usize = 64;
 
@@ -127,6 +133,11 @@ pub(crate) struct Room {
     /// once.
     pub(crate) fetching: AtomicUsize,
     pub(crate) most_fetching: AtomicUsize,
+    /// When this node last told a peer it holds each community file, in a
+    /// `have` answer, within the claim hold; and when the node started, as
+    /// claims made before it stopped aren't kept.
+    claimed: Mutex<HashMap<(CommunityId, BlobHash), i64>>,
+    started_ms: i64,
 }
 
 impl Room {
@@ -140,6 +151,8 @@ impl Room {
             unanswered: Mutex::new(BTreeSet::new()),
             fetching: AtomicUsize::new(0),
             most_fetching: AtomicUsize::new(0),
+            claimed: Mutex::new(HashMap::new()),
+            started_ms: now_ms(),
         }
     }
 
@@ -561,6 +574,17 @@ fn plan(
         plan.waiting_for.push(f);
     }
     plan
+}
+
+/// Until when a copy must stay, if past `now`: `hold` after the last time
+/// the node told a peer it holds it (`claimed`), or after it started.
+fn held_until(claimed: Option<i64>, started: i64, hold: Duration, now: i64) -> Option<i64> {
+    let hold = hold.as_millis() as i64;
+    if hold == 0 {
+        return None;
+    }
+    let until = claimed.unwrap_or(started).max(started) + hold;
+    (until > now).then_some(until)
 }
 
 /// A random time within `delay` of `now`.
@@ -1344,11 +1368,20 @@ impl Core {
     /// needed no longer wait, and may be picked again later.
     pub(crate) async fn run_due_releases(&self) -> Result<()> {
         let now = now_ms();
+        let hold = self.sim.community_claim_hold.as_millis() as i64;
+        self.community_room
+            .claimed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, at| *at > now - hold);
         let budget = self.community_budget(now)?;
         let mut need: HashMap<CommunityId, u64> = HashMap::new();
         let mut checked = Vec::new();
         for (c, blob) in self.db.due_releases(now)? {
             if !self.db.subscription_active(&c)? {
+                continue;
+            }
+            if self.hold_after_claim(&c, &blob, now)? {
                 continue;
             }
             let left = match need.entry(c) {
@@ -1462,6 +1495,11 @@ impl Core {
             }
         }
         let went = passed >= target && self.db.subscription_active(community)?;
+        // A peer was told this node holds the file while it was checked:
+        // it stays a little longer, and is checked again then.
+        if went && self.hold_after_claim(community, blob, now_ms())? {
+            return Ok(());
+        }
         self.record(|| {
             Ok(CommunityDecision::Retire {
                 community: *community,
@@ -1493,6 +1531,51 @@ impl Core {
             );
         }
         Ok(())
+    }
+
+    /// Notes that this node just told a peer it holds `blobs` of
+    /// `community`, in a `have` answer.
+    pub(crate) fn note_claimed(&self, community: &CommunityId, blobs: &[BlobHash], now: i64) {
+        if blobs.is_empty() || self.sim.community_claim_hold.is_zero() {
+            return;
+        }
+        let mut claimed = self
+            .community_room
+            .claimed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for b in blobs {
+            claimed.insert((*community, *b), now);
+        }
+    }
+
+    /// Whether `blob`, due to be let go from `community`, must stay a
+    /// little longer, as this node told a peer lately that it holds it or
+    /// started lately (`CLAIM_HOLD`). If so, its release waits until the
+    /// hold ends.
+    fn hold_after_claim(&self, community: &CommunityId, blob: &BlobHash, now: i64) -> Result<bool> {
+        let claimed = self
+            .community_room
+            .claimed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(*community, *blob))
+            .copied();
+        let Some(until) = held_until(
+            claimed,
+            self.community_room.started_ms,
+            self.sim.community_claim_hold,
+            now,
+        ) else {
+            return Ok(false);
+        };
+        self.db.postpone_release(community, blob, until)?;
+        debug!(
+            community = %community.fmt_short(),
+            blob = %blob.fmt_short(),
+            "a peer was told lately the copy is held: its release waits"
+        );
+        Ok(true)
     }
 
     /// Sets the community budget, as the owner lowering or raising it does,
@@ -1708,6 +1791,25 @@ mod tests {
         assert_eq!(p.waiting_for, [wanted[0]]);
         assert_eq!(p.need, 200 << 20);
         assert_eq!(p.first_need, p.need);
+    }
+
+    /// A copy stays the claim hold after the node last told a peer it
+    /// holds it, or after the node started, whichever is later; with no
+    /// hold set, never.
+    #[test]
+    fn a_copy_is_held_a_while_after_a_claim_or_the_start() {
+        let min = 60_000;
+        let hold = Duration::from_secs(10 * 60);
+        assert_eq!(held_until(None, 0, hold, 20 * min), None);
+        assert_eq!(held_until(None, 5 * min, hold, 10 * min), Some(15 * min));
+        assert_eq!(held_until(Some(8 * min), 0, hold, 10 * min), Some(18 * min));
+        assert_eq!(held_until(Some(8 * min), 0, hold, 18 * min), None);
+        // A claim from before the node started counts from the start.
+        assert_eq!(
+            held_until(Some(min), 5 * min, hold, 10 * min),
+            Some(15 * min)
+        );
+        assert_eq!(held_until(Some(8 * min), 0, Duration::ZERO, 10 * min), None);
     }
 
     /// Held past its share, as others grew, is a need of its own.

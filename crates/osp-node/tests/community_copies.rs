@@ -26,29 +26,30 @@ fn home(root: &Path, name: &str) -> PathBuf {
 /// A node aiming for `copies` confirmed copies elsewhere, its copies
 /// waiting an hour before they're checked again: tests make them due.
 async fn start(root: &Path, net: &SimNet, name: &str, copies: usize) -> Node {
-    let room_files = SimSettings::default().community_room_files;
-    start_with(root, net, name, copies, room_files).await
+    start_with(root, net, name, copies, |_| {}).await
 }
 
-/// As `start`, its plan holding room for up to `room_files` files at once.
+/// As `start`, with `tweak` made to its settings. A copy due to be let go
+/// goes at once, as no claim hold is set, unless `tweak` sets one.
 async fn start_with(
     root: &Path,
     net: &SimNet,
     name: &str,
     copies: usize,
-    room_files: usize,
+    tweak: impl FnOnce(&mut SimSettings),
 ) -> Node {
     let mut config = Config::local_test(name);
     config.endpoints.enabled = true;
     Node::init(&home(root, name), &config).unwrap();
-    let sim = SimSettings {
+    let mut sim = SimSettings {
         network: Some(net.link(Link::default())),
         community_copies: copies,
         community_release_delay: std::time::Duration::from_secs(3600),
-        community_room_files: room_files,
+        community_claim_hold: std::time::Duration::ZERO,
         record_standing_events: true,
         ..SimSettings::default()
     };
+    tweak(&mut sim);
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
 }
 
@@ -470,7 +471,10 @@ async fn room_is_held_for_several_files_only_when_allowed() {
         .collect();
     let mut nodes = Vec::new();
     for (name, room_files) in [("Kim", 2), ("Lee", 1)] {
-        let node = start_with(dir.path(), &net, name, 2, room_files).await;
+        let node = start_with(dir.path(), &net, name, 2, |s| {
+            s.community_room_files = room_files;
+        })
+        .await;
         node.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
             .await
             .unwrap();
@@ -507,6 +511,71 @@ async fn room_is_held_for_several_files_only_when_allowed() {
             node.community_releases_due_now().unwrap(),
             waiting,
             "{name}'s copies waiting"
+        );
+    }
+}
+
+/// A copy stays a while after its node tells a peer it holds it, or after
+/// the node starts: a peer that checks it within 10 minutes of the claim
+/// and hears "not held" takes the claim for a lie (ADR 0051). Kim's and
+/// Lee's budgets each hold files 1 and 2, with copies confirmed elsewhere,
+/// and Alice posts file 3: a copy of each waits to be let go, made due at
+/// once. Kim's node, just started with the claim hold, keeps it waiting.
+/// Lee's, with none, checks it now; its confirmations don't check out, so
+/// the release is cancelled and nothing waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_waits_a_while_after_its_node_says_it_holds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(77);
+    let gardeners = Gardeners::found(dir.path(), &net, 2).await;
+    let early = [
+        gardeners.post(dir.path(), "one", 2).await,
+        gardeners.post(dir.path(), "two", 2).await,
+    ];
+    let others: Vec<EndpointId> = (1..=2u8)
+        .map(|b| SecretKey::from_bytes(&[b; 32]).public())
+        .collect();
+    let built = SimSettings::default().community_claim_hold;
+    assert!(!built.is_zero());
+    let mut nodes = Vec::new();
+    for (name, hold) in [("Kim", built), ("Lee", std::time::Duration::ZERO)] {
+        let node = start_with(dir.path(), &net, name, 2, |s| {
+            s.community_claim_hold = hold;
+        })
+        .await;
+        node.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+            .await
+            .unwrap();
+        node.pull_communities().await.unwrap();
+        node.pull_communities().await.unwrap();
+        for f in &early {
+            assert!(held(&node, &f.blob).await, "{name} didn't fetch a file");
+            for peer in &others {
+                node.note_community_copy(&gardeners.id, &f.blob, peer)
+                    .unwrap();
+            }
+        }
+        node.set_community_quota(5 * MB).await.unwrap();
+        nodes.push((name, node));
+    }
+
+    let three = gardeners.post(dir.path(), "three", 2).await;
+    for ((name, node), still_waiting) in nodes.iter().zip([1, 0]) {
+        node.pull_communities().await.unwrap();
+        assert_eq!(
+            node.community_releases_due_now().unwrap(),
+            1,
+            "{name}: a copy should wait for file 3"
+        );
+        node.pull_communities().await.unwrap();
+        for f in &early {
+            assert!(held(node, &f.blob).await, "{name}: a copy went");
+        }
+        assert!(!held(node, &three.blob).await);
+        assert_eq!(
+            node.community_releases_due_now().unwrap(),
+            still_waiting,
+            "{name}'s copies still waiting"
         );
     }
 }
