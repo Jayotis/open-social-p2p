@@ -1925,10 +1925,10 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
             d.no_room
         );
     }
-    let f = days
+    let all = days
         .values()
-        .fold(CommunityDiag::default(), |a, c| a.plus(c))
-        .fills;
+        .fold(CommunityDiag::default(), |a, c| a.plus(c));
+    let f = all.fills;
     let ended = f.ended_full + f.ended_covered + f.ended_deadline;
     let _ = writeln!(
         out,
@@ -1947,6 +1947,27 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
         f.held_by_none,
         f.held_by_one,
         f.unknown
+    );
+    let p = all.profiles;
+    let a = all.selection.author;
+    let _ = writeln!(
+        out,
+        "- Authors' profiles (ADR 0047 item 5): {} `profiles` questions about {} authors, {} answered with {} profiles: {} kept, {} no newer than one held, {} refused. {} answered for others, {} profiles given, {} given none as not from a bound community media endpoint. Authors' nodes offered as sources {} times; {} attempts sent {} files, {} couldn't be reached, and {} authors' profiles went stale for it.",
+        p.asked,
+        p.authors_asked,
+        p.answered,
+        p.received,
+        p.taken,
+        p.not_newer,
+        p.refused,
+        p.served_asks,
+        p.served,
+        p.unbound,
+        all.selection.offered_author,
+        super::selection::attempts(&a),
+        a.completed,
+        a.unreachable,
+        p.stale
     );
 }
 

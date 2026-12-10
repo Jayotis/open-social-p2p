@@ -1538,7 +1538,10 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
 
     // Cost.
     let checks = logged.iter().filter(|l| l.kind == "check").count();
-    let conns = all.conns.pull.attempts + all.conns.have.attempts + all.conns.referral.attempts;
+    let conns = all.conns.pull.attempts
+        + all.conns.have.attempts
+        + all.conns.referral.attempts
+        + all.conns.profile.attempts;
     let rounds_run: usize = hours.iter().map(|h| h.rounds).sum();
     let cpu: f64 = hours.iter().map(|h| h.cpu_secs).sum();
     let cpu_ms = 1000.0 * cpu / rounds_run.max(1) as f64;

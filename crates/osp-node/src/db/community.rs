@@ -1236,6 +1236,13 @@ pub(super) fn build_views(conn: &Connection) -> Result<()> {
         .optional()?
         .is_some();
     if exists {
+        // Added to the views later (ADR 0047 item 5): built here, so the
+        // views needn't be.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS community_live_by_actor
+             ON community_live(actor, scope, community)",
+            [],
+        )?;
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;

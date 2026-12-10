@@ -1,0 +1,302 @@
+//! Authors' profiles passed on within communities, and authors' nodes as
+//! the last sources of their files (ADR 0047 item 5, as built in stage 4
+//! part D).
+//!
+//! A post's signature names Alice, and her signed profile names her node's
+//! media endpoint. Kim's node gets the profile from its peers: after a
+//! round's pulls of a community it asks one of its reachable peers about
+//! the authors of posts it holds there whose profile it lacks, at most
+//! `MAX_PROFILES` at once, each again an hour after the last ask, then
+//! twice as long each time, up to a day (`db::community_authors`). A peer
+//! answers with the newest profile it holds of each one who has a post in
+//! the community there; Alice's node answers with her own. The question
+//! comes from Kim's community media endpoint, with that endpoint's binding
+//! (ADR 0024): posting in a community lets an author's profile go to the
+//! community's participating nodes, and to nobody else (the maintainer,
+//! 2026-12-10). `discoverable` still governs only directories and lists.
+//!
+//! Kim's node checks each profile as a follower checks an author who moved
+//! (ADRs 0009, 0010): asked for, of an author of a post it holds there,
+//! signed by them with a key they haven't revoked, not dated ahead of its
+//! clock, and newer than any it holds. A fetch offers the authors' media
+//! endpoints after its peers (`SourceTier::Author`), under the same words
+//! against a source any peer is under. If an author's node can't be
+//! reached there, the peers are asked for a newer profile, once due.
+//!
+//! While copies are counted (`SimSettings::community_counting`, stage 9b's
+//! preservation), nothing is asked and no author is offered: the runs that
+//! measured counting stay as they were.
+
+use anyhow::{Result, bail, ensure};
+use iroh::{EndpointAddr, EndpointId, PublicKey};
+use osp_proto::{
+    BlobHash, EndpointBinding, EndpointKind, Payload, SignedObject,
+    community::{
+        COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, MAX_GET_PAGE_BYTES,
+        MAX_PROFILES,
+    },
+    rpc::BlockTarget,
+};
+use tracing::debug;
+
+use crate::{
+    community_diag::{ConnKind, ProfileTaken},
+    db::now_ms,
+    node::Core,
+    store::{Observed, Outcome},
+};
+
+impl Core {
+    /// The answer to `profiles` from `asker`: the newest profile held of
+    /// each of `authors` with a post in `community` here, this node's owner
+    /// included, up to `MAX_GET_PAGE_BYTES`. None unless `from` binds
+    /// `asker` as a node's community media endpoint, and none for a
+    /// community this node doesn't carry.
+    pub(crate) fn answer_profiles(
+        &self,
+        community: &CommunityId,
+        authors: &[PublicKey],
+        from: &EndpointBinding,
+        asker: &EndpointId,
+    ) -> Result<CommunityResponse> {
+        ensure!(
+            authors.len() <= MAX_PROFILES,
+            "ask about at most {MAX_PROFILES} authors at once"
+        );
+        let bound =
+            from.kind == EndpointKind::Media && from.endpoint == *asker && from.verify().is_ok();
+        if !bound {
+            self.community_diag.profiles_served(None);
+            return Ok(CommunityResponse::Profiles {
+                profiles: Vec::new(),
+            });
+        }
+        let mut profiles = Vec::new();
+        if self.db.subscription_active(community)? {
+            let own = self.signer.identity();
+            let mut bytes = 0;
+            let mut seen = Vec::new();
+            for author in authors {
+                if seen.contains(author) || !self.db.is_community_author(community, author)? {
+                    continue;
+                }
+                seen.push(*author);
+                let obj = if *author == own {
+                    Some(self.profile())
+                } else {
+                    self.db.newest_author_profile(author)?.map(|(obj, _)| obj)
+                };
+                let Some(obj) = obj else {
+                    continue;
+                };
+                let size = serde_json::to_vec(&obj)?.len();
+                if !profiles.is_empty() && bytes + size > MAX_GET_PAGE_BYTES {
+                    break;
+                }
+                bytes += size;
+                profiles.push(obj);
+            }
+        }
+        self.community_diag.profiles_served(Some(profiles.len()));
+        Ok(CommunityResponse::Profiles { profiles })
+    }
+
+    /// After a round's pulls of `community`: asks one of its reachable
+    /// peers, at random among those not waited for as busy, about the
+    /// authors due, from this node's community media endpoint, and keeps
+    /// the profiles that check out. Nothing while copies are counted, or
+    /// without a media endpoint.
+    pub(crate) async fn ask_profiles(&self, community: &CommunityId) -> Result<()> {
+        if self.sim.community_counting {
+            return Ok(());
+        }
+        let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
+            return Ok(());
+        };
+        let now = now_ms();
+        let authors =
+            self.db
+                .authors_to_ask(community, &self.signer.identity(), now, MAX_PROFILES)?;
+        if authors.is_empty() {
+            return Ok(());
+        }
+        let mut ready = self.db.reachable_ready(community, now)?;
+        ready.retain(|p| !self.busy.waiting(p, now));
+        let Some(peer) = crate::community::shuffled(ready).into_iter().next() else {
+            return Ok(());
+        };
+        self.db.note_authors_asked(&authors, now)?;
+        let diag = &self.community_diag;
+        diag.profiles_asked(authors.len());
+        let req = CommunityRequest::Profiles {
+            community: *community,
+            authors: authors.clone(),
+            from: media.binding.clone(),
+        };
+        let answer = async {
+            let conn = self
+                .measured_connect(
+                    ConnKind::Profile,
+                    media
+                        .endpoint
+                        .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
+                )
+                .await?;
+            let answer = crate::community::ask(&conn, &req).await;
+            conn.close(0u32.into(), b"done");
+            answer
+        }
+        .await;
+        let profiles = match answer {
+            Ok(CommunityResponse::Profiles { profiles }) => profiles,
+            Ok(_) => {
+                diag.profiles_answered(None);
+                bail!("it answered `profiles` with something else");
+            }
+            Err(e) => {
+                diag.profiles_answered(None);
+                return Err(e);
+            }
+        };
+        diag.profiles_answered(Some(profiles.len()));
+        for obj in profiles.iter().take(MAX_PROFILES) {
+            let taken = match self.check_author_profile(community, &authors, obj) {
+                Ok(true) => ProfileTaken::Taken,
+                Ok(false) => ProfileTaken::NotNewer,
+                Err(e) => {
+                    debug!(
+                        "an author's profile from {} refused: {e:#}",
+                        peer.fmt_short()
+                    );
+                    ProfileTaken::Refused
+                }
+            };
+            diag.profile_taken(taken);
+        }
+        Ok(())
+    }
+
+    /// Checks `obj`, a profile a peer gave for one of `asked` in
+    /// `community`, as a follower checks an author who moved (ADRs 0009,
+    /// 0010), and keeps it if it's newer than any held: true if kept.
+    fn check_author_profile(
+        &self,
+        community: &CommunityId,
+        asked: &[PublicKey],
+        obj: &SignedObject,
+    ) -> Result<bool> {
+        // Who it claims to be, checked by `verify_received` below.
+        let actor = obj.signer();
+        ensure!(asked.contains(&actor), "not asked for");
+        ensure!(
+            self.db.is_community_author(community, &actor)?,
+            "not an author of a post here"
+        );
+        let Payload::Person(person) = self.verify_received(obj)? else {
+            bail!("not a profile");
+        };
+        ensure!(person.actor == actor, "signed by someone else");
+        ensure!(
+            !self.db.signed_by_revoked_key(obj)?,
+            "signed by a key they revoked"
+        );
+        let published = crate::social::profile_date(&person)?;
+        ensure!(
+            !self.db.is_blocked(&BlockTarget::Account { actor })?,
+            "the owner blocked them"
+        );
+        if let Some((_, held)) = self.db.newest_author_profile(&actor)?
+            && published <= held
+        {
+            return Ok(false);
+        }
+        self.db
+            .take_author_profile(&actor, obj, published, now_ms())?;
+        Ok(true)
+    }
+
+    /// The media endpoints of the nodes of the authors of `community`'s
+    /// posts that use `blob`, as their newest profiles held name them, that
+    /// may be a source of it at `now`, each with its author: not this
+    /// node's, not one of `peers`, none whose latest word on the file is
+    /// against it (as for any peer, ADR 0047 §4.4, amended 2026-12-07),
+    /// none waited for as busy. None while copies are counted.
+    pub(crate) fn author_sources(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        peers: &[EndpointId],
+        now: i64,
+    ) -> Result<Vec<(EndpointId, PublicKey)>> {
+        if self.sim.community_counting {
+            return Ok(Vec::new());
+        }
+        let authors = self.db.blob_authors(community, blob)?;
+        if authors.is_empty() {
+            return Ok(Vec::new());
+        }
+        let own = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .map(|m| m.endpoint.id());
+        let unheld = self.db.unheld_peers(community, blob, now)?;
+        let mut sources: Vec<(EndpointId, PublicKey)> = Vec::new();
+        for actor in authors {
+            let Some((obj, _)) = self.db.newest_author_profile(&actor)? else {
+                continue;
+            };
+            let Ok(Payload::Person(person)) = obj.verify() else {
+                continue;
+            };
+            for e in person.media_endpoints().map(|b| b.endpoint) {
+                if Some(e) == own
+                    || peers.contains(&e)
+                    || unheld.contains(&e)
+                    || self.busy.waiting(&e, now)
+                    || sources.iter().any(|(s, _)| *s == e)
+                {
+                    continue;
+                }
+                sources.push((e, actor));
+            }
+        }
+        Ok(sources)
+    }
+
+    /// What a fetch showed of the authors' nodes it offered, `authors`: one
+    /// that couldn't be reached, or whose attempt failed otherwise (a
+    /// connection kept from before that no longer answers, say), makes its
+    /// author's profile stale, so the peers are asked for a newer one; one
+    /// that answered isn't.
+    pub(crate) fn note_author_sources(
+        &self,
+        authors: &[(EndpointId, PublicKey)],
+        seen: &Observed,
+    ) -> Result<()> {
+        let now = now_ms();
+        for (e, actor) in authors {
+            match seen
+                .per_source
+                .iter()
+                .find(|(n, _)| n == e)
+                .map(|(_, o)| *o)
+            {
+                Some(Outcome::Unreachable | Outcome::Failed) => {
+                    if self.db.mark_author_stale(actor, now)? {
+                        self.community_diag.author_stale();
+                    }
+                }
+                Some(
+                    Outcome::Completed
+                    | Outcome::NotHosting
+                    | Outcome::BadData
+                    | Outcome::Busy
+                    | Outcome::Stopped,
+                ) => self.db.author_reached(actor)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,347 @@
+//! Authors' profiles passed on within communities (ADR 0047 item 5, as
+//! built in stage 4 part D): how Kim's node reaches the author of a post
+//! for its files.
+//!
+//! `community_authors` keeps the newest checked profile of each author of
+//! posts in communities the node carries, as its peers gave it: apart from
+//! `profiles`, so it shows in no list, search or people screen. A profile
+//! in `profiles` (someone the owner follows, say) counts too: the newer of
+//! the two is the one used and given. Posting in a community is what lets
+//! an author's profile go to its participating nodes (the maintainer,
+//! 2026-12-10), so a profile is given only for someone with a live post
+//! there, and one whose posts have all gone is dropped.
+//!
+//! `community_author_asks` says when each author lacking a profile, or
+//! whose node didn't answer where the profile said (stale), is due to be
+//! asked about: an hour after the first ask, then twice as long after each
+//! one, up to a day, until a newer profile comes. Both outlast restarts.
+
+use anyhow::{Context, Result};
+use iroh::PublicKey;
+use osp_proto::{BlobHash, Payload, SignedObject, community::CommunityId};
+use rusqlite::{OptionalExtension, params};
+
+use super::Db;
+
+/// The wait after the first ask about an author, doubled after each later
+/// one, up to `MAX_ASK_WAIT_MS`.
+pub(crate) const ASK_WAIT_MS: i64 = 60 * 60 * 1000;
+pub(crate) const MAX_ASK_WAIT_MS: i64 = 24 * ASK_WAIT_MS;
+
+/// Posts, as `community_live` names their scope.
+const CONTENT: &str = "content";
+
+impl Db {
+    /// Authors of `community`'s live posts to ask its peers about at
+    /// `now`, at most `limit`, the newest posts' first: those with no
+    /// profile held, or whose profile is stale, once due. Never `own`, and
+    /// nobody the owner blocked.
+    pub(crate) fn authors_to_ask(
+        &self,
+        community: &CommunityId,
+        own: &PublicKey,
+        now: i64,
+        limit: usize,
+    ) -> Result<Vec<PublicKey>> {
+        let actors: Vec<String> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare_cached(
+                "SELECT l.actor FROM community_live l
+                 LEFT JOIN community_author_asks a ON a.actor = l.actor
+                 WHERE l.community = ?1 AND l.scope = ?2 AND l.actor != ?3
+                   AND (a.actor IS NULL OR a.due_ms <= ?4)
+                   AND (COALESCE(a.stale, 0) = 1
+                        OR (NOT EXISTS (SELECT 1 FROM community_authors c WHERE c.actor = l.actor)
+                            AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.actor = l.actor)))
+                   AND NOT EXISTS (SELECT 1 FROM blocks b
+                                   WHERE b.kind = 'account' AND b.target = l.actor)
+                 GROUP BY l.actor
+                 ORDER BY MAX(l.published_ms) DESC
+                 LIMIT ?5",
+            )?;
+            stmt.query_map(
+                params![
+                    community.to_string(),
+                    CONTENT,
+                    own.to_string(),
+                    now,
+                    limit as i64
+                ],
+                |r| r.get(0),
+            )?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        actors
+            .into_iter()
+            .map(|a| a.parse().context("a stored author"))
+            .collect()
+    }
+
+    /// Notes that `authors` were asked about at `now`: each is due again
+    /// after its wait, twice the last one, up to a day.
+    pub(crate) fn note_authors_asked(&self, authors: &[PublicKey], now: i64) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO community_author_asks (actor, due_ms, tries, stale)
+                 VALUES (?1, ?2 + ?3, 1, 0)
+                 ON CONFLICT(actor) DO UPDATE SET
+                     due_ms = ?2 + MIN(?3 << MIN(tries, 5), ?4),
+                     tries = tries + 1",
+            )?;
+            for a in authors {
+                stmt.execute(params![a.to_string(), now, ASK_WAIT_MS, MAX_ASK_WAIT_MS])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Marks `actor`'s profile stale at `now`: their node didn't answer
+    /// where it said. They're asked about once due, at once if they weren't
+    /// lately. True if it wasn't stale already.
+    pub(crate) fn mark_author_stale(&self, actor: &PublicKey, now: i64) -> Result<bool> {
+        let changed = self.conn().execute(
+            "INSERT INTO community_author_asks (actor, due_ms, tries, stale)
+             VALUES (?1, ?2, 0, 1)
+             ON CONFLICT(actor) DO UPDATE SET stale = 1 WHERE stale = 0",
+            params![actor.to_string(), now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// `actor`'s node answered where their profile said: it isn't stale.
+    pub(crate) fn author_reached(&self, actor: &PublicKey) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM community_author_asks WHERE actor = ?1 AND stale = 1",
+            params![actor.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `actor` has a live post in `community` here.
+    pub(crate) fn is_community_author(
+        &self,
+        community: &CommunityId,
+        actor: &PublicKey,
+    ) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT 1 FROM community_live
+                 WHERE actor = ?1 AND community = ?2 AND scope = ?3 LIMIT 1",
+            )?
+            .query_row(
+                params![actor.to_string(), community.to_string(), CONTENT],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// The newest profile held of `actor`, from `community_authors` or
+    /// `profiles`, with its date in Unix milliseconds.
+    pub(crate) fn newest_author_profile(
+        &self,
+        actor: &PublicKey,
+    ) -> Result<Option<(SignedObject, i64)>> {
+        let passed_on: Option<(String, i64)> = self
+            .conn()
+            .query_row(
+                "SELECT signed, published_ms FROM community_authors WHERE actor = ?1",
+                params![actor.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let passed_on = passed_on
+            .map(|(signed, ms)| {
+                serde_json::from_str::<SignedObject>(&signed)
+                    .context("corrupt stored author's profile")
+                    .map(|obj| (obj, ms))
+            })
+            .transpose()?;
+        let followed = self.profile(actor)?.and_then(|obj| match obj.verify() {
+            Ok(Payload::Person(p)) if p.actor == *actor => {
+                osp_proto::parse_rfc3339_ms(&p.published).map(|ms| (obj, ms))
+            }
+            _ => None,
+        });
+        Ok(match (passed_on, followed) {
+            (Some(a), Some(b)) => Some(if b.1 > a.1 { b } else { a }),
+            (a, b) => a.or(b),
+        })
+    }
+
+    /// Keeps `obj`, `actor`'s profile dated `published_ms`, which the
+    /// caller checked and found newer than any held, and ends the asking
+    /// about them.
+    pub(crate) fn take_author_profile(
+        &self,
+        actor: &PublicKey,
+        obj: &SignedObject,
+        published_ms: i64,
+        now: i64,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO community_authors (actor, published_ms, signed, at_ms)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(actor) DO UPDATE SET
+                 published_ms = excluded.published_ms, signed = excluded.signed,
+                 at_ms = excluded.at_ms",
+            params![
+                actor.to_string(),
+                published_ms,
+                serde_json::to_string(obj)?,
+                now
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM community_author_asks WHERE actor = ?1",
+            params![actor.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The authors of `community`'s live records that use `blob`.
+    pub(crate) fn blob_authors(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+    ) -> Result<Vec<PublicKey>> {
+        let actors: Vec<String> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare_cached(
+                "SELECT DISTINCT l.actor FROM community_media m
+                 JOIN community_live l ON l.id = m.record
+                 WHERE m.community = ?1 AND m.blob = ?2",
+            )?;
+            stmt.query_map(params![community.to_string(), blob.to_string()], |r| {
+                r.get(0)
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        actors
+            .into_iter()
+            .map(|a| a.parse().context("a stored author"))
+            .collect()
+    }
+
+    /// Drops the profiles passed on, and the asks, of authors with no live
+    /// post here any more. Returns how many profiles went.
+    pub(crate) fn prune_community_authors(&self) -> Result<usize> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let gone = tx.execute(
+            "DELETE FROM community_authors WHERE NOT EXISTS (
+                 SELECT 1 FROM community_live l
+                 WHERE l.actor = community_authors.actor AND l.scope = ?1)",
+            params![CONTENT],
+        )?;
+        tx.execute(
+            "DELETE FROM community_author_asks WHERE NOT EXISTS (
+                 SELECT 1 FROM community_live l
+                 WHERE l.actor = community_author_asks.actor AND l.scope = ?1)",
+            params![CONTENT],
+        )?;
+        tx.commit()?;
+        Ok(gone)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use osp_proto::{Person, SecretKey};
+
+    use super::*;
+
+    const HOUR: i64 = ASK_WAIT_MS;
+
+    fn post(db: &Db, c: &CommunityId, id: &str, actor: &PublicKey, published_ms: i64) {
+        db.conn()
+            .execute(
+                "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
+                 VALUES (?1, ?2, 'fixture_note', 'content', ?3, ?4, 0)",
+                params![id, c.to_string(), actor.to_string(), published_ms],
+            )
+            .unwrap();
+    }
+
+    fn profile(key: &SecretKey, published_ms: i64) -> SignedObject {
+        let person = Person {
+            actor: key.public(),
+            name: "Alice".into(),
+            summary: None,
+            discoverable: false,
+            nodes: Vec::new(),
+            media_endpoints: Vec::new(),
+            icon: None,
+            attachment: Vec::new(),
+            published: osp_proto::rfc3339_from_ms(published_ms as u64),
+        };
+        SignedObject::sign(key, &Payload::Person(person)).unwrap()
+    }
+
+    /// Alice and Bob posted; Kim's own posts are never asked about. Alice,
+    /// asked about, waits an hour, then 2, then 4; her profile ends the
+    /// asking; her node not answering asks about her again at once, once;
+    /// her last post gone drops her profile.
+    #[test]
+    fn authors_are_asked_about_with_longer_waits_until_a_profile_comes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let c = CommunityId::from_bytes([1; 32]);
+        let (alice, bob, kim) = (
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+        );
+        let t = 1_800_000_000_000;
+        post(&db, &c, "a", &alice.public(), t - 10);
+        post(&db, &c, "b", &bob.public(), t - 20);
+        post(&db, &c, "k", &kim.public(), t);
+        let due = |at: i64| db.authors_to_ask(&c, &kim.public(), at, 16).unwrap();
+        assert_eq!(due(t), [alice.public(), bob.public()]);
+        assert_eq!(
+            db.authors_to_ask(&c, &kim.public(), t, 1).unwrap(),
+            [alice.public()]
+        );
+
+        let a = [alice.public()];
+        db.note_authors_asked(&a, t).unwrap();
+        assert_eq!(due(t + HOUR - 1), [bob.public()]);
+        assert_eq!(due(t + HOUR), [alice.public(), bob.public()]);
+        db.note_authors_asked(&a, t + HOUR).unwrap();
+        assert!(!due(t + 3 * HOUR - 1).contains(&alice.public()));
+        db.note_authors_asked(&a, t + 3 * HOUR).unwrap();
+        assert!(!due(t + 7 * HOUR - 1).contains(&alice.public()));
+        assert!(due(t + 7 * HOUR).contains(&alice.public()));
+
+        let hers = profile(&alice, t - 5);
+        db.take_author_profile(&alice.public(), &hers, t - 5, t + 7 * HOUR)
+            .unwrap();
+        assert_eq!(due(t + 8 * HOUR), [bob.public()]);
+        assert_eq!(
+            db.newest_author_profile(&alice.public())
+                .unwrap()
+                .map(|(_, ms)| ms),
+            Some(t - 5)
+        );
+        assert!(db.mark_author_stale(&alice.public(), t + 8 * HOUR).unwrap());
+        assert!(!db.mark_author_stale(&alice.public(), t + 8 * HOUR).unwrap());
+        assert_eq!(due(t + 8 * HOUR), [alice.public(), bob.public()]);
+        db.author_reached(&alice.public()).unwrap();
+        assert_eq!(due(t + 8 * HOUR), [bob.public()]);
+
+        assert!(db.is_community_author(&c, &alice.public()).unwrap());
+        db.conn()
+            .execute("DELETE FROM community_live WHERE id = 'a'", [])
+            .unwrap();
+        assert!(!db.is_community_author(&c, &alice.public()).unwrap());
+        assert_eq!(db.prune_community_authors().unwrap(), 1);
+        assert!(db.newest_author_profile(&alice.public()).unwrap().is_none());
+    }
+}

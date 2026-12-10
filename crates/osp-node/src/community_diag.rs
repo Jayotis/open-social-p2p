@@ -304,6 +304,12 @@ pub struct Selection {
     pub unreachable_fetch: u64,
     /// Such words ended by a later claim or confirmation of the copy.
     pub superseded: u64,
+    /// Authors' nodes offered as sources, after the peers (ADR 0047 item
+    /// 5), and their attempts.
+    #[serde(default)]
+    pub offered_author: u64,
+    #[serde(default)]
+    pub author: AttemptsByOutcome,
 }
 
 /// A whole community file fetched, and the source that sent it, while
@@ -563,6 +569,42 @@ pub struct Fills {
     pub online_ms: u64,
 }
 
+/// Authors' profiles passed on within communities (ADR 0047 item 5, stage
+/// 4 part D).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profiles {
+    /// `profiles` questions this node asked, answered and not, the authors
+    /// they named, and the profiles their answers held.
+    pub asked: u64,
+    pub answered: u64,
+    pub failed: u64,
+    pub authors_asked: u64,
+    pub received: u64,
+    /// Of those received: kept, newer than any held; no newer than one
+    /// held; and refused by a check (not asked for, not an author of a
+    /// post here, the signature or a revoked key, dated ahead, blocked).
+    pub taken: u64,
+    pub not_newer: u64,
+    pub refused: u64,
+    /// Questions this node answered, the profiles it gave, and questions
+    /// it gave none for as they didn't come from a community media
+    /// endpoint with its binding.
+    pub served_asks: u64,
+    pub served: u64,
+    pub unbound: u64,
+    /// Authors whose node couldn't be reached where their profile said, so
+    /// their peers are asked for a newer one.
+    pub stale: u64,
+}
+
+/// What became of one profile in an answer to `profiles`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileTaken {
+    Taken,
+    NotNewer,
+    Refused,
+}
+
 /// Each count of `ScarcityCounts`, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScarcityCount {
@@ -656,6 +698,9 @@ pub struct ConnsByKind {
     pub have: Conns,
     /// Introductions and referral asks: from the media endpoint.
     pub referral: Conns,
+    /// `profiles` questions: from the media endpoint.
+    #[serde(default)]
+    pub profile: Conns,
 }
 
 /// Time in one phase of `pull_communities`, over the rounds.
@@ -731,6 +776,8 @@ pub struct CommunityDiag {
     pub distribution: Distribution,
     #[serde(default)]
     pub fills: Fills,
+    #[serde(default)]
+    pub profiles: Profiles,
 }
 
 /// Why one try of a potential peer failed.
@@ -770,7 +817,7 @@ pub(crate) struct Diag {
     fetch_attempts: [[AtomicU64; Outcome::COUNT]; 2],
     haves: [AtomicU64; 6],
     work: [AtomicU64; 11],
-    conns: [ConnCounters; 3],
+    conns: [ConnCounters; 4],
     phases: [PhaseCounters; 11],
     /// Each potential peer's failed tries since its last success.
     failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
@@ -788,8 +835,8 @@ pub(crate) struct Diag {
     failed_by_sources: [AtomicU64; 5],
     piece_checks: [AtomicU64; 9],
     /// `Selection`'s counts, in its order, then its attempts by tier.
-    selection: [AtomicU64; 14],
-    selection_attempts: [[AtomicU64; Outcome::COUNT]; 3],
+    selection: [AtomicU64; 15],
+    selection_attempts: [[AtomicU64; Outcome::COUNT]; 4],
     /// Whole files fetched and who sent them, while decisions are
     /// recorded, until `osp-sim` takes them.
     served: Mutex<Vec<ServedFetch>>,
@@ -810,6 +857,8 @@ pub(crate) struct Diag {
     distribution: [AtomicU64; 12],
     /// `Fills`' counts, in its order.
     fills: [AtomicU64; 13],
+    /// `Profiles`' counts, in its order.
+    profiles: [AtomicU64; 12],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -955,6 +1004,7 @@ pub(crate) enum ConnKind {
     Pull = 0,
     Have = 1,
     Referral = 2,
+    Profile = 3,
 }
 
 /// How a connection attempt ended.
@@ -1236,6 +1286,51 @@ impl Diag {
         self.fills[12].fetch_add(online_ms.max(0) as u64, Relaxed);
     }
 
+    /// A `profiles` question asked about `authors`.
+    pub(crate) fn profiles_asked(&self, authors: usize) {
+        bump(&self.profiles[0]);
+        self.profiles[3].fetch_add(authors as u64, Relaxed);
+    }
+
+    /// A `profiles` question answered with `received` profiles, or not.
+    pub(crate) fn profiles_answered(&self, received: Option<usize>) {
+        match received {
+            Some(n) => {
+                bump(&self.profiles[1]);
+                self.profiles[4].fetch_add(n as u64, Relaxed);
+            }
+            None => bump(&self.profiles[2]),
+        }
+    }
+
+    /// What became of one profile received.
+    pub(crate) fn profile_taken(&self, t: ProfileTaken) {
+        bump(
+            &self.profiles[match t {
+                ProfileTaken::Taken => 5,
+                ProfileTaken::NotNewer => 6,
+                ProfileTaken::Refused => 7,
+            }],
+        );
+    }
+
+    /// A `profiles` question answered with `given` profiles, or, if it
+    /// didn't come from a bound community media endpoint, with none.
+    pub(crate) fn profiles_served(&self, given: Option<usize>) {
+        match given {
+            Some(n) => {
+                bump(&self.profiles[8]);
+                self.profiles[9].fetch_add(n as u64, Relaxed);
+            }
+            None => bump(&self.profiles[10]),
+        }
+    }
+
+    /// An author's node couldn't be reached where their profile said.
+    pub(crate) fn author_stale(&self) {
+        bump(&self.profiles[11]);
+    }
+
     /// A copy of `bytes` let go at once for a wanted file's room.
     pub(crate) fn turned_over(&self, bytes: u64) {
         bump(&self.distribution[9]);
@@ -1459,6 +1554,11 @@ impl Diag {
     /// source of it.
     pub(crate) fn no_source(&self) {
         bump(&self.selection[0]);
+    }
+
+    /// `n` authors' nodes offered as a download's last sources.
+    pub(crate) fn offered_authors(&self, n: usize) {
+        self.selection[14].fetch_add(n as u64, Relaxed);
     }
 
     /// A download's sources, as ranked.
@@ -1783,6 +1883,8 @@ impl Diag {
                     unreachable_check: c[11],
                     unreachable_fetch: c[12],
                     superseded: c[13],
+                    offered_author: c[14],
+                    author: by(3),
                 }
             },
             haves: Haves {
@@ -1810,6 +1912,7 @@ impl Diag {
                 pull: conn(0),
                 have: conn(1),
                 referral: conn(2),
+                profile: conn(3),
             },
             phases: Phases {
                 expire: phase(0),
@@ -1957,6 +2060,23 @@ impl Diag {
                     online_ms: f[12],
                 }
             },
+            profiles: {
+                let p = load(&self.profiles);
+                Profiles {
+                    asked: p[0],
+                    answered: p[1],
+                    failed: p[2],
+                    authors_asked: p[3],
+                    received: p[4],
+                    taken: p[5],
+                    not_newer: p[6],
+                    refused: p[7],
+                    served_asks: p[8],
+                    served: p[9],
+                    unbound: p[10],
+                    stale: p[11],
+                }
+            },
         }
     }
 }
@@ -2046,6 +2166,7 @@ tally!(CheckAllowance { rounds, rounds_node_spent, files_due, left_node, left_fi
 tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8, all_16 } max {});
 tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room } max {});
 tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
+tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(ScarcityCounts { enough, investigate, to_copy, unknown, eligible, eligible_no_holder, aged, early, deferrals_begun, eligible_to_copy, eligible_waited, closed_confirmed, closed_held, closed_gone, checks_investigate, checks_expiring, checks_other, not_hosting, not_hosting_fresh, partial, unreachable_kept } max {});
 
 macro_rules! tally_of {
@@ -2091,7 +2212,8 @@ tally_of!(BySource {
 tally_of!(ConnsByKind {
     pull,
     have,
-    referral
+    referral,
+    profile
 });
 tally_of!(Phases {
     expire,
@@ -2127,6 +2249,8 @@ impl Tally for Selection {
             unreachable_check: n(self.unreachable_check, o.unreachable_check),
             unreachable_fetch: n(self.unreachable_fetch, o.unreachable_fetch),
             superseded: n(self.superseded, o.superseded),
+            offered_author: n(self.offered_author, o.offered_author),
+            author: self.author.combine(&o.author, sub),
         }
     }
 }
@@ -2153,7 +2277,8 @@ tally_of!(CommunityDiag {
     eligible,
     scarcity,
     distribution,
-    fills
+    fills,
+    profiles
 });
 
 impl CommunityDiag {

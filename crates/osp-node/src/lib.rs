@@ -13,6 +13,7 @@ mod carrier;
 mod client;
 mod cluster;
 pub mod community;
+mod community_authors;
 mod community_budget;
 mod community_copies;
 mod community_diag;

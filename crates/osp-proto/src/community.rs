@@ -621,7 +621,23 @@ pub enum CommunityRequest {
     /// clock only: records are public, so no earlier request could show the
     /// asker carries the community. Asking is never work.
     Worker { community: CommunityId, day: i64 },
+    /// The newest signed profile the answering node holds of each of
+    /// `authors`, at most [`MAX_PROFILES`], so a post's author can be
+    /// reached for its files (ADR 0047 §5): only of someone with posts in
+    /// `community` there, its own owner included. Posting in a community
+    /// lets the profile go to the community's participating nodes, and to
+    /// nobody else (the maintainer, 2026-12-10), so it's asked from the
+    /// asking node's community media endpoint, with `from`, that
+    /// endpoint's binding (ADR 0024); anyone else gets none.
+    Profiles {
+        community: CommunityId,
+        authors: Vec<PublicKey>,
+        from: crate::EndpointBinding,
+    },
 }
+
+/// Most authors asked about in one `profiles`.
+pub const MAX_PROFILES: usize = 16;
 
 /// Most peers named in one answer to `peers`.
 pub const MAX_REFERRALS: usize = 8;
@@ -702,6 +718,12 @@ pub enum CommunityResponse {
         assignment: crate::work::DayAssignment,
         profile: crate::SignedObject,
     },
+    /// The answer to `profiles`: those it holds and may give, as signed,
+    /// up to [`MAX_GET_PAGE_BYTES`] (at least one). The asking node checks
+    /// each as a follower checks an author who moved.
+    Profiles {
+        profiles: Vec<crate::SignedObject>,
+    },
     Error {
         message: String,
     },
@@ -761,6 +783,34 @@ mod tests {
         }
         let read: Before = serde_json::from_str(&json).unwrap();
         assert!(matches!(read, Before::Introduced));
+    }
+
+    /// A `profiles` question at its largest, with its binding, is well
+    /// within what the community protocol reads of a question.
+    #[test]
+    fn the_largest_profiles_question_fits_a_request() {
+        let (node, media) = (key(1), key(2));
+        let from = crate::EndpointBinding::new(
+            &node,
+            &media,
+            crate::EndpointKind::Media,
+            1_700_000_000_000,
+        );
+        let req = CommunityRequest::Profiles {
+            community: some_community(),
+            authors: (0..MAX_PROFILES as u8).map(|i| key(i).public()).collect(),
+            from,
+        };
+        let len = serde_json::to_vec(&req).unwrap().len();
+        assert!(
+            len * 8 <= crate::social::MAX_REQUEST_LEN as usize,
+            "{len} bytes"
+        );
+        let back: CommunityRequest =
+            serde_json::from_slice(&serde_json::to_vec(&req).unwrap()).unwrap();
+        assert!(
+            matches!(back, CommunityRequest::Profiles { authors, .. } if authors.len() == MAX_PROFILES)
+        );
     }
 
     #[test]
