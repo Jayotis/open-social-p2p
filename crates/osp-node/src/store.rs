@@ -225,6 +225,9 @@ pub(crate) struct ContentStore {
     /// With `SimSettings::serve_share`: the share of each file's chunks
     /// served, and the salt that picks which.
     serve_share: OnceLock<(f64, u64)>,
+    /// With `SimSettings::community_file_copies_an_hour`: the most whole
+    /// copies of one community file sent an hour.
+    file_copies: OnceLock<usize>,
     /// What's been sent for communities, by kind.
     pub(crate) traffic: Arc<crate::community_traffic::Counters>,
 }
@@ -263,6 +266,7 @@ impl ContentStore {
             max_sources: max_sources.max(1),
             large_places: OnceLock::new(),
             serve_share: OnceLock::new(),
+            file_copies: OnceLock::new(),
             traffic: Arc::default(),
         };
         this.reconcile().await?;
@@ -300,7 +304,8 @@ impl ContentStore {
     ) -> (ServedBlobs, JoinHandle<()>) {
         let pacer = (serving.max_upload_mbps > 0).then(|| Pacer::new(serving.max_upload_mbps));
         let (events, rx) = EventSender::channel(64, EVENT_MASK);
-        let places = Places::new(serving.max_upload_mbps);
+        let mut places = Places::new(serving.max_upload_mbps);
+        places.sends = FileSends::new(self.file_copies.get().copied().unwrap_or(0));
         let _ = self.large_places.set(places.large.clone());
         let connections = Connections::default();
         // With a cap, nothing is measured.
@@ -781,6 +786,13 @@ impl ContentStore {
     pub(crate) fn serve_only(&self, share: f64) {
         let salt = (crate::sync::random_fraction() * u64::MAX as f64) as u64;
         let _ = self.serve_share.set((share, salt));
+    }
+
+    /// Sends at most `copies` whole copies of one community file an hour
+    /// from now on, besides to the owner's followers and devices: past
+    /// them, a request is refused as busy (`FileSends`). Before `protocol`.
+    pub(crate) fn limit_file_copies(&self, copies: usize) {
+        let _ = self.file_copies.set(copies);
     }
 
     /// Space free on the disk the blobs are on, if it can be read.
@@ -2415,6 +2427,8 @@ async fn enforce_serving_rules(
     while let Some(msg) = rx.recv().await {
         let mut community_only = false;
         let mut request_id = None;
+        // The blob's size and the bytes asked for, for `sends`.
+        let mut asked = None;
         // Requests for data: who asked, whether the rules allow it, whether
         // it is small, the large blob it is for and whether it asks for
         // only part of it, and the channels for the answer and for news of
@@ -2451,6 +2465,7 @@ async fn enforce_serving_rules(
                     }
                     _ => true,
                 };
+                asked = size.map(|s| (s, sent_between(&ranges, 0, s)));
                 let (ok, part) = (size.is_some() && partial_ok, !whole);
                 let served = ok.then_some(request.hash);
                 request_id = Some((msg.inner.connection_id, msg.inner.request_id));
@@ -2510,6 +2525,22 @@ async fn enforce_serving_rules(
         };
         if !allowed {
             answer.send(verdict(false)).await.ok();
+            continue;
+        }
+        // Past the whole copies of a community file it sends an hour, the
+        // node is busy for that file at once, and the node fetching asks
+        // another holder. A piece check isn't a copy; the owner's
+        // followers and devices aren't held to it.
+        if let (true, false, Some(hash), Some((size, bytes))) =
+            (community_only, check, served, asked)
+            && !is_follower_or_device(&db, peer)
+            && !places.sends.take(hash, size, bytes, now_ms())
+        {
+            debug!(?peer, hash = %hash.fmt_short(), "busy: the file's copies for the hour are sent");
+            answer.send(Err(AbortReason::RateLimited)).await.ok();
+            if let Some(peer) = peer {
+                peers::record(&db, &public_of(&db, peer), Event::RefusedBusy);
+            }
             continue;
         }
         let key = peer.zip(large);
@@ -2645,6 +2676,53 @@ async fn enforce_serving_rules(
     }
 }
 
+/// What's been sent of each community file over the last hour, for the
+/// most whole copies of one file a node sends an hour
+/// (`ContentStore::limit_file_copies`). Counted when a request is taken,
+/// at what it asks for, so a transfer that ends early still counts in
+/// full: the limit errs toward refusing.
+struct FileSends {
+    /// Whole copies of one file an hour; 0 for no limit.
+    copies: u64,
+    /// By file: when each request was taken, in Unix ms, and its bytes.
+    sent: HashMap<Hash, VecDeque<(i64, u64)>>,
+}
+
+/// How far back `FileSends` counts.
+const FILE_SENDS_OVER_MS: i64 = 60 * 60 * 1000;
+
+impl FileSends {
+    fn new(copies: usize) -> Self {
+        Self {
+            copies: copies as u64,
+            sent: HashMap::new(),
+        }
+    }
+
+    /// Whether `bytes` more of `hash`, a file of `size` bytes, may be sent
+    /// at `now`: while less than the limit's whole copies of it were taken
+    /// in the hour before. If so, they count from now.
+    fn take(&mut self, hash: Hash, size: u64, bytes: u64, now: i64) -> bool {
+        if self.copies == 0 {
+            return true;
+        }
+        let since = now - FILE_SENDS_OVER_MS;
+        self.sent.retain(|_, taken| {
+            while taken.front().is_some_and(|(at, _)| *at <= since) {
+                taken.pop_front();
+            }
+            !taken.is_empty()
+        });
+        let taken = self.sent.entry(hash).or_default();
+        let total: u64 = taken.iter().map(|(_, b)| b).sum();
+        if total >= self.copies.saturating_mul(size.max(1)) {
+            return false;
+        }
+        taken.push_back((now, bytes));
+        true
+    }
+}
+
 /// Places kept for a moment for nodes whose transfer of part of a blob
 /// just ended (`KEEP_PLACES`).
 #[derive(Clone, Default)]
@@ -2708,6 +2786,8 @@ struct Places {
     small: Arc<Semaphore>,
     per_node: HashMap<Option<EndpointId>, Arc<Semaphore>>,
     kept: KeptPlaces,
+    /// Whole copies of one community file sent an hour.
+    sends: FileSends,
 }
 
 impl Places {
@@ -2718,6 +2798,7 @@ impl Places {
             small: Arc::new(Semaphore::new(MAX_SMALL_TRANSFERS)),
             per_node: HashMap::new(),
             kept: KeptPlaces::default(),
+            sends: FileSends::new(0),
         }
     }
 
@@ -3259,6 +3340,28 @@ mod tests {
         assert_eq!(places(0), (2, 1));
         // Small files keep their own places.
         assert_eq!(Places::new(1).small.available_permits(), 8);
+    }
+
+    /// With room for 2 whole copies of a file an hour, a third is refused
+    /// until the first is an hour old; parts count by their bytes; other
+    /// files count apart; with no limit, nothing is refused.
+    #[test]
+    fn whole_copies_of_one_file_an_hour_are_limited() {
+        let (one, two) = (Hash::new(b"one"), Hash::new(b"two"));
+        let min = 60_000;
+        let mut sends = FileSends::new(2);
+        assert!(sends.take(one, 100, 100, 0));
+        assert!(sends.take(one, 100, 50, 10 * min));
+        assert!(sends.take(one, 100, 50, 20 * min));
+        assert!(!sends.take(one, 100, 100, 30 * min), "2 copies sent");
+        assert!(sends.take(two, 100, 100, 30 * min));
+        // The first copy is an hour old: one copy's room again.
+        assert!(sends.take(one, 100, 100, 60 * min));
+        assert!(!sends.take(one, 100, 1, 61 * min));
+        let mut none = FileSends::new(0);
+        for at in 0..10 {
+            assert!(none.take(one, 100, 100, at));
+        }
     }
 
     #[test]

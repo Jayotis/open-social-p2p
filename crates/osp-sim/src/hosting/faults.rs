@@ -117,6 +117,9 @@ pub struct Settings {
     /// Files a node's plan may hold room for at once, while copies are let
     /// go for them: the node's own (8) unless set.
     pub room_files: usize,
+    /// Most whole copies of one file a node sends an hour: the node's own
+    /// (none) unless set.
+    pub file_copies: usize,
 }
 
 fn bit(n: usize) -> u64 {
@@ -236,6 +239,10 @@ pub struct Meta {
     /// setting).
     #[serde(default = "one")]
     pub room_files: usize,
+    /// Most whole copies of one file a node sends an hour, 0 for no limit
+    /// (none in runs before the setting).
+    #[serde(default)]
+    pub file_copies: usize,
 }
 
 fn one() -> usize {
@@ -258,6 +265,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         own_community_rounds: false,
         scarcity: s.scarcity,
         community_room_files: s.room_files,
+        community_file_copies_an_hour: s.file_copies,
         ..SimSettings::default()
     };
     // What the colluders claim, and the late liar: Sub-03's targets, as
@@ -355,6 +363,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         quota_mb: s.quota_mb,
         scarcity: s.scarcity.to_string(),
         room_files: s.room_files,
+        file_copies: s.file_copies,
         hour0_ms: t0,
         ..Meta::default()
     };
@@ -908,11 +917,14 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
     if meta.room_files != 1 {
         run.push_str(&format!(", room for {} files", meta.room_files));
     }
+    if meta.file_copies != 0 {
+        run.push_str(&format!(", {} copies of a file an hour", meta.file_copies));
+    }
     let mut key = Key::new("faults", run);
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "# ADR 0051's fault world, variant {}\n\nSeed {}, {} hours from {} UTC, {} files, budgets {} MiB, {} s of wall time. The correlated departure: {} (back after {RETURN_AFTER_HOURS} hours: {}). Files a node's plan may hold room for at once: {}.\n",
+        "# ADR 0051's fault world, variant {}\n\nSeed {}, {} hours from {} UTC, {} files, budgets {} MiB, {} s of wall time. The correlated departure: {} (back after {RETURN_AFTER_HOURS} hours: {}). Files a node's plan may hold room for at once: {}. Whole copies of one file a node sends an hour: {}.\n",
         meta.scarcity.to_uppercase(),
         meta.seed,
         hours.len(),
@@ -930,7 +942,12 @@ pub fn analyze(meta: &Meta, files: &[File], hours: &[Hour], logged: &[Logged]) -
             .map(|&n| name(n))
             .collect::<Vec<_>>()
             .join(", "),
-        meta.room_files
+        meta.room_files,
+        if meta.file_copies == 0 {
+            "no limit".to_string()
+        } else {
+            meta.file_copies.to_string()
+        }
     );
     let Some(last) = hours.last() else {
         return (out, key);

@@ -110,6 +110,11 @@ enum Part {
         /// amendment of 2026-12-09.
         #[arg(long, default_value_t = SimSettings::default().community_room_files)]
         room_files: usize,
+        /// Most whole copies of one file a node sends an hour, so later
+        /// fetchers copy from the first copies: the node's own (0, none)
+        /// unless set.
+        #[arg(long, default_value_t = SimSettings::default().community_file_copies_an_hour)]
+        file_copies: usize,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -136,6 +141,11 @@ enum Part {
         /// Files a node's plan may hold room for at once, as with `growth`.
         #[arg(long, default_value_t = SimSettings::default().community_room_files)]
         room_files: usize,
+        /// Most whole copies of one file a node sends an hour, so later
+        /// fetchers copy from the first copies: the node's own (0, none)
+        /// unless set.
+        #[arg(long, default_value_t = SimSettings::default().community_file_copies_an_hour)]
+        file_copies: usize,
     },
     /// The fault world's report again, from what a run under `--dir` saved.
     FaultsTable {
@@ -262,6 +272,7 @@ async fn main() -> Result<()> {
             scarcity,
             join_days,
             room_files,
+            file_copies,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -277,6 +288,7 @@ async fn main() -> Result<()> {
                 scarcity,
                 join_days,
                 room_files,
+                file_copies,
             };
             println!("{}", growth::run(&s).await?);
         }
@@ -289,6 +301,7 @@ async fn main() -> Result<()> {
             scarcity,
             clock_start,
             room_files,
+            file_copies,
         } => {
             empty(&dir)?;
             let s = faults::Settings {
@@ -299,6 +312,7 @@ async fn main() -> Result<()> {
                 scarcity,
                 clock_start,
                 room_files,
+                file_copies,
             };
             println!("{}", faults::run(&s).await?);
         }
