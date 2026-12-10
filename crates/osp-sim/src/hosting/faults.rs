@@ -802,7 +802,9 @@ fn log(
         },
         // A `have` is counted as it comes; a file with no room is asked
         // about every round, and nothing here uses it.
-        CommunityDecision::Have { .. } | CommunityDecision::NoRoom { .. } => return None,
+        CommunityDecision::Have { .. }
+        | CommunityDecision::NoRoom { .. }
+        | CommunityDecision::FillEnded { .. } => return None,
     })
 }
 

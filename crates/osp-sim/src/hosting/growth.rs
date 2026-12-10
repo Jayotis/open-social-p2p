@@ -1898,22 +1898,25 @@ fn states_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
 fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
     let _ = writeln!(
         out,
-        "\nTransfers by cause: files of new posts, fetched before anyone looks at them, and files owners opened; picked, fetched from another node, and MB fetched. Copies let go at once for a wanted file's room, and wanted files no copy could go for.\n"
+        "\nTransfers by cause: files of new posts, fetched before anyone looks at them; files newcomers' first fills found; and files owners opened. Picked, fetched from another node, and MB fetched. Copies let go at once for a wanted file's room, and wanted files no copy could go for.\n"
     );
     let _ = writeln!(
         out,
-        "| Day | New: picked / fetched / MB | Opened: picked / fetched / MB | Let go for room (MB) | No room |"
+        "| Day | New: picked / fetched / MB | First fill: picked / fetched / MB | Opened: picked / fetched / MB | Let go for room (MB) | No room |"
     );
-    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
     let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
     for (day, c) in days {
         let d = &c.distribution;
         let _ = writeln!(
             out,
-            "| {day} | {} / {} / {:.0} | {} / {} / {:.0} | {} ({:.0}) | {} |",
+            "| {day} | {} / {} / {:.0} | {} / {} / {:.0} | {} / {} / {:.0} | {} ({:.0}) | {} |",
             d.new_picked,
             d.new_done,
             mb(d.new_bytes),
+            d.fill_picked,
+            d.fill_done,
+            mb(d.fill_bytes),
             d.opened_picked,
             d.opened_done,
             mb(d.opened_bytes),
@@ -1922,6 +1925,29 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
             d.no_room
         );
     }
+    let f = days
+        .values()
+        .fold(CommunityDiag::default(), |a, c| a.plus(c))
+        .fills;
+    let ended = f.ended_full + f.ended_covered + f.ended_deadline;
+    let _ = writeln!(
+        out,
+        "\n- First fills: {} begun, {} ended ({} full, {} every file asked about, {} out of time), after {:.1} hours online on average. {} `have` questions, {} answered, about {} files, {} said held. At their ends they knew {} files ({} held by none of the peers asked, {} by one) and left {} unknown.",
+        f.begun,
+        ended,
+        f.ended_full,
+        f.ended_covered,
+        f.ended_deadline,
+        f.online_ms as f64 / 3_600_000.0 / ended.max(1) as f64,
+        f.asked,
+        f.answered,
+        f.files_asked,
+        f.files_held,
+        f.known,
+        f.held_by_none,
+        f.held_by_one,
+        f.unknown
+    );
 }
 
 /// Whether the run's nodes kept ADR 0051's states: variants B to E.

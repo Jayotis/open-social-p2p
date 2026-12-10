@@ -21,6 +21,8 @@ pub(crate) enum Why {
     New,
     /// The owner opened it.
     Opened,
+    /// A newcomer's first fill found few peers hold it (`db::community_fill`).
+    Fill,
 }
 
 /// A file the node lacks and wants.
@@ -142,7 +144,8 @@ impl Db {
 
     /// Notes that this node holds `blob` for `community` at `now`, fetched or
     /// found already here: it came, and counts as used now. Returns why it
-    /// was wanted: opened, if the owner opened it, or else new.
+    /// was wanted: opened, if the owner opened it; the fill's, if its first
+    /// fill picked it; or else new.
     pub(crate) fn note_community_fetched(
         &self,
         community: &CommunityId,
@@ -158,10 +161,10 @@ impl Db {
             params![community.to_string(), blob.to_string(), now],
             |r| r.get(0),
         )?;
-        Ok(if why == "opened" {
-            Why::Opened
-        } else {
-            Why::New
+        Ok(match why.as_str() {
+            "opened" => Why::Opened,
+            "fill" => Why::Fill,
+            _ => Why::New,
         })
     }
 
