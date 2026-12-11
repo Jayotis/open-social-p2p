@@ -1,8 +1,11 @@
 //! What a node has sent for communities since it started, by kind: records
-//! and their lists, `have` answers, whole files and other parts of files,
+//! and their lists, `have` answers, authors' profiles, hosting
+//! notifications and their answers, whole files and other parts of files,
 //! and piece checks (ADR 0047 §4.6). In memory only; the measured run reads
 //! it (`Node::community_traffic`) to tell whose upload a community leans on.
-//! Answers are counted at their encoded size, files at the payload sent.
+//! Answers and notifications are counted at their encoded size, files at
+//! the payload sent. With them, what the node's fetches cost in
+//! connections: those opened, and those it couldn't make.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -27,6 +30,21 @@ pub struct CommunityTraffic {
     /// One-chunk requests, as piece checks make: bytes, and requests.
     pub check_bytes: u64,
     pub checks: u64,
+    /// `profiles` answers (ADR 0047 item 5, part D): bytes.
+    #[serde(default)]
+    pub profile_bytes: u64,
+    /// Hosting notifications sent, and `hosting` and `who_hosts` answers
+    /// (part E): bytes.
+    #[serde(default)]
+    pub hosting_bytes: u64,
+    /// Connections the node's downloads opened, whatever for (a pool's
+    /// connection kept from before isn't counted again), and attempts that
+    /// couldn't connect: out of reach, out of time connecting, or turned
+    /// away at once as busy.
+    #[serde(default)]
+    pub connects: u64,
+    #[serde(default)]
+    pub connects_failed: u64,
 }
 
 impl CommunityTraffic {
@@ -44,6 +62,29 @@ impl CommunityTraffic {
                 .saturating_sub(earlier.other_media_bytes),
             check_bytes: self.check_bytes.saturating_sub(earlier.check_bytes),
             checks: self.checks.saturating_sub(earlier.checks),
+            profile_bytes: self.profile_bytes.saturating_sub(earlier.profile_bytes),
+            hosting_bytes: self.hosting_bytes.saturating_sub(earlier.hosting_bytes),
+            connects: self.connects.saturating_sub(earlier.connects),
+            connects_failed: self.connects_failed.saturating_sub(earlier.connects_failed),
+        }
+    }
+
+    /// This and `other` together.
+    pub fn plus(&self, other: &Self) -> Self {
+        Self {
+            record_bytes: self.record_bytes + other.record_bytes,
+            records: self.records + other.records,
+            have_bytes: self.have_bytes + other.have_bytes,
+            haves: self.haves + other.haves,
+            media_bytes: self.media_bytes + other.media_bytes,
+            whole_files: self.whole_files + other.whole_files,
+            other_media_bytes: self.other_media_bytes + other.other_media_bytes,
+            check_bytes: self.check_bytes + other.check_bytes,
+            checks: self.checks + other.checks,
+            profile_bytes: self.profile_bytes + other.profile_bytes,
+            hosting_bytes: self.hosting_bytes + other.hosting_bytes,
+            connects: self.connects + other.connects,
+            connects_failed: self.connects_failed + other.connects_failed,
         }
     }
 }
@@ -60,6 +101,10 @@ pub(crate) struct Counters {
     other_media_bytes: AtomicU64,
     check_bytes: AtomicU64,
     checks: AtomicU64,
+    profile_bytes: AtomicU64,
+    hosting_bytes: AtomicU64,
+    connects: AtomicU64,
+    connects_failed: AtomicU64,
 }
 
 /// What a blob transfer was, by what it asked for.
@@ -83,6 +128,24 @@ impl Counters {
     pub(crate) fn have(&self, bytes: usize) {
         self.have_bytes.fetch_add(bytes as u64, Relaxed);
         self.haves.fetch_add(1, Relaxed);
+    }
+
+    pub(crate) fn profiles(&self, bytes: usize) {
+        self.profile_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+
+    pub(crate) fn hosting(&self, bytes: usize) {
+        self.hosting_bytes.fetch_add(bytes as u64, Relaxed);
+    }
+
+    /// A download opened a connection.
+    pub(crate) fn connected(&self) {
+        self.connects.fetch_add(1, Relaxed);
+    }
+
+    /// A download couldn't connect.
+    pub(crate) fn connect_failed(&self) {
+        self.connects_failed.fetch_add(1, Relaxed);
     }
 
     pub(crate) fn blob(&self, sent: Sent, bytes: u64) {
@@ -114,6 +177,10 @@ impl Counters {
             other_media_bytes: self.other_media_bytes.load(Relaxed),
             check_bytes: self.check_bytes.load(Relaxed),
             checks: self.checks.load(Relaxed),
+            profile_bytes: self.profile_bytes.load(Relaxed),
+            hosting_bytes: self.hosting_bytes.load(Relaxed),
+            connects: self.connects.load(Relaxed),
+            connects_failed: self.connects_failed.load(Relaxed),
         }
     }
 }
@@ -131,6 +198,10 @@ mod tests {
         c.blob(Sent::Community { whole: true }, 4096);
         c.blob(Sent::Community { whole: false }, 2048);
         c.blob(Sent::Other, 100);
+        c.profiles(300);
+        c.hosting(200);
+        c.connected();
+        c.connect_failed();
         let first = c.now();
         assert_eq!(
             first,
@@ -144,6 +215,10 @@ mod tests {
                 other_media_bytes: 100,
                 check_bytes: 1024,
                 checks: 1,
+                profile_bytes: 300,
+                hosting_bytes: 200,
+                connects: 1,
+                connects_failed: 1,
             }
         );
         c.have(10);

@@ -24,6 +24,12 @@
 //! A trial (`Settings::trial_hours`) sizes the run first: every subscriber
 //! joins in the first hour, Alice has posted three days of files, and the
 //! harness runs a few hours and says how long the whole run would take.
+//!
+//! For stage 4 as amended (the marks accepted on 2026-12-10), owners open
+//! files: each subscriber online opens 5 a day at random times, 3 posted in
+//! the last 2 days and 2 older, picked at random (`Opens`). Their own seed
+//! draws them, so a control run with one setting changed opens the same
+//! files at the same times.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -89,6 +95,21 @@ const TRY_WAIT: Duration = Duration::from_secs(10);
 /// Mixed into the seed for the samples' own random choices, so sampling
 /// leaves the run's joins and absences as they were.
 const SAMPLE_SEED: u64 = 0x5a3b_1e5f;
+/// Files each subscriber online opens a day (4.6, the maintainer,
+/// 2026-12-10): posted in the last `RECENT_HOURS`, and older.
+const OPENS_RECENT: usize = 3;
+const OPENS_OLDER: usize = 2;
+const RECENT_HOURS: i64 = 48;
+/// Mixed into the seed for the opens' own draws, as `SAMPLE_SEED` is.
+const OPEN_SEED: u64 = 0x09e7_f11e;
+/// The failed asks a subscriber a day may average: the timed survey's
+/// questions (4.6, part 1 and part 8).
+const FAILED_ASKS_A_DAY: f64 = 1100.0;
+/// A new post's file should be held within this many hours of posting
+/// by `REACH_SHARE` of the subscribers online throughout, from this day.
+const REACH_HOURS: i64 = 6;
+const REACH_SHARE: f64 = 0.95;
+const REACH_FROM_DAY: i64 = 3;
 
 pub struct Settings {
     pub dir: PathBuf,
@@ -127,9 +148,17 @@ pub struct Settings {
     /// Whether subscribers send hosting notifications and ask a busy
     /// author `who_hosts` (ADR 0047, part E): off for 4.6's control.
     pub notifications: bool,
+    /// Whether owners open files (4.6 as amended): off when counting, as
+    /// the runs before it had none.
+    pub opens: bool,
 }
 
 impl Settings {
+    /// Whether owners open files.
+    fn opens(&self) -> bool {
+        self.opens && !self.counts()
+    }
+
     /// Whether the nodes count copies.
     fn counts(&self) -> bool {
         self.counting || self.scarcity != Scarcity::A
@@ -338,6 +367,12 @@ pub struct Decisions {
     /// Copies turnover let go, by what last counted as their use.
     #[serde(default)]
     pub let_go: ByUse,
+    /// Files the owners opened (4.6 as amended).
+    #[serde(default)]
+    pub opens: Opens,
+    /// The subscriber with the most failed asks.
+    #[serde(default)]
+    pub most_failed: Option<MostFailed>,
 }
 
 /// Whole files sent, by why the fetching node wanted them (ADR 0047, part
@@ -357,12 +392,14 @@ pub struct Sends {
 }
 
 /// What last counted as a copy's use, as turnover orders copies by it
-/// (ADR 0047, part F): it came to the node; it was sent to a node whose
-/// owner opened it; it was sent to a node that fetched it on its own (a
-/// new post's, the fill's). Unknown: nothing the harness saw. This world's
-/// owners open no files, so none is last used as its owner opened it.
+/// (ADR 0047, part F): its owner opened it; it came to the node; it was
+/// sent to a node whose owner opened it; it was sent to a node that fetched
+/// it on its own (a new post's, the fill's). Unknown: nothing the harness
+/// saw.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ByUse {
+    #[serde(default)]
+    pub opened: usize,
     pub came: usize,
     pub sent_viewing: usize,
     pub sent_automatic: usize,
@@ -372,6 +409,7 @@ pub struct ByUse {
 /// One copy's last use, as the harness saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Use {
+    Opened,
     Came,
     SentViewing,
     SentAutomatic,
@@ -380,6 +418,7 @@ enum Use {
 impl ByUse {
     fn note(&mut self, last: Option<Use>) {
         match last {
+            Some(Use::Opened) => self.opened += 1,
             Some(Use::Came) => self.came += 1,
             Some(Use::SentViewing) => self.sent_viewing += 1,
             Some(Use::SentAutomatic) => self.sent_automatic += 1,
@@ -388,7 +427,7 @@ impl ByUse {
     }
 
     fn total(&self) -> usize {
-        self.came + self.sent_viewing + self.sent_automatic + self.unknown
+        self.opened + self.came + self.sent_viewing + self.sent_automatic + self.unknown
     }
 }
 
@@ -414,6 +453,9 @@ impl Uses {
         match d {
             CommunityDecision::Fetch { blob, why, .. } => {
                 self.wanted.insert((by, *blob), *why);
+                if *why == FetchWhy::Opened {
+                    day.opens.fetches += 1;
+                }
             }
             CommunityDecision::Attempt {
                 blob,
@@ -441,7 +483,13 @@ impl Uses {
                     };
                     self.last.insert((server, *blob), used);
                 }
-                self.last.insert((by, *blob), Use::Came);
+                // A copy fetched as its owner opened it was used for that.
+                let used = if why == Some(FetchWhy::Opened) {
+                    Use::Opened
+                } else {
+                    Use::Came
+                };
+                self.last.insert((by, *blob), used);
             }
             CommunityDecision::TurnedOver { blob, .. } => {
                 day.let_go.note(self.last.remove(&(by, *blob)));
@@ -575,6 +623,42 @@ pub struct Day {
     /// Who reaches whom at the day's end (run E).
     #[serde(default)]
     pub graph: Graph,
+    /// The network since the run began, at the day's end: packets, bytes,
+    /// and those sent to a node away.
+    #[serde(default)]
+    pub net: NetSeen,
+}
+
+/// The network's counts at one moment, as `Day::net` keeps them.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct NetSeen {
+    pub packets: u64,
+    pub bytes: u64,
+    pub to_away: u64,
+    pub to_away_bytes: u64,
+}
+
+/// Files the owners opened in a day (4.6 as amended).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Opens {
+    /// Opened: of files posted in the last 2 days, and older.
+    pub recent: usize,
+    pub older: usize,
+    /// Not opened: the owner's node was away, or no file was old enough.
+    pub away: usize,
+    pub none: usize,
+    /// Fetches the nodes picked as their owners opened the file.
+    pub fetches: usize,
+}
+
+/// The subscriber that made the most failed asks in a day, and how they
+/// ended, by why the file was wanted (part F).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MostFailed {
+    pub node: usize,
+    pub new: AskOutcomes,
+    pub opened: AskOutcomes,
+    pub fill: AskOutcomes,
 }
 
 /// A file Alice posted.
@@ -646,6 +730,9 @@ pub struct Saved {
     /// as their use (part F).
     #[serde(default)]
     pub kept_at_end: ByUse,
+    /// Whether owners opened files (4.6 as amended): none did before.
+    #[serde(default)]
+    pub opens: bool,
 }
 
 fn yes() -> bool {
@@ -700,6 +787,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         file_copies: s.file_copies,
         counting: s.counts(),
         notifications: s.notifications && !s.counts(),
+        opens: s.opens(),
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -743,6 +831,10 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut last_reachable: Vec<Vec<usize>> = Vec::new();
     let mut follow = Follow::new(s.scarcity != Scarcity::A);
     let mut uses = Uses::default();
+    let mut open_rng = Rng::new(s.seed ^ OPEN_SEED);
+    // The day's opens, by the round of the day they're due in: who opens,
+    // the draw that picks the file, and whether it's a recent one.
+    let mut opens_due: BTreeMap<i64, Vec<(usize, u64, bool)>> = BTreeMap::new();
 
     for hour in 0..total_hours {
         let (day, hh) = (hour / 24, hour % 24);
@@ -759,6 +851,21 @@ pub async fn run(s: &Settings) -> Result<String> {
             if until <= hour {
                 peers[n].set_online(true);
                 away_until.remove(&n);
+            }
+        }
+        // The day's opens, drawn for every subscriber, joined or not, so the
+        // draws don't depend on what happens in the run.
+        if hh == 0 && s.opens() {
+            opens_due.clear();
+            for n in 1..=s.subscribers {
+                for k in 0..OPENS_RECENT + OPENS_OLDER {
+                    let round = open_rng.below((24 * ROUNDS_AN_HOUR) as usize) as i64;
+                    let pick = open_rng.next_u64();
+                    opens_due
+                        .entry(round)
+                        .or_default()
+                        .push((n, pick, k < OPENS_RECENT));
+                }
             }
         }
         // Alice's file for the hour.
@@ -843,6 +950,40 @@ pub async fn run(s: &Settings) -> Result<String> {
                     away_until.insert(n, back);
                     debug!(node = name(n), back, "goes away");
                 }
+            }
+            // Owners open files, before the round.
+            for (n, pick, recent) in opens_due
+                .remove(&(hh * ROUNDS_AN_HOUR + r))
+                .unwrap_or_default()
+            {
+                if n >= peers.len() {
+                    continue;
+                }
+                let o = &mut decisions.opens;
+                if !peers[n].online() {
+                    o.away += 1;
+                    continue;
+                }
+                let from: Vec<usize> = (0..saved.files.len())
+                    .filter(|&f| {
+                        let posted = saved.files[f].posted_hour;
+                        posted <= hour && (posted > hour - RECENT_HOURS) == recent
+                    })
+                    .collect();
+                if from.is_empty() {
+                    o.none += 1;
+                    continue;
+                }
+                let blob = saved.files[from[(pick % from.len() as u64) as usize]].blob;
+                if recent {
+                    o.recent += 1;
+                } else {
+                    o.older += 1;
+                }
+                if let Err(e) = peers[n].node.open_community_file(&community, &blob) {
+                    warn!("{} didn't open a file: {e:#}", name(n));
+                }
+                uses.last.insert((n, blob), Use::Opened);
             }
             clock_to(t0 + hour * HOUR_MS + (r + 1) * ROUND_MS);
             let tasks: Vec<_> = peers
@@ -1105,6 +1246,19 @@ pub async fn run(s: &Settings) -> Result<String> {
             let mut refusing = Vec::new();
             for (n, (a, b)) in diag_hour_start.iter().zip(&diag_day_start).enumerate() {
                 let day_diag = a.since(b);
+                let f = day_diag.failures;
+                let failed = asks_sum(&f.new) + asks_sum(&f.opened) + asks_sum(&f.fill);
+                let most = decisions.most_failed.as_ref().map_or(0, |m| {
+                    asks_sum(&m.new) + asks_sum(&m.opened) + asks_sum(&m.fill)
+                });
+                if n != ALICE && failed > most {
+                    decisions.most_failed = Some(MostFailed {
+                        node: n,
+                        new: f.new,
+                        opened: f.opened,
+                        fill: f.fill,
+                    });
+                }
                 let asks = day_diag.asks;
                 decisions.nodes_out_of_retries += usize::from(asks.no_allowance > 0);
                 decisions.nodes_spent_a_peer += usize::from(asks.spent > 0);
@@ -1170,6 +1324,12 @@ pub async fn run(s: &Settings) -> Result<String> {
                 db_bytes,
                 served: std::mem::take(&mut served),
                 graph: graph::measure(&last_reachable, ALICE),
+                net: NetSeen {
+                    packets: stats.packets,
+                    bytes: stats.bytes,
+                    to_away: stats.to_away,
+                    to_away_bytes: stats.to_away_bytes,
+                },
             });
             traffic_day_start = now;
             saved.late.days.push(follow.day_end(day));
@@ -1338,23 +1498,23 @@ async fn post_one(
     Ok(())
 }
 
+/// Asks that didn't get the file, however they ended.
+fn asks_sum(a: &AskOutcomes) -> u64 {
+    a.not_held + a.unreachable + a.busy + a.failed
+}
+
 fn add(a: &CommunityTraffic, b: &CommunityTraffic) -> CommunityTraffic {
-    CommunityTraffic {
-        record_bytes: a.record_bytes + b.record_bytes,
-        records: a.records + b.records,
-        have_bytes: a.have_bytes + b.have_bytes,
-        haves: a.haves + b.haves,
-        media_bytes: a.media_bytes + b.media_bytes,
-        whole_files: a.whole_files + b.whole_files,
-        other_media_bytes: a.other_media_bytes + b.other_media_bytes,
-        check_bytes: a.check_bytes + b.check_bytes,
-        checks: a.checks + b.checks,
-    }
+    a.plus(b)
 }
 
 /// A node's community upload: everything it sent for the community.
 fn upload(t: &CommunityTraffic) -> u64 {
-    t.record_bytes + t.have_bytes + t.media_bytes + t.check_bytes
+    t.record_bytes
+        + t.have_bytes
+        + t.media_bytes
+        + t.check_bytes
+        + t.profile_bytes
+        + t.hosting_bytes
 }
 
 fn tally(
@@ -1552,6 +1712,24 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             saved.file_copies.to_string()
         }
     );
+    if !saved.counting {
+        let _ = writeln!(
+            out,
+            "Hosting notifications: {}. Owners open files: {}.\n",
+            if saved.notifications {
+                "sent"
+            } else {
+                "none (the control)"
+            },
+            if saved.opens {
+                format!(
+                    "{OPENS_RECENT} posted in the last {RECENT_HOURS} hours and {OPENS_OLDER} older, a subscriber online a day"
+                )
+            } else {
+                "none".to_string()
+            }
+        );
+    }
     if trial {
         trial_report(&mut out, saved, hours);
     }
@@ -1699,7 +1877,11 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         named
     );
 
-    // Copies spread.
+    if !saved.counting && !trial {
+        reach_section(&mut out, saved, hours);
+    }
+
+    // Copies spread: the counting design's mark, reported otherwise.
     let _ = writeln!(out, "\n## Copies\n");
     let mut per_file: Vec<(usize, usize)> = vec![(0, 0); saved.files.len()];
     for h in hours.iter().filter(|h| (4 * 24..7 * 24).contains(&h.hour)) {
@@ -1726,18 +1908,34 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     } else {
         let _ = writeln!(
             out,
-            "- Days 4 to 6, files posted a day before: {}; with {TARGET} reachable copies at 95% of hours: {} ({}). The lowest file's share of hours: {:.1}%",
+            "- Days 4 to 6, files posted a day before: {}; with {TARGET} reachable copies at 95% of hours: {}{}. The lowest file's share of hours: {:.1}%",
             counted.len(),
             counted.iter().filter(|&&s| s >= 0.95).count(),
-            mark(spread_ok),
+            if saved.counting {
+                format!(" ({})", mark(spread_ok))
+            } else {
+                " (reported: the counting design's mark)".to_string()
+            },
             100.0 * sorted[0]
         );
     }
     let _ = writeln!(
         out,
-        "\n| Day's end | Online | Files | With {TARGET} reachable | With none reachable | None held anywhere | Copies held (median) |"
+        "\nThe whole catalogue, subscribers' copies: at each day's end, and the most files with no reachable copy at any hour's end in the day.\n"
     );
-    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+    let _ = writeln!(
+        out,
+        "| Day's end | Online | Files | With {TARGET} reachable | With none reachable | None held anywhere | Most with none reachable in an hour | Copies held (median) |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
+    let mut most_none: BTreeMap<i64, usize> = BTreeMap::new();
+    for h in hours {
+        let none = (0..h.holders.len())
+            .filter(|&f| copies(h, f).0 == 0)
+            .count();
+        let most = most_none.entry(h.hour / 24).or_default();
+        *most = (*most).max(none);
+    }
     for h in hours
         .iter()
         .filter(|h| h.hour % 24 == 23 || h.hour + 1 == hours.len() as i64)
@@ -1747,13 +1945,14 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         held.sort_by(f64::total_cmp);
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |",
             h.hour / 24,
             h.online.len(),
             c.len(),
             c.iter().filter(|&&(r, _)| r >= TARGET).count(),
             c.iter().filter(|&&(r, _)| r == 0).count(),
             c.iter().filter(|&&(_, a)| a == 0).count(),
+            most_none.get(&(h.hour / 24)).copied().unwrap_or(0),
             show(quantile(&held, 0.5)),
         );
     }
@@ -1813,15 +2012,20 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         );
     }
 
+    if !saved.counting {
+        asks_section(&mut out, saved, hours, trial);
+        opens_section(&mut out, saved);
+    }
+
     // Cost.
     let _ = writeln!(out, "\n## Cost\n");
     let _ = writeln!(
         out,
-        "| Day | Nodes | Records (MiB) | Files (MiB) | `have` (MiB, answers) | Piece checks (MiB, requests) | Relay (MiB) | Process peak memory (GiB) | Mean home on disk (MiB) |"
+        "| Day | Nodes | Records (MiB) | Files (MiB) | `have` (MiB, answers) | Piece checks (MiB, requests) | Profiles (MiB) | Hosting notifications (MiB) | Relay (MiB) | Process peak memory (GiB) | Mean home on disk (MiB) |"
     );
     let _ = writeln!(
         out,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
     let mib = |b: u64| b as f64 / (1 << 20) as f64;
     let mut relayed_before = 0;
@@ -1832,7 +2036,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             .fold(CommunityTraffic::default(), |a, b| add(&a, b));
         let _ = writeln!(
             out,
-            "| {} | {} | {:.1} | {:.1} | {:.2}, {} | {:.2}, {} | {:.1} | {:.2} | {:.1} |",
+            "| {} | {} | {:.1} | {:.1} | {:.2}, {} | {:.2}, {} | {:.2} | {:.2} | {:.1} | {:.2} | {:.1} |",
             d.day,
             d.nodes,
             mib(all.record_bytes),
@@ -1841,6 +2045,8 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             all.haves,
             mib(all.check_bytes),
             all.checks,
+            mib(all.profile_bytes),
+            mib(all.hosting_bytes),
             mib(d.relayed_bytes - relayed_before),
             d.peak_memory as f64 / (1u64 << 30) as f64,
             mib(d.disk_mean),
@@ -1884,6 +2090,241 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     scarcity_section(&mut out, saved, hours);
     out.push_str(&diagnostic::section(hours, saved));
     out
+}
+
+/// Subscribers online each day, in days: their hours online at the hours'
+/// ends, over 24.
+fn subscriber_days(hours: &[Hour]) -> BTreeMap<i64, f64> {
+    let mut days: BTreeMap<i64, f64> = BTreeMap::new();
+    for h in hours {
+        let subs = h.online.len() - usize::from(h.online.contains(ALICE));
+        *days.entry(h.hour / 24).or_default() += subs as f64 / 24.0;
+    }
+    days
+}
+
+/// New posts reach subscribers (4.6 as amended, part 1): each file posted
+/// from day `REACH_FROM_DAY` is held, `REACH_HOURS` after it was posted, by
+/// `REACH_SHARE` of the subscribers that had joined before it was posted
+/// and were online at every hour's end since. Those away for part of it
+/// are reported apart. A node goes away and comes back at an hour's start,
+/// so online at an hour's end is online all of it.
+fn reach_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
+    let _ = writeln!(out, "\n## New posts reach subscribers\n");
+    let _ = writeln!(
+        out,
+        "Each file's holders {REACH_HOURS} hours after it was posted, among the subscribers that had joined before and were online all {REACH_HOURS} hours; those away for some of them are left out and counted apart. Files posted too late for {REACH_HOURS} hours before the run ended aren't judged.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day posted | Files judged | Share holding it: median | Lowest | Files at {:.0}% | Subscribers judged a file (median) | Away some of the hours (median) |",
+        100.0 * REACH_SHARE
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+    let at = |hour: i64| {
+        usize::try_from(hour)
+            .ok()
+            .and_then(|i| hours.get(i))
+            .filter(|h| h.hour == hour)
+    };
+    let (mut judged, mut met) = (0, 0);
+    let mut lowest: Option<(f64, usize)> = None;
+    let last_day = saved
+        .files
+        .iter()
+        .map(|f| f.posted_hour / 24)
+        .max()
+        .unwrap_or(-1);
+    for day in 0..=last_day {
+        let (mut shares, mut counted, mut apart) = (Vec::new(), Vec::new(), Vec::new());
+        for (f, file) in saved.files.iter().enumerate() {
+            let p = file.posted_hour;
+            if p < 0 || p / 24 != day {
+                continue;
+            }
+            let window: Option<Vec<&Hour>> = (p..p + REACH_HOURS).map(at).collect();
+            let Some(window) = window else {
+                continue;
+            };
+            let end = window[window.len() - 1];
+            let (mut of, mut held, mut away) = (0, 0, 0);
+            for (&n, c) in &saved.newcomers {
+                if c.joined_hour >= p {
+                    continue;
+                }
+                if window.iter().all(|h| h.online.contains(n)) {
+                    of += 1;
+                    held += usize::from(end.holders.get(f).is_some_and(|b| b.contains(n)));
+                } else {
+                    away += 1;
+                }
+            }
+            if of == 0 {
+                continue;
+            }
+            let share = held as f64 / of as f64;
+            if day >= REACH_FROM_DAY {
+                judged += 1;
+                met += usize::from(share >= REACH_SHARE);
+                if lowest.is_none_or(|(l, _)| share < l) {
+                    lowest = Some((share, f));
+                }
+            }
+            shares.push(share);
+            counted.push(of as f64);
+            apart.push(away as f64);
+        }
+        if shares.is_empty() {
+            continue;
+        }
+        for v in [&mut shares, &mut counted, &mut apart] {
+            v.sort_by(f64::total_cmp);
+        }
+        let _ = writeln!(
+            out,
+            "| {day} | {} | {:.1}% | {:.1}% | {} | {} | {} |",
+            shares.len(),
+            100.0 * quantile(&shares, 0.5).unwrap_or(0.0),
+            100.0 * shares[0],
+            shares.iter().filter(|&&x| x >= REACH_SHARE).count(),
+            show(quantile(&counted, 0.5)),
+            show(quantile(&apart, 0.5)),
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n- From day {REACH_FROM_DAY}, each new post's file held within {REACH_HOURS} hours by {:.0}% of the subscribers online for them: {met} of {judged} files ({}){}",
+        100.0 * REACH_SHARE,
+        mark_over(met == judged, judged),
+        match lowest {
+            Some((share, f)) => format!(
+                ". The lowest: file {f}, posted at hour {}, {:.1}%",
+                saved.files[f].posted_hour,
+                100.0 * share
+            ),
+            None => String::new(),
+        }
+    );
+}
+
+/// Asks that fail stay under the old survey (4.6 as amended, part 1), and
+/// what asking costs: failed asks a subscriber online a day against the
+/// timed survey's questions, the subscriber with the most, and the day's
+/// asks, connections, packets, bytes and CPU, a subscriber online.
+fn asks_section(out: &mut String, saved: &Saved, hours: &[Hour], trial: bool) {
+    let _ = writeln!(out, "\n## Asks that fail, and what asking costs\n");
+    let _ = writeln!(
+        out,
+        "A failed ask: a source asked for a file that didn't send it, for whatever reason the file was wanted. Everything below is a day's, a subscriber online (subscriber-days online: their hours online over 24). Connections: those the downloads opened (a kept one isn't counted again), and attempts that couldn't connect; and the community protocol's (pulls, `have`, introductions, profiles, hosting). Connections, packets and bytes are every node's, Alice's and the sampling nodes' included; packets to a node away are what asking a node that isn't there costs. CPU is the harness process's, every node's together.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Subscriber-days online | Failed asks | Sources asked | Download connections: opened / couldn't connect | Community connections | Packets: all / to a node away | KiB: all / to a node away | CPU (s) |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let online = subscriber_days(hours);
+    let diags = diag_by_day(hours);
+    let mut cpu: BTreeMap<i64, f64> = BTreeMap::new();
+    for h in hours {
+        *cpu.entry(h.hour / 24).or_default() += h.cpu_secs;
+    }
+    let mut over = Vec::new();
+    let mut net_before = NetSeen::default();
+    for d in &saved.days_seen {
+        let subs = online.get(&d.day).copied().unwrap_or(0.0).max(1.0);
+        let each = |x: u64| x as f64 / subs;
+        let diag = diags.get(&d.day).copied().unwrap_or_default();
+        let f = diag.failures;
+        let failed = each(asks_sum(&f.new) + asks_sum(&f.opened) + asks_sum(&f.fill));
+        if failed > FAILED_ASKS_A_DAY {
+            over.push(d.day);
+        }
+        let sent = d
+            .sent
+            .iter()
+            .fold(CommunityTraffic::default(), |a, b| a.plus(b));
+        let c = &diag.conns;
+        let community = [c.pull, c.have, c.referral, c.profile, c.hosting]
+            .iter()
+            .map(|k| k.attempts)
+            .sum::<u64>();
+        let x = &d.decisions;
+        let n = &d.net;
+        let _ = writeln!(
+            out,
+            "| {} | {:.0} | {:.0} | {:.0} | {:.1} / {:.1} | {:.1} | {:.0} / {:.0} | {:.0} / {:.1} | {:.2} |",
+            d.day,
+            subs,
+            failed,
+            each(x.attempts as u64),
+            each(sent.connects),
+            each(sent.connects_failed),
+            each(community),
+            each(n.packets.saturating_sub(net_before.packets)),
+            each(n.to_away.saturating_sub(net_before.to_away)),
+            each(n.bytes.saturating_sub(net_before.bytes)) / 1024.0,
+            each(n.to_away_bytes.saturating_sub(net_before.to_away_bytes)) / 1024.0,
+            cpu.get(&d.day).copied().unwrap_or(0.0) / subs,
+        );
+        net_before = *n;
+    }
+    if !trial {
+        let _ = writeln!(
+            out,
+            "\n- Each day, failed asks average at most {FAILED_ASKS_A_DAY:.0} a subscriber online: {}{}",
+            mark_over(over.is_empty(), saved.days_seen.len()),
+            if over.is_empty() {
+                String::new()
+            } else {
+                format!(", over on day(s) {over:?}")
+            }
+        );
+    }
+    let cell = |a: &AskOutcomes| {
+        format!(
+            "{} / {} / {} / {}",
+            a.not_held, a.unreachable, a.busy, a.failed
+        )
+    };
+    for d in &saved.days_seen {
+        if let Some(m) = &d.decisions.most_failed {
+            let _ = writeln!(
+                out,
+                "- Day {}: the most failed asks, {} by {}: as not held / out of reach / busy / failed otherwise, for new posts' files {}, opened files {}, the first fill {}",
+                d.day,
+                asks_sum(&m.new) + asks_sum(&m.opened) + asks_sum(&m.fill),
+                name(m.node),
+                cell(&m.new),
+                cell(&m.opened),
+                cell(&m.fill)
+            );
+        }
+    }
+}
+
+/// Viewing demand (4.6 as amended): files the owners opened, and what that
+/// made the nodes fetch.
+fn opens_section(out: &mut String, saved: &Saved) {
+    if !saved.opens {
+        return;
+    }
+    let _ = writeln!(out, "\n## Owners opening files\n");
+    let _ = writeln!(
+        out,
+        "| Day | Opened: recent / older | Not opened: away / nothing old enough | Fetches started as opened (each try counted) | Whole files sent for it |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    for d in &saved.days_seen {
+        let o = &d.decisions.opens;
+        let _ = writeln!(
+            out,
+            "| {} | {} / {} | {} / {} | {} | {} |",
+            d.day, o.recent, o.older, o.away, o.none, o.fetches, d.decisions.sends.opened
+        );
+    }
 }
 
 /// Each day's whole downloads, and what the nodes counted, together.
@@ -1974,7 +2415,7 @@ fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         states_table(out, &days);
     } else {
         distribution_table(out, &days);
-        failures_section(out, saved, &days);
+        failures_section(out, saved, hours, &days);
     }
     let at6 = copies_after(saved, hours, 6);
     let at24 = copies_after(saved, hours, 24);
@@ -2159,14 +2600,19 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
 /// survey's 1,100 or so questions; the growing wait and the files that
 /// failed; sends by why the fetching node wanted them; and what last
 /// counted as the use of the copies turnover let go and of those kept.
-fn failures_section(out: &mut String, saved: &Saved, days: &BTreeMap<i64, CommunityDiag>) {
+fn failures_section(
+    out: &mut String,
+    saved: &Saved,
+    hours: &[Hour],
+    days: &BTreeMap<i64, CommunityDiag>,
+) {
     let _ = writeln!(
         out,
-        "\n### Asks that fail, and what transfers are for (part F)\n\nFailed asks: sources asked for a file that didn't send it, by why the file was wanted, each as not held / out of reach / busy / failed otherwise, a subscriber a day (the timed survey asked about 1,100 questions a node a day). Sends: whole files sent, by why the fetching node wanted them.\n"
+        "\n### Asks that fail, and what transfers are for (part F)\n\nFailed asks: sources asked for a file that didn't send it, by why the file was wanted, each as not held / out of reach / busy / failed otherwise, a subscriber online a day (the timed survey asked about 1,100 questions a node a day). Sends: whole files sent, by why the fetching node wanted them.\n"
     );
     let _ = writeln!(
         out,
-        "| Day | Failed asks a node | New | Opened | First fill | Files failed (again) | Recovered (mean h) | Guard rounds / picks | Sends: new / opened / fill / other (Alice's) | Let go, last used: came / sent for viewing / sent automatically / unknown |"
+        "| Day | Failed asks a subscriber | New | Opened | First fill | Files failed (again) | Recovered (mean h) | Guard rounds / picks | Sends: new / opened / fill / other (Alice's) | Let go, last used: opened / came / sent for viewing / sent automatically / unknown |"
     );
     let _ = writeln!(
         out,
@@ -2178,7 +2624,8 @@ fn failures_section(out: &mut String, saved: &Saved, days: &BTreeMap<i64, Commun
             a.not_held, a.unreachable, a.busy, a.failed
         )
     };
-    let sum = |a: &AskOutcomes| a.not_held + a.unreachable + a.busy + a.failed;
+    let sum = asks_sum;
+    let online = subscriber_days(hours);
     for d in &saved.days_seen {
         let f = days.get(&d.day).map(|c| c.failures).unwrap_or_default();
         let all = sum(&f.new) + sum(&f.opened) + sum(&f.fill);
@@ -2186,9 +2633,9 @@ fn failures_section(out: &mut String, saved: &Saved, days: &BTreeMap<i64, Commun
         let (s, g) = (&x.sends, &x.let_go);
         let _ = writeln!(
             out,
-            "| {} | {:.0} | {} | {} | {} | {} ({}) | {} ({:.1}) | {} / {} | {} / {} / {} / {} ({}) | {} / {} / {} / {} |",
+            "| {} | {:.0} | {} | {} | {} | {} ({}) | {} ({:.1}) | {} / {} | {} / {} / {} / {} ({}) | {} / {} / {} / {} / {} |",
             d.day,
-            all as f64 / d.nodes.saturating_sub(1).max(1) as f64,
+            all as f64 / online.get(&d.day).copied().unwrap_or(0.0).max(1.0),
             asks(&f.new),
             asks(&f.opened),
             asks(&f.fill),
@@ -2203,6 +2650,7 @@ fn failures_section(out: &mut String, saved: &Saved, days: &BTreeMap<i64, Commun
             s.fill,
             s.other,
             s.by_author,
+            g.opened,
             g.came,
             g.sent_viewing,
             g.sent_automatic,
@@ -2237,14 +2685,20 @@ fn failures_section(out: &mut String, saved: &Saved, days: &BTreeMap<i64, Commun
     let automatic = k.came + k.sent_automatic;
     let _ = writeln!(
         out,
-        "- What keeps a copy: of the {} subscribers' copies held at the end, last used as they came {}, sent for someone's viewing {}, sent for someone's automatic fetch {}, unknown {}; kept by automatic fetches alone: {} ({:.0}%). This world's owners open no files, so no copy is last used as its owner opened it, and none sent for viewing.",
+        "- What keeps a copy: of the {} subscribers' copies held at the end, last used as the owner opened it {}, as they came {}, sent for someone's viewing {}, sent for someone's automatic fetch {}, unknown {}; kept by automatic fetches alone: {} ({:.0}%).{}",
         k.total(),
+        k.opened,
         k.came,
         k.sent_viewing,
         k.sent_automatic,
         k.unknown,
         automatic,
-        100.0 * automatic as f64 / k.total().max(1) as f64
+        100.0 * automatic as f64 / k.total().max(1) as f64,
+        if saved.opens {
+            ""
+        } else {
+            " This run's owners opened no files, so no copy is last used as its owner opened it, and none sent for viewing."
+        }
     );
 }
 
@@ -2474,6 +2928,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         file_copies: saved.file_copies,
         counting: saved.counting,
         notifications: saved.notifications,
+        opens: saved.opens,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -2506,6 +2961,7 @@ mod tests {
             file_copies: 0,
             counting: false,
             notifications: true,
+            opens: true,
         }
     }
 

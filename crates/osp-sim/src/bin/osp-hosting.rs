@@ -123,6 +123,10 @@ enum Part {
         /// author `who_hosts` (ADR 0047, part E): 4.6's control.
         #[arg(long)]
         no_notifications: bool,
+        /// Owners open no files, as in the runs before stage 4's
+        /// amendment. With `--counting`, none open whatever this says.
+        #[arg(long)]
+        no_opens: bool,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -283,6 +287,7 @@ async fn main() -> Result<()> {
             file_copies,
             counting,
             no_notifications,
+            no_opens,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -301,6 +306,7 @@ async fn main() -> Result<()> {
                 file_copies,
                 counting,
                 notifications: !no_notifications,
+                opens: !no_opens,
             };
             println!("{}", growth::run(&s).await?);
         }

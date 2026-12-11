@@ -254,9 +254,10 @@ impl ContentStore {
         let store = FsStore::load_with_opts(dir.join("blobs.db"), options)
             .await
             .with_context(|| format!("opening blob store in {}", dir.display()))?;
+        let traffic = Arc::default();
         let this = Self {
             store,
-            pool: new_pool(endpoint),
+            pool: counted_pool(endpoint, &traffic),
             direct_pool: None,
             db,
             dir: dir.to_path_buf(),
@@ -267,7 +268,7 @@ impl ContentStore {
             large_places: OnceLock::new(),
             serve_share: OnceLock::new(),
             file_copies: OnceLock::new(),
-            traffic: Arc::default(),
+            traffic,
         };
         this.reconcile().await?;
         let over = this.db.evictable_bytes()?.saturating_sub(this.cache_quota);
@@ -283,7 +284,7 @@ impl ContentStore {
     /// Fetches from sources that say so through `endpoint`, the node's direct
     /// one (ADR 0014).
     pub fn with_direct_endpoint(mut self, endpoint: &Endpoint) -> Self {
-        self.direct_pool = Some(new_pool(endpoint));
+        self.direct_pool = Some(counted_pool(endpoint, &self.traffic));
         self
     }
 
@@ -1180,10 +1181,17 @@ impl ContentStore {
         debug!(node = %node.fmt_short(), %blob, carriers = via.is_some(), "download attempt starts");
         let connecting = pool.get_or_connect(source.endpoint);
         attempt.outcome = match tokio::time::timeout(left(), connecting).await {
-            Err(_) => Outcome::Failed,
+            Err(_) => {
+                self.traffic.connect_failed();
+                Outcome::Failed
+            }
             Ok(Err(e)) => {
                 debug!(node = %node.fmt_short(), "couldn't connect: {e}");
-                connect_outcome(&e)
+                let outcome = connect_outcome(&e);
+                if outcome != Outcome::NotTried {
+                    self.traffic.connect_failed();
+                }
+                outcome
             }
             Ok(Ok(conn)) => {
                 let mut watch = CloseWatch::new(&conn);
@@ -2283,8 +2291,26 @@ fn connect_outcome(e: &PoolConnectError) -> Outcome {
 }
 
 pub(crate) fn new_pool(endpoint: &Endpoint) -> ConnectionPool {
+    ConnectionPool::new(endpoint.clone(), iroh_blobs::ALPN, pool_options())
+}
+
+fn pool_options() -> connection_pool::Options {
     let mut options = connection_pool::Options::default();
     options.connect_timeout = crate::community::network_wait(CONNECT_TIMEOUT);
+    options
+}
+
+/// The store's own pool: each connection it opens is counted in
+/// `traffic`, as what the node's downloads cost (P12 4.6).
+fn counted_pool(
+    endpoint: &Endpoint,
+    traffic: &Arc<crate::community_traffic::Counters>,
+) -> ConnectionPool {
+    let traffic = traffic.clone();
+    let options = pool_options().with_on_connected(move |_, _| {
+        traffic.connected();
+        std::future::ready(Ok(()))
+    });
     ConnectionPool::new(endpoint.clone(), iroh_blobs::ALPN, options)
 }
 
