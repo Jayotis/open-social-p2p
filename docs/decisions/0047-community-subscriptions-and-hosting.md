@@ -1,6 +1,129 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there.
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11).
+
+## Amendment (2026-12-11): records before copies, the owner first, and a file's own wait
+
+**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). No code yet: it comes in separate PRs, in the [order of work](#order-of-work).
+
+### Why
+
+Part 8's harness, run on a small world ([#453](https://github.com/Jayotis/open-social-p2p/pull/453): 20 subscribers, 5 days), and part 1's measured run show four things the [2026-12-10 amendment](#amendment-2026-12-10-ordinary-distribution-now-preservation-later) doesn't handle. None of them is a fault of the test world. After a few days, a busy community whose subscribers' room is full is the ordinary case.
+
+1. **Copies shut out records.** A community's records and files share its budget ([§4.5](#45-one-budget)). An ordinary record comes in only while the budget has room. Otherwise it's passed over, and the community is behind until room comes back. Room comes back only through turnover, and turnover lets a copy go only for a wanted file. Kim's node can want a file only once its post's record has come. So once Kim's room is full of copies, she stops seeing new posts, and nothing ever makes room.
+   - In the small world, all 15 ordinary subscribers ended the run behind. 14 of them saw nothing posted after hour 75, and the other nothing after hour 91.
+   - From day 3, 472 of 720 pairs of a subscriber and a new file never saw the post at all, and 556 on day 4. Every post that did arrive had its file within the hour.
+   - Part 1 shows the start of it on day 5: 560 of 20,000 pairs.
+   - Records are small. 215 of them took 0.26 MB of an 11 MB budget, so one 256 KiB copy makes room for about 200.
+2. **The owner's own post is refused.** The same gate refuses Alice's own post when her community budget is full of others' copies. Part 8's first small run stopped on it; its authors now have Alice's larger budget as a workaround. Her node serves her first.
+3. **A file nobody holds costs in proportion to the peers.** The wait after a no is one source's for one file ([item 4](#stage-4-ordinary-distribution)), so Kim's node asks every peer in turn for a file nobody has. With only 20 subscribers, Tom's 20 files cost 2,182 failed asks a subscriber on day 2, twice the mark of 1,100. For the rest of the run, each was picked again about once an hour at each subscriber. More peers would cost more.
+4. **The same wait delays new posts that are still spreading.** With the per-file upload limit, few subscribers hold a new post's file in its first hour. Kim's peers answer "not held" because they haven't fetched it yet, and each answer starts a 2-hour wait, then a 4-hour one.
+   - In part 1, 9 of the 59 files judged missed the 6-hour mark. Their holders jump exactly 2 hours and 6 hours after posting: file 99 had 24, 28, 214, 509, 564 and 620 holders, then 957 at hour 6.
+   - Most of the subscribers that were late had the file an hour after the mark.
+   - Without the limit, every subscriber has a new file within its first hour, and nobody waits.
+
+Also found, and less serious:
+- **Old wanted files never get room.** Turnover never lets a copy go for a file wanted since before the copy was last used, and a send to another node counts as use (`note_community_served`). So once every copy Kim holds has been used since, a file her node missed earlier can never get room. It's looked at again every round and counted as "no room": about 10,000 a day across the small world's 20 subscribers.
+- **Copies go before the fetch they make room for.** In the small world's troll run, subscribers let go of 2.4 times as many copies on day 3 as without him, and 7.6 times as many on day 4. That may be Tom's unavailable files pushing out good copies. The runs don't yet record which file each copy went for ([below](#what-the-runs-record)).
+
+### The decisions (the maintainer, 2026-12-11)
+
+Part 8's world and marks stay as they are: a busy community is ordinary, and nobody cuts the posts to make the marks reachable. Each rule below is built with node tests, and its numbers are chosen in small exploratory worlds before 4.6's measured runs resume.
+
+#### Room, in order
+
+Within a community's budget, room goes in this order, highest first:
+
+1. **Essential records:** the founding record and deletes, as now, with their reserve.
+2. **The owner's own:** her posts' records. Their files already sit outside the budget ([item 1](#stage-4-ordinary-distribution)).
+3. **The community's other records:** what the node knows exists.
+4. **Files the owner opened.**
+5. **Copies fetched automatically:** a new post's first spread, the first fill, distribution.
+
+How room is taken:
+- **Nothing goes over the budget,** and nothing lower in the order takes room from anything higher.
+- **A record that doesn't fit lets copies go,** from the bottom of the order and least lately used first, once it has passed its checks. That's how an essential record removes ordinary records now. So Kim's node always sees new posts, and Alice can always post.
+- **If what's left is all the owner's own content and records,** her node tells her, as it does now when a community wants more room than its share. It never deletes her posts, and never publishes a record whose media it couldn't store.
+- **Records still grow without bound** until stage 12 trims them by age. That's unchanged.
+
+Saving a file on purpose would rank with opening it, or above; the app's stage (6) decides. Keeping files for good belongs to the preservation stage (9b).
+
+#### What counts as use
+
+Today, a copy used since a wanted file was posted or opened isn't let go for that file, and a send to another node counts as use.
+
+Decided (choice 2, a):
+- **Only the owner opening a file protects it** from a file wanted earlier.
+- **A send still counts in the order,** least lately used first, but protects nothing. So serving no longer gives a copy priority over every file wanted before it, and a node that missed a file can still get it.
+- **Copies still stay while there's room.** They're let go only when it's full, never on a timer (2026-12-09).
+
+#### When copies go for a file
+
+Today, the copies a fetch needs room for go when it's picked, before anything arrives.
+
+Decided (choice 3): copies go for a file only once a source sends it, and only as much as what has come needs. A fetch nobody sends lets nothing go, so a troll's files can't push out good copies.
+
+Safeguards against transfers that stop or lie:
+- **Room goes with checked bytes, never ahead of them.** Each piece is checked against the file's hash as it comes, as now. Copies go only as the checked part outgrows the free room, the least lately used first. A source that sends a little and stops, or sends slowly, frees no more room than it sent. Nothing goes over the budget meanwhile.
+- **A transfer that stops keeps what came.** Its checked part is kept for the next try, as a failed fetch's is now, and it counts in the budget like a copy. A part that nothing has been added to for a set time goes before any whole copy, so a stalled transfer can't hold room for long.
+- **Bad data ends it.** A piece that fails its check ends that source's sending at once, and nothing more goes for it. What came before and passed its check stays. The source is judged as a piece check's bad data is now ([§4.4, as built](#44-scarcity-first)): its claims go, it isn't a partner of the community for 30 days, and its claims aren't taken for 7. This is new for a fetch: today, a fetch's bad data counts only in the node's record of that peer.
+- **Slow isn't dishonest.** A source that stalls, runs out of time or can't be reached is only stopped, and waits as now. Nothing is held against it.
+- **A copy let go stays gone.** It isn't held back in case the fetch fails. It can be fetched again later, like any file.
+
+#### A file's own wait
+
+The source's wait stays ([item 4](#stage-4-ordinary-distribution)): a source that said no for a file isn't asked for it again for a while. Above it, each file gets a wait of its own:
+
+- **A cycle asks at most a set number of sources** for the file, however large the community.
+- **After a cycle that ends with no source sending and none busy,** the file waits before any source is asked again: longer after each such cycle, up to a cap. A source not yet asked waits with it.
+- **Credible evidence the file exists ends the file's wait early, once.** Credible means this node checked it against the file's hash: a piece the node received, from any source, or a source's claim to hold the file that passed this node's piece check ([§4.4](#44-scarcity-first)). These don't count, as they cost nothing to fake:
+  - a busy answer, which says nothing of what a peer holds ([§4.2, busy peers](#42-community-peers-and-partners));
+  - a claim or a hosting notification not yet checked;
+  - holders the author's node names;
+  - the author's post itself.
+- **Old word isn't new evidence.** Evidence from a source already counted doesn't end the wait again, and a failed early try doesn't undo the waiting built up so far.
+- **Short waits for a file known to exist** (choice 4). While a new post's file has credible evidence, a peer's "not held" starts a short wait for that peer, not the 2-hour one. A peer that hasn't fetched the file yet is asked again soon, so new posts aren't held back for hours. The retries are bounded:
+  - each peer gets at most a set number of short waits for one file;
+  - they apply only while the post is new;
+  - after them, or without credible evidence, "not held" starts the 2-hour wait, as now.
+- **A source's own claim, or the author's node naming it, still ends that source's own wait,** as now (part F, as built): asking it is how the claim is checked. A source that answers "not held" just after claiming the file has its claims refused for 7 days, as now. Neither counts as evidence for the file's own wait.
+- **Busy stays apart from no.** A busy peer may hold the file, so a cycle that ends with a peer busy doesn't make the file wait longer. But busy is no evidence that the file exists.
+- **Files Kim opened still come first,** failed or not, and their asks are bounded the same way.
+- **The starvation guard stays,** so an honest author's files aren't forgotten.
+- **The waits stay within the community,** as the source's wait does.
+
+The intervals, the number of sources in a cycle, the cap, the number of short waits and how long a stalled part is kept are chosen from small exploratory worlds, not here. The small worlds also show whether a node finds credible evidence soon enough for a new post: for instance, whether a holder at its per-file upload limit still answers a piece check. If it doesn't, what else counts is the maintainer's to decide.
+
+#### What the runs record
+
+To trace what's still open, the nodes record:
+- each copy let go, with the file it made room for (`TurnedOver` gains the wanted file);
+- each record passed over for room;
+- each subscription's behind state at each hour's end.
+
+The harness reports them by day.
+
+### Order of work
+
+1. Part 8's harness ([#453](https://github.com/Jayotis/open-social-p2p/pull/453)), reporting a comparison with a control that never reached the target as inconclusive, never met.
+2. This amendment, decided by the maintainer on 2026-12-11.
+3. Separate PRs, each with node tests:
+   - room in order, with the owner's own post;
+   - what counts as use, and when copies go;
+   - the file's own wait.
+4. Small exploratory worlds at 20, 50 and 100 subscribers, to choose the numbers: ordinary distribution, a troll, an honest outage, and full budgets.
+5. 4.6's measured runs resume, parts 1 and 8 first, with their marks unchanged.
+
+Part 1's runs of 2026-12-10 and 11 finish and are reported as they ran, on the code before this amendment.
+
+### The maintainer's answers (2026-12-11)
+
+1. **The order of room:** as proposed.
+2. **What counts as use:** (a), only the owner opening a file protects it.
+3. **When copies go:** once a source sends, with safeguards against transfers that stop or lie ([above](#when-copies-go-for-a-file)).
+4. **New posts and "not held":** short source waits, with bounded retries and credible evidence that the file exists ([above](#a-files-own-wait)).
+
+The draft counted a busy answer, the author's node naming holders and an unchecked claim as evidence. With answer 4 they no longer count: only what this node checked against the hash.
 
 ## Amendment (2026-12-10): ordinary distribution now, preservation later
 
