@@ -1,6 +1,6 @@
 # P12 4.6: community hosting, measured
 
-**2026-12-10:** everything below measured stage 4 as first accepted, with every subscriber counting every file's copies to keep 3 of everything. [ADR 0047's amendment](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later) moves that work to a later preservation stage and makes stage 4 ordinary distribution. The results stay here unchanged, failed runs included, as the record of the design that was tried and why it changed. Stage 4's new runs will be added below them, under [their marks](#stage-4-as-amended-the-measured-runs-marks-proposed-2026-12-10-for-review), proposed on 2026-12-10 for the maintainer's review. Since part B of the amended stage 4, nodes count copies only when told to: to repeat a run below, add `--counting` to its `osp-hosting growth` command. The fault world, the grid and the scale world count as before.
+**2026-12-10:** everything below measured stage 4 as first accepted, with every subscriber counting every file's copies to keep 3 of everything. [ADR 0047's amendment](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later) moves that work to a later preservation stage and makes stage 4 ordinary distribution. The results stay here unchanged, failed runs included, as the record of the design that was tried and why it changed. Stage 4's new runs will be added below them, under [their marks](#stage-4-as-amended-the-measured-runs-marks-accepted-2026-12-10), accepted on 2026-12-10. Since part B of the amended stage 4, nodes count copies only when told to: to repeat a run below, add `--counting` to its `osp-hosting growth` command. The fault world, the grid and the scale world count as before.
 
 **Status:** exploratory run done 2026-12-03, [results below](#results-of-the-exploratory-run-2026-12-03): the maintainer adopted 3 confirmed copies and a delay of up to 72 hours, with the Oscar losses kept as a known limitation. The plan for it was accepted by the maintainer on 2026-12-03 with changes, all made below: a cell qualifies only if it also redistributes storage; retirements that counted Oscar's endpoints as independent copies are reported apart; the finalists are repeated on two more seeds; part 1b tells scarcity apart from recoverability and shows files never checked again. The measured run's [marks](#the-measured-run-marks-accepted-2026-12-03), written against the five aims of [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#what-stage-4-must-establish), were accepted with revisions on 2026-12-03; the run comes next.
 
@@ -754,9 +754,9 @@ The hold did what it was for on the checked path, and wasn't meant to cover the 
 
 **Decided (2026-12-10):** the hold is off by default, a setting for tests only ([ADR 0047 §4.4, amended](../decisions/0047-community-subscriptions-and-hosting.md)). Reviewing these runs, the maintainer asked why every subscriber polls every other about every file. Ordinary subscribers counting each file's copies to keep 3 of everything is what made both the hold and the 10-minute rule necessary. The review that followed moves long-term preservation to administrative nodes in a later stage; stage 4 keeps ordinary distribution. The per-file limit waits for that stage 4.
 
-## Stage 4 as amended: the measured run's marks (proposed 2026-12-10, for review)
+## Stage 4 as amended: the measured run's marks (accepted 2026-12-10)
 
-Stage 4 is now ordinary distribution ([ADR 0047, amended 2026-12-10](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later)). Nobody counts copies, so the marks of 2026-12-03 above don't fit it: they stay as the record of the design tried first. These replace them for the amended stage. They're written against the amended aims, and each mark reads from counters and recorded decisions the nodes and the harness write, built with parts B to F. Nothing below runs until the maintainer accepts it. A missed mark is reported as missed and explained, and any exception is named.
+Stage 4 is now ordinary distribution ([ADR 0047, amended 2026-12-10](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later)). Nobody counts copies, so the marks of 2026-12-03 above don't fit it: they stay as the record of the design tried first. These replace them for the amended stage. They're written against the amended aims, and each mark reads from counters and recorded decisions the nodes and the harness write, built with parts B to F. The maintainer accepted them on 2026-12-10 with decisions and clarifications, all made below. Every result above stays as it is. A missed mark is reported as missed and explained, and any exception is named; no mark is changed after its run.
 
 **The aims, as amended.**
 1. Content doesn't depend on its author or the founders being online.
@@ -772,13 +772,13 @@ Stage 4 is now ordinary distribution ([ADR 0047, amended 2026-12-10](../decision
   - **The first fill.** A file counts once 3 peers were asked about it; the deadline is 48 hours of the node's online time. A round asks at most 3 questions, each about up to 256 files, and each peer at most hourly.
   - **The growing wait.** 2 hours, then 4, then 8, and the guard every 4th round.
   - **Hosting notifications.** They go after up to an hour; a node queues at most 1,024. An author's node keeps 64 announcers a file and checks 60 an hour. It names 3 an answer, 16 a file a day, and 8 a day to one asker.
-- **Choose before the run (the maintainer): the per-file upload limit.** The node has none unless set. The runs of 2026-12-09 and 10 can't choose it, as all had the claim hold. Proposed: 3 whole copies of one file an hour, for every part. Part 1 also runs once with no limit, reported apart: Alice's upload per new post, and how soon new posts spread, with and without it.
-- **Authors post as their nodes' owners,** with valid signed profiles, so parts D and E run. Every node sends hosting notifications. Part 1 runs once more with none (`--no-notifications`), reported apart: what named holders add.
-- **Owners open files** (viewing demand, new to the harness). Each subscriber online opens 5 files a day, at random hours: 3 posted in the last 2 days and 2 older, each picked at random. This is proposed, for the maintainer to change: without it, nothing would tell viewing from automatic prefetch.
+- **The per-file upload limit: 3 whole copies of one file an hour,** in every part (the maintainer, 2026-12-10: provisional). The node has none unless set, and the runs of 2026-12-09 and 10 couldn't choose it, as all had the claim hold. Part 1 also runs once with no limit, reported apart: Alice's upload per new post, and how soon new posts spread, with and without it.
+- **Authors post as their nodes' owners,** with valid signed profiles, so parts D and E run. Every node sends hosting notifications. Part 1 runs once more with none (`--no-notifications`), reported apart: what named holders add. Each control differs from part 1's run in that one setting only, with the same seed, settings and workload.
+- **Owners open files** (viewing demand, new to the harness). Each subscriber online opens 5 files a day, at random hours: 3 posted in the last 2 days and 2 older, each picked at random (the maintainer, 2026-12-10). Without it, nothing would tell viewing from automatic prefetch. Concentrated popularity, a few files most owners open, is a later scenario of its own ([below](#not-in-this-run-1)).
 - **Time online counts.** A mark with a deadline applies to the nodes online for enough of it: at least the deadline's length in all, from its start. The others are reported apart, with their hours online, never left out.
-- **Unavailable isn't lost.** Wherever files without a copy are counted, the report gives two numbers: files with no reachable copy, and files with no copy held anywhere.
+- **Unavailable isn't lost.** Wherever files without a copy are counted, the report gives two numbers: files with no reachable copy, and files with no copy held anywhere. Every part counts both across the whole catalogue, not only the files a mark covers, for the preservation stage (9b) to start from.
 - **Real nodes on simnet,** a round every 3 minutes of test clock, with the 1 s wait cap.
-- **Seeds:** each part on one seed, given in its report. A part that misses a mark runs once more on a second seed, and both results are reported.
+- **Seeds:** each part on one seed, given in its report. A part that misses a mark runs once more on a second seed, and both results are reported. Parts 1 and 8 run again on a second seed when they meet their marks too, where the time allows (the maintainer, 2026-12-10).
 - **Every part reports:**
   - availability: each hour, files with a reachable copy;
   - reachability: the sampled fetches;
@@ -802,9 +802,9 @@ The world of 2026-12-03, with owners opening files. Alice founds it and posts 20
 | Newcomers find peers | Every subscriber online for at least 24 hours of its first day has at least 3 reachable peers other than Alice within 24 hours of joining |
 | Newcomers get work | Every subscriber who joined by day 4 and was online for at least 24 hours by day 6 has served a checked record or a whole file to another subscriber by day 6 |
 | Shared fairly | The top 1% of subscribers by upload send at most 10% of the community's media bytes on day 5 |
-| Asks that fail stay under the old survey | Each day, subscribers' failed asks average at most 1,100 a subscriber, the timed survey's questions. The most any one node made is reported, by cause and outcome |
+| Asks that fail stay under the old survey | Each day, subscribers' failed asks average at most 1,100 a subscriber, the timed survey's questions. The most any one node made is reported, by cause and outcome. So is what the asks cost, failed and not: messages, connections opened, bytes and CPU time a subscriber a day |
 
-**Size first.** A trial at 1,000 nodes for 2 hours of test clock measures the cost before the run, since ordinary distribution's costs aren't the counting design's. If the 6 days would take more than about 24 hours, the maintainer chooses a shorter run or fewer subscribers. That changes the run's length, never a mark.
+**Size first.** A trial at 1,000 nodes for 2 hours of test clock measures the cost before the run, since ordinary distribution's costs aren't the counting design's. If the 6 days would take more than about 24 hours, the run has fewer subscribers, not fewer days (the maintainer, 2026-12-10): the days of turnover and of a grown community stay whole. A smaller run is reported as that, and part 1's acceptance at 1,000 stays open. That changes the run's size, never a mark.
 
 ### Part 2: one node in 20 communities, all catching up at once (aim 3)
 
@@ -822,7 +822,7 @@ Kim's node subscribes to 20 communities at once, each with 6 other subscribers w
 
 ### Part 3: the author and founders offline (aim 1)
 
-One community, 50 subscribers, 200 files, owners opening files, the churn of 2026-12-03: each day, 5 subscribers away for 6 to 48 hours, and 2 with lowered budgets for a day. Alice and the 2 other founders go offline for good at the start of day 3. On day 5, 5 new subscribers join through subscribers' contacts. The run goes to day 30, to measure the introductions (below). Harness: new.
+One community, 50 subscribers, 200 files, owners opening files, the churn of 2026-12-03: each day, 5 subscribers away for 6 to 48 hours, and 2 with lowered budgets for a day. Alice and the 2 other founders go offline for good at the start of day 3. On day 5, 5 new subscribers join through subscribers' contacts. The run goes to day 35, so the introductions (below) are measured 30 days after they join. Harness: new.
 
 | Case | Mark |
 | --- | --- |
@@ -832,14 +832,16 @@ One community, 50 subscribers, 200 files, owners opening files, the churn of 202
 | A file outside Kim's peers | With Alice away, so she names nobody: Kim, one of day 5's subscribers, opens a file that only 2 subscribers hold, neither among her peers. She holds it within 72 hours of her online time |
 | The introductions connect the community | Of the subscribers holding each file opened in the last 7 days, how many each newcomer has among its reachable peers, 1, 7 and 30 days after joining. Mark: after 7 days, every newcomer online for at least half of them has a holder of 95% of those files among its reachable peers |
 | Hours with no copy | Reported per file: the hours with no reachable copy, and why (all holders away, or let go by turnover) |
+| The whole catalogue | Reported each day to day 35, of all 200 files and those posted since: files with no reachable copy, and files with no copy anywhere, with when and why each last copy went. Not marked: keeping files nobody opens is the preservation stage's work, and these counts are where it starts |
 
 ### Part 4: turnover under pressure (aim 2)
 
-Replaces "many nodes letting go at once", as releases no longer wait. The 50 subscribers of part 3, founders online, every budget full. On day 3 Alice posts 60 new files at once, so every node needs room the same evening. It runs again with 10 subscribers below the disk floor (simulated) from day 3. Harness: new.
+Replaces "many nodes letting go at once", as releases no longer wait. The 50 subscribers of part 3, founders online. Files are 256 KiB, and each subscriber's budget holds 80 of them, full of older files by day 3. On day 3 Alice posts 60 new files at once, so every node needs room for them the same evening. 80 is room for the 60 and a day's opened files besides, so a node can hold all 60 at once by letting older copies go under its rule. It runs again with 10 subscribers below the disk floor (simulated) from day 3, and once with room for 40 files, which can't hold the 60 at once, reported and not marked. Harness: new.
 
 | Case | Mark |
 | --- | --- |
-| New files come | Every one of the 60 is held within 24 hours by 95% of the subscribers online for those 24 hours |
+| New files come | Delivery: each of the 60 is fetched whole and checked within 24 hours by 95% of the subscribers online for those 24 hours |
+| New files stay | Retention: 24 hours after the post, 95% of the subscribers online for those 24 hours hold all 60 at once. With room for 40, reported: how many each holds at once, and what turnover let go for them |
 | Turnover keeps its rule | No copy used since a wanted file was posted or opened is let go for it. Read from each `TurnedOver` decision's last use, against the file it made room for (the `Fetch` that follows it in the round): zero means zero |
 | Least wanted first | Of the copies let go, the share last used as they came or by an automatic fetch, against those last used for viewing. Reported |
 | Disk pressure | Those nodes let go of community copies only, never their own posts, and fetch nothing until they're back over the floor. Files left with no copy: reported |
@@ -861,15 +863,15 @@ As accepted on 2026-12-03 ([part 6](#part-6-owners-limits-aim-4) and [part 7](#p
 
 ### Part 8: asks that fail (aims 1 and 2)
 
-New with part F. 50 subscribers, founders online, owners opening files, 7 days on one seed. It runs three ways from the same start: as is, with a troll, and with an honest author's outage. Harness: new, built on `growth`'s world at 50 subscribers.
+New with part F. 50 subscribers, founders online, owners opening files, 7 days on one seed. Besides Alice, 4 subscribers are authors who post 4 files a day each at random hours, through the whole run, the troll's day and Alice's outage included. It runs three ways from the same start, with the same seed and posts: as is, with a troll, and with an honest author's outage. Harness: new, built on `growth`'s world at 50 subscribers.
 
 - **The troll.** On day 2, Tom, a subscriber, posts 20 files at once and pulls his cable for good before anyone fetched one.
 - **The honest outage.** On day 2, Alice posts 5 files and goes away for 24 hours before anyone fetched one. She comes back without posting for 12 hours, then posts again.
 
 | Case | Mark |
 | --- | --- |
-| The troll costs little | Each day, subscribers' failed asks with the troll average at most 1,100 a subscriber. All nodes' failed asks a day are reported against the run without him |
-| The troll doesn't delay other authors | Each other author's new post reaches 95% of the subscribers online at a median and 90th percentile within 10% or 15 minutes of the run without the troll, whichever is larger |
+| The troll costs little | Each day, subscribers' failed asks with the troll average at most 1,100 a subscriber. All nodes' failed asks a day are reported against the run without him, with what they cost: messages, connections opened, bytes and CPU time |
+| Failures don't delay other authors | In the troll's run and in Alice's outage, the 4 other authors' new posts reach 95% of the subscribers online at a median and 90th percentile within 10% or 15 minutes of the run as is, whichever is larger |
 | An honest author's files come back | Within 9 hours of Alice's return (the longest wait, 8 hours, and an hour), 95% of the subscribers online then hold each of her 5 files. Within an hour of her next post, all of them that are online |
 | No failed file is starved | No subscriber online for the 24 hours after Alice's return still lacks one of her 5 files then. Reported for each: the rounds from her return to its pick, whether the guard picked it (`FailedPicked`), and the guard's rounds with nothing to pick |
 
@@ -892,4 +894,5 @@ Part 1 first: it's the stage's main claim, and its harness exists. Then part 8, 
 
 - Keeping files for good, admins' nodes and the keeper list: the preservation stage (9b).
 - Telling one machine's endpoints apart: P15.
+- Concentrated popularity: a few files most owners open, to see whether what's kept follows demand (the maintainer, 2026-12-10). A later scenario of its own; this run picks opened files at random.
 - Real hardware: costs are measured on x86_64. The ODROID M1S on the LAN repeats a node's costs from part 2 in a later step.
