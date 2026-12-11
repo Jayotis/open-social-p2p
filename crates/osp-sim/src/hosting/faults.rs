@@ -805,8 +805,10 @@ fn log(
         CommunityDecision::Have { .. }
         | CommunityDecision::NoRoom { .. }
         | CommunityDecision::FillEnded { .. } => return None,
-        // Part E runs only with counting off, which this world never is.
-        CommunityDecision::Named { .. } | CommunityDecision::AnnouncerChecked { .. } => {
+        // Parts E and F run only with counting off, which this world never is.
+        CommunityDecision::Named { .. }
+        | CommunityDecision::AnnouncerChecked { .. }
+        | CommunityDecision::FailedPicked { .. } => {
             return None;
         }
     })

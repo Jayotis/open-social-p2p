@@ -38,7 +38,8 @@ use iroh::EndpointId;
 use osp_node::{
     SimSettings,
     community::{
-        ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, LackedSeen, Scarcity,
+        AskOutcomes, ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, FetchWhy,
+        LackedSeen, Scarcity,
     },
     simnet::SimNet,
 };
@@ -330,6 +331,124 @@ pub struct Decisions {
     pub attempts: usize,
     #[serde(default)]
     pub attempts_failed: BTreeMap<String, usize>,
+    /// Whole files sent, by why the node that fetched them wanted them
+    /// (ADR 0047, part F).
+    #[serde(default)]
+    pub sends: Sends,
+    /// Copies turnover let go, by what last counted as their use.
+    #[serde(default)]
+    pub let_go: ByUse,
+}
+
+/// Whole files sent, by why the fetching node wanted them (ADR 0047, part
+/// F). The sending node isn't told why: the harness joins each fetching
+/// node's `Fetch` decision with its `Attempt` that completed.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Sends {
+    /// A new post's file, one the owner opened, one the first fill found;
+    /// and those fetched for another reason, or picked before the run's
+    /// records began.
+    pub new: usize,
+    pub opened: usize,
+    pub fill: usize,
+    pub other: usize,
+    /// Of all those, the ones Alice's node sent.
+    pub by_author: usize,
+}
+
+/// What last counted as a copy's use, as turnover orders copies by it
+/// (ADR 0047, part F): it came to the node; it was sent to a node whose
+/// owner opened it; it was sent to a node that fetched it on its own (a
+/// new post's, the fill's). Unknown: nothing the harness saw. This world's
+/// owners open no files, so none is last used as its owner opened it.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct ByUse {
+    pub came: usize,
+    pub sent_viewing: usize,
+    pub sent_automatic: usize,
+    pub unknown: usize,
+}
+
+/// One copy's last use, as the harness saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Came,
+    SentViewing,
+    SentAutomatic,
+}
+
+impl ByUse {
+    fn note(&mut self, last: Option<Use>) {
+        match last {
+            Some(Use::Came) => self.came += 1,
+            Some(Use::SentViewing) => self.sent_viewing += 1,
+            Some(Use::SentAutomatic) => self.sent_automatic += 1,
+            None => self.unknown += 1,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.came + self.sent_viewing + self.sent_automatic + self.unknown
+    }
+}
+
+/// What the harness follows of each node's fetches, to count sends by why
+/// they were wanted and each copy's last use (ADR 0047, part F).
+#[derive(Default)]
+struct Uses {
+    /// Why each node last picked each file.
+    wanted: HashMap<(usize, BlobHash), FetchWhy>,
+    /// Each node's copies' last use.
+    last: HashMap<(usize, BlobHash), Use>,
+}
+
+impl Uses {
+    /// `by`'s decision `d`, before it's tallied.
+    fn note(
+        &mut self,
+        d: &CommunityDecision,
+        by: usize,
+        index: &HashMap<EndpointId, usize>,
+        day: &mut Decisions,
+    ) {
+        match d {
+            CommunityDecision::Fetch { blob, why, .. } => {
+                self.wanted.insert((by, *blob), *why);
+            }
+            CommunityDecision::Attempt {
+                blob,
+                peer,
+                outcome,
+                ..
+            } if outcome == "Completed" => {
+                let why = self.wanted.get(&(by, *blob)).copied();
+                let s = &mut day.sends;
+                match why {
+                    Some(FetchWhy::New) => s.new += 1,
+                    Some(FetchWhy::Opened) => s.opened += 1,
+                    Some(FetchWhy::Fill) => s.fill += 1,
+                    _ => s.other += 1,
+                }
+                let server = index.get(peer).copied();
+                if server == Some(ALICE) {
+                    s.by_author += 1;
+                }
+                if let Some(server) = server {
+                    let used = if why == Some(FetchWhy::Opened) {
+                        Use::SentViewing
+                    } else {
+                        Use::SentAutomatic
+                    };
+                    self.last.insert((server, *blob), used);
+                }
+                self.last.insert((by, *blob), Use::Came);
+            }
+            CommunityDecision::TurnedOver { blob, .. } => {
+                day.let_go.note(self.last.remove(&(by, *blob)));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// One day's busy refusals, by the node refusing (ADR 0047 §4.2, busy peers).
@@ -523,6 +642,10 @@ pub struct Saved {
     /// before it was built.
     #[serde(default)]
     pub notifications: bool,
+    /// The subscribers' copies held at the run's end, by what last counted
+    /// as their use (part F).
+    #[serde(default)]
+    pub kept_at_end: ByUse,
 }
 
 fn yes() -> bool {
@@ -619,6 +742,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     // Each node's reachable peers at the last hour's end, by number.
     let mut last_reachable: Vec<Vec<usize>> = Vec::new();
     let mut follow = Follow::new(s.scarcity != Scarcity::A);
+    let mut uses = Uses::default();
 
     for hour in 0..total_hours {
         let (day, hh) = (hour / 24, hour % 24);
@@ -763,6 +887,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                     follow.decision(by, hour, &d, &by_blob, &saved.files, || {
                         p.node.community_lacked(&community)
                     })?;
+                    uses.note(&d, by, &index, &mut decisions);
                     tally(&mut decisions, d, &index, &peers);
                 }
                 for (from, taken) in p.node.take_community_introductions() {
@@ -1058,6 +1183,13 @@ pub async fn run(s: &Settings) -> Result<String> {
     }
     hours_out.flush()?;
     diagnostic::finish_perf(profiles);
+    // What last kept each subscriber's copy that stayed (part F).
+    for (n, bits) in held.iter().enumerate().skip(1) {
+        for f in bits.iter() {
+            let blob = saved.files[f].blob;
+            saved.kept_at_end.note(uses.last.get(&(n, blob)).copied());
+        }
+    }
     saved.late.pairs = follow.pairs();
     saved.late.let_go = follow.let_go();
 
@@ -1842,6 +1974,7 @@ fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         states_table(out, &days);
     } else {
         distribution_table(out, &days);
+        failures_section(out, saved, &days);
     }
     let at6 = copies_after(saved, hours, 6);
     let at24 = copies_after(saved, hours, 24);
@@ -2018,6 +2151,100 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
         n.not_hosting,
         n.unreachable,
         n.busy
+    );
+}
+
+/// Part F's measures (ADR 0047, the second review): failed asks a node a
+/// day, by why the file was wanted and how each ended, against the timed
+/// survey's 1,100 or so questions; the growing wait and the files that
+/// failed; sends by why the fetching node wanted them; and what last
+/// counted as the use of the copies turnover let go and of those kept.
+fn failures_section(out: &mut String, saved: &Saved, days: &BTreeMap<i64, CommunityDiag>) {
+    let _ = writeln!(
+        out,
+        "\n### Asks that fail, and what transfers are for (part F)\n\nFailed asks: sources asked for a file that didn't send it, by why the file was wanted, each as not held / out of reach / busy / failed otherwise, a subscriber a day (the timed survey asked about 1,100 questions a node a day). Sends: whole files sent, by why the fetching node wanted them.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Failed asks a node | New | Opened | First fill | Files failed (again) | Recovered (mean h) | Guard rounds / picks | Sends: new / opened / fill / other (Alice's) | Let go, last used: came / sent for viewing / sent automatically / unknown |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let asks = |a: &AskOutcomes| {
+        format!(
+            "{} / {} / {} / {}",
+            a.not_held, a.unreachable, a.busy, a.failed
+        )
+    };
+    let sum = |a: &AskOutcomes| a.not_held + a.unreachable + a.busy + a.failed;
+    for d in &saved.days_seen {
+        let f = days.get(&d.day).map(|c| c.failures).unwrap_or_default();
+        let all = sum(&f.new) + sum(&f.opened) + sum(&f.fill);
+        let x = &d.decisions;
+        let (s, g) = (&x.sends, &x.let_go);
+        let _ = writeln!(
+            out,
+            "| {} | {:.0} | {} | {} | {} | {} ({}) | {} ({:.1}) | {} / {} | {} / {} / {} / {} ({}) | {} / {} / {} / {} |",
+            d.day,
+            all as f64 / d.nodes.saturating_sub(1).max(1) as f64,
+            asks(&f.new),
+            asks(&f.opened),
+            asks(&f.fill),
+            f.files_failed,
+            f.files_failed_again,
+            f.recovered,
+            f.recovered_ms as f64 / 3_600_000.0 / f.recovered.max(1) as f64,
+            f.guard_rounds,
+            f.guard_picks,
+            s.new,
+            s.opened,
+            s.fill,
+            s.other,
+            s.by_author,
+            g.came,
+            g.sent_viewing,
+            g.sent_automatic,
+            g.unknown
+        );
+    }
+    let all = days
+        .values()
+        .fold(CommunityDiag::default(), |a, c| a.plus(c));
+    let f = all.failures;
+    let _ = writeln!(
+        out,
+        "\n- The growing wait: {} first waits (2 h), {} second (4 h), {} third or later (8 h), {} words while waiting. Waits ended early by a claim {}, a checked piece {}, the author's node naming the source {}, the author back {}. Failed files put back in place by a claim {}, by a name {}; {} rounds had failed files waiting, {} of them the guard's, {} with no failed file it could pick; {} failed files picked in their place. Recovered: {}, the longest {:.1} h after its first failure.",
+        f.waits_first,
+        f.waits_second,
+        f.waits_longest,
+        f.waits_again,
+        f.ended_claim,
+        f.ended_confirmed,
+        f.ended_named,
+        f.ended_author_back,
+        f.lifted_claim,
+        f.lifted_named,
+        f.rounds_waiting,
+        f.guard_rounds,
+        f.guard_none,
+        f.failed_picked,
+        f.recovered,
+        f.recovered_most_ms as f64 / 3_600_000.0
+    );
+    let k = &saved.kept_at_end;
+    let automatic = k.came + k.sent_automatic;
+    let _ = writeln!(
+        out,
+        "- What keeps a copy: of the {} subscribers' copies held at the end, last used as they came {}, sent for someone's viewing {}, sent for someone's automatic fetch {}, unknown {}; kept by automatic fetches alone: {} ({:.0}%). This world's owners open no files, so no copy is last used as its owner opened it, and none sent for viewing.",
+        k.total(),
+        k.came,
+        k.sent_viewing,
+        k.sent_automatic,
+        k.unknown,
+        automatic,
+        100.0 * automatic as f64 / k.total().max(1) as f64
     );
 }
 

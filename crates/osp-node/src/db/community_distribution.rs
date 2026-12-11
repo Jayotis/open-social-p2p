@@ -10,9 +10,13 @@
 
 use anyhow::Result;
 use osp_proto::{BlobHash, community::CommunityId};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
-use super::{Db, community_holds::NOT_OWN};
+use super::{
+    Db,
+    community_failed::{Failed, failed},
+    community_holds::NOT_OWN,
+};
 
 /// Why the node wants a file it lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +38,9 @@ pub(crate) struct Want {
     /// When it became wanted: when the owner opened it, or when its newest
     /// post was published. A file used since then isn't let go for it.
     pub since_ms: i64,
+    /// What was noted of its failed fetches, if any failed since it was
+    /// wanted (ADR 0047, part F); only for a new post's file.
+    pub failed: Option<Failed>,
 }
 
 /// A file held for a community that turnover may let go.
@@ -52,9 +59,12 @@ const HELD: &str = "EXISTS (SELECT 1 FROM holds h
 
 impl Db {
     /// The files `community` wants: those its owner opened since the node
-    /// last had them, the earliest opened first; then those of live posts
-    /// published since `new_since`, the newest first, that it never had.
-    /// None it holds. At most `limit`.
+    /// last had them, the earliest opened first, failed or not; then those
+    /// of live posts published since `new_since` that it never had, the
+    /// newest first, those it tried and failed to fetch after them, the
+    /// one tried longest ago first (ADR 0047, part F). None it holds. At
+    /// most `limit` opened, and after those at most as many again untried
+    /// and failed each as `limit` leaves.
     pub(crate) fn distribution_wanted(
         &self,
         community: &CommunityId,
@@ -84,20 +94,25 @@ impl Db {
                 size: size.max(0) as u64,
                 why: Why::Opened,
                 since_ms: since,
+                failed: None,
             });
         }
         let left = limit.saturating_sub(out.len() as i64);
-        let new = "SELECT m.blob, MAX(m.size), MAX(l.published_ms) AS published
-             FROM community_media m JOIN community_live l ON l.id = m.record
+        let lacked = "FROM community_media m JOIN community_live l ON l.id = m.record
+             LEFT JOIN community_failed x ON x.community = m.community AND x.blob = m.blob
              WHERE m.community = ?1 AND l.published_ms >= ?2
                AND NOT EXISTS (SELECT 1 FROM holds h
                                WHERE h.hash = m.blob AND h.kind = 'community'
                                  AND h.post = m.community)
                AND NOT EXISTS (SELECT 1 FROM community_use u
-                               WHERE u.community = m.community AND u.blob = m.blob)
-             GROUP BY m.blob ORDER BY published DESC, m.blob LIMIT ?3";
+                               WHERE u.community = m.community AND u.blob = m.blob)";
+        let untried = format!(
+            "SELECT m.blob, MAX(m.size), MAX(l.published_ms) AS published {lacked}
+               AND x.blob IS NULL
+             GROUP BY m.blob ORDER BY published DESC, m.blob LIMIT ?3"
+        );
         let rows: Vec<(String, i64, i64)> = conn
-            .prepare(new)?
+            .prepare(&untried)?
             .query_map(params![c, new_since, left], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
@@ -108,6 +123,36 @@ impl Db {
                 size: size.max(0) as u64,
                 why: Why::New,
                 since_ms: since,
+                failed: None,
+            });
+        }
+        let tried = format!(
+            "SELECT m.blob, MAX(m.size), MAX(l.published_ms),
+                    MAX(x.first_ms), MAX(x.last_ms) AS last, MAX(x.fails) {lacked}
+               AND x.blob IS NOT NULL
+             GROUP BY m.blob ORDER BY last, m.blob LIMIT ?3"
+        );
+        type Row = (String, i64, i64, i64, i64, i64);
+        let rows: Vec<Row> = conn
+            .prepare(&tried)?
+            .query_map(params![c, new_since, left], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (blob, size, since, first, last, fails) in rows {
+            out.push(Want {
+                blob: blob.parse()?,
+                size: size.max(0) as u64,
+                why: Why::New,
+                since_ms: since,
+                failed: Some(failed(first, last, fails)),
             });
         }
         Ok(out)
@@ -164,6 +209,24 @@ impl Db {
         Ok(match why.as_str() {
             "opened" => Why::Opened,
             "fill" => Why::Fill,
+            _ => Why::New,
+        })
+    }
+
+    /// Why `community` wants `blob`, which it lacks: the owner opened it,
+    /// the first fill picked it, or else it's a new post's.
+    pub(crate) fn wanted_why(&self, community: &CommunityId, blob: &BlobHash) -> Result<Why> {
+        let why: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT why FROM community_use WHERE community = ?1 AND blob = ?2",
+                params![community.to_string(), blob.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match why.as_deref() {
+            Some("opened") => Why::Opened,
+            Some("fill") => Why::Fill,
             _ => Why::New,
         })
     }

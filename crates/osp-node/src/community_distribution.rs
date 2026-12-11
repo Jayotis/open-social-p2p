@@ -9,6 +9,16 @@
 //! opens it. Older files come when opened, or in a newcomer's first fill
 //! (`community_fill`), after these and in the room left.
 //!
+//! **Files that failed** (part F). A new post's file the node tried and
+//! failed to fetch waits behind the new posts' files it hasn't failed on,
+//! the one tried longest ago first, so files nobody can send don't take the
+//! places the rest need. The files Kim opened come first, failed or not.
+//! Fresh word that someone holds a failed file (a peer's claim, a name from
+//! the author's node) puts it back in its place. And in every 4th round
+//! with failed files waiting, the first place after the opened files goes
+//! to the failed file tried longest ago that a source may send: new posts
+//! arriving all the time don't starve it.
+//!
 //! **What it lets go.** When a wanted file doesn't fit the community's
 //! share, the node lets go at once of the copies used least lately, served
 //! to another node or opened, the oldest to come first, until it fits. Never
@@ -17,17 +27,18 @@
 //! counts nobody's copies. The owner's limits, the disk floor, deletes and
 //! unsubscribing let copies go as before (`fit_community_room`).
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use anyhow::Result;
 use iroh::EndpointId;
-use osp_proto::community::CommunityId;
+use osp_proto::{BlobHash, community::CommunityId};
 
 use crate::{
     community_copies::{Budget, CommunityDecision, Sourcing},
+    community_diag::FailureCount,
     db::{
         community_copies::File,
-        community_distribution::{Kept, Why},
+        community_distribution::{Kept, Want, Why},
         now_ms,
     },
     node::Core,
@@ -40,6 +51,9 @@ use crate::{
 pub(crate) const NEW_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Wanted files of a community looked at a round.
 const WANTED_LOOKAHEAD: usize = 64;
+/// Every how many rounds with failed files waiting the first place goes to
+/// one of them (ADR 0047, part F): a starting value 4.6's spec may change.
+pub(crate) const GUARD_EVERY: u64 = 4;
 
 impl Core {
     /// The files `community` fetches now, at most `at_most`, the share taken
@@ -67,9 +81,22 @@ impl Core {
         let mut freed = Vec::new();
         let mut fetch = Vec::new();
         let mut short = false;
-        for w in wanted {
+        let (order, guard) = self.guard_order(community, wanted);
+        let mut guarded = false;
+        let mut seen_by_guard: HashSet<BlobHash> = HashSet::new();
+        for (w, by_guard) in order {
             if fetch.len() == at_most {
                 break;
+            }
+            // The guard's place goes to one file; the others wait in
+            // their own places, and none is looked at twice.
+            if by_guard {
+                if guarded {
+                    continue;
+                }
+                seen_by_guard.insert(w.blob);
+            } else if seen_by_guard.contains(&w.blob) {
+                continue;
             }
             // As when counting: a file no ready peer may be a source of
             // waits (ADR 0047 §4.4, amended 2026-12-07), unless it's here.
@@ -133,6 +160,28 @@ impl Core {
                 }
             }
             self.community_diag.distribution_picked(w.why);
+            if let Some(f) = w.failed {
+                guarded |= by_guard;
+                self.community_diag.failures(
+                    if by_guard {
+                        FailureCount::GuardPicks
+                    } else {
+                        FailureCount::FailedPicked
+                    },
+                    1,
+                );
+                self.record(|| {
+                    Ok(CommunityDecision::FailedPicked {
+                        community: *community,
+                        blob: w.blob,
+                        fails: f.fails,
+                        first_ms: f.first_ms,
+                        last_ms: f.last_ms,
+                        guard: by_guard,
+                        at_ms: now,
+                    })
+                });
+            }
             self.record(|| {
                 Ok(CommunityDecision::Fetch {
                     community: *community,
@@ -154,6 +203,9 @@ impl Core {
                 copies: 0,
             });
         }
+        if guard && !guarded {
+            self.community_diag.failures(FailureCount::GuardNone, 1);
+        }
         // Then a newcomer's first fill, in the room left.
         let left = at_most - fetch.len();
         let found = self
@@ -163,5 +215,47 @@ impl Core {
         self.store.let_go(&freed).await;
         self.community_room.set_short(community, short);
         Ok(fetch)
+    }
+
+    /// The order `wanted` is looked at this round, each marked if it's
+    /// there for the starvation guard, and whether this round is the
+    /// guard's (ADR 0047, part F): the opened files first; then, in every
+    /// `GUARD_EVERY`th round with failed files waiting, the failed files,
+    /// the one tried longest ago first, for the first place; then the rest
+    /// in their order, the untried before the failed.
+    fn guard_order(&self, community: &CommunityId, wanted: Vec<Want>) -> (Vec<(Want, bool)>, bool) {
+        let waiting = wanted.iter().any(|w| w.failed.is_some());
+        let guard = waiting && {
+            let mut rounds = self
+                .failed_rounds
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let n = rounds.entry(*community).or_default();
+            *n += 1;
+            n.is_multiple_of(GUARD_EVERY)
+        };
+        if waiting {
+            self.community_diag.failures(FailureCount::RoundsWaiting, 1);
+        }
+        if guard {
+            self.community_diag.failures(FailureCount::GuardRounds, 1);
+        }
+        let (opened, rest): (Vec<Want>, Vec<Want>) =
+            wanted.into_iter().partition(|w| w.why == Why::Opened);
+        let failed: Vec<Want> = if guard {
+            rest.iter()
+                .filter(|w| w.failed.is_some())
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let order = opened
+            .into_iter()
+            .map(|w| (w, false))
+            .chain(failed.into_iter().map(|w| (w, true)))
+            .chain(rest.into_iter().map(|w| (w, false)))
+            .collect();
+        (order, guard)
     }
 }

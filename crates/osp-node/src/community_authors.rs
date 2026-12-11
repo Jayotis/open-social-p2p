@@ -40,7 +40,7 @@ use osp_proto::{
 use tracing::debug;
 
 use crate::{
-    community_diag::{ConnKind, ProfileTaken},
+    community_diag::{ConnKind, FailureCount, ProfileTaken},
     db::now_ms,
     node::Core,
     store::{Observed, Outcome},
@@ -212,7 +212,30 @@ impl Core {
         }
         self.db
             .take_author_profile(&actor, obj, published, now_ms())?;
+        self.author_back(&actor, published)?;
         Ok(true)
+    }
+
+    /// A post or profile of `actor`'s published at `back_ms` came: she's
+    /// back. What this node noted against her node's media endpoints before
+    /// then, as her newest profile held names them, goes for every file:
+    /// their waits end (ADR 0047, part F).
+    pub(crate) fn author_back(&self, actor: &PublicKey, back_ms: i64) -> Result<()> {
+        let Some((obj, _)) = self.db.newest_author_profile(actor)? else {
+            return Ok(());
+        };
+        // Checked as it came.
+        let Ok(Payload::Person(person)) = obj.stored_payload() else {
+            return Ok(());
+        };
+        let endpoints: Vec<EndpointId> = person.media_endpoints().map(|b| b.endpoint).collect();
+        if endpoints.is_empty() {
+            return Ok(());
+        }
+        let ended = self.db.end_unheld_of(&endpoints, back_ms, now_ms())?;
+        self.community_diag
+            .failures(FailureCount::EndedAuthorBack, ended as u64);
+        Ok(())
     }
 
     /// The media endpoints of the nodes of the authors of `community`'s

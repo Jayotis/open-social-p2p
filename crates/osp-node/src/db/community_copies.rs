@@ -61,15 +61,32 @@ pub(crate) const FRESH_CLAIM_MS: i64 = 10 * 60 * 1000;
 /// How long a peer's claims aren't taken after it sent bad data or
 /// couldn't send what it had just claimed.
 pub(crate) const DOUBTED_FOR_MS: i64 = 7 * DAY_MS;
-/// How long a peer's word that it doesn't hold a file, or a failure to
-/// reach it for the file, keeps it from being a source of that file, unless
-/// a claim or a confirmation comes after: two `have` periods, so a peer
-/// asked each hour stays out while it keeps saying no (ADR 0047 §4.4,
-/// amended 2026-12-07).
+/// How long a peer's first word that it doesn't hold a file, or a first
+/// failure to reach it for the file, keeps it from being a source of that
+/// file, unless a claim or a confirmation comes after: two `have`
+/// periods, so a peer asked each hour stays out while it keeps saying no
+/// (ADR 0047 §4.4, amended 2026-12-07).
 pub(crate) const UNHELD_FOR_MS: i64 = 2 * HAVE_EVERY_MS;
+/// The waits a source's words against one file grow through, each double
+/// the last, its wait over before each (ADR 0047, part F): 2 hours, then
+/// 4, then 8 each time after.
+pub(crate) const WAIT_LEVELS: i64 = 3;
+/// How long a source's words against a file are counted after its last:
+/// a week, as long as a post's files count as new.
+pub(crate) const STRIKES_KEPT_MS: i64 = 7 * DAY_MS;
 /// A claim this recent makes its peer a likely source of the file; an
 /// older one says nothing either way.
 pub(crate) const CLAIM_FRESH_MS: i64 = 2 * HAVE_EVERY_MS;
+
+/// A word against a source's copy of a file, as noted (ADR 0047, part F).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Strike {
+    /// The source's words against the file, each after its wait was over:
+    /// 1 for a first.
+    pub strikes: u32,
+    /// It came while the source waited, starting the same wait again.
+    pub again: bool,
+}
 
 /// What a peer's word, or its silence, said against its copy of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,8 +103,8 @@ pub(crate) enum Unheld {
 pub(crate) struct Evidence {
     pub claimed_ms: Option<i64>,
     pub confirmed_ms: Option<i64>,
-    /// It said no, or couldn't be reached, within `UNHELD_FOR_MS`, with no
-    /// claim or confirmation since.
+    /// It said no, or couldn't be reached, and its wait for the file
+    /// hasn't ended, with no claim or confirmation since.
     pub unheld: bool,
 }
 
@@ -105,12 +122,24 @@ pub(crate) struct File {
 const COPIES: &str = "(SELECT COUNT(*) FROM community_copies c
                        WHERE c.community = ?1 AND c.blob = {blob} AND c.confirmed_ms >= ?2)";
 
-/// Notes a peer's word against its copy of a file (`Db::note_unheld`).
+/// Notes a peer's word against its copy of a file (`Db::note_unheld`): a
+/// strike if its wait for the file was over, and a wait as long as its
+/// strikes make it (ADR 0047, part F); a word while it waits starts the
+/// same wait again. Returns the strikes.
 const UNHELD_UPSERT: &str =
-    "INSERT INTO community_unheld (community, blob, peer, at_ms, unreachable)
-     VALUES (?1, ?2, ?3, ?4, ?5)
+    "INSERT INTO community_unheld (community, blob, peer, at_ms, unreachable, strikes, until_ms)
+     VALUES (?1, ?2, ?3, ?4, ?5, 1, ?4 + ?6)
      ON CONFLICT(community, blob, peer) DO UPDATE SET
-         at_ms = excluded.at_ms, unreachable = excluded.unreachable";
+         strikes = strikes + (until_ms <= excluded.at_ms),
+         until_ms = excluded.at_ms
+             + (?6 << (MIN(strikes + (until_ms <= excluded.at_ms), ?7) - 1)),
+         at_ms = excluded.at_ms, unreachable = excluded.unreachable
+     RETURNING strikes";
+
+/// Ends a source's wait for a file and forgets its strikes: it said it
+/// holds the file, a copy of it checked out, or the author's node named it.
+const UNHELD_END: &str =
+    "DELETE FROM community_unheld WHERE community = ?1 AND blob = ?2 AND peer = ?3";
 
 fn copies_of(blob: &str) -> String {
     COPIES.replace("{blob}", blob)
@@ -131,9 +160,9 @@ fn files(rows: Vec<(String, i64, i64)>) -> Result<Vec<File>> {
 impl Db {
     /// `peer` answered `have` about `asked` in `community` with `held`:
     /// those are claims now, and those it no longer holds aren't copies,
-    /// and it isn't a source of them for a while (`UNHELD_FOR_MS`). A claim
-    /// ends what it said against the file before. Returns the files it had
-    /// said no to, or been out of reach for, that it claims now.
+    /// and it isn't a source of them for a while (`note_unheld`). A claim
+    /// ends what it said against the file before, its strikes too. Returns
+    /// the files it claims now that it was waiting out a word against.
     pub(crate) fn note_claims(
         &self,
         community: &CommunityId,
@@ -157,8 +186,9 @@ impl Db {
             )?;
             let mut held_now = tx.prepare_cached(
                 "DELETE FROM community_unheld
-                 WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND at_ms >= ?4",
+                 WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND until_ms > ?4",
             )?;
+            let mut end = tx.prepare_cached(UNHELD_END)?;
             let mut gone = tx.prepare_cached(
                 "DELETE FROM community_copies WHERE community = ?1 AND blob = ?2 AND peer = ?3",
             )?;
@@ -167,10 +197,14 @@ impl Db {
                 let b = blob.to_string();
                 if held.contains(blob) {
                     claim.execute(params![c, b, p, now])?;
-                    superseded += held_now.execute(params![c, b, p, now - UNHELD_FOR_MS])?;
+                    superseded += held_now.execute(params![c, b, p, now])?;
+                    end.execute(params![c, b, p])?;
                 } else {
                     gone.execute(params![c, b, p])?;
-                    said_no.execute(params![c, b, p, now, false])?;
+                    said_no.query_row(
+                        params![c, b, p, now, false, UNHELD_FOR_MS, WAIT_LEVELS],
+                        |_| Ok(()),
+                    )?;
                 }
             }
         }
@@ -180,8 +214,8 @@ impl Db {
 
     /// A piece of `blob` from `peer` checked out, or it sent part of a
     /// complete, checked download: a confirmed copy at `now`, which ends
-    /// what it said against the file before. True if it had said no, or
-    /// been out of reach for it, within `UNHELD_FOR_MS`.
+    /// what it said against the file before, its strikes too. True if it
+    /// was waiting out a word against it.
     pub(crate) fn note_confirmed(
         &self,
         community: &CommunityId,
@@ -199,21 +233,24 @@ impl Db {
                  claimed_ms = excluded.claimed_ms, confirmed_ms = excluded.confirmed_ms",
             params![c, b, p, now],
         )?;
-        // An older word against it says nothing now, and goes when pruned.
         let superseded = tx.execute(
             "DELETE FROM community_unheld
-             WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND at_ms >= ?4",
-            params![c, b, p, now - UNHELD_FOR_MS],
+             WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND until_ms > ?4",
+            params![c, b, p, now],
         )?;
+        tx.execute(UNHELD_END, params![c, b, p])?;
         tx.commit()?;
         Ok(superseded > 0)
     }
 
     /// `peer` said at `now` that it doesn't hold `blob` for `community`, or
     /// couldn't be reached for it: it isn't offered as a source of the file
-    /// for `UNHELD_FOR_MS`, unless it claims the file or a piece checks out
-    /// meanwhile. Only the source order uses this: its claims, its copies
-    /// and its standing stay as they were.
+    /// for a while, unless it claims the file, a piece checks out or the
+    /// author's node names it meanwhile. The wait grows with each word
+    /// against the file that comes after the last wait ended (ADR 0047,
+    /// part F): 2 hours, then 4, then 8 each time after. Only the source
+    /// order uses this: its claims, its copies and its standing stay as
+    /// they were.
     pub(crate) fn note_unheld(
         &self,
         community: &CommunityId,
@@ -221,18 +258,97 @@ impl Db {
         peer: &EndpointId,
         why: Unheld,
         now: i64,
-    ) -> Result<()> {
-        self.conn().execute(
+    ) -> Result<Strike> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, b, p) = (community.to_string(), blob.to_string(), peer.to_string());
+        let again = tx
+            .query_row(
+                "SELECT until_ms > ?4 FROM community_unheld
+                 WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+                params![c, b, p, now],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        let strikes: i64 = tx.query_row(
             UNHELD_UPSERT,
             params![
-                community.to_string(),
-                blob.to_string(),
-                peer.to_string(),
+                c,
+                b,
+                p,
                 now,
-                why == Unheld::Unreachable
+                why == Unheld::Unreachable,
+                UNHELD_FOR_MS,
+                WAIT_LEVELS
             ],
+            |r| r.get(0),
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(Strike {
+            strikes: u32::try_from(strikes).unwrap_or(u32::MAX),
+            again,
+        })
+    }
+
+    /// The author's node named `hosts` as holders of `blob` (ADR 0047, part
+    /// E): their waits for it end, and their strikes go (part F). Returns
+    /// how many were waiting.
+    pub(crate) fn end_unheld(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        hosts: &[EndpointId],
+        now: i64,
+    ) -> Result<usize> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, b) = (community.to_string(), blob.to_string());
+        let mut ended = 0;
+        {
+            let mut waiting = tx.prepare_cached(
+                "DELETE FROM community_unheld
+                 WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND until_ms > ?4",
+            )?;
+            let mut end = tx.prepare_cached(UNHELD_END)?;
+            for h in hosts {
+                let h = h.to_string();
+                ended += waiting.execute(params![c, b, h, now])?;
+                end.execute(params![c, b, h])?;
+            }
+        }
+        tx.commit()?;
+        Ok(ended)
+    }
+
+    /// An author is back: a post or profile of hers published at
+    /// `back_ms` came. What was noted against her node's endpoints
+    /// `endpoints` before then, for every file, goes: their waits end and
+    /// their strikes are forgotten (ADR 0047, part F). Returns how many
+    /// were waiting at `now`.
+    pub(crate) fn end_unheld_of(
+        &self,
+        endpoints: &[EndpointId],
+        back_ms: i64,
+        now: i64,
+    ) -> Result<usize> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let mut ended = 0;
+        {
+            let mut waiting = tx.prepare_cached(
+                "DELETE FROM community_unheld WHERE peer = ?1 AND at_ms < ?2 AND until_ms > ?3",
+            )?;
+            let mut end =
+                tx.prepare_cached("DELETE FROM community_unheld WHERE peer = ?1 AND at_ms < ?2")?;
+            for e in endpoints {
+                let e = e.to_string();
+                ended += waiting.execute(params![e, back_ms, now])?;
+                end.execute(params![e, back_ms])?;
+            }
+        }
+        tx.commit()?;
+        Ok(ended)
     }
 
     /// What this node knows at `now` of each peer's copy of `blob` in
@@ -268,9 +384,9 @@ impl Db {
         Ok(known)
     }
 
-    /// The peers that said at most `UNHELD_FOR_MS` before `now` that they
-    /// don't hold `blob` for `community`, or couldn't be reached for it,
-    /// with no claim or confirmation since.
+    /// The peers waiting at `now` out a word that they don't hold `blob`
+    /// for `community`, or a failure to reach them for it, with no claim,
+    /// confirmation or naming since.
     pub(crate) fn unheld_peers(
         &self,
         community: &CommunityId,
@@ -280,13 +396,12 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
             "SELECT peer FROM community_unheld
-             WHERE community = ?1 AND blob = ?2 AND at_ms >= ?3",
+             WHERE community = ?1 AND blob = ?2 AND until_ms > ?3",
         )?;
         let rows = stmt
-            .query_map(
-                params![community.to_string(), blob.to_string(), now - UNHELD_FOR_MS],
-                |r| r.get::<_, String>(0),
-            )?
+            .query_map(params![community.to_string(), blob.to_string(), now], |r| {
+                r.get::<_, String>(0)
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter().map(|p| Ok(p.parse()?)).collect()
     }
@@ -1049,7 +1164,7 @@ impl Db {
         )?;
         tx.execute(
             "DELETE FROM community_unheld WHERE at_ms < ?1",
-            params![now - UNHELD_FOR_MS],
+            params![now - STRIKES_KEPT_MS],
         )?;
         tx.execute(
             "DELETE FROM community_checks WHERE day < ?1",
@@ -1157,7 +1272,7 @@ mod tests {
     /// A peer's word against its copy of a file (ADR 0047 §4.4, amended
     /// 2026-12-07) lasts `UNHELD_FOR_MS`, unless a claim or a confirmation
     /// comes after it; a fresh word outweighs an older confirmation. It
-    /// changes no copy count, and pruning takes it once it's old.
+    /// changes no copy count, and pruning takes it a week after.
     #[test]
     fn a_word_against_a_copy_lasts_until_a_claim_or_a_confirmation() {
         let (_dir, db) = temp_db();
@@ -1194,7 +1309,79 @@ mod tests {
         };
         assert!(rows(&db) >= 1);
         db.prune_copies(T0 + 7 + UNHELD_FOR_MS + 1).unwrap();
+        assert!(rows(&db) >= 1, "its strikes are kept after its wait");
+        db.prune_copies(T0 + 7 + STRIKES_KEPT_MS + 1).unwrap();
         assert_eq!(rows(&db), 0);
+    }
+
+    /// A source's wait for one file grows with each word against it that
+    /// comes once its wait is over (ADR 0047, part F): 2 hours, then 4,
+    /// then 8, and 8 each time after. A word while it waits starts the same
+    /// wait again. Its wait for another file, and another source's for this
+    /// one, are their own. A claim, a confirmation or the author's node
+    /// naming it ends the wait and forgets the strikes; so does the
+    /// author's return, for every file of her node.
+    #[test]
+    fn a_sources_wait_for_a_file_grows_with_each_no() {
+        let (_dir, db) = temp_db();
+        let (c, f, g) = (community(1), blob(1), blob(2));
+        let h = HAVE_EVERY_MS;
+        let no = |p: u8, b: &BlobHash, at: i64| {
+            db.note_unheld(&c, b, &peer(p), Unheld::Unreachable, at)
+                .unwrap()
+                .strikes
+        };
+        let waiting = |b: &BlobHash, at: i64| db.unheld_peers(&c, b, at).unwrap();
+        assert_eq!(no(1, &f, T0), 1);
+        assert!(waiting(&f, T0 + 2 * h - 1).contains(&peer(1)));
+        assert!(waiting(&f, T0 + 2 * h).is_empty());
+        // Asked again once its wait ended: a second no waits 4 hours.
+        let t = T0 + 2 * h;
+        assert_eq!(no(1, &f, t), 2);
+        assert!(waiting(&f, t + 4 * h - 1).contains(&peer(1)));
+        assert!(waiting(&f, t + 4 * h).is_empty());
+        // A word while it waits starts the same wait again, no strike.
+        let again = db
+            .note_unheld(&c, &f, &peer(1), Unheld::SaidNo, t + h)
+            .unwrap();
+        assert_eq!(
+            again,
+            Strike {
+                strikes: 2,
+                again: true
+            }
+        );
+        assert!(waiting(&f, t + 5 * h - 1).contains(&peer(1)));
+        let t = t + 5 * h;
+        assert_eq!(no(1, &f, t), 3);
+        assert!(waiting(&f, t + 8 * h - 1).contains(&peer(1)));
+        let t = t + 8 * h;
+        assert_eq!(no(1, &f, t), 4);
+        assert!(waiting(&f, t + 8 * h - 1).contains(&peer(1)));
+        assert!(waiting(&f, t + 8 * h).is_empty(), "8 hours each time after");
+        // Its own wait for another file; another source's for this one.
+        assert_eq!(no(1, &g, t), 1);
+        assert_eq!(no(2, &f, t), 1);
+        assert!(waiting(&g, t + 2 * h).is_empty());
+        // A claim ends the wait and forgets the strikes.
+        assert_eq!(db.note_claims(&c, &peer(1), &[f], &[f], t + 1).unwrap(), 1);
+        assert_eq!(waiting(&f, t + 1), HashSet::from([peer(2)]));
+        assert_eq!(no(1, &f, t + 2), 1);
+        // So does a confirmation, and the author's node naming it.
+        assert!(db.note_confirmed(&c, &f, &peer(1), t + 3).unwrap());
+        assert_eq!(no(1, &f, t + 4), 1);
+        assert_eq!(db.end_unheld(&c, &f, &[peer(1)], t + 5).unwrap(), 1);
+        assert_eq!(no(1, &f, t + 6), 1);
+        // The author back, with a post published after those words: her
+        // node waits for no file. A word after her post stands.
+        assert_eq!(no(3, &g, t + 8), 1);
+        assert_eq!(
+            db.end_unheld_of(&[peer(1), peer(3)], t + 7, t + 9).unwrap(),
+            2
+        );
+        assert_eq!(waiting(&g, t + 9), HashSet::from([peer(3)]));
+        assert_eq!(waiting(&f, t + 9), HashSet::from([peer(2)]));
+        assert_eq!(no(1, &g, t + 10), 1);
     }
 
     /// Files are fetched fewest confirmed copies first, a file no one

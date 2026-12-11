@@ -29,6 +29,7 @@ pub(crate) mod community_authors;
 pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_distribution;
+pub(crate) mod community_failed;
 pub(crate) mod community_fill;
 pub(crate) mod community_holds;
 pub(crate) mod community_hosting;
@@ -1747,6 +1748,22 @@ const MIGRATIONS: &[&str] = &[
         named_ms  INTEGER NOT NULL,
         PRIMARY KEY (community, blob, host)
     );",
+    // The growing wait (ADR 0047, part F, `db::community_copies`): how many
+    // times a source turned a file down or missed it, its wait over each
+    // time, and when its wait ends; and the files the node tried and
+    // failed to fetch, which wait behind the rest (`db::community_failed`).
+    "ALTER TABLE community_unheld ADD COLUMN strikes INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE community_unheld ADD COLUMN until_ms INTEGER NOT NULL DEFAULT 0;
+    UPDATE community_unheld SET until_ms = at_ms + 2 * 60 * 60 * 1000;
+    CREATE TABLE community_failed (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        first_ms  INTEGER NOT NULL,
+        last_ms   INTEGER NOT NULL,
+        fails     INTEGER NOT NULL,
+        PRIMARY KEY (community, blob)
+    );
+    CREATE INDEX community_failed_by_time ON community_failed(last_ms);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9265,6 +9282,7 @@ pub(crate) mod tests {
                      DROP TABLE community_authors; DROP TABLE community_author_asks;
                      DROP TABLE community_hosting_out; DROP TABLE community_announcers;
                      DROP TABLE community_who_hosts; DROP TABLE community_named;
+                     DROP TABLE community_failed;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

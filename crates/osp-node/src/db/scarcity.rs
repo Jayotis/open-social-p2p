@@ -297,7 +297,7 @@ impl Db {
                          AND k.peer IN ready
                          AND NOT EXISTS (SELECT 1 FROM community_unheld u
                                          WHERE u.community = ?1 AND u.blob = k.blob
-                                           AND u.peer = k.peer AND u.at_ms >= ?5)) AS holder
+                                           AND u.peer = k.peer AND u.until_ms > ?6)) AS holder
                  FROM community_copies k WHERE k.community = ?1 GROUP BY k.blob),
              heard AS (
                  SELECT blob, COUNT(*) AS n FROM (
@@ -322,7 +322,8 @@ impl Db {
                     ready_since,
                     away_since,
                     now - CONFIRMED_FOR_MS,
-                    now - CLAIM_FRESH_MS
+                    now - CLAIM_FRESH_MS,
+                    now
                 ],
                 |r| {
                     Ok((

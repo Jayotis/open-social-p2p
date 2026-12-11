@@ -36,7 +36,7 @@ use tracing::{debug, info};
 use crate::{
     busy::is_busy,
     community_copies::{Budget, CommunityDecision, Sourcing},
-    community_diag::BusyPath,
+    community_diag::{BusyPath, FailureCount},
     db::{
         community_copies::File,
         community_distribution::Why,
@@ -149,7 +149,16 @@ impl Core {
                 // What sources are picked by: a claim for each it holds,
                 // and for each it doesn't, a while before it's asked for
                 // the file (ADR 0047 §4.4, amended 2026-12-07).
-                self.db.note_claims(community, &peer, &files, &held, now)?;
+                let ended = self.db.note_claims(community, &peer, &files, &held, now)?;
+                self.community_diag
+                    .failures(FailureCount::EndedClaim, ended as u64);
+                // A claim is fresh word: a file that failed is back in
+                // its place (part F).
+                for b in &held {
+                    if self.db.lift_failed(community, b)?.is_some() {
+                        self.community_diag.failures(FailureCount::LiftedClaim, 1);
+                    }
+                }
                 self.db
                     .note_fill_answers(community, &peer, &files, &held, now)?;
             }
@@ -216,8 +225,8 @@ impl Core {
     }
 
     /// Up to `at_most` of the files `community`'s open fill found, to fetch
-    /// now within its free room in `budget`, those fewest peers hold first;
-    /// `ready` and `free` are its ready peers and those not waited for, and
+    /// now within its free room in `budget`, those fewest peers hold first,
+    /// those that failed after the rest (part F); `ready` and `free` are its ready peers and those not waited for, and
     /// `waited` those waited for. The first that doesn't fit ends the fill.
     pub(crate) async fn fill_picks(
         &self,

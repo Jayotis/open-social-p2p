@@ -44,7 +44,7 @@ use tracing::debug;
 
 use crate::{
     community_copies::CommunityDecision,
-    community_diag::{BusyPath, ConnKind, HostingCount as C},
+    community_diag::{BusyPath, ConnKind, FailureCount as F, HostingCount as C},
     db::{
         carriers::DAY_MS,
         community_hosting::{MAX_RETRIES, PROFILE_WAIT_MS, RETRY_AFTER_MS},
@@ -409,6 +409,16 @@ impl Core {
                     diag.hosting(C::WhoHostsAnswered, 1);
                     diag.hosting(C::NamesReceived, hosts.len() as u64);
                     self.db.take_named(community, &blob, &hosts, now)?;
+                    // Fresh word: the named hosts' waits for the file end,
+                    // and the file, if it failed, is back in its place
+                    // (part F).
+                    if !hosts.is_empty() {
+                        let ended = self.db.end_unheld(community, &blob, &hosts, now)?;
+                        diag.failures(F::EndedNamed, ended as u64);
+                        if self.db.lift_failed(community, &blob)?.is_some() {
+                            diag.failures(F::LiftedNamed, 1);
+                        }
+                    }
                     self.record(|| {
                         Ok(CommunityDecision::Named {
                             community: *community,

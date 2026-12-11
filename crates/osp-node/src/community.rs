@@ -20,9 +20,9 @@ use std::{
 
 pub use crate::community_copies::{CommunityDecision, FileEstimate, SourceTier};
 pub use crate::community_diag::{
-    AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag, Distribution,
-    Exclusion, FetchAttempts, FetchFailures, FetchSources, Fills, Hosting, Phase, PieceChecks,
-    Place, Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
+    AskOutcomes, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag,
+    Distribution, Exclusion, Failures, FetchAttempts, FetchFailures, FetchSources, Fills, Hosting,
+    Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::db::community_fill::FillEnd;
@@ -56,8 +56,8 @@ use crate::{
     busy::{PeerBusy, closed_busy, is_busy},
     community_copies::{known_holder, rank_sources},
     community_diag::{
-        Ask, BusyPath, ConnKind, Connected, Fetch, Heard, PhaseKind, PlaceKind, PlaceOutcome,
-        SourceKnown, Try,
+        Ask, BusyPath, ConnKind, Connected, FailureCount, Fetch, Heard, PhaseKind, PlaceKind,
+        PlaceOutcome, SourceKnown, Try,
     },
     db::{
         BlobHold,
@@ -369,6 +369,12 @@ impl Core {
             && let Ok(Payload::Community(record)) = obj.stored_payload()
         {
             self.own_post_files(obj.id(), &record, from, deleted_by_author)?;
+            // A record of an author's, come from a peer: she's back (part F).
+            if from.is_some()
+                && let Some(back) = osp_proto::parse_rfc3339_ms(&record.published)
+            {
+                self.author_back(&record.actor, back)?;
+            }
         }
         Ok(received)
     }
@@ -880,6 +886,7 @@ impl Core {
             let log = self.db.standing_log();
             if self.store.hold_if_complete(&blob, hold).await? {
                 self.db.note_community_fetched(community, &blob, now_ms())?;
+                self.note_came(community, &blob)?;
                 self.queue_hosting(community, &blob)?;
                 diag.fetch(Fetch::AlreadyHeld);
                 log.push(|| crate::standing_events::StandingEvent::FileAsked {
@@ -966,6 +973,12 @@ impl Core {
             } else {
                 Vec::new()
             };
+            // Why it's wanted, for the failed asks (part F).
+            let why = if self.sim.community_counting {
+                None
+            } else {
+                Some(self.db.wanted_why(community, &blob)?)
+            };
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
             fetches.push(async move {
                 let _fetching = Fetching::start(&self.community_room);
@@ -977,6 +990,9 @@ impl Core {
                     }
                     if let Err(e) = self.note_sources(community, &blob, &tiers, &seen) {
                         debug!("noting a fetch's sources: {e:#}");
+                    }
+                    if let Some(why) = why {
+                        diag.failed_asks(why, seen.per_source.iter().map(|(_, o)| *o));
                     }
                     if let Err(e) = self.note_author_sources(&authors, &seen) {
                         debug!("noting a fetch's authors' nodes: {e:#}");
@@ -1000,6 +1016,9 @@ impl Core {
                                 Ok(_) => {}
                                 Err(e) => debug!("noting a community file's coming: {e:#}"),
                             }
+                            if let Err(e) = self.note_came(community, &blob) {
+                                debug!("noting a failed file's coming: {e:#}");
+                            }
                             // Its authors' nodes told, after a random wait
                             // (ADR 0047, part E).
                             if let Err(e) = self.queue_hosting(community, &blob) {
@@ -1013,6 +1032,20 @@ impl Core {
                                 seen.failure.unwrap_or(crate::store::DownloadFailure::Other),
                                 seen.attempts,
                             ));
+                            // It waits behind the files not failed on
+                            // (part F), unless a source answered busy: a
+                            // holder busy now isn't a file nobody can send.
+                            let busy = seen
+                                .per_source
+                                .iter()
+                                .any(|(_, o)| *o == crate::store::Outcome::Busy);
+                            if why.is_some() && !busy {
+                                match self.db.note_fetch_failed(community, &blob, now_ms()) {
+                                    Ok(1) => diag.failures(FailureCount::FilesFailed, 1),
+                                    Ok(_) => diag.failures(FailureCount::FilesFailedAgain, 1),
+                                    Err(e) => debug!("noting a failed fetch: {e:#}"),
+                                }
+                            }
                             log.push(|| crate::standing_events::StandingEvent::FileNotDone {
                                 community: *community,
                                 blob,
@@ -1039,9 +1072,20 @@ impl Core {
         Ok(())
     }
 
+    /// `blob` came for `community`: if its fetches had failed, it's no
+    /// longer a failed file, and its wait since the first is counted (part
+    /// F).
+    fn note_came(&self, community: &CommunityId, blob: &osp_proto::BlobHash) -> Result<()> {
+        if let Some(f) = self.db.lift_failed(community, blob)? {
+            self.community_diag.recovered(now_ms() - f.first_ms);
+        }
+        Ok(())
+    }
+
     /// What a fetch of `blob` showed of its sources `tiers`: each that said
-    /// it doesn't host the file, or couldn't be reached, isn't asked for
-    /// it again for a while (ADR 0047 §4.4, amended 2026-12-07); one that
+    /// it doesn't host the file, or couldn't be reached, or whose attempt
+    /// failed otherwise, isn't asked for it again for a while, longer each
+    /// time (ADR 0047 §4.4, amended 2026-12-07, and part F); one that
     /// sent part of it was confirmed as the store checked it. Counted by
     /// tier, and, while decisions are recorded, who sent the file.
     fn note_sources(
@@ -1103,13 +1147,19 @@ impl Core {
                     }
                 }
             }
+            // An attempt that failed otherwise, on a connection kept from
+            // before that no longer answers say, didn't reach it either:
+            // the file waits for it as for one out of reach (part F).
             let (why, noted) = match o {
                 Outcome::NotHosting => (Unheld::SaidNo, Noted::NoFetch),
-                Outcome::Unreachable => (Unheld::Unreachable, Noted::UnreachableFetch),
+                Outcome::Unreachable | Outcome::Failed => {
+                    (Unheld::Unreachable, Noted::UnreachableFetch)
+                }
                 _ => continue,
             };
-            self.db.note_unheld(community, blob, n, why, now)?;
+            let strike = self.db.note_unheld(community, blob, n, why, now)?;
             diag.noted(noted, 1);
+            diag.wait_begun(strike.strikes, strike.again);
         }
         for (n, o) in &seen.per_source {
             if *o != Outcome::NotTried {
@@ -1801,6 +1851,7 @@ impl Core {
             // from now and its bytes go (§4.3).
             let freed = self.db.release_community(community)?;
             self.db.forget_use(community)?;
+            self.db.forget_failed(community)?;
             self.db.forget_fill(community)?;
             self.db.forget_hosting(community)?;
             // A declaration removed for room has nothing to withdraw.
@@ -2817,10 +2868,15 @@ impl Node {
         peer: &EndpointId,
     ) -> Result<()> {
         let one = std::slice::from_ref(blob);
-        self.core
-            .db
-            .note_claims(community, peer, one, one, now_ms())
-            .map(|_| ())
+        let core = &self.core;
+        let ended = core.db.note_claims(community, peer, one, one, now_ms())?;
+        core.community_diag
+            .failures(FailureCount::EndedClaim, ended as u64);
+        // Fresh word, as a fill's claim is (part F).
+        if core.db.lift_failed(community, blob)?.is_some() {
+            core.community_diag.failures(FailureCount::LiftedClaim, 1);
+        }
+        Ok(())
     }
 
     /// Whether `peer`'s claim to `blob` for `community` stands, checked or
