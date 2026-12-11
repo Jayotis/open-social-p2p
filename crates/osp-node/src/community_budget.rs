@@ -519,6 +519,7 @@ impl Core {
                                 blob: *blob,
                                 used_ms: *used_ms,
                                 for_record: true,
+                                wanted: None,
                                 at_ms: now_ms(),
                             })
                         });

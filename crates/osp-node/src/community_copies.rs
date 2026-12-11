@@ -414,11 +414,13 @@ pub enum CommunityDecision {
     /// lately used (ADR 0047, amended 2026-12-10): when it was last used,
     /// served or opened, or came. `for_record` if it went for a checked
     /// record instead, as records come before copies (amended 2026-12-11).
+    /// `wanted` is the file it made room for; none for a record.
     TurnedOver {
         community: CommunityId,
         blob: BlobHash,
         used_ms: Option<i64>,
         for_record: bool,
+        wanted: Option<BlobHash>,
         at_ms: i64,
     },
     /// Hosts an author's node named for a file it answered busy for (ADR

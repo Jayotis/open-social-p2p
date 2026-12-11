@@ -36,7 +36,8 @@ pub(crate) struct Want {
     pub size: u64,
     pub why: Why,
     /// When it became wanted: when the owner opened it, or when its newest
-    /// post was published. A file used since then isn't let go for it.
+    /// post was published. A file the owner opened since then isn't let go
+    /// for it (ADR 0047, amended 2026-12-11: only opening protects).
     pub since_ms: i64,
     /// What was noted of its failed fetches, if any failed since it was
     /// wanted (ADR 0047, part F); only for a new post's file.
@@ -49,10 +50,15 @@ pub(crate) struct Kept {
     pub blob: BlobHash,
     pub size: u64,
     /// When it was last used, or came; none if the node never noted either.
+    /// It orders turnover, the least lately used first, and protects
+    /// nothing by itself.
     pub used_ms: Option<i64>,
     /// The owner opened it: an automatic copy never takes its room (ADR
     /// 0047, amended 2026-12-11, room in order).
     pub opened: bool,
+    /// When the owner last opened it. Only that protects a copy from a file
+    /// wanted before it (amended 2026-12-11: what counts as use).
+    pub opened_ms: Option<i64>,
 }
 
 /// A `holds` row `h`'s file is held for the community of `u`.
@@ -169,26 +175,29 @@ impl Db {
     pub(crate) fn turnover_order(&self, community: &CommunityId) -> Result<Vec<Kept>> {
         let conn = self.conn();
         let sql = format!(
-            "SELECT b.hash, b.size, u.used_ms, COALESCE(u.why = 'opened', 0)
+            "SELECT b.hash, b.size, u.used_ms, COALESCE(u.why = 'opened', 0),
+                    CASE WHEN u.why = 'opened' THEN u.wanted_ms END
              FROM holds h JOIN blobs b ON b.hash = h.hash
              LEFT JOIN community_use u ON u.community = h.post AND u.blob = h.hash
              WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}
              ORDER BY COALESCE(u.why = 'opened', 0), COALESCE(u.used_ms, 0),
                       COALESCE(u.fetched_ms, 0), random()"
         );
-        let rows: Vec<(String, i64, Option<i64>, bool)> = conn
+        type Row = (String, i64, Option<i64>, bool, Option<i64>);
+        let rows: Vec<Row> = conn
             .prepare(&sql)?
             .query_map(params![community.to_string()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
-            .map(|(blob, size, used_ms, opened)| {
+            .map(|(blob, size, used_ms, opened, opened_ms)| {
                 Ok(Kept {
                     blob: blob.parse()?,
                     size: size.max(0) as u64,
                     used_ms,
                     opened,
+                    opened_ms,
                 })
             })
             .collect()

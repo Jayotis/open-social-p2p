@@ -431,3 +431,49 @@ async fn an_automatic_copy_never_takes_an_opened_files_room() {
     assert!(!held(&kim, &one.blob).await, "file 1 stayed");
     assert_eq!(turned_over(&kim.take_community_decisions()), vec![one.blob]);
 }
+
+/// What counts as use (ADR 0047, amended 2026-12-11): only the owner
+/// opening a copy protects it from a file wanted before. Kim's budget
+/// holds files 1 and 2, which came after file 3 was posted, an hour ago.
+/// As built before, a copy used since a file was posted, as these came,
+/// or sent to another node, kept its room from that file, so a file Kim's
+/// node missed could never get room. Now file 1, used least lately, goes
+/// for file 3, and the decision names the file it went for.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_opening_protects_a_copy_from_a_file_wanted_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(89);
+    let gardeners = Gardeners::found(dir.path(), &net).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.set_community_quota(5 * MB).await.unwrap();
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    let one = gardeners.post(dir.path(), "one", 2).await;
+    kim.pull_communities().await.unwrap();
+    let two = gardeners.post(dir.path(), "two", 2).await;
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &one.blob).await, "file 1 didn't come");
+    assert!(held(&kim, &two.blob).await, "file 2 didn't come");
+
+    let an_hour_ago = osp_proto::clock::now_ms() - DAY_MS / 24;
+    let three = gardeners.post_at(dir.path(), "three", 2, an_hour_ago).await;
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &three.blob).await, "file 3 got no room");
+    assert!(
+        !held(&kim, &one.blob).await,
+        "file 1, used least lately, stayed"
+    );
+    assert!(held(&kim, &two.blob).await, "file 2 went");
+
+    let decisions = kim.take_community_decisions();
+    let went: Vec<(BlobHash, Option<BlobHash>)> = decisions
+        .iter()
+        .filter_map(|d| match d {
+            CommunityDecision::TurnedOver { blob, wanted, .. } => Some((*blob, *wanted)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(went, vec![(one.blob, Some(three.blob))]);
+    assert_eq!(kim.community_diag().distribution.no_room, 0);
+}
