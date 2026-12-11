@@ -15,3 +15,12 @@ path = '''(^|/)(identity|node|device)\.key$'''
 id = "android-signing-key"
 description = "An Android keystore or the key.properties that unlocks it"
 path = '''(\.jks|\.keystore|(^|/)key\.properties)$'''
+
+# The public key of the fixed test secret [20; 32], recorded in
+# osp-proto's protocol samples under a field named "key" (a key
+# certificate). Public, and from a secret anyone can write down.
+[[allowlists]]
+description = "osp-proto's protocol samples: a test public key"
+paths = ['''^crates/osp-proto/src/wire_samples\.txt$''']
+regexes = ['''^20828bf5c5bdcacb684863336c202fb5599da48be5596615742170705beca9f7$''']
+condition = "AND"
