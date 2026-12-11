@@ -359,6 +359,9 @@ impl Core {
                 blob: o.blob,
                 from: binding.clone(),
             };
+            self.store
+                .traffic
+                .hosting(serde_json::to_vec(&req).map_or(0, |v| v.len()));
             match self.ask_from_media(to, &req).await {
                 Ok(CommunityResponse::Hosting { kept }) => {
                     self.note_not_busy(&to);

@@ -111,6 +111,10 @@ pub struct NetStats {
     /// Dropped because the sender or receiver was cut off, or the receiver
     /// wasn't on the network.
     pub cut_off: u64,
+    /// Of those, the ones sent to a receiver cut off or not on the network,
+    /// and their bytes: what asking a node that's away costs.
+    pub to_away: u64,
+    pub to_away_bytes: u64,
     /// Passed on by the relay, and dropped at its limit.
     pub relayed: u64,
     pub relayed_bytes: u64,
@@ -139,6 +143,8 @@ struct Counters {
     lost: AtomicU64,
     queue_full: AtomicU64,
     cut_off: AtomicU64,
+    to_away: AtomicU64,
+    to_away_bytes: AtomicU64,
     relayed: AtomicU64,
     relayed_bytes: AtomicU64,
     relay_full: AtomicU64,
@@ -374,6 +380,8 @@ impl SimNet {
             lost: c.lost.load(Relaxed),
             queue_full: c.queue_full.load(Relaxed),
             cut_off: c.cut_off.load(Relaxed),
+            to_away: c.to_away.load(Relaxed),
+            to_away_bytes: c.to_away_bytes.load(Relaxed),
             relayed: c.relayed.load(Relaxed),
             relayed_bytes: c.relayed_bytes.load(Relaxed),
             relay_full: c.relay_full.load(Relaxed),
@@ -577,6 +585,8 @@ impl Net {
         };
         let Some(port) = port else {
             c.cut_off.fetch_add(1, Relaxed);
+            c.to_away.fetch_add(1, Relaxed);
+            c.to_away_bytes.fetch_add(data.len() as u64, Relaxed);
             return;
         };
         let at = left + lock(&port.line).link.delay;
@@ -610,6 +620,9 @@ impl Net {
                     let Some(a) = arriving.pop() else { break };
                     if !line.online {
                         c.cut_off.fetch_add(1, Relaxed);
+                        c.to_away.fetch_add(1, Relaxed);
+                        c.to_away_bytes
+                            .fetch_add(a.packet.data.len() as u64, Relaxed);
                         continue;
                     }
                     let loss = line.link.loss;
@@ -941,6 +954,8 @@ mod tests {
         assert!(b.rx.try_recv().is_err(), "nothing it sends gets out");
         assert!(a.rx.try_recv().is_err(), "nothing sent to it gets in");
         assert_eq!(net.stats().cut_off, 2);
+        // Only "in" went to a node away.
+        assert_eq!((net.stats().to_away, net.stats().to_away_bytes), (1, 2));
 
         net.set_online(a_id, true);
         net.net.send(&b.port, a_id, b"back");

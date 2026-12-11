@@ -450,11 +450,13 @@ impl Core {
                     .sum();
                 traffic.records(bytes, records.len());
             }
-            CommunityResponse::Ids { .. }
-            | CommunityResponse::Peers { .. }
-            | CommunityResponse::Profiles { .. }
-            | CommunityResponse::Hosting { .. }
-            | CommunityResponse::WhoHosts { .. } => traffic.records(size(), 0),
+            CommunityResponse::Ids { .. } | CommunityResponse::Peers { .. } => {
+                traffic.records(size(), 0)
+            }
+            CommunityResponse::Profiles { .. } => traffic.profiles(size()),
+            CommunityResponse::Hosting { .. } | CommunityResponse::WhoHosts { .. } => {
+                traffic.hosting(size())
+            }
             _ => {}
         }
         Ok(resp)
