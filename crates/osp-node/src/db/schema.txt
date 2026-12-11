@@ -1,0 +1,380 @@
+index community_announcers_by_time on community_announcers: CREATE INDEX community_announcers_by_time ON community_announcers(announced_ms)
+index community_check_times_by_time on community_check_times: CREATE INDEX community_check_times_by_time ON community_check_times(at_ms)
+index community_deps_by_record on community_deps: CREATE INDEX community_deps_by_record ON community_deps(record)
+index community_failed_by_time on community_failed: CREATE INDEX community_failed_by_time ON community_failed(last_ms)
+index community_hosting_out_due on community_hosting_out: CREATE INDEX community_hosting_out_due ON community_hosting_out(community, due_ms)
+index community_live_by_actor on community_live: CREATE INDEX community_live_by_actor ON community_live(actor, scope, community)
+index community_live_by_community on community_live: CREATE INDEX community_live_by_community ON community_live(community, seq)
+index community_media_by_community on community_media: CREATE INDEX community_media_by_community ON community_media(community, blob)
+index community_peers_by_kind on community_peers: CREATE INDEX community_peers_by_kind ON community_peers(kind, community)
+index community_peers_by_peer on community_peers: CREATE INDEX community_peers_by_peer ON community_peers(peer)
+index community_pending_by_arrival on community_pending: CREATE INDEX community_pending_by_arrival ON community_pending(arrived_ms)
+index community_pending_by_community on community_pending: CREATE INDEX community_pending_by_community ON community_pending(community)
+index community_pending_links_by_author on community_pending_links: CREATE INDEX community_pending_links_by_author ON community_pending_links(community, author)
+index community_recognitions_by_moderator on community_recognitions: CREATE INDEX community_recognitions_by_moderator ON community_recognitions(community, moderator)
+index community_recognitions_by_subject on community_recognitions: CREATE INDEX community_recognitions_by_subject ON community_recognitions(community, subject)
+index community_records_answers on community_records: CREATE INDEX community_records_answers ON community_records(community, actor) WHERE kind IN ('writer_acceptance', 'writer_resignation')
+index community_records_by_age on community_records: CREATE INDEX community_records_by_age ON community_records(community, published_ms, seq)
+index community_records_by_scope on community_records: CREATE INDEX community_records_by_scope ON community_records(community, scope, seq)
+index community_records_by_target on community_records: CREATE INDEX community_records_by_target ON community_records(target) WHERE target IS NOT NULL
+index community_records_links on community_records: CREATE INDEX community_records_links ON community_records(community, actor) WHERE kind IN ('membership_withdrawal', 'membership_reactivation')
+index community_records_nominations on community_records: CREATE INDEX community_records_nominations ON community_records(community, actor) WHERE kind = 'nomination'
+index community_referral_asks_by_peer on community_referral_asks: CREATE INDEX community_referral_asks_by_peer ON community_referral_asks(community, peer, at_ms)
+index community_referral_asks_by_time on community_referral_asks: CREATE INDEX community_referral_asks_by_time ON community_referral_asks(at_ms)
+index community_standing_by_change on community_standing: CREATE INDEX community_standing_by_change ON community_standing(community, next_change_ms)
+index community_unheld_by_time on community_unheld: CREATE INDEX community_unheld_by_time ON community_unheld(at_ms)
+index community_use_by_blob on community_use: CREATE INDEX community_use_by_blob ON community_use(blob)
+index community_waits_by_waiting on community_waits: CREATE INDEX community_waits_by_waiting ON community_waits(waiting)
+index community_walk_by_period on community_walk: CREATE INDEX community_walk_by_period ON community_walk(community, issuer, subject, period)
+index community_walk_by_subject on community_walk: CREATE INDEX community_walk_by_subject ON community_walk(community, subject)
+index community_walk_by_verdict on community_walk: CREATE INDEX community_walk_by_verdict ON community_walk(community, verdict, published_ms)
+index community_walk_waits_by_voucher on community_walk_waits: CREATE INDEX community_walk_waits_by_voucher ON community_walk_waits(voucher)
+index community_work_sources_by_endpoint on community_work_sources: CREATE INDEX community_work_sources_by_endpoint ON community_work_sources(community, endpoint, day)
+index endpoints_by_public on endpoints: CREATE INDEX endpoints_by_public ON endpoints(public, kind)
+index events_by_subject on events: CREATE INDEX events_by_subject ON events(subject, first_ms)
+index found_blobs_by_post on found_blobs: CREATE INDEX found_blobs_by_post ON found_blobs(post)
+index found_hosts_by_note on found_hosts: CREATE INDEX found_hosts_by_note ON found_hosts(note)
+index found_posts_by_actor on found_posts: CREATE INDEX found_posts_by_actor ON found_posts(actor)
+index held_vouches_by_until on held_vouches: CREATE INDEX held_vouches_by_until ON held_vouches(valid_until_ms)
+index holds_by_kind on holds: CREATE INDEX holds_by_kind ON holds(kind)
+index icons_by_blob on icons: CREATE INDEX icons_by_blob ON icons(blob)
+index likes_by_id on likes: CREATE INDEX likes_by_id ON likes(id)
+index likes_by_post_date on likes: CREATE INDEX likes_by_post_date ON likes(post, published_ms)
+index membership_departure_links_by_community on membership_departure_links: CREATE INDEX membership_departure_links_by_community ON membership_departure_links(community, published_ms)
+index membership_own_by_community on membership_own: CREATE INDEX membership_own_by_community ON membership_own(community, published_ms)
+index objects_actor on objects: CREATE INDEX objects_actor ON objects(actor, kind)
+index objects_by_actor_date on objects: CREATE INDEX objects_by_actor_date ON objects(actor, kind, published_ms, id)
+index opened_posts_by_actor on opened_posts: CREATE INDEX opened_posts_by_actor ON opened_posts(actor)
+index opened_posts_by_until on opened_posts: CREATE INDEX opened_posts_by_until ON opened_posts(until_ms)
+index peers_by_contact on peers: CREATE INDEX peers_by_contact ON peers(ours, last_ms)
+index post_tags_by_post on post_tags: CREATE INDEX post_tags_by_post ON post_tags(post)
+index received_replies_by_actor on received_replies: CREATE INDEX received_replies_by_actor ON received_replies(actor, post)
+index received_replies_by_post on received_replies: CREATE INDEX received_replies_by_post ON received_replies(post, thread_seq)
+index received_replies_by_state on received_replies: CREATE INDEX received_replies_by_state ON received_replies(state, received_ms)
+index refs_by_id on refs: CREATE INDEX refs_by_id ON refs(id)
+index reply_deletes_by_post on reply_deletes: CREATE INDEX reply_deletes_by_post ON reply_deletes(post)
+index reshare_checks_by_actor on reshare_checks: CREATE INDEX reshare_checks_by_actor ON reshare_checks(actor)
+index reshare_checks_by_post on reshare_checks: CREATE INDEX reshare_checks_by_post ON reshare_checks(post)
+index resharer_hosts_by_post on resharer_hosts: CREATE INDEX resharer_hosts_by_post ON resharer_hosts(post)
+index sent_likes_next_try on sent_likes: CREATE INDEX sent_likes_next_try ON sent_likes(next_try_ms)
+index sent_replies_next_try on sent_replies: CREATE INDEX sent_replies_next_try ON sent_replies(next_try_ms)
+index tag_act_copies_by_actor on tag_act_copies: CREATE INDEX tag_act_copies_by_actor ON tag_act_copies(actor)
+index tag_act_resharers_by_acts on tag_act_resharers: CREATE INDEX tag_act_resharers_by_acts ON tag_act_resharers(acts)
+index tag_acts_by_author on tag_acts: CREATE INDEX tag_acts_by_author ON tag_acts(author)
+index tag_acts_by_day on tag_acts: CREATE INDEX tag_acts_by_day ON tag_acts(day)
+index tag_acts_by_post on tag_acts: CREATE INDEX tag_acts_by_post ON tag_acts(post)
+index tag_acts_by_reshare on tag_acts: CREATE INDEX tag_acts_by_reshare ON tag_acts(reshare)
+index tag_acts_by_resharer on tag_acts: CREATE INDEX tag_acts_by_resharer ON tag_acts(resharer)
+index tag_groups_by_tag on tag_groups: CREATE INDEX tag_groups_by_tag ON tag_groups(tag)
+index trust_by_actor on trust: CREATE INDEX trust_by_actor ON trust(actor)
+index vouches_by_post_ms on vouches: CREATE INDEX vouches_by_post_ms ON vouches(kind, post_ms)
+index vouches_by_voucher on vouches: CREATE INDEX vouches_by_voucher ON vouches(voucher)
+index withdrawn_people_by_noted on withdrawn_people: CREATE INDEX withdrawn_people_by_noted ON withdrawn_people(noted_ms)
+table activity on activity: CREATE TABLE activity ( seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, read INTEGER NOT NULL )
+  index sqlite_autoindex_activity_1 unique=1 origin=u partial=0: key asc BINARY
+table blobs on blobs: CREATE TABLE blobs ( hash TEXT PRIMARY KEY, class TEXT NOT NULL, size INTEGER NOT NULL, added_ms INTEGER NOT NULL, accessed_ms INTEGER NOT NULL )
+  index sqlite_autoindex_blobs_1 unique=1 origin=pk partial=0: hash asc BINARY
+table block_dropped on block_dropped: CREATE TABLE block_dropped ( kind TEXT NOT NULL, target TEXT NOT NULL, id TEXT NOT NULL, actor TEXT NOT NULL, received_ms INTEGER NOT NULL, PRIMARY KEY (kind, target, id) )
+  index sqlite_autoindex_block_dropped_1 unique=1 origin=pk partial=0: kind asc BINARY, target asc BINARY, id asc BINARY
+table blocks on blocks: CREATE TABLE blocks ( kind TEXT NOT NULL, target TEXT NOT NULL, name TEXT, at_ms INTEGER NOT NULL, profile TEXT, PRIMARY KEY (kind, target) )
+  index sqlite_autoindex_blocks_1 unique=1 origin=pk partial=0: kind asc BINARY, target asc BINARY
+table carried_days on carried_days: CREATE TABLE carried_days ( day INTEGER PRIMARY KEY, bytes INTEGER NOT NULL )
+table carrier_jobs on carrier_jobs: CREATE TABLE carrier_jobs ( machine TEXT NOT NULL, day INTEGER NOT NULL, PRIMARY KEY (machine, day) )
+  index sqlite_autoindex_carrier_jobs_1 unique=1 origin=pk partial=0: machine asc BINARY, day asc BINARY
+table carrier_probation on carrier_probation: CREATE TABLE carrier_probation ( machine TEXT PRIMARY KEY, since_ms INTEGER NOT NULL, last_day INTEGER NOT NULL )
+  index sqlite_autoindex_carrier_probation_1 unique=1 origin=pk partial=0: machine asc BINARY
+table carrier_suggestions on carrier_suggestions: CREATE TABLE carrier_suggestions ( machine TEXT PRIMARY KEY, descriptor TEXT NOT NULL, from_machine TEXT NOT NULL, until_ms INTEGER NOT NULL )
+  index sqlite_autoindex_carrier_suggestions_1 unique=1 origin=pk partial=0: machine asc BINARY
+table carrier_tips on carrier_tips: CREATE TABLE carrier_tips ( machine TEXT PRIMARY KEY, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, handed INTEGER NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0 )
+  index sqlite_autoindex_carrier_tips_1 unique=1 origin=pk partial=0: machine asc BINARY
+table carriers_worked on carriers_worked: CREATE TABLE carriers_worked ( machine TEXT PRIMARY KEY, first_ms INTEGER NOT NULL )
+  index sqlite_autoindex_carriers_worked_1 unique=1 origin=pk partial=0: machine asc BINARY
+table community_announcers on community_announcers: CREATE TABLE community_announcers ( community TEXT NOT NULL, blob TEXT NOT NULL, endpoint TEXT NOT NULL, announced_ms INTEGER NOT NULL, checked_ms INTEGER, tried_ms INTEGER, PRIMARY KEY (community, blob, endpoint) )
+  index sqlite_autoindex_community_announcers_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, endpoint asc BINARY
+table community_author_asks on community_author_asks: CREATE TABLE community_author_asks ( actor TEXT PRIMARY KEY, due_ms INTEGER NOT NULL, tries INTEGER NOT NULL, stale INTEGER NOT NULL )
+  index sqlite_autoindex_community_author_asks_1 unique=1 origin=pk partial=0: actor asc BINARY
+table community_authors on community_authors: CREATE TABLE community_authors ( actor TEXT PRIMARY KEY, published_ms INTEGER NOT NULL, signed TEXT NOT NULL, at_ms INTEGER NOT NULL )
+  index sqlite_autoindex_community_authors_1 unique=1 origin=pk partial=0: actor asc BINARY
+table community_catch_up on community_catch_up: CREATE TABLE community_catch_up ( community TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (community, scope) )
+  index sqlite_autoindex_community_catch_up_1 unique=1 origin=pk partial=0: community asc BINARY, scope asc BINARY
+table community_check_times on community_check_times: CREATE TABLE community_check_times ( at_ms INTEGER NOT NULL, blob TEXT NOT NULL )
+table community_checks on community_checks: CREATE TABLE community_checks ( day INTEGER NOT NULL, blob TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, blob) )
+  index sqlite_autoindex_community_checks_1 unique=1 origin=pk partial=0: day asc BINARY, blob asc BINARY
+table community_copies on community_copies: CREATE TABLE community_copies ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, claimed_ms INTEGER NOT NULL, confirmed_ms INTEGER, PRIMARY KEY (community, blob, peer) )
+  index sqlite_autoindex_community_copies_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
+table community_cursors on community_cursors: CREATE TABLE community_cursors ( peer TEXT NOT NULL, community TEXT NOT NULL, scope TEXT NOT NULL, after_seq INTEGER NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY (peer, community, scope) )
+  index sqlite_autoindex_community_cursors_1 unique=1 origin=pk partial=0: peer asc BINARY, community asc BINARY, scope asc BINARY
+table community_day_workers on community_day_workers: CREATE TABLE community_day_workers ( community TEXT NOT NULL, day INTEGER NOT NULL, identity TEXT NOT NULL, PRIMARY KEY (community, day) )
+  index sqlite_autoindex_community_day_workers_1 unique=1 origin=pk partial=0: community asc BINARY, day asc BINARY
+table community_deferrals on community_deferrals: CREATE TABLE community_deferrals ( community TEXT NOT NULL, blob TEXT NOT NULL, since_ms INTEGER NOT NULL, eligible_ms INTEGER, PRIMARY KEY (community, blob) )
+  index sqlite_autoindex_community_deferrals_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
+table community_deps on community_deps: CREATE TABLE community_deps ( record TEXT NOT NULL, needs TEXT NOT NULL, PRIMARY KEY (needs, record) )
+  index sqlite_autoindex_community_deps_1 unique=1 origin=pk partial=0: needs asc BINARY, record asc BINARY
+table community_doubted on community_doubted: CREATE TABLE community_doubted ( community TEXT NOT NULL, peer TEXT NOT NULL, until_ms INTEGER NOT NULL, PRIMARY KEY (community, peer) )
+  index sqlite_autoindex_community_doubted_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
+table community_excluded on community_excluded: CREATE TABLE community_excluded ( community TEXT NOT NULL, peer TEXT NOT NULL, until_ms INTEGER NOT NULL, PRIMARY KEY (community, peer) )
+  index sqlite_autoindex_community_excluded_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
+table community_failed on community_failed: CREATE TABLE community_failed ( community TEXT NOT NULL, blob TEXT NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, fails INTEGER NOT NULL, PRIMARY KEY (community, blob) )
+  index sqlite_autoindex_community_failed_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
+table community_fill on community_fill: CREATE TABLE community_fill ( community TEXT PRIMARY KEY, began_ms INTEGER NOT NULL, online_ms INTEGER NOT NULL, listed_ms INTEGER, ended_ms INTEGER, ended TEXT )
+  index sqlite_autoindex_community_fill_1 unique=1 origin=pk partial=0: community asc BINARY
+table community_fill_answers on community_fill_answers: CREATE TABLE community_fill_answers ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, held INTEGER NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
+  index sqlite_autoindex_community_fill_answers_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
+table community_former on community_former: CREATE TABLE community_former ( community TEXT PRIMARY KEY, ended_ms INTEGER NOT NULL )
+  index sqlite_autoindex_community_former_1 unique=1 origin=pk partial=0: community asc BINARY
+table community_founding on community_founding: CREATE TABLE community_founding ( community TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, published_ms INTEGER NOT NULL )
+  index sqlite_autoindex_community_founding_1 unique=1 origin=pk partial=0: community asc BINARY
+table community_hosting_out on community_hosting_out: CREATE TABLE community_hosting_out ( community TEXT NOT NULL, blob TEXT NOT NULL, author TEXT NOT NULL, queued_ms INTEGER NOT NULL, due_ms INTEGER NOT NULL, tries INTEGER NOT NULL, PRIMARY KEY (community, blob, author) )
+  index sqlite_autoindex_community_hosting_out_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, author asc BINARY
+table community_live on community_live: CREATE TABLE community_live ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, actor TEXT NOT NULL, published_ms INTEGER NOT NULL, seq INTEGER NOT NULL )
+  index sqlite_autoindex_community_live_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_media on community_media: CREATE TABLE community_media ( record TEXT NOT NULL, community TEXT NOT NULL, blob TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (record, blob) )
+  index sqlite_autoindex_community_media_1 unique=1 origin=pk partial=0: record asc BINARY, blob asc BINARY
+table community_members on community_members: CREATE TABLE community_members ( community TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (community, member) )
+  index sqlite_autoindex_community_members_1 unique=1 origin=pk partial=0: community asc BINARY, member asc BINARY
+table community_named on community_named: CREATE TABLE community_named ( community TEXT NOT NULL, blob TEXT NOT NULL, host TEXT NOT NULL, named_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, host) )
+  index sqlite_autoindex_community_named_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, host asc BINARY
+table community_peers on community_peers: CREATE TABLE community_peers ( community TEXT NOT NULL, peer TEXT NOT NULL, added_ms INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'potential' CHECK (kind IN ('potential', 'reachable')), source TEXT NOT NULL DEFAULT 'contact' CHECK (source IN ('contact', 'referral', 'introduction')), referrer TEXT, tries INTEGER NOT NULL DEFAULT 0, tried_ms INTEGER, served_ms INTEGER, asked_ms INTEGER, failed_ms INTEGER, have_ms INTEGER, busy_tries INTEGER NOT NULL DEFAULT 0, unreached_ms INTEGER, PRIMARY KEY (community, peer) )
+  index sqlite_autoindex_community_peers_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
+table community_pending on community_pending: CREATE TABLE community_pending ( id TEXT PRIMARY KEY, community TEXT NOT NULL, from_node TEXT, arrived_ms INTEGER NOT NULL, signed TEXT NOT NULL , bytes INTEGER NOT NULL DEFAULT 0, essential INTEGER NOT NULL DEFAULT 0)
+  index sqlite_autoindex_community_pending_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_pending_links on community_pending_links: CREATE TABLE community_pending_links ( id TEXT PRIMARY KEY, community TEXT NOT NULL, author TEXT NOT NULL )
+  index sqlite_autoindex_community_pending_links_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_recognitions on community_recognitions: CREATE TABLE community_recognitions ( id TEXT PRIMARY KEY, community TEXT NOT NULL, moderator TEXT NOT NULL, subject TEXT NOT NULL, published_ms INTEGER NOT NULL )
+  index sqlite_autoindex_community_recognitions_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_records on community_records: CREATE TABLE community_records ( id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT, actor TEXT NOT NULL, target TEXT, published_ms INTEGER NOT NULL, received_ms INTEGER NOT NULL, signed TEXT NOT NULL , bytes INTEGER NOT NULL DEFAULT 0)
+  index sqlite_autoindex_community_records_1 unique=1 origin=pk partial=0: id asc BINARY
+  index sqlite_autoindex_community_records_2 unique=1 origin=u partial=0: seq asc BINARY
+table community_referral_asks on community_referral_asks: CREATE TABLE community_referral_asks ( community TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, retry INTEGER NOT NULL, answered INTEGER )
+table community_referred on community_referred: CREATE TABLE community_referred ( community TEXT NOT NULL, referrer TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (community, referrer, day) )
+  index sqlite_autoindex_community_referred_1 unique=1 origin=pk partial=0: community asc BINARY, referrer asc BINARY, day asc BINARY
+table community_releases on community_releases: CREATE TABLE community_releases ( community TEXT NOT NULL, blob TEXT NOT NULL, due_ms INTEGER, kept_until_ms INTEGER, PRIMARY KEY (community, blob) )
+  index sqlite_autoindex_community_releases_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
+table community_standing on community_standing: CREATE TABLE community_standing ( community TEXT NOT NULL, identity TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('member', 'lapsed', 'withdrawn', 'restricted', 'pending', 'never')), status_ms INTEGER, level TEXT NOT NULL, office TEXT, link_pending INTEGER NOT NULL, next_change_ms INTEGER, PRIMARY KEY (community, identity) )
+  index sqlite_autoindex_community_standing_1 unique=1 origin=pk partial=0: community asc BINARY, identity asc BINARY
+table community_standing_dirty on community_standing_dirty: CREATE TABLE community_standing_dirty ( community TEXT NOT NULL, identity TEXT NOT NULL, PRIMARY KEY (community, identity) )
+  index sqlite_autoindex_community_standing_dirty_1 unique=1 origin=pk partial=0: community asc BINARY, identity asc BINARY
+table community_state on community_state: CREATE TABLE community_state ( singleton INTEGER PRIMARY KEY CHECK (singleton = 1), epoch TEXT NOT NULL, next_seq INTEGER NOT NULL , referral_salt TEXT)
+table community_subscriptions on community_subscriptions: CREATE TABLE community_subscriptions ( community TEXT PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('checking', 'active', 'paused')), since_ms INTEGER NOT NULL, declaration TEXT , limit_mb INTEGER, room_paused INTEGER NOT NULL DEFAULT 0, behind INTEGER NOT NULL DEFAULT 0, out_of_date INTEGER NOT NULL DEFAULT 0, vouching INTEGER NOT NULL DEFAULT 1, history_from_ms INTEGER)
+  index sqlite_autoindex_community_subscriptions_1 unique=1 origin=pk partial=0: community asc BINARY
+table community_tombstones on community_tombstones: CREATE TABLE community_tombstones ( community TEXT NOT NULL, target TEXT NOT NULL, actor TEXT NOT NULL, PRIMARY KEY (community, target) )
+  index sqlite_autoindex_community_tombstones_1 unique=1 origin=pk partial=0: community asc BINARY, target asc BINARY
+table community_tries on community_tries: CREATE TABLE community_tries ( day INTEGER PRIMARY KEY, count INTEGER NOT NULL )
+table community_unheld on community_unheld: CREATE TABLE community_unheld ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, unreachable INTEGER NOT NULL, strikes INTEGER NOT NULL DEFAULT 1, until_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (community, blob, peer) )
+  index sqlite_autoindex_community_unheld_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
+table community_use on community_use: CREATE TABLE community_use ( community TEXT NOT NULL, blob TEXT NOT NULL, why TEXT NOT NULL, wanted_ms INTEGER NOT NULL, fetched_ms INTEGER, used_ms INTEGER, PRIMARY KEY (community, blob) )
+  index sqlite_autoindex_community_use_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
+table community_vouching on community_vouching: CREATE TABLE community_vouching ( singleton INTEGER PRIMARY KEY CHECK (singleton = 1), hour_ms INTEGER NOT NULL, last_day INTEGER )
+table community_waits on community_waits: CREATE TABLE community_waits ( missing TEXT NOT NULL, waiting TEXT NOT NULL, PRIMARY KEY (missing, waiting) )
+  index sqlite_autoindex_community_waits_1 unique=1 origin=pk partial=0: missing asc BINARY, waiting asc BINARY
+table community_walk on community_walk: CREATE TABLE community_walk ( id TEXT PRIMARY KEY, community TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, period INTEGER NOT NULL, published_ms INTEGER NOT NULL, basis TEXT NOT NULL, verdict TEXT NOT NULL, reason TEXT )
+  index sqlite_autoindex_community_walk_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_walk_waits on community_walk_waits: CREATE TABLE community_walk_waits ( missing TEXT NOT NULL, voucher TEXT NOT NULL, PRIMARY KEY (missing, voucher) )
+  index sqlite_autoindex_community_walk_waits_1 unique=1 origin=pk partial=0: missing asc BINARY, voucher asc BINARY
+table community_who_hosts on community_who_hosts: CREATE TABLE community_who_hosts ( community TEXT NOT NULL, blob TEXT NOT NULL, author TEXT NOT NULL, due_ms INTEGER, asked_ms INTEGER, PRIMARY KEY (community, blob, author) )
+  index sqlite_autoindex_community_who_hosts_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, author asc BINARY
+table community_work_asks on community_work_asks: CREATE TABLE community_work_asks ( community TEXT NOT NULL, endpoint TEXT NOT NULL, day INTEGER NOT NULL, asked_ms INTEGER NOT NULL, PRIMARY KEY (community, endpoint, day) )
+  index sqlite_autoindex_community_work_asks_1 unique=1 origin=pk partial=0: community asc BINARY, endpoint asc BINARY, day asc BINARY
+table community_work_assignments on community_work_assignments: CREATE TABLE community_work_assignments ( community TEXT NOT NULL, endpoint TEXT NOT NULL, day INTEGER NOT NULL, identity TEXT NOT NULL, state INTEGER NOT NULL, profile_ms INTEGER NOT NULL, key_ms INTEGER, PRIMARY KEY (community, endpoint, day) )
+  index sqlite_autoindex_community_work_assignments_1 unique=1 origin=pk partial=0: community asc BINARY, endpoint asc BINARY, day asc BINARY
+table community_work_blocks on community_work_blocks: CREATE TABLE community_work_blocks ( community TEXT NOT NULL, endpoint TEXT NOT NULL, until_ms INTEGER NOT NULL, PRIMARY KEY (community, endpoint) )
+  index sqlite_autoindex_community_work_blocks_1 unique=1 origin=pk partial=0: community asc BINARY, endpoint asc BINARY
+table community_work_days on community_work_days: CREATE TABLE community_work_days ( community TEXT NOT NULL, subject TEXT NOT NULL, day INTEGER NOT NULL, PRIMARY KEY (community, subject, day) )
+  index sqlite_autoindex_community_work_days_1 unique=1 origin=pk partial=0: community asc BINARY, subject asc BINARY, day asc BINARY
+table community_work_pending on community_work_pending: CREATE TABLE community_work_pending ( community TEXT NOT NULL, endpoint TEXT NOT NULL, day INTEGER NOT NULL, authors TEXT NOT NULL, noted_ms INTEGER NOT NULL, PRIMARY KEY (community, endpoint, day, authors) )
+  index sqlite_autoindex_community_work_pending_1 unique=1 origin=pk partial=0: community asc BINARY, endpoint asc BINARY, day asc BINARY, authors asc BINARY
+table community_work_sources on community_work_sources: CREATE TABLE community_work_sources ( community TEXT NOT NULL, subject TEXT NOT NULL, day INTEGER NOT NULL, endpoint TEXT NOT NULL, PRIMARY KEY (community, subject, day, endpoint) )
+  index sqlite_autoindex_community_work_sources_1 unique=1 origin=pk partial=0: community asc BINARY, subject asc BINARY, day asc BINARY, endpoint asc BINARY
+table credits_given on credits_given: CREATE TABLE "credits_given" ( post TEXT NOT NULL, finder TEXT NOT NULL, PRIMARY KEY (post, finder) )
+  index sqlite_autoindex_credits_given_1 unique=1 origin=pk partial=0: post asc BINARY, finder asc BINARY
+table declared_sizes on declared_sizes: CREATE TABLE declared_sizes (blob TEXT PRIMARY KEY, size INTEGER NOT NULL, author TEXT, post TEXT)
+  index sqlite_autoindex_declared_sizes_1 unique=1 origin=pk partial=0: blob asc BINARY
+table devices on devices: CREATE TABLE devices ( node TEXT PRIMARY KEY, name TEXT, paired_ms INTEGER NOT NULL , review INTEGER NOT NULL DEFAULT 0)
+  index sqlite_autoindex_devices_1 unique=1 origin=pk partial=0: node asc BINARY
+table direct_contacts on direct_contacts: CREATE TABLE direct_contacts ( node TEXT PRIMARY KEY, added_ms INTEGER NOT NULL )
+  index sqlite_autoindex_direct_contacts_1 unique=1 origin=pk partial=0: node asc BINARY
+table directories_read on directories_read: CREATE TABLE directories_read ( directory TEXT PRIMARY KEY, cursor INTEGER NOT NULL , reader INTEGER NOT NULL DEFAULT 0)
+  index sqlite_autoindex_directories_read_1 unique=1 origin=pk partial=0: directory asc BINARY
+table endpoints on endpoints: CREATE TABLE endpoints ( endpoint TEXT PRIMARY KEY, public TEXT NOT NULL, kind TEXT NOT NULL, since_ms INTEGER NOT NULL, bound TEXT NOT NULL )
+  index sqlite_autoindex_endpoints_1 unique=1 origin=pk partial=0: endpoint asc BINARY
+table events on events: CREATE TABLE events ( seq INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, count INTEGER NOT NULL, what TEXT NOT NULL , sources TEXT)
+table followers on followers: CREATE TABLE followers ( node TEXT PRIMARY KEY, node_addr TEXT NOT NULL, since INTEGER NOT NULL , seen_ms INTEGER, tell_moved INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0, host TEXT)
+  index sqlite_autoindex_followers_1 unique=1 origin=pk partial=0: node asc BINARY
+table follows on follows: CREATE TABLE follows ( actor TEXT PRIMARY KEY, node_addr TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, last_sync INTEGER, last_error TEXT )
+  index sqlite_autoindex_follows_1 unique=1 origin=pk partial=0: actor asc BINARY
+table found_blobs on found_blobs: CREATE TABLE found_blobs ( blob TEXT NOT NULL, post TEXT NOT NULL, size INTEGER NOT NULL, note TEXT, PRIMARY KEY (blob, post) )
+  index sqlite_autoindex_found_blobs_1 unique=1 origin=pk partial=0: blob asc BINARY, post asc BINARY
+table found_hosts on found_hosts: CREATE TABLE found_hosts ( via TEXT PRIMARY KEY, note TEXT NOT NULL, actor TEXT NOT NULL )
+  index sqlite_autoindex_found_hosts_1 unique=1 origin=pk partial=0: via asc BINARY
+table found_people on found_people: CREATE TABLE found_people ( actor TEXT PRIMARY KEY, directory TEXT NOT NULL, read_ms INTEGER NOT NULL, bytes INTEGER NOT NULL )
+  index sqlite_autoindex_found_people_1 unique=1 origin=pk partial=0: actor asc BINARY
+table found_posts on found_posts: CREATE TABLE found_posts ( id TEXT PRIMARY KEY, actor TEXT NOT NULL )
+  index sqlite_autoindex_found_posts_1 unique=1 origin=pk partial=0: id asc BINARY
+table given_vouches on given_vouches: CREATE TABLE given_vouches ( subject TEXT NOT NULL, kind TEXT NOT NULL, signed TEXT NOT NULL, valid_until_ms INTEGER NOT NULL, renew_ms INTEGER NOT NULL, told INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (subject, kind) )
+  index sqlite_autoindex_given_vouches_1 unique=1 origin=pk partial=0: subject asc BINARY, kind asc BINARY
+table held_vouches on held_vouches: CREATE TABLE held_vouches ( voucher TEXT NOT NULL, kind TEXT NOT NULL, signed TEXT NOT NULL, valid_until_ms INTEGER NOT NULL, heard_ms INTEGER NOT NULL, PRIMARY KEY (voucher, kind) )
+  index sqlite_autoindex_held_vouches_1 unique=1 origin=pk partial=0: voucher asc BINARY, kind asc BINARY
+table hidden_objects on hidden_objects: CREATE TABLE hidden_objects ( id TEXT PRIMARY KEY, kind TEXT NOT NULL, actor TEXT NOT NULL, signed TEXT NOT NULL, received_ms INTEGER NOT NULL )
+  index sqlite_autoindex_hidden_objects_1 unique=1 origin=pk partial=0: id asc BINARY
+table hide_exceptions on hide_exceptions: CREATE TABLE hide_exceptions ( actor TEXT PRIMARY KEY, at_ms INTEGER NOT NULL )
+  index sqlite_autoindex_hide_exceptions_1 unique=1 origin=pk partial=0: actor asc BINARY
+table hide_list on hide_list: CREATE TABLE hide_list ( kind TEXT NOT NULL, h TEXT NOT NULL, PRIMARY KEY (kind, h) )
+  index sqlite_autoindex_hide_list_1 unique=1 origin=pk partial=0: kind asc BINARY, h asc BINARY
+table hide_state on hide_state: CREATE TABLE hide_state ( one INTEGER PRIMARY KEY CHECK (one = 1), key TEXT NOT NULL, seq INTEGER NOT NULL, published TEXT NOT NULL, entries INTEGER NOT NULL, fetched_ms INTEGER NOT NULL, signed TEXT NOT NULL, owner TEXT NOT NULL )
+table holds on holds: CREATE TABLE holds ( hash TEXT NOT NULL, kind TEXT NOT NULL, post TEXT NOT NULL DEFAULT '', added_ms INTEGER NOT NULL, PRIMARY KEY (hash, kind, post) )
+  index sqlite_autoindex_holds_1 unique=1 origin=pk partial=0: hash asc BINARY, kind asc BINARY, post asc BINARY
+table hosts on hosts: CREATE TABLE hosts ( blob TEXT NOT NULL, node TEXT NOT NULL, node_addr TEXT NOT NULL, seen_ms INTEGER NOT NULL, PRIMARY KEY (blob, node) )
+  index sqlite_autoindex_hosts_1 unique=1 origin=pk partial=0: blob asc BINARY, node asc BINARY
+table icons on icons: CREATE TABLE icons ( actor TEXT PRIMARY KEY, blob TEXT NOT NULL, size INTEGER NOT NULL )
+  index sqlite_autoindex_icons_1 unique=1 origin=pk partial=0: actor asc BINARY
+table identity_keys on identity_keys: CREATE TABLE identity_keys ( actor TEXT PRIMARY KEY, cert TEXT NOT NULL, cert_ms INTEGER NOT NULL, revoked_before_ms INTEGER )
+  index sqlite_autoindex_identity_keys_1 unique=1 origin=pk partial=0: actor asc BINARY
+table likes on likes: CREATE TABLE likes ( post TEXT NOT NULL, actor TEXT NOT NULL, id TEXT NOT NULL, node TEXT NOT NULL, signed TEXT NOT NULL, profile TEXT NOT NULL, published_ms INTEGER NOT NULL, received_ms INTEGER NOT NULL, PRIMARY KEY (post, actor) )
+  index sqlite_autoindex_likes_1 unique=1 origin=pk partial=0: post asc BINARY, actor asc BINARY
+table listed on listed: CREATE TABLE listed ( actor TEXT PRIMARY KEY, node TEXT NOT NULL, latest INTEGER NOT NULL DEFAULT 0, asked_ms INTEGER NOT NULL, tried_ms INTEGER NOT NULL DEFAULT 0, read_ms INTEGER )
+  index sqlite_autoindex_listed_1 unique=1 origin=pk partial=0: actor asc BINARY
+table listing on listing: CREATE TABLE listing ( seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, item TEXT NOT NULL )
+  index sqlite_autoindex_listing_1 unique=1 origin=u partial=0: key asc BINARY
+table machine_dials on machine_dials: CREATE TABLE machine_dials ( at_ms INTEGER NOT NULL, less_heard INTEGER NOT NULL , greeted_back INTEGER NOT NULL DEFAULT 0)
+table machine_starts on machine_starts: CREATE TABLE machine_starts ( machine TEXT PRIMARY KEY, started_ms INTEGER NOT NULL, first_seen_ms INTEGER NOT NULL )
+  index sqlite_autoindex_machine_starts_1 unique=1 origin=pk partial=0: machine asc BINARY
+table machines on machines: CREATE TABLE machines ( machine TEXT PRIMARY KEY, record TEXT NOT NULL, source TEXT NOT NULL, heard_ms INTEGER NOT NULL, met_ms INTEGER, tried_ms INTEGER NOT NULL, tries INTEGER NOT NULL, answered_ms INTEGER, counts TEXT NOT NULL, faded_ms INTEGER NOT NULL )
+  index sqlite_autoindex_machines_1 unique=1 origin=pk partial=0: machine asc BINARY
+table map on map: CREATE TABLE map ( machine TEXT PRIMARY KEY, heard_ms INTEGER NOT NULL, greeted_ms INTEGER NOT NULL )
+  index sqlite_autoindex_map_1 unique=1 origin=pk partial=0: machine asc BINARY
+table membership_departure_links on membership_departure_links: CREATE TABLE membership_departure_links ( id TEXT PRIMARY KEY, community TEXT NOT NULL, published_ms INTEGER NOT NULL, signed TEXT NOT NULL )
+  index sqlite_autoindex_membership_departure_links_1 unique=1 origin=pk partial=0: id asc BINARY
+table membership_departures on membership_departures: CREATE TABLE membership_departures ( community TEXT PRIMARY KEY, departed_ms INTEGER NOT NULL )
+  index sqlite_autoindex_membership_departures_1 unique=1 origin=pk partial=0: community asc BINARY
+table membership_held on membership_held: CREATE TABLE membership_held ( community TEXT PRIMARY KEY, held_ms INTEGER NOT NULL )
+  index sqlite_autoindex_membership_held_1 unique=1 origin=pk partial=0: community asc BINARY
+table membership_outbox on membership_outbox: CREATE TABLE membership_outbox ( community TEXT PRIMARY KEY, record TEXT NOT NULL REFERENCES membership_own(id), queued_ms INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'delivering' CHECK (state IN ('delivering', 'delivered', 'gave_up')), held INTEGER NOT NULL DEFAULT 0 )
+  index sqlite_autoindex_membership_outbox_1 unique=1 origin=pk partial=0: community asc BINARY
+table membership_outbox_peers on membership_outbox_peers: CREATE TABLE membership_outbox_peers ( community TEXT NOT NULL, peer TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_ms INTEGER NOT NULL, held INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (community, peer) )
+  index sqlite_autoindex_membership_outbox_peers_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
+table membership_own on membership_own: CREATE TABLE membership_own ( id TEXT PRIMARY KEY, community TEXT NOT NULL, published_ms INTEGER NOT NULL, signed TEXT NOT NULL )
+  index sqlite_autoindex_membership_own_1 unique=1 origin=pk partial=0: id asc BINARY
+table membership_rejoining on membership_rejoining: CREATE TABLE membership_rejoining ( community TEXT PRIMARY KEY )
+  index sqlite_autoindex_membership_rejoining_1 unique=1 origin=pk partial=0: community asc BINARY
+table node_online on node_online: CREATE TABLE node_online ( id INTEGER PRIMARY KEY CHECK (id = 0), online_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL )
+table objects on objects: CREATE TABLE objects ( id TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL, published_ms INTEGER NOT NULL, received_ms INTEGER NOT NULL, signed TEXT NOT NULL , feed_ms INTEGER NOT NULL DEFAULT 0)
+  index sqlite_autoindex_objects_1 unique=1 origin=pk partial=0: id asc BINARY
+table opened_people on opened_people: CREATE TABLE opened_people ( actor TEXT PRIMARY KEY )
+  index sqlite_autoindex_opened_people_1 unique=1 origin=pk partial=0: actor asc BINARY
+table opened_posts on opened_posts: CREATE TABLE opened_posts ( id TEXT PRIMARY KEY, actor TEXT NOT NULL, opened_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL, bytes INTEGER NOT NULL )
+  index sqlite_autoindex_opened_posts_1 unique=1 origin=pk partial=0: id asc BINARY
+table outbox on outbox: CREATE TABLE outbox ( seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE )
+  index sqlite_autoindex_outbox_1 unique=1 origin=u partial=0: id asc BINARY
+table partner_days on partner_days: CREATE TABLE partner_days ( swarm TEXT NOT NULL, node TEXT NOT NULL, way INTEGER NOT NULL, day INTEGER NOT NULL, PRIMARY KEY (swarm, node, way, day) )
+  index sqlite_autoindex_partner_days_1 unique=1 origin=pk partial=0: swarm asc BINARY, node asc BINARY, way asc BINARY, day asc BINARY
+table partners on partners: CREATE TABLE partners ( swarm TEXT NOT NULL, node TEXT NOT NULL, endpoint TEXT NOT NULL, served_me REAL NOT NULL DEFAULT 0, served_it REAL NOT NULL DEFAULT 0, faded_ms INTEGER NOT NULL, bad_until_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (swarm, node) )
+  index sqlite_autoindex_partners_1 unique=1 origin=pk partial=0: swarm asc BINARY, node asc BINARY
+table peers on peers: CREATE TABLE peers ( node TEXT PRIMARY KEY, ours INTEGER NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, counts TEXT NOT NULL )
+  index sqlite_autoindex_peers_1 unique=1 origin=pk partial=0: node asc BINARY
+table post_tags on post_tags: CREATE TABLE post_tags ( tag TEXT NOT NULL, post TEXT NOT NULL, actor TEXT NOT NULL, published_ms INTEGER NOT NULL, shown TEXT NOT NULL, PRIMARY KEY (tag, post) )
+  index sqlite_autoindex_post_tags_1 unique=1 origin=pk partial=0: tag asc BINARY, post asc BINARY
+table profiles on profiles: CREATE TABLE profiles ( actor TEXT PRIMARY KEY, name TEXT NOT NULL, signed TEXT NOT NULL )
+  index sqlite_autoindex_profiles_1 unique=1 origin=pk partial=0: actor asc BINARY
+table received_replies on received_replies: CREATE TABLE received_replies ( id TEXT PRIMARY KEY, post TEXT NOT NULL, actor TEXT NOT NULL, node TEXT NOT NULL, state TEXT NOT NULL, thread_seq INTEGER UNIQUE, signed TEXT NOT NULL, profile TEXT NOT NULL, received_ms INTEGER NOT NULL , side_asked INTEGER NOT NULL DEFAULT 0, found TEXT, paths TEXT)
+  index sqlite_autoindex_received_replies_1 unique=1 origin=pk partial=0: id asc BINARY
+  index sqlite_autoindex_received_replies_2 unique=1 origin=u partial=0: thread_seq asc BINARY
+table refetch on refetch: CREATE TABLE refetch ( id TEXT PRIMARY KEY, actor TEXT NOT NULL, received_ms INTEGER NOT NULL )
+  index sqlite_autoindex_refetch_1 unique=1 origin=pk partial=0: id asc BINARY
+table refs on refs: CREATE TABLE refs ( ref TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (ref, id) )
+  index sqlite_autoindex_refs_1 unique=1 origin=pk partial=0: ref asc BINARY, id asc BINARY
+table removed_followers on removed_followers: CREATE TABLE removed_followers ( node TEXT PRIMARY KEY, removed_ms INTEGER NOT NULL )
+  index sqlite_autoindex_removed_followers_1 unique=1 origin=pk partial=0: node asc BINARY
+table repliers on repliers: CREATE TABLE repliers ( actor TEXT PRIMARY KEY, choice TEXT NOT NULL, at_ms INTEGER NOT NULL )
+  index sqlite_autoindex_repliers_1 unique=1 origin=pk partial=0: actor asc BINARY
+table reply_deletes on reply_deletes: CREATE TABLE reply_deletes ( reply TEXT PRIMARY KEY, post TEXT NOT NULL, actor TEXT NOT NULL, signed TEXT NOT NULL, received_ms INTEGER NOT NULL )
+  index sqlite_autoindex_reply_deletes_1 unique=1 origin=pk partial=0: reply asc BINARY
+table reply_policies on reply_policies: CREATE TABLE reply_policies ( post TEXT PRIMARY KEY, policy TEXT NOT NULL )
+  index sqlite_autoindex_reply_policies_1 unique=1 origin=pk partial=0: post asc BINARY
+table reshare_checks on reshare_checks: CREATE TABLE reshare_checks ( announce TEXT PRIMARY KEY, actor TEXT NOT NULL, post TEXT NOT NULL, passed INTEGER NOT NULL DEFAULT 0, fails INTEGER NOT NULL DEFAULT 0, checked_ms INTEGER NOT NULL, hosting INTEGER NOT NULL DEFAULT 0, claims INTEGER NOT NULL DEFAULT 1 )
+  index sqlite_autoindex_reshare_checks_1 unique=1 origin=pk partial=0: announce asc BINARY
+table resharer_hosts on resharer_hosts: CREATE TABLE resharer_hosts ( blob TEXT NOT NULL, node TEXT NOT NULL, post TEXT NOT NULL, actor TEXT NOT NULL, announce TEXT NOT NULL, media TEXT NOT NULL, discoverable INTEGER NOT NULL, fails INTEGER NOT NULL DEFAULT 0, checked_ms INTEGER NOT NULL, PRIMARY KEY (blob, node) )
+  index sqlite_autoindex_resharer_hosts_1 unique=1 origin=pk partial=0: blob asc BINARY, node asc BINARY
+table review_pairing on review_pairing: CREATE TABLE review_pairing ( secret_hash TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL, devices_left INTEGER NOT NULL )
+  index sqlite_autoindex_review_pairing_1 unique=1 origin=pk partial=0: secret_hash asc BINARY
+table search_items on search_items: CREATE TABLE search_items ( id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, published_ms INTEGER )
+  index sqlite_autoindex_search_items_1 unique=1 origin=u partial=0: key asc BINARY
+table search_text on search_text: CREATE VIRTUAL TABLE search_text USING fts5( text, content = '', contentless_delete = 1, tokenize = 'unicode61 remove_diacritics 2' )
+table search_text_config on search_text_config: CREATE TABLE 'search_text_config'(k PRIMARY KEY, v) WITHOUT ROWID
+  index sqlite_autoindex_search_text_config_1 unique=1 origin=pk partial=0: k asc BINARY
+table search_text_data on search_text_data: CREATE TABLE 'search_text_data'(id INTEGER PRIMARY KEY, block BLOB)
+table search_text_docsize on search_text_docsize: CREATE TABLE 'search_text_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER)
+table search_text_idx on search_text_idx: CREATE TABLE 'search_text_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+  index sqlite_autoindex_search_text_idx_1 unique=1 origin=pk partial=0: segid asc BINARY, term asc BINARY
+table sent_likes on sent_likes: CREATE TABLE sent_likes ( post TEXT PRIMARY KEY, creator TEXT NOT NULL, creator_node TEXT NOT NULL, like_id TEXT NOT NULL, signed TEXT NOT NULL, sent_id TEXT NOT NULL, liked INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_try_ms INTEGER, since_ms INTEGER NOT NULL, error TEXT )
+  index sqlite_autoindex_sent_likes_1 unique=1 origin=pk partial=0: post asc BINARY
+table sent_replies on sent_replies: CREATE TABLE sent_replies ( id TEXT PRIMARY KEY, post TEXT NOT NULL, creator TEXT NOT NULL, creator_node TEXT NOT NULL, signed TEXT, delete_signed TEXT, state TEXT NOT NULL, error TEXT, tries INTEGER NOT NULL DEFAULT 0, next_try_ms INTEGER, since_ms INTEGER NOT NULL, sent_ms INTEGER NOT NULL )
+  index sqlite_autoindex_sent_replies_1 unique=1 origin=pk partial=0: id asc BINARY
+table served_days on served_days: CREATE TABLE served_days ( day INTEGER PRIMARY KEY, bytes INTEGER NOT NULL )
+table shared_served on shared_served: CREATE TABLE shared_served ( blob TEXT PRIMARY KEY, post TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0 )
+  index sqlite_autoindex_shared_served_1 unique=1 origin=pk partial=0: blob asc BINARY
+table side_gathered on side_gathered: CREATE TABLE side_gathered ( id INTEGER PRIMARY KEY CHECK (id = 0), ms INTEGER NOT NULL )
+table side_vouches on side_vouches: CREATE TABLE side_vouches ( voucher TEXT PRIMARY KEY, step INTEGER NOT NULL, signed TEXT NOT NULL )
+  index sqlite_autoindex_side_vouches_1 unique=1 origin=pk partial=0: voucher asc BINARY
+table swarm on swarm: CREATE TABLE swarm ( blob TEXT NOT NULL, node TEXT NOT NULL, seen_ms INTEGER NOT NULL, PRIMARY KEY (blob, node) )
+  index sqlite_autoindex_swarm_1 unique=1 origin=pk partial=0: blob asc BINARY, node asc BINARY
+table tag_act_copies on tag_act_copies: CREATE TABLE tag_act_copies ( id TEXT PRIMARY KEY, actor TEXT NOT NULL, signed TEXT NOT NULL , bytes INTEGER NOT NULL DEFAULT 0)
+  index sqlite_autoindex_tag_act_copies_1 unique=1 origin=pk partial=0: id asc BINARY
+table tag_act_counts on tag_act_counts: CREATE TABLE tag_act_counts ( tag TEXT NOT NULL, resharer TEXT NOT NULL, acts INTEGER NOT NULL, PRIMARY KEY (tag, resharer) ) WITHOUT ROWID
+  index sqlite_autoindex_tag_act_counts_1 unique=1 origin=pk partial=0: tag asc BINARY, resharer asc BINARY
+table tag_act_resharers on tag_act_resharers: CREATE TABLE tag_act_resharers ( resharer TEXT PRIMARY KEY, acts INTEGER NOT NULL ) WITHOUT ROWID
+  index sqlite_autoindex_tag_act_resharers_1 unique=1 origin=pk partial=0: resharer asc BINARY
+table tag_act_totals on tag_act_totals: CREATE TABLE tag_act_totals ( id INTEGER PRIMARY KEY CHECK (id = 0), acts INTEGER NOT NULL, copies INTEGER NOT NULL, copy_bytes INTEGER NOT NULL , marks INTEGER NOT NULL DEFAULT 0, today INTEGER NOT NULL DEFAULT 0)
+table tag_acts on tag_acts: CREATE TABLE tag_acts ( tag TEXT NOT NULL, resharer TEXT NOT NULL, author TEXT NOT NULL, day INTEGER NOT NULL, reshare TEXT NOT NULL, post TEXT NOT NULL, PRIMARY KEY (tag, resharer, author, day) )
+  index sqlite_autoindex_tag_acts_1 unique=1 origin=pk partial=0: tag asc BINARY, resharer asc BINARY, author asc BINARY, day asc BINARY
+table tag_group_answers on tag_group_answers: CREATE TABLE tag_group_answers ( handle INTEGER PRIMARY KEY, answer TEXT NOT NULL, until_ms INTEGER )
+table tag_group_dismissed on tag_group_dismissed: CREATE TABLE tag_group_dismissed ( id INTEGER PRIMARY KEY, tag TEXT NOT NULL, shown TEXT NOT NULL, members TEXT NOT NULL, at_ms INTEGER NOT NULL )
+table tag_groups on tag_groups: CREATE TABLE tag_groups ( handle INTEGER PRIMARY KEY, tag TEXT NOT NULL, shown TEXT NOT NULL, members TEXT NOT NULL, founders TEXT NOT NULL, days INTEGER NOT NULL, suggested INTEGER NOT NULL, first_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, last_act_ms INTEGER NOT NULL )
+table tag_pairs_marked on tag_pairs_marked: CREATE TABLE tag_pairs_marked ( tag TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (tag, a, b) ) WITHOUT ROWID
+  index sqlite_autoindex_tag_pairs_marked_1 unique=1 origin=pk partial=0: tag asc BINARY, a asc BINARY, b asc BINARY
+table tags_due on tags_due: CREATE TABLE tags_due ( tag TEXT PRIMARY KEY, since_ms INTEGER )
+  index sqlite_autoindex_tags_due_1 unique=1 origin=pk partial=0: tag asc BINARY
+table told_reshares on told_reshares: CREATE TABLE told_reshares ( announce TEXT PRIMARY KEY )
+  index sqlite_autoindex_told_reshares_1 unique=1 origin=pk partial=0: announce asc BINARY
+table tombstones on tombstones: CREATE TABLE tombstones ( id TEXT PRIMARY KEY, actor TEXT NOT NULL, delete_id TEXT NOT NULL UNIQUE, signed TEXT NOT NULL, received_ms INTEGER NOT NULL )
+  index sqlite_autoindex_tombstones_1 unique=1 origin=pk partial=0: id asc BINARY
+  index sqlite_autoindex_tombstones_2 unique=1 origin=u partial=0: delete_id asc BINARY
+table trust on trust: CREATE TABLE trust ( node TEXT PRIMARY KEY, actor TEXT NOT NULL, name TEXT NOT NULL, note TEXT NOT NULL, state TEXT NOT NULL, asked_ms INTEGER, answered_ms INTEGER )
+  index sqlite_autoindex_trust_1 unique=1 origin=pk partial=0: node asc BINARY
+table universe_places on universe_places: CREATE TABLE universe_places ( id INTEGER PRIMARY KEY CHECK (id = 0), saved BLOB NOT NULL )
+table uploads on uploads: CREATE TABLE uploads ( device TEXT NOT NULL, id TEXT NOT NULL, content TEXT NOT NULL, files TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT, updated_ms INTEGER NOT NULL, PRIMARY KEY (device, id) )
+  index sqlite_autoindex_uploads_1 unique=1 origin=pk partial=0: device asc BINARY, id asc BINARY
+table voucher_profiles on voucher_profiles: CREATE TABLE voucher_profiles ( actor TEXT PRIMARY KEY, profile TEXT NOT NULL, published_ms INTEGER NOT NULL )
+  index sqlite_autoindex_voucher_profiles_1 unique=1 origin=pk partial=0: actor asc BINARY
+table vouches on vouches: CREATE TABLE vouches ( kind TEXT NOT NULL, post TEXT NOT NULL, voucher TEXT NOT NULL, signed TEXT NOT NULL, first_ms INTEGER NOT NULL, heard_ms INTEGER NOT NULL, post_ms INTEGER NOT NULL, PRIMARY KEY (kind, post, voucher) )
+  index sqlite_autoindex_vouches_1 unique=1 origin=pk partial=0: kind asc BINARY, post asc BINARY, voucher asc BINARY
+table withdrawn_people on withdrawn_people: CREATE TABLE withdrawn_people ( actor TEXT PRIMARY KEY, published_ms INTEGER NOT NULL, noted_ms INTEGER NOT NULL )
+  index sqlite_autoindex_withdrawn_people_1 unique=1 origin=pk partial=0: actor asc BINARY
+trigger community_recognitions_forget on community_records: CREATE TRIGGER community_recognitions_forget AFTER DELETE ON community_records WHEN OLD.kind = 'writer_recognition' BEGIN DELETE FROM community_recognitions WHERE id = OLD.id; END
+trigger community_standing_link_waits on community_pending_links: CREATE TRIGGER community_standing_link_waits AFTER INSERT ON community_pending_links BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.author); END
+trigger community_standing_link_waits_no_more on community_pending: CREATE TRIGGER community_standing_link_waits_no_more AFTER DELETE ON community_pending BEGIN INSERT OR IGNORE INTO community_standing_dirty SELECT community, author FROM community_pending_links WHERE id = OLD.id; DELETE FROM community_pending_links WHERE id = OLD.id; END
+trigger community_standing_recognition_in on community_recognitions: CREATE TRIGGER community_standing_recognition_in AFTER INSERT ON community_recognitions BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject); END
+trigger community_standing_recognition_out on community_recognitions: CREATE TRIGGER community_standing_recognition_out AFTER DELETE ON community_recognitions BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community, OLD.subject); END
+trigger community_standing_record_in on community_records: CREATE TRIGGER community_standing_record_in AFTER INSERT ON community_records WHEN NEW.id = NEW.community OR NEW.kind IN ('membership_withdrawal', 'membership_reactivation', 'writer_acceptance', 'writer_resignation') BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, CASE WHEN NEW.id = NEW.community THEN '*' ELSE NEW.actor END); END
+trigger community_standing_record_out on community_records: CREATE TRIGGER community_standing_record_out AFTER DELETE ON community_records WHEN OLD.id = OLD.community OR OLD.kind IN ('membership_withdrawal', 'membership_reactivation', 'writer_acceptance', 'writer_resignation') BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community, CASE WHEN OLD.id = OLD.community THEN '*' ELSE OLD.actor END); END
+trigger community_standing_unsubscribed on community_subscriptions: CREATE TRIGGER community_standing_unsubscribed AFTER DELETE ON community_subscriptions BEGIN DELETE FROM community_standing WHERE community = OLD.community; DELETE FROM community_standing_dirty WHERE community = OLD.community; DELETE FROM community_pending_links WHERE community = OLD.community; END
+trigger community_standing_voucher_in on community_walk: CREATE TRIGGER community_standing_voucher_in AFTER INSERT ON community_walk BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject); END
+trigger community_standing_voucher_out on community_walk: CREATE TRIGGER community_standing_voucher_out AFTER DELETE ON community_walk BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (OLD.community, OLD.subject); END
+trigger community_standing_voucher_verdict on community_walk: CREATE TRIGGER community_standing_voucher_verdict AFTER UPDATE OF verdict ON community_walk BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.subject); END
+trigger community_walk_forget on community_records: CREATE TRIGGER community_walk_forget AFTER DELETE ON community_records WHEN OLD.kind = 'membership_voucher' BEGIN DELETE FROM community_walk WHERE id = OLD.id AND verdict NOT IN ('refused', 'displaced'); DELETE FROM community_walk_waits WHERE voucher = OLD.id; END
+trigger community_work_sources_forget on community_work_days: CREATE TRIGGER community_work_sources_forget AFTER DELETE ON community_work_days BEGIN DELETE FROM community_work_sources WHERE community = OLD.community AND subject = OLD.subject AND day = OLD.day; END
+trigger refs_go_with_objects on objects: CREATE TRIGGER refs_go_with_objects AFTER DELETE ON objects BEGIN DELETE FROM refs WHERE id = old.id; END
+trigger tag_act_copies_count on tag_act_copies: CREATE TRIGGER tag_act_copies_count AFTER INSERT ON tag_act_copies BEGIN UPDATE tag_act_totals SET copies = copies + 1, copy_bytes = copy_bytes + new.bytes; END
+trigger tag_act_copies_held_again on objects: CREATE TRIGGER tag_act_copies_held_again AFTER INSERT ON objects BEGIN DELETE FROM tag_act_copies WHERE id = new.id; END
+trigger tag_act_copies_uncount on tag_act_copies: CREATE TRIGGER tag_act_copies_uncount AFTER DELETE ON tag_act_copies BEGIN UPDATE tag_act_totals SET copies = copies - 1, copy_bytes = copy_bytes - old.bytes; END
+trigger tag_acts_count on tag_acts: CREATE TRIGGER tag_acts_count AFTER INSERT ON tag_acts BEGIN UPDATE tag_act_totals SET acts = acts + 1; INSERT INTO tag_act_resharers VALUES (new.resharer, 1) ON CONFLICT (resharer) DO UPDATE SET acts = acts + 1; INSERT INTO tag_act_counts VALUES (new.tag, new.resharer, 1) ON CONFLICT (tag, resharer) DO UPDATE SET acts = acts + 1; END
+trigger tag_acts_keep_copy on objects: CREATE TRIGGER tag_acts_keep_copy BEFORE DELETE ON objects WHEN EXISTS (SELECT 1 FROM tag_acts WHERE reshare = old.id) OR EXISTS (SELECT 1 FROM tag_acts WHERE post = old.id) BEGIN INSERT OR IGNORE INTO tag_act_copies (id, actor, signed, bytes) VALUES (old.id, old.actor, old.signed, LENGTH(CAST(old.signed AS BLOB))); END
+trigger tag_acts_on_block on blocks: CREATE TRIGGER tag_acts_on_block AFTER INSERT ON blocks BEGIN INSERT OR IGNORE INTO tags_due (tag) SELECT tag FROM tag_acts WHERE (new.kind = 'account' AND (resharer = new.target OR author = new.target)) OR (new.kind = 'post' AND (reshare = new.target OR post = new.target)); DELETE FROM tag_acts WHERE (new.kind = 'account' AND (resharer = new.target OR author = new.target)) OR (new.kind = 'post' AND (reshare = new.target OR post = new.target)); DELETE FROM tag_act_copies WHERE (new.kind = 'account' AND actor = new.target) OR (new.kind = 'post' AND id = new.target); END
+trigger tag_acts_on_delete on tombstones: CREATE TRIGGER tag_acts_on_delete AFTER INSERT ON tombstones BEGIN INSERT OR IGNORE INTO tags_due (tag) SELECT tag FROM tag_acts WHERE reshare = new.id OR post = new.id; DELETE FROM tag_acts WHERE reshare = new.id OR post = new.id; DELETE FROM tag_act_copies WHERE id = new.id; END
+trigger tag_acts_on_hide on hidden_objects: CREATE TRIGGER tag_acts_on_hide AFTER INSERT ON hidden_objects BEGIN INSERT OR IGNORE INTO tags_due (tag) SELECT tag FROM tag_acts WHERE reshare = new.id OR post = new.id; DELETE FROM tag_acts WHERE reshare = new.id OR post = new.id; DELETE FROM tag_act_copies WHERE id = new.id; END
+trigger tag_acts_uncount on tag_acts: CREATE TRIGGER tag_acts_uncount AFTER DELETE ON tag_acts BEGIN UPDATE tag_act_totals SET acts = acts - 1; UPDATE tag_act_resharers SET acts = acts - 1 WHERE resharer = old.resharer; DELETE FROM tag_act_resharers WHERE resharer = old.resharer AND acts <= 0; UPDATE tag_act_counts SET acts = acts - 1 WHERE tag = old.tag AND resharer = old.resharer; DELETE FROM tag_act_counts WHERE tag = old.tag AND resharer = old.resharer AND acts <= 0; DELETE FROM tag_act_copies WHERE id IN (old.reshare, old.post) AND NOT EXISTS (SELECT 1 FROM tag_acts WHERE reshare = tag_act_copies.id) AND NOT EXISTS (SELECT 1 FROM tag_acts WHERE post = tag_act_copies.id); END
+trigger tag_pairs_count on tag_pairs_marked: CREATE TRIGGER tag_pairs_count AFTER INSERT ON tag_pairs_marked BEGIN UPDATE tag_act_totals SET marks = marks + 1; END
+trigger tag_pairs_mark on tag_acts: CREATE TRIGGER tag_pairs_mark AFTER INSERT ON tag_acts WHEN (SELECT COUNT(*) FROM ( SELECT day FROM tag_acts WHERE tag = new.tag AND resharer = new.resharer AND author = new.author AND day > (SELECT today FROM tag_act_totals) - 30 UNION SELECT day FROM tag_acts WHERE tag = new.tag AND resharer = new.author AND author = new.resharer AND day > (SELECT today FROM tag_act_totals) - 30)) >= 3 BEGIN INSERT OR IGNORE INTO tag_pairs_marked VALUES (new.tag, MIN(new.resharer, new.author), MAX(new.resharer, new.author)); END
+trigger tag_pairs_uncount on tag_pairs_marked: CREATE TRIGGER tag_pairs_uncount AFTER DELETE ON tag_pairs_marked BEGIN UPDATE tag_act_totals SET marks = marks - 1; END
+trigger tag_pairs_unmark on tag_acts: CREATE TRIGGER tag_pairs_unmark AFTER DELETE ON tag_acts WHEN NOT EXISTS (SELECT 1 FROM tag_acts WHERE tag = old.tag AND resharer = old.resharer AND author = old.author) AND NOT EXISTS (SELECT 1 FROM tag_acts WHERE tag = old.tag AND resharer = old.author AND author = old.resharer) BEGIN DELETE FROM tag_pairs_marked WHERE tag = old.tag AND a = MIN(old.resharer, old.author) AND b = MAX(old.resharer, old.author); END
+trigger tags_due_on_reshare on refs: CREATE TRIGGER tags_due_on_reshare AFTER INSERT ON refs BEGIN INSERT OR IGNORE INTO tags_due (tag) SELECT tag FROM post_tags WHERE post = new.ref; END
+trigger tags_due_on_unshare on refs: CREATE TRIGGER tags_due_on_unshare AFTER DELETE ON refs BEGIN INSERT OR IGNORE INTO tags_due (tag) SELECT tag FROM post_tags WHERE post = old.ref; END
