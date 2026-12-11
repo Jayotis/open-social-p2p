@@ -896,3 +896,36 @@ Part 1 first: it's the stage's main claim, and its harness exists. Then part 8, 
 - Telling one machine's endpoints apart: P15.
 - Concentrated popularity: a few files most owners open, to see whether what's kept follows demand (the maintainer, 2026-12-10). A later scenario of its own; this run picks opened files at random.
 - Real hardware: costs are measured on x86_64. The ODROID M1S on the LAN repeats a node's costs from part 2 in a later step.
+
+### Part 1's results (2026-12-10 and 11)
+
+Four runs of the same world at 1,000 subscribers for 6 days, one after another on an idle machine, from main at 577699d (#449), on run E's fixed clock: hour 0 was 2026-12-07T13:47:48.6Z. The size trial put the 6 days at about 9 hours at most, so the run is at full size. Each took 3.6 to 4.5 hours of wall time. The two controls differ from the run on seed 101 in one setting each: no per-file upload limit, and no hosting notifications. The kernel log showed no crashes.
+
+| Mark | Seed 101 | Seed 201 | Control: no upload limit | Control: no notifications |
+| --- | --- | --- | --- | --- |
+| The founder isn't the source: Alice's share of the file bytes subscribers received, at most 10% from day 3 (her highest day) | Met: 2.6% | Met: 2.6% | **Missed:** 13.1% | Met: 2.8% |
+| The founder's upload doesn't grow: day 5 at most 2× day 1 | Met: 2.00× | Met: 1.66× | **Missed:** 3.85× | **Missed:** 2.32× |
+| New posts reach subscribers: from day 3, each file held within 6 hours by 95% of the subscribers online for them (of 59 files) | **Missed:** 50, the lowest 63.2% | **Missed:** 44, the lowest 78.5% | Met: 59, the lowest 96.8% | **Missed:** 44, the lowest 67.5% |
+| Newcomers find 3 peers other than Alice within 24 hours (of those online all their first day) | **Missed:** 937 of 951 | **Missed:** 939 of 955 | **Missed:** 927 of 951 | **Missed:** 939 of 951 |
+| Newcomers serve a record or a whole file (of 999) | Met: 999 | Met: 999 | Met: 999 | Met: 999 |
+| Shared fairly: the top 1% sent at most 10% on day 5 | Met: 4.7% | Met: 4.5% | Met: 7.5% | Met: 4.2% |
+| Failed asks average at most 1,100 a subscriber a day (the highest day) | Met: 781 | Met: 876 | Met: 113 | Met: 1,046 |
+
+Alice's records were at most 1.0% of what subscribers received from day 3 in all four runs.
+
+**What the runs show.**
+
+1. **The per-file upload limit trades Alice's load for how fast new posts spread.** With the limit, Alice's node sent 25 to 30 whole copies a new post on day 5, against 15 on day 1. Without it, it sent 150 against 38, and her node was again a main source: 10.8% to 13.1% of the file bytes on days 3 to 5. In exchange, every new post reached 95% of the subscribers within 6 hours. With the limit, 9 posts of 59 missed it on seed 101 and 15 on seed 201. The control ran once, on one seed. It points at the limit as a cause of the late posts but doesn't establish it. The limit (3 copies an hour, provisional) stays as set.
+
+   | Alice's whole copies a new post | Seed 101 | Seed 201 | No upload limit | No notifications |
+   | --- | --- | --- | --- | --- |
+   | Day 1 | 15.1 | 15.2 | 38.4 | 13.7 |
+   | Day 5 | 29.9 | 25.2 | 150.1 | 32.1 |
+
+   Asks failed about 7 times less often without the limit (113 a subscriber on day 5, against 781). With it, a new file's first holders answer busy past 3 copies an hour, and more asks reach peers that don't have it yet. The node that asked most on day 5 heard "not held" for 942 of its 1,051 failed asks, all about new posts' files.
+2. **What named holders add is small.** In the 6 days, Alice's node named other holders 404 times, and named holders sent 134 whole files. Without hosting notifications, failed asks were higher every day: 1,046 a subscriber on day 5, against 781 with them on the same seed and 876 on seed 201. Alice's upload ratio was 2.32× against 2.00×. The new posts on time, 44 against 50, are within what the two seeds differ by: seed 201 had notifications, and also 44.
+3. **Newcomers' peers: close, missed in every run.** 12 to 24 newcomers a run ended their first day with at most 2 peers other than Alice. The rest had 3 within 2 hours at the median and 5 at the 90th percentile. At 300 subscribers (run e2), 280 of 284 had them.
+4. **Nothing was lost, and no late file stuck.** In every run, every hour, every file had a reachable copy, and every one of the 1,385 sampled fetches from outside the community worked. Of the files posted on days 2 to 4, subscribers that had joined before held 99.9% of them by the end: all but 27 to 36 of 51,534 pairs, most of them subscribers that never saw the file's record. The only files not widely held at the end were the last two, posted too late to be judged. On seed 201 the last, posted 5 hours before the end, was held by 320 subscribers then, against 955 on seed 101: a slow start like the files that missed, not one the run's end caused.
+5. **Cost.** Peak memory 11.3 to 12.0 GiB for the 1,001 nodes; 39 to 46 ms of CPU a node's round. The most failed asks one node made in a day: 1,434 on seed 101, 1,477 on seed 201, 223 without the limit, 1,660 without notifications. The mark is on the average, so these are reported, not marked.
+
+The maintainer's review is next. No mark changes; the misses stay missed.
