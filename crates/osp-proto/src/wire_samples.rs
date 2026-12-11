@@ -49,6 +49,8 @@ use crate::{
     writer::{ModeratorBasis, Nomination, WriterAcceptance, WriterRecognition, WriterResignation},
 };
 
+mod client;
+
 /// The record of every sample, under the crate's directory.
 const RECORD: &str = "src/wire_samples.txt";
 
@@ -1139,6 +1141,7 @@ fn message_samples() -> Vec<Sample> {
 fn all() -> Vec<Sample> {
     let mut out = signed_samples();
     out.extend(message_samples());
+    out.extend(client::samples());
     out
 }
 

@@ -16,11 +16,12 @@ id = "android-signing-key"
 description = "An Android keystore or the key.properties that unlocks it"
 path = '''(\.jks|\.keystore|(^|/)key\.properties)$'''
 
-# The public key of the fixed test secret [20; 32], recorded in
-# osp-proto's protocol samples under a field named "key" (a key
-# certificate). Public, and from a secret anyone can write down.
+# osp-proto's protocol samples, built from fixed test secrets: every 64-hex
+# value there is a public key, an ID or a hash. No message carries a secret
+# key, so none is ever in the record; gitleaks' generic rule takes the
+# public keys under fields named "key" for secrets.
 [[allowlists]]
-description = "osp-proto's protocol samples: a test public key"
+description = "osp-proto's protocol samples: public keys, IDs and hashes"
 paths = ['''^crates/osp-proto/src/wire_samples\.txt$''']
-regexes = ['''^20828bf5c5bdcacb684863336c202fb5599da48be5596615742170705beca9f7$''']
+regexes = ['''^[0-9a-f]{64}$''']
 condition = "AND"
