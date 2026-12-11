@@ -27,6 +27,9 @@ pub mod universe;
 pub mod work;
 pub mod writer;
 
+#[cfg(test)]
+mod wire_samples;
+
 use std::time::SystemTime;
 
 pub use binding::{BoundEndpoint, EndpointBinding, EndpointKind};
