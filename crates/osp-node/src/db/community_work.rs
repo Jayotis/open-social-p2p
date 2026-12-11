@@ -70,6 +70,7 @@ pub(crate) const MAX_BLOCKS: i64 = 256;
 pub(crate) const MAX_BLOCKS_ON_NODE: i64 = 4_096;
 /// The endpoint a fixture's work is recorded from, so a penalty never
 /// touches it.
+#[cfg(any(test, feature = "community-fixtures"))]
 pub(crate) const FIXTURE_SOURCE: &str = "";
 
 /// What became of a day assignment that checked out.
