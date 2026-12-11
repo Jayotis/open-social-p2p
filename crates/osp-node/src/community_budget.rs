@@ -10,16 +10,23 @@
 //! can't both count on the same bytes:
 //!
 //! - **An ordinary record** while the community's records and it fit the
-//!   room, and the budget has it. Otherwise it's passed over, and the
-//!   community is behind: once room comes, its cursors start again, so its
-//!   pulls fetch, by the have/want comparison, what was passed over.
+//!   room, and the budget has it or the community's copies can make it:
+//!   records come before copies (ADR 0047, amended 2026-12-11, room in
+//!   order), so a full budget never shuts out what's posted. The copies go
+//!   in the record's own transaction, and only once it has passed every
+//!   check, so nothing goes for a record that fails one, or that would wait
+//!   for one it depends on. Otherwise it's passed over, and the community
+//!   is behind: once room comes, its cursors start again, so its pulls
+//!   fetch, by the have/want comparison, what was passed over.
 //! - **An essential record** (the founding record, a delete) the same way,
 //!   or, if the reserve has room for it, by removing ordinary records to
-//!   make it: in its own transaction, and only once it has passed every
-//!   check, so nothing is removed for a record that fails one, or that would
-//!   wait for one it depends on. Otherwise, once it has passed its checks,
-//!   the community is out of date: it shows and serves nothing but its
-//!   founding record until it has room and has caught up again.
+//!   make it, the owner's last, the same way. Otherwise, once it has passed
+//!   its checks, the community is out of date: it shows and serves nothing
+//!   but its founding record until it has room and has caught up again.
+//! - **The owner's own record** the same way, or by room from other
+//!   communities (below), or by removing the community's other ordinary
+//!   records, never hers. If what's left is hers or essential, it's
+//!   refused and she's told: the community wants more room.
 //! - **A community not yet given room**, as a subscription still checking,
 //!   takes it from the budget left, or, if that's short, from what other
 //!   communities hold past the shares they'd have with it among them, as a
@@ -41,7 +48,7 @@ use tracing::{debug, info};
 
 use crate::{
     community::Received,
-    community_copies::{Budget, shares_of},
+    community_copies::{Budget, CommunityDecision, shares_of},
     db::{community_budget::Admission, now_ms, subscriptions::Subscription},
     node::Core,
 };
@@ -61,6 +68,9 @@ pub(crate) struct RecordRoom {
     pub reserve: u64,
     pub records: u64,
     pub essential: u64,
+    /// Bytes of its copies that may go for its records: all it holds but
+    /// the owner's own files.
+    pub copies: u64,
 }
 
 /// Every community's room for records, and the budget left.
@@ -71,9 +81,10 @@ pub(crate) struct RecordRooms {
 }
 
 impl RecordRooms {
-    /// Takes room for a record of `size` in `community`, with what to remove
-    /// first if it's essential and only the reserve has it. None if it has
-    /// no room, or the community hasn't been given any.
+    /// Takes room for a record of `size` in `community`, with the copies to
+    /// let go if the budget is short, and the ordinary records to remove
+    /// if it's essential and only the reserve has it. None if it has no
+    /// room, or the community hasn't been given any.
     fn reserve(
         &mut self,
         community: &CommunityId,
@@ -88,21 +99,86 @@ impl RecordRooms {
             self.left -= size;
             return Some(Admission::default());
         };
-        let removals = if r.records + size <= r.room && size <= left {
-            Vec::new()
-        } else if essential && r.essential + size <= r.reserve {
-            let need = (r.records + size)
-                .saturating_sub(r.room)
-                .max(size.saturating_sub(left));
+        let short = size.saturating_sub(left);
+        let over = (r.records + size).saturating_sub(r.room);
+        let fits = over == 0 && short <= r.copies;
+        if !fits && !(essential && r.essential + size <= r.reserve) {
+            return None;
+        }
+        // Records past the room go, and free that much of the budget too;
+        // copies make the rest, then more records.
+        let copies = short.saturating_sub(over).min(r.copies);
+        let need = over.max(short - copies);
+        let removals = if need > 0 {
             vec![(*community, need)]
         } else {
-            return None;
+            Vec::new()
         };
+        Some(self.admit(community, size, essential, copies, removals))
+    }
+
+    /// Takes room for the owner's own record of `size` in `community`: the
+    /// copies to let go, then the community's other ordinary records to
+    /// remove, never hers. None if the community hasn't been given room.
+    fn reserve_own(&mut self, community: &CommunityId, size: u64) -> Option<Admission> {
+        let r = self.by.get(community)?;
+        let short = size.saturating_sub(self.left);
+        let over = (r.records + size).saturating_sub(r.room);
+        let copies = short.saturating_sub(over).min(r.copies);
+        let need = over.max(short - copies);
+        let removals = if need > 0 {
+            vec![(*community, need)]
+        } else {
+            Vec::new()
+        };
+        let mut admission = self.admit(community, size, false, copies, removals);
+        admission.own = true;
+        Some(admission)
+    }
+
+    /// Notes room taken for a record, `copies` bytes of it from the
+    /// community's copies, which count as gone until the record settles.
+    fn admit(
+        &mut self,
+        community: &CommunityId,
+        size: u64,
+        essential: bool,
+        copies: u64,
+        removals: Vec<(CommunityId, u64)>,
+    ) -> Admission {
+        if copies > 0
+            && let Some(r) = self.by.get_mut(community)
+        {
+            r.copies -= copies;
+            self.left += copies;
+        }
         self.note(community, size, essential);
-        Some(Admission {
+        Admission {
             removals,
+            copies: if copies > 0 {
+                vec![(*community, copies)]
+            } else {
+                Vec::new()
+            },
             ..Admission::default()
-        })
+        }
+    }
+
+    /// Settles copies a record counted on: `promised` bytes of them, of
+    /// which `gone` went. More may have gone, as copies go whole; none, if
+    /// the record didn't come in.
+    fn copies_settled(&mut self, community: &CommunityId, promised: u64, gone: u64) {
+        let Some(r) = self.by.get_mut(community) else {
+            return;
+        };
+        if gone >= promised {
+            let more = gone - promised;
+            r.copies = r.copies.saturating_sub(more);
+            self.left += more;
+        } else {
+            r.copies += promised - gone;
+            self.left = self.left.saturating_sub(promised - gone);
+        }
     }
 
     fn note(&mut self, community: &CommunityId, size: u64, essential: bool) {
@@ -133,13 +209,13 @@ impl RecordRooms {
         self.left += bytes;
     }
 
-    /// Whether `community` has less room than a small record takes, so
-    /// its ordinary records aren't fetched. Each that is fetched is still
-    /// let in only if it fits.
+    /// Whether `community` has less room than a small record takes, its
+    /// copies counted, so its ordinary records aren't fetched. Each that
+    /// is fetched is still let in only if it fits.
     pub(crate) fn ordinary_full(&self, community: &CommunityId) -> bool {
-        self.by
-            .get(community)
-            .is_some_and(|r| r.records + SMALL_RECORD > r.room || SMALL_RECORD > self.left)
+        self.by.get(community).is_some_and(|r| {
+            r.records + SMALL_RECORD > r.room || SMALL_RECORD > self.left + r.copies
+        })
     }
 }
 
@@ -159,6 +235,8 @@ pub(crate) enum Gate {
     Full {
         community: CommunityId,
         essential: bool,
+        /// The owner's own.
+        own: bool,
     },
 }
 
@@ -202,8 +280,13 @@ impl Core {
                 reserve: s.ceiling / 5,
                 records: s.records.all,
                 essential: s.records.essential,
+                copies: s.held.saturating_sub(s.records.all),
             };
-            let free = room.room.saturating_sub(room.records).min(budget.left);
+            // Its copies count: they go for its records.
+            let free = room
+                .room
+                .saturating_sub(room.records)
+                .min(budget.left + room.copies);
             if free >= SMALL_RECORD.max(room.room / 10) && self.db.behind(c)? {
                 self.db.catch_up_passed_over(c)?;
                 debug!(community = %c.fmt_short(), "room again: what was passed over is fetched");
@@ -243,39 +326,57 @@ impl Core {
         let community = record.community_of(id);
         let essential = record.deletes().is_some() || record.body.is_founding();
         let size = serde_json::to_string(obj)?.len() as u64;
-        let given = {
+        let (given, from_others) = {
             let mut rooms = self
                 .community_room
                 .records
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             match rooms.reserve(&community, size, essential) {
-                Some(admission) => Some(Some(admission)),
+                Some(admission) => (Some(admission), false),
                 // Within its room, only the budget left is short: others
                 // hold past their shares.
-                None => match rooms.by.get(&community) {
-                    Some(r) if r.records + size > r.room || !(essential || own) => Some(None),
-                    _ => None,
-                },
+                None => (
+                    None,
+                    match rooms.by.get(&community) {
+                        Some(r) => r.records + size <= r.room && (essential || own),
+                        None => true,
+                    },
+                ),
             }
         };
-        let admission = match given {
-            Some(admission) => admission,
-            None => {
+        let mut admission = match given {
+            Some(admission) => Some(admission),
+            None if from_others => {
                 let subscribed = self.db.subscription(&community)?.is_some();
                 self.room_from_others(&community, size, essential, subscribed)?
             }
+            None => None,
         };
+        // The owner's own comes before the community's other records.
+        if admission.is_none() && own {
+            admission = self
+                .community_room
+                .records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reserve_own(&community, size);
+        }
         Ok(match admission {
-            Some(admission) => Gate::Reserved {
-                community,
-                size,
-                essential,
-                admission,
-            },
+            Some(mut admission) => {
+                admission.owner = Some(self.signer.identity().to_string());
+                admission.own = own;
+                Gate::Reserved {
+                    community,
+                    size,
+                    essential,
+                    admission,
+                }
+            }
             None => Gate::Full {
                 community,
                 essential,
+                own,
             },
         })
     }
@@ -374,13 +475,17 @@ impl Core {
                 community,
                 size,
                 essential,
-                ..
+                admission,
             } => {
                 let kept = matches!(
                     received,
                     Some(Received::Stored { .. } | Received::Waiting { .. })
                 );
                 let mut files = Vec::new();
+                let copies = admitted
+                    .as_ref()
+                    .map(|a| a.copies.as_slice())
+                    .unwrap_or(&[]);
                 {
                     let mut rooms = self
                         .community_room
@@ -390,11 +495,41 @@ impl Core {
                     if !kept {
                         rooms.unreserve(community, *size, *essential);
                     }
+                    for (c, promised) in &admission.copies {
+                        let gone = copies
+                            .iter()
+                            .filter(|g| g.community == *c)
+                            .map(|g| g.bytes)
+                            .sum();
+                        rooms.copies_settled(c, *promised, gone);
+                    }
                     if let Ok(a) = admitted {
                         for (c, bytes) in &a.freed {
                             rooms.freed(c, *bytes);
                         }
                     }
+                }
+                for gone in copies {
+                    self.community_diag
+                        .let_go_for_record(gone.count, gone.bytes);
+                    for (blob, used_ms) in &gone.released {
+                        self.record(|| {
+                            Ok(CommunityDecision::TurnedOver {
+                                community: gone.community,
+                                blob: *blob,
+                                used_ms: *used_ms,
+                                for_record: true,
+                                at_ms: now_ms(),
+                            })
+                        });
+                    }
+                    debug!(
+                        community = %gone.community.fmt_short(),
+                        copies = gone.count,
+                        bytes = gone.bytes,
+                        "copies let go for a checked record: records come before copies"
+                    );
+                    files.extend(gone.files.iter().copied());
                 }
                 if let Ok(a) = admitted {
                     for (c, bytes) in &a.freed {
@@ -406,14 +541,24 @@ impl Core {
                         files.extend(self.db.release_unused_community_files(c)?);
                     }
                 }
+                if kept && admission.own && admitted.as_ref().is_ok_and(|a| !a.freed.is_empty()) {
+                    info!(
+                        community = %community.fmt_short(),
+                        "others' records removed to make room for your own"
+                    );
+                }
                 self.letting_go
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .extend(files);
+                if !kept && let Some(Received::NoRoom { essential: false }) = received {
+                    self.passed_over(community, admission.own)?;
+                }
             }
             Gate::Full {
                 community,
                 essential,
+                own,
             } => match received {
                 Some(Received::NoRoom { essential: true }) if *essential => {
                     self.db.mark_out_of_date(community)?;
@@ -423,10 +568,27 @@ impl Core {
                     );
                 }
                 Some(Received::NoRoom { essential: false }) => {
-                    self.db.set_behind(community, true)?;
+                    self.passed_over(community, *own)?;
                 }
                 _ => {}
             },
+        }
+        Ok(())
+    }
+
+    /// An ordinary record found no room: its community is behind, or, for
+    /// the owner's own, she's told her community wants more room.
+    fn passed_over(&self, community: &CommunityId, own: bool) -> Result<()> {
+        if own {
+            self.community_diag.own_refused();
+            info!(
+                community = %community.fmt_short(),
+                "no room for your own record: what this community holds is yours or \
+                 essential; it wants more room"
+            );
+        } else {
+            self.community_diag.record_passed_over();
+            self.db.set_behind(community, true)?;
         }
         Ok(())
     }
@@ -566,6 +728,7 @@ mod tests {
             reserve: room / 5,
             records,
             essential,
+            copies: 0,
         };
         (
             c,
@@ -574,6 +737,19 @@ mod tests {
                 left,
             },
         )
+    }
+
+    /// `rooms`, with `copies` bytes of copies that may go for records.
+    fn with_copies(
+        room: u64,
+        records: u64,
+        essential: u64,
+        left: u64,
+        copies: u64,
+    ) -> (CommunityId, RecordRooms) {
+        let (c, mut r) = rooms(room, records, essential, left);
+        r.by.get_mut(&c).unwrap().copies = copies;
+        (c, r)
     }
 
     /// What `reserve` gives: none, or the bytes to remove first.
@@ -615,5 +791,54 @@ mod tests {
         assert_eq!(take(&mut r, &other, 51, true), None);
         assert_eq!(take(&mut r, &other, 50, true), Some(0));
         assert_eq!(r.left, 0);
+    }
+
+    /// Records come before copies (ADR 0047, amended 2026-12-11): with
+    /// the budget short, a record that fits its room takes what it lacks
+    /// from the community's copies. They count as gone until it settles,
+    /// so two records can't count on the same bytes; what went past what
+    /// was promised is free again, as copies go whole; and the copies a
+    /// record that didn't come in counted on come back.
+    #[test]
+    fn records_take_room_from_copies() {
+        let (c, mut r) = with_copies(1_000, 100, 0, 0, 300);
+        let a = r.reserve(&c, 50, false).unwrap();
+        assert_eq!(a.copies, vec![(c, 50)]);
+        assert!(a.removals.is_empty());
+        assert_eq!((r.by[&c].copies, r.left), (250, 0));
+        // A whole copy of 200 went for it: 150 more is free.
+        r.copies_settled(&c, 50, 200);
+        assert_eq!((r.by[&c].copies, r.left), (100, 150));
+        let a = r.reserve(&c, 100, false).unwrap();
+        assert!(a.copies.is_empty(), "free room first");
+        assert_eq!(r.left, 50);
+        // Past the budget left and the copies: passed over.
+        assert!(r.reserve(&c, 151, false).is_none());
+        // One that didn't come in gives back the copies it counted on.
+        let a = r.reserve(&c, 150, false).unwrap();
+        assert_eq!(a.copies, vec![(c, 100)]);
+        r.unreserve(&c, 150, false);
+        r.copies_settled(&c, 100, 0);
+        assert_eq!((r.by[&c].copies, r.left), (100, 50));
+
+        // Records past their room: copies don't make room for an ordinary
+        // one; an essential one removes records, which free the budget
+        // too, and copies make the rest.
+        let (c, mut r) = with_copies(1_000, 990, 0, 0, 500);
+        assert!(r.reserve(&c, 20, false).is_none());
+        let a = r.reserve(&c, 30, true).unwrap();
+        assert_eq!((a.copies, a.removals), (vec![(c, 10)], vec![(c, 20)]));
+
+        // The owner's own: copies, then others' records, without the
+        // reserve.
+        let (c, mut r) = with_copies(1_000, 500, 0, 0, 30);
+        assert!(r.reserve(&c, 50, false).is_none());
+        let a = r.reserve_own(&c, 50).unwrap();
+        assert_eq!((a.copies, a.removals), (vec![(c, 30)], vec![(c, 20)]));
+        assert!(a.own);
+        let (c, mut r) = with_copies(1_000, 1_000, 200, 0, 30);
+        let a = r.reserve_own(&c, 50).unwrap();
+        assert!(a.copies.is_empty());
+        assert_eq!(a.removals, vec![(c, 50)]);
     }
 }

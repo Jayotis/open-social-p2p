@@ -50,6 +50,9 @@ pub(crate) struct Kept {
     pub size: u64,
     /// When it was last used, or came; none if the node never noted either.
     pub used_ms: Option<i64>,
+    /// The owner opened it: an automatic copy never takes its room (ADR
+    /// 0047, amended 2026-12-11, room in order).
+    pub opened: bool,
 }
 
 /// A `holds` row `h`'s file is held for the community of `u`.
@@ -158,30 +161,34 @@ impl Db {
         Ok(out)
     }
 
-    /// The files held for `community` that turnover may let go: the least
-    /// lately used first, then the oldest to come, at random among equals.
+    /// The files held for `community` that turnover may let go: the
+    /// automatic copies before the files the owner opened (ADR 0047,
+    /// amended 2026-12-11), each the least lately used first, then the
+    /// oldest to come, at random among equals.
     /// None of the author's own.
     pub(crate) fn turnover_order(&self, community: &CommunityId) -> Result<Vec<Kept>> {
         let conn = self.conn();
         let sql = format!(
-            "SELECT b.hash, b.size, u.used_ms
+            "SELECT b.hash, b.size, u.used_ms, COALESCE(u.why = 'opened', 0)
              FROM holds h JOIN blobs b ON b.hash = h.hash
              LEFT JOIN community_use u ON u.community = h.post AND u.blob = h.hash
              WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}
-             ORDER BY COALESCE(u.used_ms, 0), COALESCE(u.fetched_ms, 0), random()"
+             ORDER BY COALESCE(u.why = 'opened', 0), COALESCE(u.used_ms, 0),
+                      COALESCE(u.fetched_ms, 0), random()"
         );
-        let rows: Vec<(String, i64, Option<i64>)> = conn
+        let rows: Vec<(String, i64, Option<i64>, bool)> = conn
             .prepare(&sql)?
             .query_map(params![community.to_string()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter()
-            .map(|(blob, size, used_ms)| {
+            .map(|(blob, size, used_ms, opened)| {
                 Ok(Kept {
                     blob: blob.parse()?,
                     size: size.max(0) as u64,
                     used_ms,
+                    opened,
                 })
             })
             .collect()
@@ -427,5 +434,57 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM community_use", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 3);
+    }
+
+    /// Room in order (ADR 0047, amended 2026-12-11): the automatic copies
+    /// go before the files the owner opened, each the least lately used
+    /// first, and never the author's own: for a wanted file and for a
+    /// record. A record's copies go whole, until it has its room.
+    #[test]
+    fn opened_files_go_after_the_automatic_copies() {
+        let (_dir, db) = temp_db();
+        let now = now_ms();
+        let c = gardeners(&db, now, &[(1, 1), (2, 1), (3, 1), (4, 1)]);
+        for (n, at) in [(1, now), (2, now + 1), (3, now + 2), (4, now + 3)] {
+            db.put_blob(&blob(n), BlobHold::community(&c), 1000)
+                .unwrap();
+            db.note_community_fetched(&c, &blob(n), at).unwrap();
+        }
+        // The owner opened file 1 before the others came: the least
+        // lately used, it still goes last. File 4 is the author's own.
+        db.note_community_opened(&c, &blob(1), now - 10).unwrap();
+        let post = osp_proto::ObjectId::from_bytes([9; 32]);
+        db.hold_own_post_files(&post, &[blob(4)]).unwrap();
+        let order: Vec<(BlobHash, bool)> = db
+            .turnover_order(&c)
+            .unwrap()
+            .iter()
+            .map(|k| (k.blob, k.opened))
+            .collect();
+        assert_eq!(
+            order,
+            vec![(blob(2), false), (blob(3), false), (blob(1), true)]
+        );
+
+        let release = |need| {
+            let conn = db.conn();
+            let tx = conn.unchecked_transaction().unwrap();
+            let gone = crate::db::community_budget::release_copies_in(&tx, &c, need).unwrap();
+            tx.commit().unwrap();
+            gone
+        };
+        let gone = release(1500);
+        assert_eq!((gone.bytes, gone.count), (2000, 2));
+        assert_eq!(
+            gone.released,
+            vec![(blob(2), Some(now + 1)), (blob(3), Some(now + 2))]
+        );
+        assert_eq!(gone.files, vec![blob(2), blob(3)]);
+        // Then the opened one; the author's own stays.
+        let gone = release(5000);
+        assert_eq!((gone.bytes, gone.released.len()), (1000, 1));
+        assert_eq!(gone.released[0].0, blob(1));
+        assert_eq!(db.community_held_bytes(&c).unwrap(), 0);
+        assert!(db.turnover_order(&c).unwrap().is_empty());
     }
 }

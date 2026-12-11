@@ -547,6 +547,20 @@ pub struct Distribution {
     pub turned_over_bytes: u64,
     /// Wanted files passed over as no copy could go for them.
     pub no_room: u64,
+    /// Copies let go for records' room, as records come before copies
+    /// (ADR 0047, amended 2026-12-11), and their bytes.
+    #[serde(default)]
+    pub for_records: u64,
+    #[serde(default)]
+    pub for_records_bytes: u64,
+    /// Ordinary records passed over for room, leaving their community
+    /// behind.
+    #[serde(default)]
+    pub records_passed_over: u64,
+    /// The owner's own records refused for room: what was left was hers,
+    /// or essential.
+    #[serde(default)]
+    pub own_refused: u64,
 }
 
 /// Newcomers' first fills (ADR 0047, amended 2026-12-10): their questions,
@@ -1042,7 +1056,7 @@ pub(crate) struct Diag {
     eligible: [AtomicU64; 9],
     scarcity: [AtomicU64; SCARCITY_COUNTS],
     /// `Distribution`'s counts, in its order.
-    distribution: [AtomicU64; 12],
+    distribution: [AtomicU64; 16],
     /// `Fills`' counts, in its order.
     fills: [AtomicU64; 13],
     /// `Profiles`' counts, in its order.
@@ -1543,6 +1557,22 @@ impl Diag {
     /// A wanted file passed over as no copy could go for it.
     pub(crate) fn no_room(&self) {
         bump(&self.distribution[11]);
+    }
+
+    /// `count` copies of `bytes` let go for a record's room.
+    pub(crate) fn let_go_for_record(&self, count: u64, bytes: u64) {
+        self.distribution[12].fetch_add(count, Relaxed);
+        self.distribution[13].fetch_add(bytes, Relaxed);
+    }
+
+    /// An ordinary record passed over for room.
+    pub(crate) fn record_passed_over(&self) {
+        bump(&self.distribution[14]);
+    }
+
+    /// One of the owner's records refused for room.
+    pub(crate) fn own_refused(&self) {
+        bump(&self.distribution[15]);
     }
 
     /// A file not picked to fetch, as every peer that might send it was
@@ -2302,6 +2332,10 @@ impl Diag {
                     turned_over: d[9],
                     turned_over_bytes: d[10],
                     no_room: d[11],
+                    for_records: d[12],
+                    for_records_bytes: d[13],
+                    records_passed_over: d[14],
+                    own_refused: d[15],
                 }
             },
             fills: {
@@ -2501,7 +2535,7 @@ tally!(PieceChecks { passed, bad_data, not_held, busy, timed_out_connecting, tim
 tally!(IntroductionsSent { sent, accepted, known, deferred, unanswered, unsaid, not_needed, acknowledged, not_yet, stopped, resumed } max {});
 tally!(CheckAllowance { rounds, rounds_node_spent, files_due, left_node, left_file, taken, refused_node, refused_file } max {});
 tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8, all_16 } max {});
-tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room } max {});
+tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room, for_records, for_records_bytes, records_passed_over, own_refused } max {});
 tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});

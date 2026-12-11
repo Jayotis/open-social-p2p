@@ -109,6 +109,11 @@ pub struct Pulled {
     pub failed: usize,
 }
 
+/// What the owner is told when a record of her own finds no room: what the
+/// community holds is hers or essential (ADR 0047, amended 2026-12-11).
+/// Copies and others' ordinary records already went for it.
+const NO_ROOM_FOR_OWN: &str = "no room for it: this community's share holds only your own \
+     posts and records it can't do without; raise its budget";
 /// Most pulls served at once, from everyone together. Viewing endpoints are
 /// new keys, so a limit per key would hold nobody back.
 const MAX_SERVED: usize = 16;
@@ -1721,6 +1726,7 @@ impl Core {
         }))?;
         match self.receive_community(&obj, None)? {
             Received::Stored { .. } | Received::Had => Ok(obj.id()),
+            Received::NoRoom { .. } => bail!(NO_ROOM_FOR_OWN),
             other => bail!("the record wasn't stored: {other:?}"),
         }
     }
@@ -1907,6 +1913,7 @@ impl Core {
         self.db.keep_own_link(community, &record)?;
         match self.receive_community(&record, None)? {
             Received::Stored { .. } | Received::Had => Ok(()),
+            Received::NoRoom { .. } => bail!(NO_ROOM_FOR_OWN),
             other => bail!("the record wasn't stored: {other:?}"),
         }
     }

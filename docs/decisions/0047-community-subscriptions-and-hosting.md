@@ -4,7 +4,7 @@
 
 ## Amendment (2026-12-11): records before copies, the owner first, and a file's own wait
 
-**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). No code yet: it comes in separate PRs, in the [order of work](#order-of-work).
+**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). Room in order is built ([as built](#as-built-room-in-order)); the rest comes in separate PRs, in the [order of work](#order-of-work).
 
 ### Why
 
@@ -124,6 +124,19 @@ Part 1's runs of 2026-12-10 and 11 finish and are reported as they ran, on the c
 4. **New posts and "not held":** short source waits, with bounded retries and credible evidence that the file exists ([above](#a-files-own-wait)).
 
 The draft counted a busy answer, the author's node naming holders and an unchecked claim as evidence. With answer 4 they no longer count: only what this node checked against the hash.
+
+### As built: room in order
+
+The first of the three PRs. What counts as use, when copies go and the file's own wait are unchanged until theirs.
+
+- **Records before copies.** An ordinary record that fits its community's room, but not the budget left, lets the community's copies go. That happens in the record's own transaction, and only once the record has passed every check, so nothing goes for a record that fails one. The automatic copies go before the files the owner opened, the least lately used first, and never the author's own files. Copies go whole, so a little more may go than the record needs. Each copy that goes is recorded (`TurnedOver`, with `for_record`) and counted. A record that even the copies can't make room for is passed over as before, and counted; its community is behind.
+- **Catching up counts the copies.** A community behind is given its passed-over records again once its free room, copies counted, is a tenth of its room or a small record, whichever is larger. So a community that fell behind only because its copies filled the budget catches up.
+- **The owner's own record** takes the budget left and the community's copies, as any record does; then room other communities hold past their shares, as an essential record does; then the community's other ordinary records, never hers. If only her records and essential ones are left, her node refuses it and tells her: "no room for it: this community's share holds only your own posts and records it can't do without; raise its budget". That's counted, and the community isn't marked behind for it.
+- **The owner's records go last** wherever ordinary records are removed: for an essential record, and when a community's records are trimmed to its share.
+- **Turnover for a wanted file** lets go of the automatic copies first. An automatic copy never takes the room of a file the owner opened; only a file she opened does.
+- **Recorded:** copies let go for records, records passed over, and the owner's records refused, in the node's counters. Which wanted file each copy went for (`TurnedOver` gaining the wanted file) comes with the PR on when copies go, and each subscription's behind state by the hour with the small worlds' harness.
+
+Node tests: `a_budget_full_of_copies_still_takes_new_posts_and_the_owners_own`, `an_automatic_copy_never_takes_an_opened_files_room` (in `tests/community_distribution.rs`), `records_take_room_from_copies`, `opened_files_go_after_the_automatic_copies` and `the_owners_records_go_last_and_never_for_her_own`. Part 8's `AUTHOR_QUOTA_MB` workaround stays until the small worlds confirm the owner's own post is no longer refused there.
 
 ## Amendment (2026-12-10): ordinary distribution now, preservation later
 

@@ -23,9 +23,14 @@
 //! share, the node lets go at once of the copies used least lately, served
 //! to another node or opened, the oldest to come first, until it fits. Never
 //! one used since the wanted file was opened or posted, and never the
-//! author's own (`db::community_holds`). No wait and no check: the node
-//! counts nobody's copies. The owner's limits, the disk floor, deletes and
-//! unsubscribing let copies go as before (`fit_community_room`).
+//! author's own (`db::community_holds`). Room goes in order (amended
+//! 2026-12-11): the copies fetched automatically go before the files Kim
+//! opened, and only a file she opened takes the room of another she
+//! opened. Records come before all copies: a checked record that doesn't
+//! fit lets copies go too (`community_budget`). No wait and no check: the
+//! node counts nobody's copies. The owner's limits, the disk floor,
+//! deletes and unsubscribing let copies go as before
+//! (`fit_community_room`).
 
 use std::{collections::HashSet, time::Duration};
 
@@ -117,12 +122,14 @@ impl Core {
                     None => kept.insert(self.db.turnover_order(community)?),
                 };
                 // The least lately used first, none used since this file
-                // was wanted.
+                // was wanted; a file the owner opened only for another
+                // she opened (room in order, amended 2026-12-11).
                 let mut picked = 0;
                 let mut room = 0;
                 while room < need
                     && picked < order.len()
                     && order[picked].used_ms.unwrap_or(0) < w.since_ms
+                    && (w.why == Why::Opened || !order[picked].opened)
                 {
                     room += order[picked].size;
                     picked += 1;
@@ -150,6 +157,7 @@ impl Core {
                             community: *community,
                             blob: k.blob,
                             used_ms: k.used_ms,
+                            for_record: false,
                             at_ms: now,
                         })
                     });
