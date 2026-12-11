@@ -4,7 +4,7 @@
 
 ## Amendment (2026-12-11): records before copies, the owner first, and a file's own wait
 
-**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). Room in order is built ([as built](#as-built-room-in-order)); the rest comes in separate PRs, in the [order of work](#order-of-work).
+**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). Room in order and what counts as use are built ([room in order](#as-built-room-in-order), [what counts as use](#as-built-what-counts-as-use)); the rest comes in separate PRs, in the [order of work](#order-of-work).
 
 ### Why
 
@@ -137,6 +137,16 @@ The first of the three PRs. What counts as use, when copies go and the file's ow
 - **Recorded:** copies let go for records, records passed over, and the owner's records refused, in the node's counters. Which wanted file each copy went for (`TurnedOver` gaining the wanted file) comes with the PR on when copies go, and each subscription's behind state by the hour with the small worlds' harness.
 
 Node tests: `a_budget_full_of_copies_still_takes_new_posts_and_the_owners_own`, `an_automatic_copy_never_takes_an_opened_files_room` (in `tests/community_distribution.rs`), `records_take_room_from_copies`, `opened_files_go_after_the_automatic_copies` and `the_owners_records_go_last_and_never_for_her_own`. Part 8's `AUTHOR_QUOTA_MB` workaround stays until the small worlds confirm the owner's own post is no longer refused there.
+
+### As built: what counts as use
+
+The second PR splits in two: what counts as use first, then when copies go, with its safeguards.
+
+- **Only the owner opening a copy protects it.** Turnover for a wanted file never lets go of a copy the owner opened since that file was wanted. A copy that came since, or was sent to another node since, is no longer protected: it only sits later in the order, least lately used first. So a file Kim's node missed earlier still gets room once every copy has been used since.
+- **Each copy let go names the file it went for** (`TurnedOver`'s `wanted`; none when it went for a record).
+- Unchanged until the next PR: the copies a fetch needs go when it's picked, before anything arrives.
+
+Node test: `only_opening_protects_a_copy_from_a_file_wanted_before` (fails as built before: file 3 got no room).
 
 ## Amendment (2026-12-10): ordinary distribution now, preservation later
 

@@ -22,8 +22,10 @@
 //! **What it lets go.** When a wanted file doesn't fit the community's
 //! share, the node lets go at once of the copies used least lately, served
 //! to another node or opened, the oldest to come first, until it fits. Never
-//! one used since the wanted file was opened or posted, and never the
-//! author's own (`db::community_holds`). Room goes in order (amended
+//! one the owner opened since the wanted file was opened or posted, and
+//! never the author's own (`db::community_holds`). A send to another node
+//! orders the copies but protects none (amended 2026-12-11, what counts as
+//! use), so a file wanted before every copy was last sent still gets room. Room goes in order (amended
 //! 2026-12-11): the copies fetched automatically go before the files Kim
 //! opened, and only a file she opened takes the room of another she
 //! opened. Records come before all copies: a checked record that doesn't
@@ -121,14 +123,15 @@ impl Core {
                     Some(k) => k,
                     None => kept.insert(self.db.turnover_order(community)?),
                 };
-                // The least lately used first, none used since this file
-                // was wanted; a file the owner opened only for another
-                // she opened (room in order, amended 2026-12-11).
+                // The least lately used first, none the owner opened since
+                // this file was wanted (only opening protects: amended
+                // 2026-12-11, what counts as use); a file she opened only
+                // for another she opened (room in order).
                 let mut picked = 0;
                 let mut room = 0;
                 while room < need
                     && picked < order.len()
-                    && order[picked].used_ms.unwrap_or(0) < w.since_ms
+                    && order[picked].opened_ms.is_none_or(|o| o < w.since_ms)
                     && (w.why == Why::Opened || !order[picked].opened)
                 {
                     room += order[picked].size;
@@ -158,6 +161,7 @@ impl Core {
                             blob: k.blob,
                             used_ms: k.used_ms,
                             for_record: false,
+                            wanted: Some(w.blob),
                             at_ms: now,
                         })
                     });
