@@ -45,6 +45,8 @@ pub(crate) mod groups;
 mod hide;
 mod likes;
 pub(crate) mod membership_outbox;
+#[cfg(test)]
+mod migration_tests;
 mod opened;
 pub(crate) mod partners;
 mod profiles;
@@ -2204,6 +2206,7 @@ pub fn now_ms() -> i64 {
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        refuse_newer(&conn).with_context(|| format!("opening {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn).with_context(|| format!("updating {}", path.display()))?;
@@ -6353,29 +6356,58 @@ fn kind_name(kind: EndpointKind) -> &'static str {
     }
 }
 
+/// Refuses a database that a newer build updated, before anything is
+/// written to it: this build doesn't know its schema, and would run on it
+/// as if it did.
+fn refuse_newer(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let known = MIGRATIONS.len() as i64;
+    ensure!(
+        version <= known,
+        "a newer build of the node updated this database: its schema is version {version}, \
+         and this build knows versions up to {known}. Run that build, or restore a copy of \
+         the database made before it"
+    );
+    Ok(())
+}
+
 fn migrate(conn: &Connection) -> Result<()> {
-    let done: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(done as usize) {
-        let version = i as i64 + 1;
-        let tx = conn.unchecked_transaction()?;
-        tx.execute_batch(sql)?;
+    run_migrations(conn, MIGRATIONS, |tx, version| {
         // `declared_sizes` has had all its columns since 9, and every
         // database gets there in the same call.
         if version == 9 {
-            backfill_declared_sizes(&tx)?;
+            backfill_declared_sizes(tx)?;
         }
         if version == 17 {
-            backfill_refs(&tx)?;
+            backfill_refs(tx)?;
         }
         if version == 32 {
-            profiles::backfill_icons(&tx)?;
+            profiles::backfill_icons(tx)?;
         }
         if version == 35 {
-            backfill_declared_posts(&tx)?;
+            backfill_declared_posts(tx)?;
         }
         if version == 72 {
-            community_standing::backfill_recognitions(&tx)?;
+            community_standing::backfill_recognitions(tx)?;
         }
+        Ok(())
+    })
+}
+
+/// Runs the migrations of `list` the database hasn't had, each with what
+/// `after` does once its SQL ran, in one transaction with the version it
+/// reaches: one that fails leaves the database as the one before left it.
+fn run_migrations(
+    conn: &Connection,
+    list: &[&str],
+    after: impl Fn(&rusqlite::Transaction<'_>, i64) -> Result<()>,
+) -> Result<()> {
+    let done: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    for (i, sql) in list.iter().enumerate().skip(done as usize) {
+        let version = i as i64 + 1;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(sql)?;
+        after(&tx, version)?;
         tx.pragma_update(None, "user_version", version)?;
         tx.commit()?;
     }
