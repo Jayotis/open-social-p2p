@@ -3,7 +3,9 @@
 //! and older ones when Kim opens them; when a wanted file doesn't fit, it
 //! lets go at once of the copy used least lately. It counts nobody's
 //! copies: the only `have` it asks is a newcomer's first fill's
-//! (`community_first_fill`).
+//! (`community_first_fill`). Room goes in order (amended 2026-12-11):
+//! records before copies, and files the owner opened before automatic
+//! copies.
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +16,8 @@ use osp_node::{
     simnet::{Link, SimNet},
 };
 use osp_proto::{
-    BlobHash, CommunityBody, CommunityId, CommunityRecord, Payload, SecretKey, SignedObject,
+    BlobHash, CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey,
+    SignedObject,
     community::{CommunityMedia, FixtureFounding, FixtureNote},
 };
 
@@ -86,11 +89,18 @@ struct Gardeners {
 
 impl Gardeners {
     async fn found(root: &Path, net: &SimNet) -> Self {
+        Self::found_with(root, net, &[]).await
+    }
+
+    /// As `found`, with `others` members too.
+    async fn found_with(root: &Path, net: &SimNet, others: &[PublicKey]) -> Self {
         let node = start(root, net, "Alice").await;
         let alice = SecretKey::generate();
         let founding = CommunityBody::FixtureFounding(FixtureFounding {
             name: "Gardeners".into(),
-            members: vec![alice.public()],
+            members: std::iter::once(alice.public())
+                .chain(others.iter().copied())
+                .collect(),
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),
@@ -107,6 +117,17 @@ impl Gardeners {
     async fn post(&self, root: &Path, name: &str, mb: usize) -> CommunityMedia {
         self.post_at(root, name, mb, osp_proto::clock::now_ms())
             .await
+    }
+
+    /// A note with `text` and no file, published now.
+    fn say(&self, text: &str) -> SignedObject {
+        let note = CommunityBody::FixtureNote(FixtureNote {
+            content: text.into(),
+            media: Vec::new(),
+        });
+        let n = sign_at(&self.alice, Some(self.id), note, osp_proto::clock::now_ms());
+        write(&self.node, &n);
+        n
     }
 
     /// As `post`, published at `published_ms`.
@@ -148,10 +169,43 @@ fn turned_over(decisions: &[CommunityDecision]) -> Vec<BlobHash> {
     decisions
         .iter()
         .filter_map(|d| match d {
-            CommunityDecision::TurnedOver { blob, .. } => Some(*blob),
+            CommunityDecision::TurnedOver {
+                blob,
+                for_record: false,
+                ..
+            } => Some(*blob),
             _ => None,
         })
         .collect()
+}
+
+/// The copies let go for records' room.
+fn let_go_for_records(decisions: &[CommunityDecision]) -> Vec<BlobHash> {
+    decisions
+        .iter()
+        .filter_map(|d| match d {
+            CommunityDecision::TurnedOver {
+                blob,
+                for_record: true,
+                ..
+            } => Some(*blob),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Sets `node`'s community budget to what it holds of `community`, so
+/// nothing is left.
+async fn fill_budget(node: &Node, community: &CommunityId) {
+    let s = node
+        .community_subscriptions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.community == *community)
+        .unwrap();
+    node.set_community_quota(s.held_bytes + s.records_bytes)
+        .await
+        .unwrap();
 }
 
 /// Alice posted a note 10 days ago and one now. Kim's node, subscribing,
@@ -280,4 +334,100 @@ async fn turnover_lets_go_of_the_copy_used_least_lately() {
         (2, 4 * MB, 0)
     );
     assert_eq!(diag.haves.asked, 0, "Kim's node asked who holds what");
+}
+
+/// Records come before copies (ADR 0047, amended 2026-12-11). Kim's
+/// budget holds files 1 and 2 and her records, with nothing left. Alice
+/// posts a note without a file. As built before, it was passed over and
+/// Kim's community stayed behind, as only a wanted file let a copy go, and
+/// a file is wanted only once its post has come. Now file 1, used least
+/// lately, goes for it, and the note shows. Kim's own note, with the
+/// budget full again, takes its room the same way: file 2 goes, and her
+/// node never refuses her.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_budget_full_of_copies_still_takes_new_posts_and_the_owners_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(85);
+    let kim = start(dir.path(), &net, "Kim").await;
+    let gardeners = Gardeners::found_with(dir.path(), &net, &[kim.identity()]).await;
+    kim.set_community_quota(5 * MB).await.unwrap();
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    let one = gardeners.post(dir.path(), "one", 2).await;
+    kim.pull_communities().await.unwrap();
+    let two = gardeners.post(dir.path(), "two", 2).await;
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &one.blob).await, "file 1 didn't come");
+    assert!(held(&kim, &two.blob).await, "file 2 didn't come");
+
+    fill_budget(&kim, &gardeners.id).await;
+    let hello = gardeners.say("hello");
+    kim.pull_communities().await.unwrap();
+    assert!(
+        kim.community_live(&gardeners.id)
+            .unwrap()
+            .contains(&hello.id()),
+        "the note was passed over"
+    );
+    assert!(
+        !held(&kim, &one.blob).await,
+        "file 1, used least lately, stayed"
+    );
+    assert!(held(&kim, &two.blob).await, "file 2 went too");
+    let d = kim.community_diag().distribution;
+    assert_eq!(
+        (d.for_records, d.for_records_bytes, d.records_passed_over),
+        (1, 2 * MB, 0)
+    );
+
+    fill_budget(&kim, &gardeners.id).await;
+    let own = kim
+        .post_community_note(&gardeners.id, "Kim's", Vec::new())
+        .expect("Kim's node refused her own note");
+    assert!(kim.community_live(&gardeners.id).unwrap().contains(&own));
+    assert!(!held(&kim, &two.blob).await, "file 2 stayed");
+    let d = kim.community_diag().distribution;
+    assert_eq!((d.for_records, d.own_refused), (2, 0));
+    assert_eq!(
+        let_go_for_records(&kim.take_community_decisions()),
+        vec![one.blob, two.blob]
+    );
+}
+
+/// Room in order (ADR 0047, amended 2026-12-11): a file the owner opened
+/// comes before copies fetched automatically. Kim opened an old note's
+/// file, and two new posts' files came after it. When a third new post's
+/// file needs room, the opened file is the copy used least lately, but
+/// the automatic copy of file 1 goes instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_automatic_copy_never_takes_an_opened_files_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(87);
+    let gardeners = Gardeners::found(dir.path(), &net).await;
+    let ten_days_ago = osp_proto::clock::now_ms() - 10 * DAY_MS;
+    let old = gardeners.post_at(dir.path(), "old", 2, ten_days_ago).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.set_community_quota(5 * MB).await.unwrap();
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    kim.open_community_file(&gardeners.id, &old.blob).unwrap();
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &old.blob).await, "the opened file didn't come");
+    let one = gardeners.post(dir.path(), "one", 2).await;
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &one.blob).await, "file 1 didn't come");
+
+    // A millisecond on: file 1 may have come in this one, and a copy used
+    // since a file was posted never goes for it.
+    let two = gardeners
+        .post_at(dir.path(), "two", 2, osp_proto::clock::now_ms() + 1)
+        .await;
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &two.blob).await, "file 2 didn't come");
+    assert!(held(&kim, &old.blob).await, "the opened file went");
+    assert!(!held(&kim, &one.blob).await, "file 1 stayed");
+    assert_eq!(turned_over(&kim.take_community_decisions()), vec![one.blob]);
 }

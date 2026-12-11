@@ -6,15 +6,23 @@
 //! record depends on (`community_deps`). The rest are ordinary.
 //!
 //! **Removing records** (`remove_ordinary_records`): only ordinary ones, and
-//! none a kept record depends on; deleted records' targets first, as they're
-//! never shown anyway, then the oldest. It repeats, so a record that
-//! depended on another goes before it. If even the essential records don't
-//! fit, the subscription is paused and all the community's records go, the
-//! founding record last, and it too if it doesn't fit (`pause_for_room`).
+//! none a kept record depends on; others' before the owner's, which never
+//! go for a record of her own (ADR 0047, amended 2026-12-11); deleted
+//! records' targets first, as they're never shown anyway, then the oldest.
+//! It repeats, so a record that depended on another goes before it. If
+//! even the essential records don't fit, the subscription is paused and all
+//! the community's records go, the founding record last, and it too if it
+//! doesn't fit (`pause_for_room`).
 //! Each removal is one transaction and picks one new epoch, so peers
 //! pulling from this node list from the start, and resets this node's own
 //! cursors for the community, so with room again its pulls fetch only what
 //! went.
+//!
+//! **Copies for records** (`release_copies_in`): records come before
+//! copies (amended 2026-12-11), so a checked record that fits its
+//! community's room, but not the budget, lets the community's copies go:
+//! the automatic ones before the files the owner opened, the least lately
+//! used first. The owner's own files stay, as ever.
 //!
 //! **Catching up:** after its records were all removed, or on subscribing
 //! again, a community shows and serves nothing but its founding record
@@ -30,12 +38,12 @@
 
 use anyhow::Result;
 use osp_proto::{
-    ObjectId,
+    BlobHash, ObjectId,
     community::{CommunityId, Scope},
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::Db;
+use super::{Db, community_holds::NOT_OWN, refresh_class};
 
 /// Most former subscriptions whose remains are kept.
 pub(crate) const MAX_FORMER: usize = 100;
@@ -52,6 +60,16 @@ pub(crate) struct Admission {
     pub removals: Vec<(CommunityId, u64)>,
     /// Former subscriptions whose remains go first, the same way.
     pub former: Vec<CommunityId>,
+    /// Bytes of copies to let go, by community, the same way: records
+    /// come before copies (ADR 0047, amended 2026-12-11, room in order).
+    /// The automatic copies go before the files the owner opened, the
+    /// least lately used first.
+    pub copies: Vec<(CommunityId, u64)>,
+    /// The owner's identity: her records are the last ordinary records
+    /// removed for room.
+    pub owner: Option<String>,
+    /// The record is the owner's own: her records aren't removed for it.
+    pub own: bool,
     /// No room at all: check it, store nothing, and say whether it passed.
     pub check_only: bool,
 }
@@ -61,6 +79,30 @@ pub(crate) struct Admission {
 pub(crate) struct Admitted {
     pub received: crate::community::Received,
     pub freed: Vec<(CommunityId, u64)>,
+    /// The copies let go for it.
+    pub copies: Vec<LetGo>,
+}
+
+/// Copies one community let go for a record (`Admission::copies`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LetGo {
+    pub community: CommunityId,
+    /// Their bytes, as the budget counts them.
+    pub bytes: u64,
+    /// How many copies went.
+    pub count: u64,
+    /// Each copy that went, and when it was last used, or came.
+    pub released: Vec<(BlobHash, Option<i64>)>,
+    /// Those no hold keeps now: the store lets them go.
+    pub files: Vec<BlobHash>,
+}
+
+/// What a record's checked admission removed: ordinary records' bytes, by
+/// community, and the copies let go.
+#[derive(Debug, Default)]
+pub(crate) struct Freed {
+    pub records: Vec<(CommunityId, u64)>,
+    pub copies: Vec<LetGo>,
 }
 
 /// The scopes a community catches up in: those with kinds a node may read
@@ -160,18 +202,20 @@ impl Db {
         Ok(bytes.map(|b| b.max(0) as u64))
     }
 
-    /// Removes `community`'s ordinary records, deleted targets first, then
-    /// the oldest, never one a kept record depends on, until at least
-    /// `need` bytes are freed or none is left. One transaction and, if
-    /// anything went, one new epoch. Returns the bytes freed.
+    /// Removes `community`'s ordinary records, others' before the owner's
+    /// (`owner`), deleted targets first, then the oldest, never one a kept
+    /// record depends on, until at least `need` bytes are freed or none is
+    /// left. One transaction and, if anything went, one new epoch. Returns
+    /// the bytes freed.
     pub(crate) fn remove_ordinary_records(
         &self,
         community: &CommunityId,
         need: u64,
+        owner: Option<&str>,
     ) -> Result<u64> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let freed = remove_ordinary_in(&tx, &community.to_string(), need)?;
+        let freed = remove_ordinary_in(&tx, &community.to_string(), need, owner, false)?;
         if freed > 0 {
             next_epoch(&tx)?;
         }
@@ -561,24 +605,37 @@ pub(super) fn remove_former_in(tx: &Transaction, community: &str) -> Result<Opti
 /// oldest, never one a kept record depends on, until at least `need` bytes
 /// are freed or none is left, and resets this node's cursors for it if any
 /// went. Returns the bytes freed; the caller picks the new epoch.
-pub(super) fn remove_ordinary_in(tx: &Transaction, community: &str, need: u64) -> Result<u64> {
+pub(super) fn remove_ordinary_in(
+    tx: &Transaction,
+    community: &str,
+    need: u64,
+    owner: Option<&str>,
+    keep_owner: bool,
+) -> Result<u64> {
     if need == 0 {
         return Ok(0);
     }
+    let keep = if keep_owner && owner.is_some() {
+        "AND r.actor <> ?2"
+    } else {
+        ""
+    };
     let sql = format!(
         "SELECT r.id, r.bytes FROM community_records r
-         WHERE r.community = ?1 AND NOT {ESSENTIAL}
-         ORDER BY EXISTS (SELECT 1 FROM community_records d
+         WHERE r.community = ?1 AND NOT {ESSENTIAL} {keep}
+         ORDER BY r.actor = ?2,
+                  EXISTS (SELECT 1 FROM community_records d
                           WHERE d.kind = 'delete' AND d.target = r.id
                             AND d.actor = r.actor AND d.community = r.community) DESC,
                   r.published_ms, r.seq
          LIMIT 256"
     );
+    let owner = owner.unwrap_or_default();
     let mut freed = 0u64;
     'removing: loop {
         let batch: Vec<(String, i64)> = tx
             .prepare(&sql)?
-            .query_map(params![community], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![community, owner], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         if batch.is_empty() {
             break;
@@ -595,6 +652,59 @@ pub(super) fn remove_ordinary_in(tx: &Transaction, community: &str, need: u64) -
         reset_cursors(tx, community)?;
     }
     Ok(freed)
+}
+
+/// Lets go of `community`'s copies, the automatic ones before the files
+/// the owner opened, the least lately used first, until at least `need`
+/// bytes went or none is left (ADR 0047, amended 2026-12-11: records come
+/// before copies). The owner's own files stay, as ever. Returns what went.
+pub(super) fn release_copies_in(
+    tx: &Transaction,
+    community: &CommunityId,
+    need: u64,
+) -> Result<LetGo> {
+    let mut gone = LetGo {
+        community: *community,
+        bytes: 0,
+        count: 0,
+        released: Vec::new(),
+        files: Vec::new(),
+    };
+    if need == 0 {
+        return Ok(gone);
+    }
+    let c = community.to_string();
+    let rows: Vec<(String, i64, Option<i64>)> = tx
+        .prepare(&format!(
+            "SELECT h.hash, b.size, u.used_ms FROM holds h JOIN blobs b ON b.hash = h.hash
+             LEFT JOIN community_use u ON u.community = h.post AND u.blob = h.hash
+             WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}
+             ORDER BY COALESCE(u.why = 'opened', 0), COALESCE(u.used_ms, 0),
+                      COALESCE(u.fetched_ms, 0), h.hash"
+        ))?
+        .query_map(params![c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (hash, size, used_ms) in rows {
+        if gone.bytes >= need {
+            break;
+        }
+        tx.execute(
+            "DELETE FROM holds WHERE kind = 'community' AND post = ?1 AND hash = ?2",
+            params![c, hash],
+        )?;
+        tx.execute(
+            "DELETE FROM community_releases WHERE community = ?1 AND blob = ?2",
+            params![c, hash],
+        )?;
+        gone.bytes += size.max(0) as u64;
+        gone.count += 1;
+        let blob: BlobHash = hash.parse()?;
+        gone.released.push((blob, used_ms));
+        if !refresh_class(tx, &hash)? {
+            gone.files.push(blob);
+        }
+    }
+    Ok(gone)
 }
 
 /// Removes one record and what the views derived from it.

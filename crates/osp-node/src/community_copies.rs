@@ -412,11 +412,13 @@ pub enum CommunityDecision {
     },
     /// A copy let go at once to make room for a wanted file, the least
     /// lately used (ADR 0047, amended 2026-12-10): when it was last used,
-    /// served or opened, or came.
+    /// served or opened, or came. `for_record` if it went for a checked
+    /// record instead, as records come before copies (amended 2026-12-11).
     TurnedOver {
         community: CommunityId,
         blob: BlobHash,
         used_ms: Option<i64>,
+        for_record: bool,
         at_ms: i64,
     },
     /// Hosts an author's node named for a file it answered busy for (ADR
@@ -891,6 +893,8 @@ impl Core {
     /// Returns the files nothing holds now.
     fn fit_shares(&self, budget: &Budget, now: i64) -> Result<Vec<BlobHash>> {
         let mut freed = Vec::new();
+        // The owner's records are the last ordinary ones to go.
+        let owner = self.signer.identity().to_string();
         let total: u64 = budget.shares.values().map(|s| s.held).sum();
         let short: u64 = budget
             .shares
@@ -942,9 +946,11 @@ impl Core {
                 None
             };
             if let Some(gone) = trimmed {
-                let rest = self
-                    .db
-                    .remove_ordinary_records(c, (s.records.all - gone).saturating_sub(s.share))?;
+                let rest = self.db.remove_ordinary_records(
+                    c,
+                    (s.records.all - gone).saturating_sub(s.share),
+                    Some(owner.as_str()),
+                )?;
                 freed.extend(self.db.release_unused_community_files(c)?);
                 info!(
                     community = %c.fmt_short(),
@@ -966,9 +972,11 @@ impl Core {
                     "its essential records don't fit its share: paused, and its records removed"
                 );
             } else {
-                let gone = self
-                    .db
-                    .remove_ordinary_records(c, s.records.all - s.share)?;
+                let gone = self.db.remove_ordinary_records(
+                    c,
+                    s.records.all - s.share,
+                    Some(owner.as_str()),
+                )?;
                 freed.extend(self.db.release_unused_community_files(c)?);
                 info!(
                     community = %c.fmt_short(),

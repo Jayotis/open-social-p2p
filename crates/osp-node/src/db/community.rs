@@ -26,7 +26,10 @@ use tracing::debug;
 
 use super::{
     COMMUNITY_VIEWS_SCHEMA, Db,
-    community_budget::{Admission, Admitted, next_epoch, remove_former_in, remove_ordinary_in},
+    community_budget::{
+        Admission, Admitted, Freed, next_epoch, release_copies_in, remove_former_in,
+        remove_ordinary_in,
+    },
     community_sponsorship, community_standing, community_walk,
 };
 pub use crate::community::Received;
@@ -95,7 +98,11 @@ impl Db {
         let (received, freed) =
             self.check_and_store(obj, verify(obj)?, from, now, now, admission)?;
         if received != (Received::Stored { woke: 0 }) {
-            return Ok(Admitted { received, freed });
+            return Ok(Admitted {
+                received,
+                freed: freed.records,
+                copies: freed.copies,
+            });
         }
         let mut stored = VecDeque::from([obj.id()]);
         let mut woke = 0;
@@ -141,7 +148,8 @@ impl Db {
         }
         Ok(Admitted {
             received: Received::Stored { woke },
-            freed,
+            freed: freed.records,
+            copies: freed.copies,
         })
     }
 
@@ -156,7 +164,7 @@ impl Db {
         arrived: i64,
         now: i64,
         admission: Option<&Admission>,
-    ) -> Result<(Received, Vec<(CommunityId, u64)>)> {
+    ) -> Result<(Received, Freed)> {
         let Payload::Community(record) = payload else {
             bail!("a {} isn't a community record", payload.kind());
         };
@@ -171,7 +179,7 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         if has_record(&tx, &id)? || is_pending(&tx, &id)? || community_walk::settled(&tx, &id)? {
-            return Ok((Received::Had, Vec::new()));
+            return Ok((Received::Had, Freed::default()));
         }
         // Step 2: the kind's fields, size and limits were checked with the
         // signature; a kind this build doesn't know can't be parsed. The date
@@ -193,7 +201,7 @@ impl Db {
         if let Some(v) = &voucher
             && !community_walk::wanted(&tx, &community, v, now)?
         {
-            return Ok((Received::Unneeded, Vec::new()));
+            return Ok((Received::Unneeded, Freed::default()));
         }
         let mut missing = Vec::new();
         for dependency in record.dependencies() {
@@ -209,9 +217,11 @@ impl Db {
         if !missing.is_empty() {
             // Not checked yet: it may wait only in room it has as it is.
             match admission {
-                Some(a) if a.check_only => return Ok((Received::Dropped, Vec::new())),
-                Some(a) if !a.removals.is_empty() || !a.former.is_empty() => {
-                    return Ok((no_room, Vec::new()));
+                Some(a) if a.check_only => return Ok((Received::Dropped, Freed::default())),
+                Some(a)
+                    if !a.removals.is_empty() || !a.former.is_empty() || !a.copies.is_empty() =>
+                {
+                    return Ok((no_room, Freed::default()));
                 }
                 _ => {}
             }
@@ -223,7 +233,7 @@ impl Db {
                 |r| r.get(0),
             )?;
             if waiting >= MAX_PENDING || here >= MAX_PENDING_PER_COMMUNITY {
-                return Ok((Received::Dropped, Vec::new()));
+                return Ok((Received::Dropped, Freed::default()));
             }
             let signed = serde_json::to_string(obj)?;
             tx.execute(
@@ -260,7 +270,7 @@ impl Db {
                 )?;
             }
             tx.commit()?;
-            return Ok((Received::Waiting { missing }, Vec::new()));
+            return Ok((Received::Waiting { missing }, Freed::default()));
         }
 
         // Step 4: whether its author may write it.
@@ -288,26 +298,35 @@ impl Db {
             bail!("its period already admits a lower ID of its issuer's for its subject");
         }
 
-        // Checked: only now may it take room from ordinary records.
-        let mut freed = Vec::new();
+        // Checked: only now may it take room from copies and ordinary
+        // records.
+        let mut freed = Freed::default();
         if let Some(a) = admission {
             if a.check_only {
                 return Ok((no_room, freed));
             }
             for c in &a.former {
                 if let Some(gone) = remove_former_in(&tx, &c.to_string())? {
-                    freed.push((*c, gone));
+                    freed.records.push((*c, gone));
                 }
+            }
+            for (c, need) in &a.copies {
+                let gone = release_copies_in(&tx, c, *need)?;
+                if gone.bytes < *need {
+                    // Dropping `tx` undoes what went.
+                    return Ok((no_room, Freed::default()));
+                }
+                freed.copies.push(gone);
             }
             for (c, need) in &a.removals {
-                let gone = remove_ordinary_in(&tx, &c.to_string(), *need)?;
+                let gone =
+                    remove_ordinary_in(&tx, &c.to_string(), *need, a.owner.as_deref(), a.own)?;
                 if gone < *need {
-                    // Dropping `tx` undoes what went.
-                    return Ok((no_room, Vec::new()));
+                    return Ok((no_room, Freed::default()));
                 }
-                freed.push((*c, gone));
+                freed.records.push((*c, gone));
             }
-            if !freed.is_empty() {
+            if !freed.records.is_empty() {
                 next_epoch(&tx)?;
             }
         }
@@ -2209,7 +2228,7 @@ mod tests {
         for _ in 0..4 {
             db.set_community_cursor(&bob, &gardeners, Scope::Content, 7, "e")
                 .unwrap();
-            let freed = db.remove_ordinary_records(&gardeners, 1).unwrap();
+            let freed = db.remove_ordinary_records(&gardeners, 1, None).unwrap();
             assert!(freed > 0);
             assert_eq!(
                 db.community_cursor(&bob, &gardeners, Scope::Content)
@@ -2224,13 +2243,63 @@ mod tests {
         }
         assert_eq!(order, [vec![0, 2, 3], vec![0, 3], vec![0], vec![]]);
         assert_eq!(epochs(&db), 4);
-        assert_eq!(db.remove_ordinary_records(&gardeners, 1).unwrap(), 0);
+        assert_eq!(db.remove_ordinary_records(&gardeners, 1, None).unwrap(), 0);
         assert_eq!(epochs(&db), 4, "nothing removed, yet a new epoch");
         assert!(db.community_stored(&gone.id()).unwrap());
         assert!(db.community_founded(&gardeners).unwrap());
         let bytes = db.community_record_bytes(&gardeners).unwrap();
         assert_eq!(bytes.all, bytes.essential);
         assert_eq!(db.community_live(&gardeners).unwrap(), [founded.id()]);
+    }
+
+    /// The owner's ordinary records are the last removed for room, and
+    /// none goes for a record of her own (ADR 0047, amended 2026-12-11).
+    /// Kim's note is the oldest, yet Alice's go first; for Kim's own, only
+    /// Alice's go.
+    #[test]
+    fn the_owners_records_go_last_and_never_for_her_own() {
+        let (_dir, db) = open();
+        let (alice, kim) = (key(1), key(2));
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice, &kim]);
+        receive(&db, &founded, T0).unwrap();
+        db.activate_subscription(&gardeners, T0).unwrap();
+        let kims = note_at(&kim, gardeners, "Kim's", 1);
+        let alices: Vec<SignedObject> = (2..=3)
+            .map(|i| note_at(&alice, gardeners, &format!("Alice {i}"), i))
+            .collect();
+        for n in std::iter::once(&kims).chain(&alices) {
+            assert_eq!(receive(&db, n, T0).unwrap(), stored(0));
+        }
+        let owner = kim.public().to_string();
+        let here = |n: &SignedObject| db.community_stored(&n.id()).unwrap();
+
+        let all = db.community_record_bytes(&gardeners).unwrap().all;
+        let conn = db.conn();
+        let tx = conn.unchecked_transaction().unwrap();
+        let freed =
+            remove_ordinary_in(&tx, &gardeners.to_string(), all, Some(owner.as_str()), true)
+                .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+        assert!(freed > 0);
+        assert!(here(&kims), "Kim's went for her own");
+        assert!(!here(&alices[0]) && !here(&alices[1]));
+
+        for n in &alices {
+            receive(&db, n, T0).unwrap();
+        }
+        assert!(
+            db.remove_ordinary_records(&gardeners, 1, Some(owner.as_str()))
+                .unwrap()
+                > 0
+        );
+        assert!(here(&kims) && !here(&alices[0]) && here(&alices[1]));
+        db.remove_ordinary_records(&gardeners, 1, Some(owner.as_str()))
+            .unwrap();
+        assert!(here(&kims), "the owner's went before Alice's");
+        db.remove_ordinary_records(&gardeners, 1, Some(owner.as_str()))
+            .unwrap();
+        assert!(!here(&kims), "the owner's last, but still ordinary");
     }
 
     /// Many records removed together pick one epoch: a batch of notes, and
@@ -2248,7 +2317,7 @@ mod tests {
         }
         count_epochs(&db);
         let all = db.community_record_bytes(&gardeners).unwrap().all;
-        assert!(db.remove_ordinary_records(&gardeners, all).unwrap() > 0);
+        assert!(db.remove_ordinary_records(&gardeners, all, None).unwrap() > 0);
         assert_eq!(epochs(&db), 1);
         assert_eq!(db.community_live(&gardeners).unwrap(), [founded.id()]);
     }
