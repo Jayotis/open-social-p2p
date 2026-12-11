@@ -631,6 +631,9 @@ mod tests {
         File {
             blob: blob(b),
             posted_hour,
+            author: ALICE,
+            posted_ms: 0,
+            case_only: false,
         }
     }
 

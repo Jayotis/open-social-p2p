@@ -30,9 +30,13 @@
 //! the last 2 days and 2 older, picked at random (`Opens`). Their own seed
 //! draws them, so a control run with one setting changed opens the same
 //! files at the same times.
+//!
+//! Part 8 (`fails`) runs in this world, its subscribers all joined during
+//! day 0, with 4 more authors and Tom, and the troll or Alice's outage
+//! (`Settings::fails`).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     io::Write as _,
     path::{Path, PathBuf},
@@ -45,28 +49,29 @@ use osp_node::{
     SimSettings,
     community::{
         AskOutcomes, ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, FetchWhy,
-        LackedSeen, Scarcity,
+        LackedSeen, Received, Scarcity,
     },
     simnet::SimNet,
 };
-use osp_proto::BlobHash;
+use osp_proto::{BlobHash, CommunityId, ObjectId};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::diagnostic::{self, ExclusionSeen, PeerTables};
 use super::estimates::{self, Allowance, Estimates};
+use super::fails::{self, Case, Seen};
 use super::graph::{self, Graph};
 use super::late::{self, Follow, Late};
 use super::selection::{IntroDay, Introducer, Intros, Saturated, ServedSeen};
 use super::{
-    Bits, DAY_MS, Founded, HOUR_MS, Key, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs,
-    dir_bytes, file_bytes, found, import, label, memory, pct, post, quantile, show,
+    Bits, DAY_MS, HOUR_MS, Key, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs, dir_bytes,
+    file_bytes, found_with, import, label, memory, pct, quantile, show,
 };
 use crate::month::rng::Rng;
 
 pub(super) const ALICE: usize = 0;
 const FILE_BYTES: usize = 256 * 1024;
-const DAILY_FILES: i64 = 20;
+pub const DAILY_FILES: i64 = 20;
 /// About 40 files, and room for the records.
 const QUOTA_MB: u64 = 11;
 const AWAY_SHARE: f64 = 0.05;
@@ -104,7 +109,7 @@ const RECENT_HOURS: i64 = 48;
 const OPEN_SEED: u64 = 0x09e7_f11e;
 /// The failed asks a subscriber a day may average: the timed survey's
 /// questions (4.6, part 1 and part 8).
-const FAILED_ASKS_A_DAY: f64 = 1100.0;
+pub const FAILED_ASKS_A_DAY: f64 = 1100.0;
 /// A new post's file should be held within this many hours of posting
 /// by `REACH_SHARE` of the subscribers online throughout, from this day.
 const REACH_HOURS: i64 = 6;
@@ -151,6 +156,9 @@ pub struct Settings {
     /// Whether owners open files (4.6 as amended): off when counting, as
     /// the runs before it had none.
     pub opens: bool,
+    /// Part 8's world and case (`fails`): more authors, and the troll or
+    /// Alice's outage.
+    pub fails: Option<Case>,
 }
 
 impl Settings {
@@ -214,7 +222,7 @@ impl Settings {
     }
 }
 
-fn name(n: usize) -> String {
+pub fn name(n: usize) -> String {
     if n == ALICE {
         "Alice".into()
     } else {
@@ -661,11 +669,20 @@ pub struct MostFailed {
     pub fill: AskOutcomes,
 }
 
-/// A file Alice posted.
+/// A file posted: Alice's, or in part 8 another author's.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct File {
     pub blob: BlobHash,
     pub posted_hour: i64,
+    /// Its author's node: Alice's (0) in every run before part 8.
+    #[serde(default)]
+    pub author: usize,
+    /// When it was posted, in test-clock ms (0 in runs before part 8).
+    #[serde(default)]
+    pub posted_ms: i64,
+    /// Posted in some of part 8's runs only, so owners don't open it.
+    #[serde(default)]
+    pub case_only: bool,
 }
 
 /// Everything a run saves, to be analyzed again.
@@ -733,6 +750,9 @@ pub struct Saved {
     /// Whether owners opened files (4.6 as amended): none did before.
     #[serde(default)]
     pub opens: bool,
+    /// Part 8's case and what it saw (`fails`).
+    #[serde(default)]
+    pub fails: Option<Seen>,
 }
 
 fn yes() -> bool {
@@ -770,7 +790,18 @@ pub async fn run(s: &Settings) -> Result<String> {
     let homes = s.dir.join("homes");
     let mut peers: Vec<Peer> =
         vec![Peer::start(&homes, &net, &name(ALICE), 1024, settings.clone()).await?];
-    let gardeners = found(&peers[ALICE].node, "Gardeners").await?;
+    // Part 8's authors and Tom start first, to be members, so their owners
+    // can post; each subscribes when its turn to join comes.
+    let mut ready: BTreeMap<usize, Peer> = BTreeMap::new();
+    if s.fails.is_some() {
+        for n in 1..=fails::TOM {
+            let room = fails::AUTHOR_QUOTA_MB;
+            let peer = Peer::start(&homes, &net, &name(n), room, settings.clone()).await?;
+            ready.insert(n, peer);
+        }
+    }
+    let members: Vec<_> = ready.values().map(|p| p.node.identity()).collect();
+    let gardeners = found_with(&peers[ALICE].node, "Gardeners", &members).await?;
     let community = gardeners.id;
     let scratch = s.dir.join("files");
     std::fs::create_dir_all(&scratch)?;
@@ -788,6 +819,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         counting: s.counts(),
         notifications: s.notifications && !s.counts(),
         opens: s.opens(),
+        fails: s.fails.map(Seen::new),
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -795,12 +827,14 @@ pub async fn run(s: &Settings) -> Result<String> {
     index.insert(peers[ALICE].media, ALICE);
     if s.trial_hours.is_some() {
         for _ in 0..TRIAL_FILES {
+            let post = Post::alice(saved.files.len());
             post_one(
                 &peers[ALICE],
-                &gardeners,
+                &community,
                 &scratch,
                 s.seed,
                 -1,
+                post,
                 &mut saved,
                 &mut by_blob,
             )
@@ -835,6 +869,11 @@ pub async fn run(s: &Settings) -> Result<String> {
     // The day's opens, by the round of the day they're due in: who opens,
     // the draw that picks the file, and whether it's a recent one.
     let mut opens_due: BTreeMap<i64, Vec<(usize, u64, bool)>> = BTreeMap::new();
+    let author_hours = if s.fails.is_some() {
+        fails::author_hours(s.seed, total_hours / 24 + 1)
+    } else {
+        BTreeMap::new()
+    };
 
     for hour in 0..total_hours {
         let (day, hh) = (hour / 24, hour % 24);
@@ -868,19 +907,102 @@ pub async fn run(s: &Settings) -> Result<String> {
                 }
             }
         }
-        // Alice's file for the hour.
-        if hh < DAILY_FILES {
+        // Alice's file for the hour. In part 8 the files of her time away
+        // and quiet are posted in some runs only, and in the outage not.
+        let quiet = s.fails.is_some() && fails::alice_quiet(hour);
+        if hh < DAILY_FILES && !(quiet && s.fails == Some(Case::Outage)) {
+            let post = match s.fails {
+                Some(_) => Post::part8(ALICE, hour, 0, quiet),
+                None => Post::alice(saved.files.len()),
+            };
             post_one(
                 &peers[ALICE],
-                &gardeners,
+                &community,
                 &scratch,
                 s.seed,
                 hour,
+                post,
                 &mut saved,
                 &mut by_blob,
             )
             .await?;
             follow.posted(saved.files.len() - 1, hour, peers.len());
+        }
+        // Part 8: the other authors' files, Tom's first, and the event.
+        if let Some(case) = s.fails {
+            let mut due: Vec<usize> = author_hours.get(&hour).cloned().unwrap_or_default();
+            if hour == fails::TOM_FIRST_HOUR {
+                due.push(fails::TOM);
+            }
+            for n in due {
+                if n >= peers.len() || !peers[n].online() {
+                    continue;
+                }
+                let post = Post::part8(n, hour, 0, false);
+                post_one(
+                    &peers[n],
+                    &community,
+                    &scratch,
+                    s.seed,
+                    hour,
+                    post,
+                    &mut saved,
+                    &mut by_blob,
+                )
+                .await?;
+                follow.posted(saved.files.len() - 1, hour, peers.len());
+            }
+            if hour == fails::EVENT_HOUR && case != Case::AsIs {
+                let (n, count) = match case {
+                    Case::Troll => (fails::TOM, fails::TROLL_FILES),
+                    _ => (ALICE, fails::OUTAGE_FILES),
+                };
+                let online: Vec<usize> = (1..peers.len()).filter(|&m| peers[m].online()).collect();
+                let takers = fails::takers(s.seed, &online);
+                let mut posted = Vec::new();
+                for k in 0..count {
+                    let post = Post::part8(n, hour, 1 + k, true);
+                    let id = post_one(
+                        &peers[n],
+                        &community,
+                        &scratch,
+                        s.seed,
+                        hour,
+                        post,
+                        &mut saved,
+                        &mut by_blob,
+                    )
+                    .await?;
+                    follow.posted(saved.files.len() - 1, hour, peers.len());
+                    posted.push((saved.files.len() - 1, id));
+                }
+                // The posts get out, as received from the author's node;
+                // then the cable goes, before any round could fetch a file.
+                for (_, id) in &posted {
+                    let record = peers[n]
+                        .node
+                        .community_record(id)?
+                        .context("the event's post wasn't stored")?;
+                    for &t in &takers {
+                        match peers[t]
+                            .node
+                            .receive_community(&record, Some(peers[n].media))?
+                        {
+                            Received::Stored { .. } => {}
+                            other => warn!("{} didn't take a post: {other:?}", name(t)),
+                        }
+                    }
+                }
+                peers[n].set_online(false);
+                if case == Case::Outage {
+                    away_until.insert(ALICE, fails::back_hour());
+                }
+                info!(%case, author = name(n), files = count, ?takers, "the event");
+                if let Some(seen) = saved.fails.as_mut() {
+                    seen.event_files = posted.iter().map(|(f, _)| *f).collect();
+                    seen.takers = takers;
+                }
+            }
         }
 
         let mut rounds = 0;
@@ -906,9 +1028,12 @@ pub async fn run(s: &Settings) -> Result<String> {
                 } else {
                     earlier[rng.below(earlier.len())]
                 };
-                let peer = Peer::start(&homes, &net, &name(n), QUOTA_MB, settings.clone())
-                    .await
-                    .with_context(|| format!("starting {}", name(n)))?;
+                let peer = match ready.remove(&n) {
+                    Some(peer) => peer,
+                    None => Peer::start(&homes, &net, &name(n), QUOTA_MB, settings.clone())
+                        .await
+                        .with_context(|| format!("starting {}", name(n)))?,
+                };
                 index.insert(peer.media, n);
                 if let Err(e) = peer
                     .node
@@ -940,8 +1065,10 @@ pub async fn run(s: &Settings) -> Result<String> {
             }
             // The day's absences, after the round's newcomers.
             if hh == 0 && r == 0 {
-                let mut free: Vec<usize> =
-                    (1..peers.len()).filter(|&n| peers[n].online()).collect();
+                // Part 8's authors and Tom never go away.
+                let mut free: Vec<usize> = (1..peers.len())
+                    .filter(|&n| peers[n].online() && !(s.fails.is_some() && n <= fails::TOM))
+                    .collect();
                 rng.shuffle(&mut free);
                 let going = ((peers.len() - 1) as f64 * AWAY_SHARE).round() as usize;
                 for n in free.into_iter().take(going) {
@@ -967,7 +1094,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                 let from: Vec<usize> = (0..saved.files.len())
                     .filter(|&f| {
                         let posted = saved.files[f].posted_hour;
-                        posted <= hour && (posted > hour - RECENT_HOURS) == recent
+                        posted <= hour
+                            && (posted > hour - RECENT_HOURS) == recent
+                            && !saved.files[f].case_only
                     })
                     .collect();
                 if from.is_empty() {
@@ -1029,6 +1158,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                         p.node.community_lacked(&community)
                     })?;
                     uses.note(&d, by, &index, &mut decisions);
+                    if let Some(seen) = saved.fails.as_mut() {
+                        seen.decision(by, &d, &by_blob, t0);
+                    }
                     tally(&mut decisions, d, &index, &peers);
                 }
                 for (from, taken) in p.node.take_community_introductions() {
@@ -1083,6 +1215,22 @@ pub async fn run(s: &Settings) -> Result<String> {
                         failures: e.failures,
                     });
                 }
+            }
+            // Part 8: which of the authors' files each subscriber online
+            // holds at the round's end.
+            if let Some(seen) = saved.fails.as_mut() {
+                let mut held_now: HashMap<usize, HashSet<usize>> = HashMap::new();
+                for (n, p) in peers.iter().enumerate().skip(1) {
+                    if p.online() {
+                        let files = p.node.community_held(&community)?;
+                        let files = files.iter().filter_map(|b| by_blob.get(b).copied());
+                        held_now.insert(n, files.collect());
+                    }
+                }
+                let newcomers = &saved.newcomers;
+                seen.round_end(now + ROUND_MS, &held_now, &saved.files, |n| {
+                    newcomers.get(&n).map(|c| c.joined_ms)
+                });
             }
         }
 
@@ -1475,27 +1623,64 @@ async fn sample_fetches(
     Ok(fetches)
 }
 
-/// Alice's node posts one new file in a note, at `hour` (-1 before the
-/// run).
+/// Who posts a file, the index its bytes are drawn by, and whether only
+/// some of part 8's runs post it.
+struct Post {
+    author: usize,
+    key: usize,
+    case_only: bool,
+}
+
+impl Post {
+    /// Alice's file, as in every run before part 8: its bytes by its
+    /// number among the files.
+    fn alice(index: usize) -> Self {
+        Self {
+            author: ALICE,
+            key: index,
+            case_only: false,
+        }
+    }
+
+    /// Part 8: the `k`th file `author` posts in `hour`, its bytes the same
+    /// in each run that posts it, whatever else was posted.
+    fn part8(author: usize, hour: i64, k: usize, case_only: bool) -> Self {
+        Self {
+            author,
+            key: (author * 1_000 + hour as usize) * 1_000 + k,
+            case_only,
+        }
+    }
+}
+
+/// `author`'s node posts one new file in a note, as its owner, at `hour`
+/// (-1 before the run).
+#[allow(clippy::too_many_arguments)]
 async fn post_one(
-    alice: &Peer,
-    founded: &Founded,
+    author: &Peer,
+    community: &CommunityId,
     scratch: &Path,
     seed: u64,
     hour: i64,
+    post: Post,
     saved: &mut Saved,
     by_blob: &mut HashMap<BlobHash, usize>,
-) -> Result<()> {
+) -> Result<ObjectId> {
     let i = saved.files.len();
-    let bytes = file_bytes(seed, i, FILE_BYTES);
-    let media = import(&alice.node, &founded.id, scratch, &format!("f{i}"), &bytes).await?;
-    post(&alice.node, founded, &format!("file {i}"), media)?;
+    let bytes = file_bytes(seed, post.key, FILE_BYTES);
+    let media = import(&author.node, community, scratch, &format!("f{i}"), &bytes).await?;
+    let id = author
+        .node
+        .post_community_note(community, &format!("file {i}"), vec![media])?;
     by_blob.insert(media.blob, i);
     saved.files.push(File {
         blob: media.blob,
         posted_hour: hour,
+        author: post.author,
+        posted_ms: osp_proto::clock::now_ms(),
+        case_only: post.case_only,
     });
-    Ok(())
+    Ok(id)
 }
 
 /// Asks that didn't get the file, however they ended.
@@ -1584,7 +1769,7 @@ fn tally(
     }
 }
 
-fn read_hours(dir: &Path) -> Result<Vec<Hour>> {
+pub fn read_hours(dir: &Path) -> Result<Vec<Hour>> {
     let text = std::fs::read_to_string(dir.join("hours.jsonl"))?;
     text.lines()
         .map(|l| serde_json::from_str(l).context("hours.jsonl"))
@@ -1684,12 +1869,23 @@ fn mark_over(ok: bool, cases: usize) -> &'static str {
 pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     let mut out = String::new();
     let trial = saved.trial_hours.is_some();
-    let _ = writeln!(
-        out,
-        "# Part 1: one community growing to {} subscribers{}\n",
-        saved.subscribers,
-        if trial { " (trial)" } else { "" }
-    );
+    match &saved.fails {
+        Some(seen) => {
+            let _ = writeln!(
+                out,
+                "# Part 8, {}: {} subscribers\n\nOne of part 8's three runs (`fails`). Part 1's marks below are reported, not judged; part 8's are in the part's report, beside this directory.\n",
+                seen.case, saved.subscribers
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "# Part 1: one community growing to {} subscribers{}\n",
+                saved.subscribers,
+                if trial { " (trial)" } else { "" }
+            );
+        }
+    }
     let _ = writeln!(
         out,
         "Seed {}, {} hours of test clock, {} files, {} s of wall time.{} Files a node's plan may hold room for at once: {}. Whole copies of one file a node sends an hour: {}.\n",
@@ -2225,51 +2421,30 @@ fn asks_section(out: &mut String, saved: &Saved, hours: &[Hour], trial: bool) {
         out,
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
-    let online = subscriber_days(hours);
-    let diags = diag_by_day(hours);
-    let mut cpu: BTreeMap<i64, f64> = BTreeMap::new();
-    for h in hours {
-        *cpu.entry(h.hour / 24).or_default() += h.cpu_secs;
-    }
     let mut over = Vec::new();
-    let mut net_before = NetSeen::default();
-    for d in &saved.days_seen {
-        let subs = online.get(&d.day).copied().unwrap_or(0.0).max(1.0);
+    for c in day_costs(saved, hours) {
+        let subs = c.subscriber_days.max(1.0);
         let each = |x: u64| x as f64 / subs;
-        let diag = diags.get(&d.day).copied().unwrap_or_default();
-        let f = diag.failures;
-        let failed = each(asks_sum(&f.new) + asks_sum(&f.opened) + asks_sum(&f.fill));
+        let failed = each(c.failed);
         if failed > FAILED_ASKS_A_DAY {
-            over.push(d.day);
+            over.push(c.day);
         }
-        let sent = d
-            .sent
-            .iter()
-            .fold(CommunityTraffic::default(), |a, b| a.plus(b));
-        let c = &diag.conns;
-        let community = [c.pull, c.have, c.referral, c.profile, c.hosting]
-            .iter()
-            .map(|k| k.attempts)
-            .sum::<u64>();
-        let x = &d.decisions;
-        let n = &d.net;
         let _ = writeln!(
             out,
             "| {} | {:.0} | {:.0} | {:.0} | {:.1} / {:.1} | {:.1} | {:.0} / {:.0} | {:.0} / {:.1} | {:.2} |",
-            d.day,
+            c.day,
             subs,
             failed,
-            each(x.attempts as u64),
-            each(sent.connects),
-            each(sent.connects_failed),
-            each(community),
-            each(n.packets.saturating_sub(net_before.packets)),
-            each(n.to_away.saturating_sub(net_before.to_away)),
-            each(n.bytes.saturating_sub(net_before.bytes)) / 1024.0,
-            each(n.to_away_bytes.saturating_sub(net_before.to_away_bytes)) / 1024.0,
-            cpu.get(&d.day).copied().unwrap_or(0.0) / subs,
+            each(c.sources_asked),
+            each(c.connects),
+            each(c.connects_failed),
+            each(c.community_connections),
+            each(c.packets),
+            each(c.to_away),
+            each(c.bytes) / 1024.0,
+            each(c.to_away_bytes) / 1024.0,
+            c.cpu_secs / subs,
         );
-        net_before = *n;
     }
     if !trial {
         let _ = writeln!(
@@ -2303,6 +2478,74 @@ fn asks_section(out: &mut String, saved: &Saved, hours: &[Hour], trial: bool) {
             );
         }
     }
+}
+
+/// One day's asks and what they cost, every node together: part 1's "what
+/// asking costs", and part 8's troll against the run as is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DayCost {
+    pub day: i64,
+    /// Subscribers online, in days: their hours online over 24.
+    pub subscriber_days: f64,
+    /// Asks that didn't get the file, for whatever reason it was wanted.
+    pub failed: u64,
+    pub sources_asked: u64,
+    /// Connections the downloads opened, attempts that couldn't connect,
+    /// and the community protocol's.
+    pub connects: u64,
+    pub connects_failed: u64,
+    pub community_connections: u64,
+    /// The network's packets and bytes, all and to a node away.
+    pub packets: u64,
+    pub to_away: u64,
+    pub bytes: u64,
+    pub to_away_bytes: u64,
+    /// The harness process's CPU time.
+    pub cpu_secs: f64,
+}
+
+/// Each day's `DayCost`.
+pub fn day_costs(saved: &Saved, hours: &[Hour]) -> Vec<DayCost> {
+    let online = subscriber_days(hours);
+    let diags = diag_by_day(hours);
+    let mut cpu: BTreeMap<i64, f64> = BTreeMap::new();
+    for h in hours {
+        *cpu.entry(h.hour / 24).or_default() += h.cpu_secs;
+    }
+    let mut net_before = NetSeen::default();
+    saved
+        .days_seen
+        .iter()
+        .map(|d| {
+            let diag = diags.get(&d.day).copied().unwrap_or_default();
+            let f = diag.failures;
+            let sent = d
+                .sent
+                .iter()
+                .fold(CommunityTraffic::default(), |a, b| a.plus(b));
+            let c = &diag.conns;
+            let n = &d.net;
+            let cost = DayCost {
+                day: d.day,
+                subscriber_days: online.get(&d.day).copied().unwrap_or(0.0),
+                failed: asks_sum(&f.new) + asks_sum(&f.opened) + asks_sum(&f.fill),
+                sources_asked: d.decisions.attempts as u64,
+                connects: sent.connects,
+                connects_failed: sent.connects_failed,
+                community_connections: [c.pull, c.have, c.referral, c.profile, c.hosting]
+                    .iter()
+                    .map(|k| k.attempts)
+                    .sum(),
+                packets: n.packets.saturating_sub(net_before.packets),
+                to_away: n.to_away.saturating_sub(net_before.to_away),
+                bytes: n.bytes.saturating_sub(net_before.bytes),
+                to_away_bytes: n.to_away_bytes.saturating_sub(net_before.to_away_bytes),
+                cpu_secs: cpu.get(&d.day).copied().unwrap_or(0.0),
+            };
+            net_before = *n;
+            cost
+        })
+        .collect()
 }
 
 /// Viewing demand (4.6 as amended): files the owners opened, and what that
@@ -2929,6 +3172,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         counting: saved.counting,
         notifications: saved.notifications,
         opens: saved.opens,
+        fails: None,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -2962,6 +3206,7 @@ mod tests {
             counting: false,
             notifications: true,
             opens: true,
+            fails: None,
         }
     }
 

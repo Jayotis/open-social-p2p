@@ -25,6 +25,7 @@
 
 pub mod diagnostic;
 pub mod estimates;
+pub mod fails;
 pub mod faults;
 pub mod graph;
 pub mod grid;
@@ -47,7 +48,7 @@ use osp_node::{
     simnet::{Link, SimNet},
 };
 use osp_proto::{
-    CommunityBody, CommunityId, CommunityRecord, Payload, SecretKey, SignedObject,
+    CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityMedia, FixtureFounding, FixtureNote},
     rpc::{ClientRequest, ClientResponse},
 };
@@ -313,13 +314,21 @@ pub struct Founded {
 /// posts as herself, with her signed profile, and other nodes reach her
 /// node from it (ADR 0047 items 5, part D, and part E).
 pub async fn found(founder: &Node, name: &str) -> Result<Founded> {
+    found_with(founder, name, &[]).await
+}
+
+/// `found`, with `others` members too, so their nodes' owners can post.
+pub async fn found_with(founder: &Node, name: &str, others: &[PublicKey]) -> Result<Founded> {
     let key = SecretKey::generate();
     let founded = sign(
         &key,
         None,
         CommunityBody::FixtureFounding(FixtureFounding {
             name: name.into(),
-            members: vec![key.public(), founder.identity()],
+            members: [key.public(), founder.identity()]
+                .into_iter()
+                .chain(others.iter().copied())
+                .collect(),
             rules: String::new(),
             founders: Vec::new(),
             writers: Vec::new(),

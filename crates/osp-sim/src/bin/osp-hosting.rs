@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use osp_node::{SimSettings, community::Scarcity};
-use osp_sim::hosting::{self, faults, grid, growth, scale};
+use osp_sim::hosting::{self, fails, faults, grid, growth, scale};
 
 #[derive(Parser)]
 #[command(version)]
@@ -130,6 +130,40 @@ enum Part {
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Part 8 of stage 4 as amended, asks that fail: growth's world at 50
+    /// subscribers with 4 more authors, run as is, with the troll, and with
+    /// Alice's outage, each in its own directory under `--dir`, then the
+    /// part's report in `--dir`.
+    Fails {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 108)]
+        seed: u64,
+        /// Fewer, to try the harness.
+        #[arg(long, default_value_t = fails::SUBSCRIBERS)]
+        subscribers: usize,
+        #[arg(long, default_value_t = fails::DAYS)]
+        days: i64,
+        /// One case only (as-is, troll or outage); all three unless set.
+        #[arg(long)]
+        case: Option<fails::Case>,
+        /// The cap on every wait for a peer that doesn't answer, in
+        /// seconds.
+        #[arg(long, default_value_t = 1.0)]
+        wait_secs: f64,
+        /// When the test clock starts, as an RFC 3339 UTC time.
+        #[arg(long, value_parser = clock_start)]
+        clock_start: Option<i64>,
+        /// Most whole copies of one file a node sends an hour: 3, the
+        /// provisional limit every part runs with.
+        #[arg(long, default_value_t = 3)]
+        file_copies: usize,
+    },
+    /// Part 8's report again, from the runs under `--dir`.
+    FailsTable {
         #[arg(long)]
         dir: PathBuf,
     },
@@ -307,10 +341,55 @@ async fn main() -> Result<()> {
                 counting,
                 notifications: !no_notifications,
                 opens: !no_opens,
+                fails: None,
             };
             println!("{}", growth::run(&s).await?);
         }
         Part::GrowthTable { dir } => println!("{}", growth::table(&dir)?),
+        Part::Fails {
+            dir,
+            seed,
+            subscribers,
+            days,
+            case,
+            wait_secs,
+            clock_start,
+            file_copies,
+        } => {
+            std::fs::create_dir_all(&dir)?;
+            for case in case.map_or(fails::Case::ALL.to_vec(), |c| vec![c]) {
+                let d = dir.join(case.to_string());
+                empty(&d)?;
+                let s = growth::Settings {
+                    dir: d,
+                    seed,
+                    subscribers,
+                    days,
+                    trial_hours: None,
+                    wait: std::time::Duration::from_secs_f64(wait_secs),
+                    decision_record: true,
+                    perf_hours: Vec::new(),
+                    clock_start,
+                    scarcity: Scarcity::A,
+                    join_days: fails::JOIN_DAYS,
+                    room_files: SimSettings::default().community_room_files,
+                    file_copies,
+                    counting: false,
+                    notifications: true,
+                    opens: true,
+                    fails: Some(case),
+                };
+                growth::run(&s).await?;
+            }
+            let text = fails::report_dir(&dir)?;
+            std::fs::write(dir.join("report.md"), &text)?;
+            println!("{text}");
+        }
+        Part::FailsTable { dir } => {
+            let text = fails::report_dir(&dir)?;
+            std::fs::write(dir.join("report.md"), &text)?;
+            println!("{text}");
+        }
         Part::Faults {
             dir,
             seed,
