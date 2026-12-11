@@ -1125,6 +1125,16 @@ impl Db {
         community: &CommunityId,
         blob: &BlobHash,
     ) -> Result<Option<BlobHash>> {
+        Ok(self.release_community_copy(community, blob)?.1)
+    }
+
+    /// As `release_community_file`, and first whether the community held
+    /// it until now: false if it had gone already, so it made no room.
+    pub(crate) fn release_community_copy(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+    ) -> Result<(bool, Option<BlobHash>)> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, b) = (community.to_string(), blob.to_string());
@@ -1140,7 +1150,7 @@ impl Db {
         )?;
         let freed = dropped > 0 && !refresh_class(&tx, &b)?;
         tx.commit()?;
-        Ok(freed.then_some(*blob))
+        Ok((dropped > 0, freed.then_some(*blob)))
     }
 
     /// Forgets what no longer counts at `now`: claims and confirmations

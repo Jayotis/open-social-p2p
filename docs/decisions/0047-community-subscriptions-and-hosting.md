@@ -4,7 +4,7 @@
 
 ## Amendment (2026-12-11): records before copies, the owner first, and a file's own wait
 
-**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). Room in order and what counts as use are built ([room in order](#as-built-room-in-order), [what counts as use](#as-built-what-counts-as-use)); the rest comes in separate PRs, in the [order of work](#order-of-work).
+**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). Room in order, what counts as use and when copies go are built ([room in order](#as-built-room-in-order), [what counts as use](#as-built-what-counts-as-use), [when copies go](#as-built-when-copies-go)); the rest comes in separate PRs, in the [order of work](#order-of-work).
 
 ### Why
 
@@ -147,6 +147,18 @@ The second PR splits in two: what counts as use first, then when copies go, with
 - Unchanged until the next PR: the copies a fetch needs go when it's picked, before anything arrives.
 
 Node test: `only_opening_protects_a_copy_from_a_file_wanted_before` (fails as built before: file 3 got no room).
+
+### As built: when copies go
+
+- **Copies go as checked bytes come.** When a wanted file doesn't fit, its fetch is handed the copies that may go for it, picked as before. None goes when the file is picked. As each run of its bytes passes the hash check, the free room it was given takes them first; once they outgrow it, the next copy goes, least lately used first. With none left to go, the fetch stops there (`Outcome::NoRoom`, which says nothing about the source).
+- A fetch nobody sends lets nothing go, so a troll's files can't push out good copies. A fetch that stops has let go only what its checked bytes needed.
+- A copy the owner opened after it was picked stays, and so does one gone already, for a record say: neither makes room for it.
+- A file already on disk for another reason takes all its room at once, as a file that came whole.
+- What went is deleted from the disk once the round's fetches end.
+- **Bad data was already handled.** The "why" above says a fetch's bad data counts only in the node's record of that peer. In fact a fetch already did what a piece check does: a source whose bytes fail the hash, for a file any community names, is no partner of those communities for 30 days, its claims aren't taken for 7, and its work stops counting (`ContentStore::record`, tested by `bad_data_of_a_community_file_marks_its_sender_in_the_community`). Its sending ends there, so nothing more goes for it.
+- **Not yet:** a transfer that stops doesn't yet keep what came for the next try or count it in the budget, and a stalled part isn't yet first to go. That's the next PR. Until then, what a stopped fetch left is deleted when the store next collects, and the room its copies freed stays free.
+
+Node tests: `a_fetch_nobody_sends_lets_nothing_go` and `a_fetch_that_stops_frees_no_more_than_what_came_needed` (both fail as built before: file 1 went when the file was picked).
 
 ## Amendment (2026-12-10): ordinary distribution now, preservation later
 

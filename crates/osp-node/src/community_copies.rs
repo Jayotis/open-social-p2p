@@ -1378,7 +1378,7 @@ impl Core {
         community: &CommunityId,
         budget: &mut Budget,
         at_most: usize,
-    ) -> Result<Vec<File>> {
+    ) -> Result<Vec<(File, Option<crate::community_distribution::RoomFor>)>> {
         // Ordinary distribution unless the node counts copies.
         if !self.sim.community_counting {
             return self.files_to_distribute(community, budget, at_most).await;
@@ -1480,7 +1480,7 @@ impl Core {
         let stuck = !plan.waiting_for.is_empty() && waiting < plan.first_need;
         self.community_room
             .set_short(community, plan.too_large || stuck);
-        Ok(fetch)
+        Ok(fetch.into_iter().map(|f| (f, None)).collect())
     }
 
     /// Checks again each copy due to be let go, at most 8 at once on the

@@ -477,3 +477,122 @@ async fn only_opening_protects_a_copy_from_a_file_wanted_before() {
     assert_eq!(went, vec![(one.blob, Some(three.blob))]);
     assert_eq!(kim.community_diag().distribution.no_room, 0);
 }
+
+/// `start`, on a link that downloads at `down_bps`.
+async fn start_slow(root: &Path, net: &SimNet, name: &str, down_bps: u64) -> Node {
+    let mut config = Config::local_test(name);
+    config.endpoints.enabled = true;
+    let home = root.join(name.to_lowercase());
+    Node::init(&home, &config).unwrap();
+    let sim = SimSettings {
+        network: Some(net.link(Link {
+            down_bps,
+            ..Link::default()
+        })),
+        record_community_decisions: true,
+        ..SimSettings::default()
+    };
+    Node::spawn_sim(&home, sim).await.unwrap()
+}
+
+/// When copies go (ADR 0047, amended 2026-12-11): only as a file's
+/// checked bytes come. Kim's budget holds files 1 and 2, full. Tom's post
+/// names a file nobody holds, so every source says so. As built before,
+/// file 1 went when the file was picked, before anything came; now a
+/// fetch nobody sends lets nothing go, so a troll's files can't push out
+/// good copies.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_nobody_sends_lets_nothing_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(91);
+    let gardeners = Gardeners::found(dir.path(), &net).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.set_community_quota(5 * MB).await.unwrap();
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    let one = gardeners.post(dir.path(), "one", 2).await;
+    kim.pull_communities().await.unwrap();
+    let two = gardeners.post(dir.path(), "two", 2).await;
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &one.blob).await, "file 1 didn't come");
+    assert!(held(&kim, &two.blob).await, "file 2 didn't come");
+    kim.take_community_decisions();
+
+    let nowhere = CommunityMedia {
+        blob: BlobHash::from_bytes([7; 32]),
+        size: 2 * MB,
+    };
+    let note = CommunityBody::FixtureNote(FixtureNote {
+        content: "a file nobody holds".into(),
+        media: vec![nowhere],
+    });
+    write(
+        &gardeners.node,
+        &sign_at(
+            &gardeners.alice,
+            Some(gardeners.id),
+            note,
+            osp_proto::clock::now_ms(),
+        ),
+    );
+    kim.pull_communities().await.unwrap();
+    assert!(!held(&kim, &nowhere.blob).await);
+    assert!(held(&kim, &one.blob).await, "file 1 went for nothing");
+    assert!(held(&kim, &two.blob).await, "file 2 went for nothing");
+    let decisions = kim.take_community_decisions();
+    assert!(
+        fetched(&decisions).contains(&(nowhere.blob, FetchWhy::New)),
+        "the file nobody holds wasn't tried"
+    );
+    assert_eq!(turned_over(&decisions), Vec::<BlobHash>::new());
+    assert_eq!(kim.community_diag().distribution.turned_over, 0);
+}
+
+/// A fetch that stops frees no more room than what came needed (ADR
+/// 0047, amended 2026-12-11). Kim's budget has nearly 2 MB free and holds
+/// files 1 and 2. File 3, of 2 MB, needs file 1's room only for its last
+/// few kilobytes. Kim's link is slow, and Alice's node goes away about a
+/// second into it, long before that: nothing goes, though file 1 was
+/// picked to. As built before, file 1 went when file 3 was picked. (With
+/// Alice back, file 3 waits out her failed ask, part F's 2 hours; that a
+/// copy goes as the last bytes come is the turnover tests' above.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_that_stops_frees_no_more_than_what_came_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(93);
+    let gardeners = Gardeners::found(dir.path(), &net).await;
+    let alices = media(&gardeners.node).await;
+    // 2 Mbit/s: file 3 would take about 8 seconds.
+    let kim = start_slow(dir.path(), &net, "Kim", 2_000_000).await;
+    kim.set_community_quota(6 * MB).await.unwrap();
+    kim.subscribe_community(&gardeners.id, Some(alices))
+        .await
+        .unwrap();
+    let one = gardeners.post(dir.path(), "one", 2).await;
+    kim.pull_communities().await.unwrap();
+    let two = gardeners.post(dir.path(), "two", 2).await;
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &one.blob).await, "file 1 didn't come");
+    assert!(held(&kim, &two.blob).await, "file 2 didn't come");
+    kim.take_community_decisions();
+
+    let three = gardeners.post(dir.path(), "three", 2).await;
+    let (pulled, ()) = tokio::join!(kim.pull_communities(), async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(net.set_online(alices, false));
+    });
+    pulled.unwrap();
+    assert!(!held(&kim, &three.blob).await, "file 3 came whole");
+    assert!(
+        held(&kim, &one.blob).await,
+        "file 1 went before its room was needed"
+    );
+    assert!(held(&kim, &two.blob).await, "file 2 went");
+    let decisions = kim.take_community_decisions();
+    assert!(
+        fetched(&decisions).contains(&(three.blob, FetchWhy::New)),
+        "file 3 wasn't picked"
+    );
+    assert_eq!(turned_over(&decisions), Vec::<BlobHash>::new());
+}

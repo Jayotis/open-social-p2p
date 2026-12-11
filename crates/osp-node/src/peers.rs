@@ -102,7 +102,7 @@ fn add(c: &mut PeerCounts, event: Event) {
                 Outcome::Failed => c.failed += 1.0,
                 Outcome::HandedOn => c.handed_on += 1.0,
                 // We stopped it; that says nothing about the node.
-                Outcome::Stopped => {}
+                Outcome::Stopped | Outcome::NoRoom => {}
                 // Left out above, before it counts as a try.
                 Outcome::NotTried => {}
             }
@@ -193,12 +193,13 @@ mod tests {
             Outcome::Failed,
             Outcome::HandedOn,
             Outcome::Stopped,
+            Outcome::NoRoom,
             Outcome::NotTried,
         ] {
             add(&mut c, download(outcome, 0));
         }
         // All but the one not tried.
-        assert_eq!(c.tries, 10.0);
+        assert_eq!(c.tries, 11.0);
         assert_eq!(c.unreached, 2.0);
         assert_eq!(
             (
