@@ -55,7 +55,9 @@ impl Db {
     /// `community`, the UTC day of `at`: one row a subject a day. Rows past
     /// the 30-day window go; past 1,000 subjects in the community, the one
     /// with the fewest days goes, then the one whose last day is earliest,
-    /// then by key.
+    /// then by key. For fixtures and tests: the node's own recording is
+    /// part 5.1's.
+    #[cfg(any(test, feature = "community-fixtures"))]
     pub(crate) fn note_work_day(
         &self,
         community: &CommunityId,

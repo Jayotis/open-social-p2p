@@ -77,14 +77,22 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - name: The release build has no test-only communities
-        # ADR 0045 §2.5. Reads the dependency tree only; builds nothing. Each
-        # package is printed with its features: `-e features` folds repeated
-        # packages away, and with them the feature.
+      - name: The release build has no test-only communities and no simulator
+        # ADR 0045 §2.5, and the consolidation's line between simulation and
+        # production (2026-12-10). Reads the dependency tree only; builds
+        # nothing. Each package is printed with its features: `-e features`
+        # folds repeated packages away, and with them the feature.
         run: |
-          if cargo tree --locked -p osp-cli -e normal,build -f '{p} {f}' | grep -F community-fixtures; then
+          tree=$(cargo tree --locked -p osp-cli -e normal,build -f '{p} {f}')
+          if grep -F community-fixtures <<< "$tree"; then
             echo "the release osp would have community-fixtures"; exit 1
           fi
+          if grep -E '^[^a-z]*osp-(node|proto) .*[ ,](sim|test-clock)(,|$)' <<< "$tree"; then
+            echo "the release osp would have the simulator"; exit 1
+          fi
+      # The node as the release builds it, without the features the
+      # workspace's other crates turn on: the lint below never sees it.
+      - run: cargo clippy --locked -p osp-node -p osp-cli -- -D warnings
       - run: cargo clippy --all-targets -- -D warnings
 
   rust-test:
