@@ -553,6 +553,9 @@ fn log(
         CommunityDecision::AnnouncerChecked { blob, at_ms, .. } => {
             (l.kind, l.file, l.hour) = ("announcer_checked".into(), file(&blob), hour_of(at_ms))
         }
+        CommunityDecision::FailedPicked { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("failed_picked".into(), file(&blob), hour_of(at_ms))
+        }
         CommunityDecision::Check {
             blob,
             peer,

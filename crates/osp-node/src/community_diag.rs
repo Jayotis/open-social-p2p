@@ -652,6 +652,96 @@ pub struct Hosting {
     pub names_received: u64,
 }
 
+/// Asks of one cause that didn't get the file, by how each ended (ADR 0047,
+/// part F).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskOutcomes {
+    /// The source said it doesn't host the file.
+    pub not_held: u64,
+    /// It couldn't be reached.
+    pub unreachable: u64,
+    /// It answered busy.
+    pub busy: u64,
+    /// The attempt failed otherwise: a connection kept from before that
+    /// no longer answered, nothing sent for a while, or out of time.
+    #[serde(default)]
+    pub failed: u64,
+}
+
+/// Failed asks, the growing wait, and the files that failed (ADR 0047,
+/// amended 2026-12-10, stage 4 part F). Counted while copies aren't.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failures {
+    /// Sources asked for a file that didn't send it, by why the file was
+    /// wanted: a new post's, one the owner opened, one the first fill found.
+    pub new: AskOutcomes,
+    pub opened: AskOutcomes,
+    pub fill: AskOutcomes,
+    /// Words against a source and file that began a wait: a first (2
+    /// hours), a second (4), a third or later (8); and words that came
+    /// while one waited, starting the same wait again. A word is a no, or
+    /// an attempt that couldn't reach the source or failed otherwise.
+    pub waits_first: u64,
+    pub waits_second: u64,
+    pub waits_longest: u64,
+    pub waits_again: u64,
+    /// Waits ended before their time: by a claim, a checked piece, the
+    /// author's node naming the source, the author back (a newer post or
+    /// profile of hers).
+    pub ended_claim: u64,
+    pub ended_confirmed: u64,
+    pub ended_named: u64,
+    pub ended_author_back: u64,
+    /// Fetches that failed: a file's first, and again.
+    pub files_failed: u64,
+    pub files_failed_again: u64,
+    /// Failed files put back in their place by fresh word that someone
+    /// holds them: a peer's claim, a name from the author's node.
+    pub lifted_claim: u64,
+    pub lifted_named: u64,
+    /// Failed files that came at last; from their first failure to coming,
+    /// in milliseconds, summed, and the longest.
+    pub recovered: u64,
+    pub recovered_ms: u64,
+    pub recovered_most_ms: u64,
+    /// Rounds with failed files of new posts waiting; of those, every 4th,
+    /// whose first place goes to the one tried longest ago: its picks, and
+    /// those rounds with no failed file it could pick. Failed files picked
+    /// in their place behind the rest.
+    pub rounds_waiting: u64,
+    pub guard_rounds: u64,
+    pub guard_picks: u64,
+    pub guard_none: u64,
+    pub failed_picked: u64,
+}
+
+/// Each count of `Failures`, in its order, the asks first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureCount {
+    WaitsFirst = 12,
+    WaitsSecond,
+    WaitsLongest,
+    WaitsAgain,
+    EndedClaim,
+    EndedConfirmed,
+    EndedNamed,
+    EndedAuthorBack,
+    FilesFailed,
+    FilesFailedAgain,
+    LiftedClaim,
+    LiftedNamed,
+    Recovered,
+    RecoveredMs,
+    RecoveredMostMs,
+    RoundsWaiting,
+    GuardRounds,
+    GuardPicks,
+    GuardNone,
+    FailedPicked,
+}
+
+const FAILURE_COUNTS: usize = FailureCount::FailedPicked as usize + 1;
+
 /// Each count of `Hosting`, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HostingCount {
@@ -874,6 +964,8 @@ pub struct CommunityDiag {
     pub profiles: Profiles,
     #[serde(default)]
     pub hosting: Hosting,
+    #[serde(default)]
+    pub failures: Failures,
 }
 
 /// Why one try of a potential peer failed.
@@ -957,6 +1049,9 @@ pub(crate) struct Diag {
     profiles: [AtomicU64; 12],
     /// `Hosting`'s counts, in `HostingCount`'s order.
     hosting: [AtomicU64; HOSTING_COUNTS],
+    /// `Failures`' counts: its asks by cause and outcome, then in
+    /// `FailureCount`'s order.
+    part_f: [AtomicU64; FAILURE_COUNTS],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1068,6 +1163,15 @@ fn cause(why: Why) -> usize {
         Why::New => 0,
         Why::Opened => 3,
         Why::Fill => 6,
+    }
+}
+
+/// Where `why`'s four failed-ask counts begin in `Diag::part_f`.
+fn asks_of(why: Why) -> usize {
+    match why {
+        Why::New => 0,
+        Why::Opened => 4,
+        Why::Fill => 8,
     }
 }
 
@@ -1672,6 +1776,50 @@ impl Diag {
         }
     }
 
+    /// `n` more of `what` (part F's failures).
+    pub(crate) fn failures(&self, what: FailureCount, n: u64) {
+        if n > 0 {
+            self.part_f[what as usize].fetch_add(n, Relaxed);
+        }
+    }
+
+    /// The asks of a fetch for `why` that didn't get the file, by how each
+    /// ended (part F).
+    pub(crate) fn failed_asks(&self, why: Why, outcomes: impl IntoIterator<Item = Outcome>) {
+        let base = asks_of(why);
+        for o in outcomes {
+            let i = match o {
+                Outcome::NotHosting => 0,
+                Outcome::Unreachable => 1,
+                Outcome::Busy => 2,
+                Outcome::Failed => 3,
+                _ => continue,
+            };
+            bump(&self.part_f[base + i]);
+        }
+    }
+
+    /// A word against a source began a wait, the source's `strikes`th
+    /// against the file, or came while it waited (`again`).
+    pub(crate) fn wait_begun(&self, strikes: u32, again: bool) {
+        use FailureCount as C;
+        let what = match (again, strikes) {
+            (true, _) => C::WaitsAgain,
+            (false, 0 | 1) => C::WaitsFirst,
+            (false, 2) => C::WaitsSecond,
+            (false, _) => C::WaitsLongest,
+        };
+        bump(&self.part_f[what as usize]);
+    }
+
+    /// A failed file came at last, `waited_ms` after its first failure.
+    pub(crate) fn recovered(&self, waited_ms: i64) {
+        let ms = waited_ms.max(0) as u64;
+        bump(&self.part_f[FailureCount::Recovered as usize]);
+        self.part_f[FailureCount::RecoveredMs as usize].fetch_add(ms, Relaxed);
+        self.part_f[FailureCount::RecoveredMostMs as usize].fetch_max(ms, Relaxed);
+    }
+
     /// A download's sources, as ranked.
     pub(crate) fn selected(&self, r: &Ranked) {
         let n = |t: SourceTier| r.sources.iter().filter(|(_, x)| *x == t).count() as u64;
@@ -2191,6 +2339,45 @@ impl Diag {
                     stale: p[11],
                 }
             },
+            failures: {
+                let f = load(&self.part_f);
+                let asks = |why: Why| {
+                    let i = asks_of(why);
+                    AskOutcomes {
+                        not_held: f[i],
+                        unreachable: f[i + 1],
+                        busy: f[i + 2],
+                        failed: f[i + 3],
+                    }
+                };
+                let n = |c: FailureCount| f[c as usize];
+                use FailureCount as C;
+                Failures {
+                    new: asks(Why::New),
+                    opened: asks(Why::Opened),
+                    fill: asks(Why::Fill),
+                    waits_first: n(C::WaitsFirst),
+                    waits_second: n(C::WaitsSecond),
+                    waits_longest: n(C::WaitsLongest),
+                    waits_again: n(C::WaitsAgain),
+                    ended_claim: n(C::EndedClaim),
+                    ended_confirmed: n(C::EndedConfirmed),
+                    ended_named: n(C::EndedNamed),
+                    ended_author_back: n(C::EndedAuthorBack),
+                    files_failed: n(C::FilesFailed),
+                    files_failed_again: n(C::FilesFailedAgain),
+                    lifted_claim: n(C::LiftedClaim),
+                    lifted_named: n(C::LiftedNamed),
+                    recovered: n(C::Recovered),
+                    recovered_ms: n(C::RecoveredMs),
+                    recovered_most_ms: n(C::RecoveredMostMs),
+                    rounds_waiting: n(C::RoundsWaiting),
+                    guard_rounds: n(C::GuardRounds),
+                    guard_picks: n(C::GuardPicks),
+                    guard_none: n(C::GuardNone),
+                    failed_picked: n(C::FailedPicked),
+                }
+            },
             hosting: {
                 let h = load(&self.hosting);
                 let n = |c: HostingCount| h[c as usize];
@@ -2318,6 +2505,37 @@ tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_don
 tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});
+tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
+impl Tally for Failures {
+    fn combine(&self, o: &Self, sub: bool) -> Self {
+        let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
+        Self {
+            new: self.new.combine(&o.new, sub),
+            opened: self.opened.combine(&o.opened, sub),
+            fill: self.fill.combine(&o.fill, sub),
+            waits_first: n(self.waits_first, o.waits_first),
+            waits_second: n(self.waits_second, o.waits_second),
+            waits_longest: n(self.waits_longest, o.waits_longest),
+            waits_again: n(self.waits_again, o.waits_again),
+            ended_claim: n(self.ended_claim, o.ended_claim),
+            ended_confirmed: n(self.ended_confirmed, o.ended_confirmed),
+            ended_named: n(self.ended_named, o.ended_named),
+            ended_author_back: n(self.ended_author_back, o.ended_author_back),
+            files_failed: n(self.files_failed, o.files_failed),
+            files_failed_again: n(self.files_failed_again, o.files_failed_again),
+            lifted_claim: n(self.lifted_claim, o.lifted_claim),
+            lifted_named: n(self.lifted_named, o.lifted_named),
+            recovered: n(self.recovered, o.recovered),
+            recovered_ms: n(self.recovered_ms, o.recovered_ms),
+            recovered_most_ms: self.recovered_most_ms.max(o.recovered_most_ms),
+            rounds_waiting: n(self.rounds_waiting, o.rounds_waiting),
+            guard_rounds: n(self.guard_rounds, o.guard_rounds),
+            guard_picks: n(self.guard_picks, o.guard_picks),
+            guard_none: n(self.guard_none, o.guard_none),
+            failed_picked: n(self.failed_picked, o.failed_picked),
+        }
+    }
+}
 tally!(ScarcityCounts { enough, investigate, to_copy, unknown, eligible, eligible_no_holder, aged, early, deferrals_begun, eligible_to_copy, eligible_waited, closed_confirmed, closed_held, closed_gone, checks_investigate, checks_expiring, checks_other, not_hosting, not_hosting_fresh, partial, unreachable_kept } max {});
 
 macro_rules! tally_of {
@@ -2433,7 +2651,8 @@ tally_of!(CommunityDiag {
     distribution,
     fills,
     profiles,
-    hosting
+    hosting,
+    failures
 });
 
 impl CommunityDiag {

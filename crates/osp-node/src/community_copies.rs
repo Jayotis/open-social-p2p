@@ -438,6 +438,18 @@ pub enum CommunityDecision {
         passed: Option<bool>,
         at_ms: i64,
     },
+    /// A new post's file whose fetches failed, picked again (ADR 0047, part
+    /// F): in its place behind the rest, or by the starvation guard
+    /// (`guard`). Its failures so far, the first and the latest.
+    FailedPicked {
+        community: CommunityId,
+        blob: BlobHash,
+        fails: u32,
+        first_ms: i64,
+        last_ms: i64,
+        guard: bool,
+        at_ms: i64,
+    },
     /// A newcomer's first fill ended (ADR 0047, amended 2026-12-10), with
     /// what it knew: files asked of enough peers, of those held by none and
     /// by one, files left unknown, and the online time it took.
@@ -789,6 +801,7 @@ impl Core {
         self.db.prune_scarcity(now)?;
         self.db
             .prune_use(now, self.sim.community_new_for.as_millis() as i64)?;
+        self.db.prune_failed(now)?;
         let mut freed = Vec::new();
         let floor = self.community_room.floor.load(Ordering::Relaxed);
         let under = self.store.disk_free().is_some_and(|free| free < floor);

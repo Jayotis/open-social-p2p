@@ -273,7 +273,8 @@ impl Db {
 
     /// Up to `limit` of the files the fill found, to fetch: asked of at
     /// least `need` peers, those the fewest of them hold first, at random
-    /// among equals.
+    /// among equals; those it tried and failed to fetch after the rest
+    /// (ADR 0047, part F).
     pub(crate) fn fill_wanted(
         &self,
         community: &CommunityId,
@@ -289,7 +290,9 @@ impl Db {
                  FROM community_fill_answers a WHERE a.community = ?1
                  GROUP BY a.blob) f
              WHERE f.asked >= ?2 AND f.size IS NOT NULL AND {}
-             ORDER BY f.holders, random() LIMIT ?4",
+             ORDER BY EXISTS (SELECT 1 FROM community_failed x
+                              WHERE x.community = f.community AND x.blob = f.blob),
+                      f.holders, random() LIMIT ?4",
             eligible(3)
         );
         let conn = self.conn();

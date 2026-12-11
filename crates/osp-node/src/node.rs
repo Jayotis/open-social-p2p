@@ -565,6 +565,9 @@ pub(crate) struct Core {
     /// Hosting notifications (ADR 0047, part E): an author's node's piece
     /// checks this hour and the names it gave each asker today.
     pub hosting: crate::community_hosting::HostingState,
+    /// Each community's rounds with failed files waiting, for the
+    /// starvation guard (ADR 0047, part F).
+    pub failed_rounds: std::sync::Mutex<HashMap<osp_proto::CommunityId, u64>>,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
     pub sim: SimSettings,
@@ -996,6 +999,7 @@ impl Node {
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_room,
             hosting: Default::default(),
+            failed_rounds: Default::default(),
             trying_replies: Default::default(),
             sim,
             #[cfg(feature = "sim")]
