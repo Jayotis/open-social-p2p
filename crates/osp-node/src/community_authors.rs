@@ -315,7 +315,8 @@ impl Core {
                     | Outcome::NotHosting
                     | Outcome::BadData
                     | Outcome::Busy
-                    | Outcome::Stopped,
+                    | Outcome::Stopped
+                    | Outcome::NoRoom,
                 ) => self.db.author_reached(actor)?,
                 _ => {}
             }

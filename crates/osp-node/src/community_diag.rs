@@ -189,6 +189,9 @@ pub struct AttemptsByOutcome {
     pub handed_on: u64,
     /// More arrived than the post says.
     pub stopped: u64,
+    /// This node's room for it ran out as it came (ADR 0047, amended
+    /// 2026-12-11: copies go as checked bytes come).
+    pub no_room: u64,
     /// Not asked: this node's own connection limits.
     pub not_tried: u64,
 }
@@ -2464,6 +2467,7 @@ fn outcomes(a: &[u64; Outcome::COUNT]) -> AttemptsByOutcome {
         failed: n(Outcome::Failed),
         handed_on: n(Outcome::HandedOn),
         stopped: n(Outcome::Stopped),
+        no_room: n(Outcome::NoRoom),
         not_tried: n(Outcome::NotTried),
     }
 }
@@ -2524,7 +2528,7 @@ tally!(Busy { pull, tried, have, referral, check, fetch, waits_first, waits_long
 tally!(Place { attempts, answered, failed, served, records } max {});
 tally!(Fetches { picked, already_held, no_peers, started, done, failed, stopped, sources } max {});
 tally!(FetchFailures { refused, no_sources, no_room, busy, none_sent, timed_out, oversized, other } max {});
-tally!(AttemptsByOutcome { completed, busy, not_hosting, bad_data, unreachable, failed, handed_on, stopped, not_tried } max {});
+tally!(AttemptsByOutcome { completed, busy, not_hosting, bad_data, unreachable, failed, handed_on, stopped, no_room, not_tried } max {});
 tally!(Haves { asked, answered, failed, files_asked, files_held, repeats } max {});
 tally!(Work { asked, answered, failed, refused, kept, credited, conflicts, declined, stopped, expired, cut_short } max {});
 tally!(Conns { attempts, done, timed_out, errored, under_10ms, under_100ms, under_1s, over_1s, connect_ms } max { max_connect_ms });

@@ -435,22 +435,37 @@ impl ContentStore {
         declared: u64,
         via: Option<&ConnectionPool>,
     ) -> Result<u64> {
-        self.download_tallied(hash, sources, hold, declared, via, &mut Tally::default())
+        let route = Route {
+            pool: via,
+            room: None,
+        };
+        self.download_tallied(hash, sources, hold, declared, route, &mut Tally::default())
             .await
     }
 
     /// As `download`, with why it failed, if it did, and how each attempt
     /// of an endpoint ended, for the diagnostic of community fetches.
+    /// `room`, if given, hears each run of new bytes as they're checked,
+    /// and stops the download when it says there's no room for them (ADR
+    /// 0047, amended 2026-12-11: copies go as checked bytes come).
     pub(crate) async fn download_observed(
         &self,
         hash: &BlobHash,
         sources: Sources,
         hold: impl Into<BlobHold>,
         declared: u64,
+        room: Option<RoomWatch<'_>>,
     ) -> Observed {
         let mut tally = Tally::default();
         let result = self
-            .download_tallied(hash, sources, hold, declared, None, &mut tally)
+            .download_tallied(
+                hash,
+                sources,
+                hold,
+                declared,
+                Route { pool: None, room },
+                &mut tally,
+            )
             .await;
         let failure = result
             .is_err()
@@ -470,7 +485,7 @@ impl ContentStore {
         sources: Sources,
         hold: impl Into<BlobHold>,
         declared: u64,
-        via: Option<&ConnectionPool>,
+        route: Route<'_>,
         tally: &mut Tally,
     ) -> Result<u64> {
         let hold = hold.into();
@@ -517,7 +532,7 @@ impl ContentStore {
             &sources,
             declared,
             &Deadline::new(DOWNLOAD_IDLE, DOWNLOAD_CAP),
-            via,
+            route,
             tally,
         )
         .await
@@ -529,7 +544,7 @@ impl ContentStore {
         self.keep(h, hold, size).await?;
         // Only what the node fetched by itself: what its owner opened, or
         // watched through a viewing identity, is no event (ADR 0033 §4).
-        if via.is_none()
+        if route.pool.is_none()
             && matches!(class, BlobClass::Prefetch | BlobClass::Replica)
             && let Err(e) = self.note_fetched(hash, tally)
         {
@@ -537,7 +552,7 @@ impl ContentStore {
         }
         // A community's file, checked whole: work for its partner record
         // (ADR 0047 §4.2), from everyone who sent part of it.
-        if via.is_none()
+        if route.pool.is_none()
             && class == BlobClass::Community
             && let Some(founding) = hold.post
             && let Err(e) = self.note_community_partners(
@@ -550,7 +565,7 @@ impl ContentStore {
         }
         // A file fetched ahead of time for a followed author, with no one
         // waiting, is the swarm's work (ADR 0023).
-        if via.is_none()
+        if route.pool.is_none()
             && class == BlobClass::Prefetch
             && let Err(e) = self.note_partners(hash, tally)
         {
@@ -907,7 +922,7 @@ impl ContentStore {
         sources: &Sources,
         declared: u64,
         deadline: &Deadline,
-        via: Option<&ConnectionPool>,
+        route: Route<'_>,
         tally: &mut Tally,
     ) -> Result<()> {
         let request = Arc::new(GetRequest::blob(hash));
@@ -920,11 +935,15 @@ impl ContentStore {
                 .await?
                 .is_complete();
         let failed = if in_parts {
-            self.fetch_in_parts(hash, &sources.at_once, declared, deadline, via, tally)
+            self.fetch_in_parts(hash, &sources.at_once, declared, deadline, route, tally)
                 .await?
         } else {
             Vec::new()
         };
+        if failed.iter().any(|(_, o)| *o == Outcome::NoRoom) {
+            tally.failure = Some(DownloadFailure::NoRoom);
+            bail!("no room left for it: what could go for it is gone");
+        }
         let mut busy = failed.iter().any(|(_, outcome)| *outcome == Outcome::Busy);
         let rest = sources
             .at_once
@@ -947,11 +966,15 @@ impl ContentStore {
                 declared,
             };
             let attempt = self
-                .attempt(node, local.missing(), stop, deadline, via)
+                .attempt(node, local.missing(), stop, deadline, route)
                 .await;
             self.record(hash, &attempt, tally);
             match attempt.outcome {
                 Outcome::Completed => return Ok(()),
+                Outcome::NoRoom => {
+                    tally.failure = Some(DownloadFailure::NoRoom);
+                    bail!("no room left for it: what could go for it is gone")
+                }
                 Outcome::Stopped => {
                     tally.failure = Some(DownloadFailure::Oversized);
                     bail!("it is bigger than its post says ({declared} bytes), so it was stopped")
@@ -998,7 +1021,7 @@ impl ContentStore {
         nodes: &[Source],
         declared: u64,
         deadline: &Deadline,
-        via: Option<&ConnectionPool>,
+        route: Route<'_>,
         tally: &mut Tally,
     ) -> Result<Vec<(Source, Outcome)>> {
         let have = self.store.observe(hash).await?;
@@ -1038,7 +1061,7 @@ impl ContentStore {
                 }
                 let part = Arc::new(Part::new(range));
                 running.push(part.clone());
-                attempts.push(self.fetch_part(hash, node, part, deadline, via));
+                attempts.push(self.fetch_part(hash, node, part, deadline, route));
             }
             let next = if done.is_empty() {
                 attempts.next().await
@@ -1054,6 +1077,11 @@ impl ContentStore {
             };
             running.retain(|p| !Arc::ptr_eq(p, &part));
             self.record(hash, &attempt, tally);
+            // No room for more: the other parts stop with it.
+            if attempt.outcome == Outcome::NoRoom {
+                failed.push((attempt.source, attempt.outcome));
+                break;
+            }
             if attempt.outcome == Outcome::Completed {
                 done.push((attempt.source, attempt.rate()));
             } else {
@@ -1080,12 +1108,12 @@ impl ContentStore {
         node: Source,
         part: Arc<Part>,
         deadline: &Deadline,
-        via: Option<&ConnectionPool>,
+        route: Route<'_>,
     ) -> (Arc<Part>, Attempt) {
         let ranges = ChunkRanges::bytes(part.start..part.end());
         let request = GetRequest::blob_ranges(hash, ranges);
         let attempt = self
-            .attempt(node, request, Stop::PastPart(&part), deadline, via)
+            .attempt(node, request, Stop::PastPart(&part), deadline, route)
             .await;
         (part, attempt)
     }
@@ -1161,7 +1189,7 @@ impl ContentStore {
         request: GetRequest,
         stop: Stop<'_>,
         deadline: &Deadline,
-        via: Option<&ConnectionPool>,
+        route: Route<'_>,
     ) -> Attempt {
         let started = Instant::now();
         let node = source.node;
@@ -1176,9 +1204,9 @@ impl ContentStore {
         // Whether it ended lacking a chunk, past the blob's header.
         let mut lacked_a_chunk = false;
         let left = || deadline.left();
-        let pool = via.unwrap_or_else(|| self.pool_for(&source));
+        let pool = route.pool.unwrap_or_else(|| self.pool_for(&source));
         let blob = request.hash.fmt_short();
-        debug!(node = %node.fmt_short(), %blob, carriers = via.is_some(), "download attempt starts");
+        debug!(node = %node.fmt_short(), %blob, carriers = route.pool.is_some(), "download attempt starts");
         let connecting = pool.get_or_connect(source.endpoint);
         attempt.outcome = match tokio::time::timeout(left(), connecting).await {
             Err(_) => {
@@ -1266,7 +1294,8 @@ impl ContentStore {
                             }
                             attempt.first_byte.get_or_insert_with(|| started.elapsed());
                             last_item = Some(Instant::now());
-                            if bytes > attempt.bytes {
+                            let added = bytes.saturating_sub(attempt.bytes);
+                            if added > 0 {
                                 deadline.moved();
                                 stalls_at = Instant::now() + STALL_TIMEOUT;
                                 items_without_bytes = 0;
@@ -1274,6 +1303,11 @@ impl ContentStore {
                                 items_without_bytes += 1;
                             }
                             attempt.bytes = bytes;
+                            // Checked bytes take room as they come; with
+                            // none left, it stops here.
+                            if added > 0 && route.room.is_some_and(|room| !room(added)) {
+                                break Outcome::NoRoom;
+                            }
                             match stop {
                                 Stop::PastDeclared { local, declared } => {
                                     if local + bytes > declared {
@@ -1543,6 +1577,19 @@ impl Sources {
 /// What has arrived of a blob, kept from the collector while a fetch of it
 /// waits to be tried again (`ContentStore::keep_partial`).
 pub(crate) struct KeptPartial(#[allow(dead_code)] TempTag);
+
+/// Hears each run of new checked bytes of a download, and says whether
+/// there's room for them; false stops it (`Outcome::NoRoom`).
+pub(crate) type RoomWatch<'a> = &'a (dyn Fn(u64) -> bool + Sync);
+
+/// How a download runs: only through a viewing endpoint's pool, if it's
+/// given (ADR 0024), and with its bytes taking room as they come, if
+/// `room` is given (ADR 0047, amended 2026-12-11).
+#[derive(Clone, Copy, Default)]
+struct Route<'a> {
+    pool: Option<&'a ConnectionPool>,
+    room: Option<RoomWatch<'a>>,
+}
 
 impl fmt::Debug for KeptPartial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1982,6 +2029,9 @@ pub(crate) enum Outcome {
     /// We stopped it: more arrived than the post says the blob has. That
     /// says nothing about the node, which can only send the blob the hash names.
     Stopped,
+    /// We stopped it: the community's room for it ran out as its bytes came
+    /// (ADR 0047, amended 2026-12-11). That says nothing about the node.
+    NoRoom,
     /// We didn't ask it: our own connection pool was at one of its limits
     /// (64 attempts to connect at once, say) or shutting down. That says
     /// nothing about the node, so its record leaves this out.
@@ -1990,7 +2040,7 @@ pub(crate) enum Outcome {
 
 impl Outcome {
     /// How many there are, for `AttemptCounts`.
-    pub(crate) const COUNT: usize = 9;
+    pub(crate) const COUNT: usize = 10;
 }
 
 impl Attempt {
@@ -3851,7 +3901,13 @@ mod tests {
         let attempt = async |node: EndpointId, declared: u64| {
             let stop = Stop::PastDeclared { local: 0, declared };
             store
-                .attempt(node.into(), GetRequest::blob(hash), stop, &soon, None)
+                .attempt(
+                    node.into(),
+                    GetRequest::blob(hash),
+                    stop,
+                    &soon,
+                    Route::default(),
+                )
                 .await
         };
         assert_eq!(attempt(busy.id(), KB).await.outcome, Outcome::Busy);
@@ -4000,7 +4056,7 @@ mod tests {
         let in_turn = |nodes| plain_sources(Vec::new(), nodes);
         let providers = vec![busy.id(), liar.id(), nowhere, honest.id()];
         let seen = store
-            .download_observed(&blob, in_turn(providers), BlobClass::Cache, KB)
+            .download_observed(&blob, in_turn(providers), BlobClass::Cache, KB, None)
             .await;
         assert_eq!(seen.result.unwrap(), KB);
         // Each endpoint asked is one attempt, by how it ended.
@@ -4048,6 +4104,7 @@ mod tests {
                 in_turn(vec![busy.id(), liar.id()]),
                 BlobClass::Cache,
                 KB,
+                None,
             )
             .await;
         assert_eq!(seen.failure, Some(DownloadFailure::Busy));
@@ -4057,6 +4114,7 @@ mod tests {
                 in_turn(vec![liar.id(), nowhere]),
                 BlobClass::Cache,
                 KB,
+                None,
             )
             .await;
         let err = seen.result.unwrap_err();
@@ -4065,7 +4123,7 @@ mod tests {
         assert_eq!(seen.attempts.0[Outcome::Unreachable as usize], 1);
         // No sources: nothing asked.
         let seen = store
-            .download_observed(&other_blob, in_turn(Vec::new()), BlobClass::Cache, KB)
+            .download_observed(&other_blob, in_turn(Vec::new()), BlobClass::Cache, KB, None)
             .await;
         assert_eq!(seen.failure, Some(DownloadFailure::NoSources));
         assert_eq!(seen.attempts, AttemptCounts::default());
@@ -4079,7 +4137,7 @@ mod tests {
                 &providers,
                 KB / 2,
                 &Deadline::at(Instant::now() + Duration::from_secs(30)),
-                None,
+                Route::default(),
                 &mut tally,
             )
             .await
@@ -4101,7 +4159,7 @@ mod tests {
                 &providers,
                 KB,
                 &Deadline::at(Instant::now()),
-                None,
+                Route::default(),
                 &mut tally,
             )
             .await
@@ -4509,7 +4567,13 @@ mod tests {
                 };
                 let half = Arc::new(Part::new(0..size / 2));
                 let (_, attempt) = store
-                    .fetch_part(hash, Source::from(first.id()), half, deadline, None)
+                    .fetch_part(
+                        hash,
+                        Source::from(first.id()),
+                        half,
+                        deadline,
+                        Route::default(),
+                    )
                     .await;
                 assert_eq!(attempt.outcome, Outcome::Completed);
                 tokio::time::sleep(GC_SOON * 10).await;
@@ -4554,7 +4618,14 @@ mod tests {
             let sources = plain_sources(Vec::new(), vec![slow.id()]);
             let deadline = Deadline::new(Duration::from_millis(500), cap);
             store
-                .fetch(hash, &sources, size, &deadline, None, &mut Tally::default())
+                .fetch(
+                    hash,
+                    &sources,
+                    size,
+                    &deadline,
+                    Route::default(),
+                    &mut Tally::default(),
+                )
                 .await
         };
         let started = Instant::now();
@@ -4689,7 +4760,7 @@ mod tests {
                 &nobody,
                 3 * KB,
                 deadline,
-                None,
+                Route::default(),
                 &mut Tally::default(),
             )
             .await
@@ -4702,11 +4773,24 @@ mod tests {
         let _kept = store.keep_partial(&to_blob_hash(hash)).await.unwrap();
         let half = Arc::new(Part::new(0..size / 2));
         let (_, attempt) = store
-            .fetch_part(hash, Source::from(node.id()), half, deadline, None)
+            .fetch_part(
+                hash,
+                Source::from(node.id()),
+                half,
+                deadline,
+                Route::default(),
+            )
             .await;
         assert_eq!(attempt.outcome, Outcome::Completed);
         let err = store
-            .fetch(hash, &nobody, size, deadline, None, &mut Tally::default())
+            .fetch(
+                hash,
+                &nobody,
+                size,
+                deadline,
+                Route::default(),
+                &mut Tally::default(),
+            )
             .await
             .unwrap_err();
         assert!(err.downcast_ref::<Unsent>().is_some(), "{err:#}");

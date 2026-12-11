@@ -20,8 +20,12 @@
 //! arriving all the time don't starve it.
 //!
 //! **What it lets go.** When a wanted file doesn't fit the community's
-//! share, the node lets go at once of the copies used least lately, served
-//! to another node or opened, the oldest to come first, until it fits. Never
+//! share, the node picks the copies used least lately, served to another
+//! node or opened, the oldest to come first, until it would fit. They go
+//! only as the file's checked bytes come, the first only once its bytes
+//! outgrow the free room (amended 2026-12-11, when copies go): a fetch
+//! nobody sends lets nothing go, and one that stops frees no more room than
+//! what came needed. With none left to go, the fetch stops. Never
 //! one the owner opened since the wanted file was opened or posted, and
 //! never the author's own (`db::community_holds`). A send to another node
 //! orders the copies but protects none (amended 2026-12-11, what counts as
@@ -34,11 +38,15 @@
 //! deletes and unsubscribing let copies go as before
 //! (`fit_community_room`).
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    time::Duration,
+};
 
 use anyhow::Result;
 use iroh::EndpointId;
 use osp_proto::{BlobHash, community::CommunityId};
+use tracing::debug;
 
 use crate::{
     community_copies::{Budget, CommunityDecision, Sourcing},
@@ -62,17 +70,35 @@ const WANTED_LOOKAHEAD: usize = 64;
 /// one of them (ADR 0047, part F): a starting value 4.6's spec may change.
 pub(crate) const GUARD_EVERY: u64 = 4;
 
+/// The room a picked file's fetch may make as its checked bytes come (ADR
+/// 0047, amended 2026-12-11: when copies go).
+#[derive(Debug)]
+pub(crate) struct RoomFor {
+    /// The file it's for.
+    pub wanted: BlobHash,
+    pub since_ms: i64,
+    pub why: Why,
+    /// New bytes it takes before a copy goes: the free room it was given.
+    pub free: u64,
+    /// The copies that may go for it, in order.
+    pub copies: VecDeque<Kept>,
+    /// New checked bytes so far.
+    pub arrived: u64,
+    /// Bytes of the copies that went for it.
+    pub made: u64,
+}
+
 impl Core {
     /// The files `community` fetches now, at most `at_most`, the share taken
-    /// for each, letting go at once of what was used least lately to make
-    /// room. A wanted file that can't get room is passed over, and the owner
-    /// told.
+    /// for each, with the copies that may go for it as its bytes come, used
+    /// least lately first. A wanted file that can't get room is passed over,
+    /// and the owner told.
     pub(crate) async fn files_to_distribute(
         &self,
         community: &CommunityId,
         budget: &mut Budget,
         at_most: usize,
-    ) -> Result<Vec<File>> {
+    ) -> Result<Vec<(File, Option<RoomFor>)>> {
         if self.community_room.under_floor() {
             return Ok(Vec::new());
         }
@@ -85,7 +111,6 @@ impl Core {
         let (waited, free): (Vec<EndpointId>, Vec<EndpointId>) =
             ready.iter().partition(|p| self.busy.waiting(p, now));
         let mut kept: Option<Vec<Kept>> = None;
-        let mut freed = Vec::new();
         let mut fetch = Vec::new();
         let mut short = false;
         let (order, guard) = self.guard_order(community, wanted);
@@ -117,8 +142,10 @@ impl Core {
                     continue;
                 }
             }
+            let mut room_for = None;
             if !budget.take(community, w.size) {
-                let need = w.size.saturating_sub(budget.free(community));
+                let free = budget.free(community);
+                let need = w.size.saturating_sub(free);
                 let order = match &mut kept {
                     Some(k) => k,
                     None => kept.insert(self.db.turnover_order(community)?),
@@ -149,27 +176,25 @@ impl Core {
                     });
                     continue;
                 }
-                for k in order.drain(..picked) {
-                    if let Some(gone) = self.db.release_community_file(community, &k.blob)? {
-                        freed.push(gone);
-                    }
+                // They go only as its bytes come: in this round's plan,
+                // their room is its, and no other file counts on them.
+                let copies: VecDeque<Kept> = order.drain(..picked).collect();
+                for k in &copies {
                     budget.give_back(community, k.size);
-                    self.community_diag.turned_over(k.size);
-                    self.record(|| {
-                        Ok(CommunityDecision::TurnedOver {
-                            community: *community,
-                            blob: k.blob,
-                            used_ms: k.used_ms,
-                            for_record: false,
-                            wanted: Some(w.blob),
-                            at_ms: now,
-                        })
-                    });
                 }
                 if !budget.take(community, w.size) {
                     short = true;
                     continue;
                 }
+                room_for = Some(RoomFor {
+                    wanted: w.blob,
+                    since_ms: w.since_ms,
+                    why: w.why,
+                    free,
+                    copies,
+                    arrived: 0,
+                    made: 0,
+                });
             }
             self.community_diag.distribution_picked(w.why);
             if let Some(f) = w.failed {
@@ -209,11 +234,14 @@ impl Core {
                     at_ms: now,
                 })
             });
-            fetch.push(File {
-                blob: w.blob,
-                size: w.size,
-                copies: 0,
-            });
+            fetch.push((
+                File {
+                    blob: w.blob,
+                    size: w.size,
+                    copies: 0,
+                },
+                room_for,
+            ));
         }
         if guard && !guarded {
             self.community_diag.failures(FailureCount::GuardNone, 1);
@@ -223,10 +251,65 @@ impl Core {
         let found = self
             .fill_picks(community, budget, left, (&ready, &free, &waited))
             .await?;
-        fetch.extend(found);
-        self.store.let_go(&freed).await;
+        fetch.extend(found.into_iter().map(|f| (f, None)));
         self.community_room.set_short(community, short);
         Ok(fetch)
+    }
+
+    /// Takes room for `added` new checked bytes of a picked file: from the
+    /// free room it was given, then by letting go of its copies in turn
+    /// (ADR 0047, amended 2026-12-11: when copies go). A copy the owner
+    /// opened since it was picked stays, and so does one gone already. False
+    /// if none is left to go: the fetch stops.
+    pub(crate) fn make_room(
+        &self,
+        community: &CommunityId,
+        room: &mut RoomFor,
+        added: u64,
+    ) -> bool {
+        room.arrived += added;
+        while room.arrived > room.free + room.made {
+            let Some(k) = room.copies.pop_front() else {
+                return false;
+            };
+            match self.db.community_opened_ms(community, &k.blob) {
+                Ok(Some(opened)) if room.why != Why::Opened || opened >= room.since_ms => continue,
+                Ok(_) => {}
+                Err(e) => {
+                    debug!("reading when a copy was opened: {e:#}");
+                    continue;
+                }
+            }
+            let (held, freed) = match self.db.release_community_copy(community, &k.blob) {
+                Ok(released) => released,
+                Err(e) => {
+                    debug!("letting go of a copy for a file's room: {e:#}");
+                    continue;
+                }
+            };
+            if !held {
+                continue;
+            }
+            if let Some(blob) = freed {
+                self.letting_go
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(blob);
+            }
+            room.made += k.size;
+            self.community_diag.turned_over(k.size);
+            self.record(|| {
+                Ok(CommunityDecision::TurnedOver {
+                    community: *community,
+                    blob: k.blob,
+                    used_ms: k.used_ms,
+                    for_record: false,
+                    wanted: Some(room.wanted),
+                    at_ms: now_ms(),
+                })
+            });
+        }
+        true
     }
 
     /// The order `wanted` is looked at this round, each marked if it's

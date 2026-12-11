@@ -229,6 +229,23 @@ impl Db {
         })
     }
 
+    /// When the owner last opened `blob` of `community`, if she did.
+    pub(crate) fn community_opened_ms(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT wanted_ms FROM community_use
+                 WHERE community = ?1 AND blob = ?2 AND why = 'opened'",
+                params![community.to_string(), blob.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Why `community` wants `blob`, which it lacks: the owner opened it,
     /// the first fill picked it, or else it's a new post's.
     pub(crate) fn wanted_why(&self, community: &CommunityId, blob: &BlobHash) -> Result<Why> {

@@ -884,7 +884,7 @@ impl Core {
         let hold = BlobHold::community(community);
         let mut fetches = Vec::new();
         let diag = &self.community_diag;
-        for f in self
+        for (f, room_for) in self
             .files_to_fetch(community, budget, MAX_FILES_AT_ONCE)
             .await?
         {
@@ -892,6 +892,11 @@ impl Core {
             diag.fetch(Fetch::Picked);
             let log = self.db.standing_log();
             if self.store.hold_if_complete(&blob, hold).await? {
+                // Here already, for another reason: all of it takes room
+                // now (ADR 0047, amended 2026-12-11: when copies go).
+                if let Some(mut room) = room_for {
+                    self.make_room(community, &mut room, size);
+                }
                 self.db.note_community_fetched(community, &blob, now_ms())?;
                 self.note_came(community, &blob)?;
                 self.queue_hosting(community, &blob)?;
@@ -987,9 +992,20 @@ impl Core {
                 Some(self.db.wanted_why(community, &blob)?)
             };
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
+            // Copies go for it only as its checked bytes come (ADR 0047,
+            // amended 2026-12-11: when copies go).
+            let making = room_for.map(std::sync::Mutex::new);
             fetches.push(async move {
+                let watch = |added: u64| {
+                    making.as_ref().is_none_or(|m| {
+                        let mut room = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        self.make_room(community, &mut room, added)
+                    })
+                };
+                let room: Option<crate::store::RoomWatch<'_>> =
+                    making.as_ref().map(|_| &watch as crate::store::RoomWatch<'_>);
                 let _fetching = Fetching::start(&self.community_room);
-                let fetched = self.store.download_observed(&blob, sources, hold, size);
+                let fetched = self.store.download_observed(&blob, sources, hold, size, room);
                 tokio::select! {
                     seen = fetched => {
                     if !known.is_empty() {
@@ -1076,6 +1092,14 @@ impl Core {
             });
         }
         n0_future::join_all(fetches).await;
+        // What went for the fetches' room, off the disk now.
+        let freed = std::mem::take(
+            &mut *self
+                .letting_go
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        self.store.let_go(&freed).await;
         Ok(())
     }
 
@@ -1122,9 +1146,11 @@ impl Core {
             // Busy says nothing of its copy: it waits out its delay (§4.2, busy peers).
             match o {
                 Outcome::Busy => self.note_busy(*n, BusyPath::Fetch),
-                Outcome::Completed | Outcome::NotHosting | Outcome::BadData | Outcome::Stopped => {
-                    self.note_not_busy(n)
-                }
+                Outcome::Completed
+                | Outcome::NotHosting
+                | Outcome::BadData
+                | Outcome::Stopped
+                | Outcome::NoRoom => self.note_not_busy(n),
                 Outcome::Unreachable | Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
             }
             match o {
@@ -1133,6 +1159,7 @@ impl Core {
                 | Outcome::NotHosting
                 | Outcome::BadData
                 | Outcome::Stopped
+                | Outcome::NoRoom
                 | Outcome::Busy => self.note_reach(community, n, true),
                 Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
             }
