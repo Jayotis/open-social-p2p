@@ -370,6 +370,45 @@ fn mark(ok: bool) -> &'static str {
     if ok { "**met**" } else { "**missed**" }
 }
 
+/// A run's reach time against the run as is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Met,
+    Missed,
+    /// The run as is didn't reach 95% at this statistic, so the comparison
+    /// shows nothing either way: inconclusive, never met (the maintainer,
+    /// 2026-12-03). A run that reached it where the run as is didn't is
+    /// faster, but against a control that didn't work.
+    Inconclusive,
+}
+
+/// `v` against the run as is, `base`: within 10% or 15 minutes of it,
+/// whichever is larger. Never reached is infinite.
+fn against_base(base: Option<f64>, v: Option<f64>) -> Verdict {
+    match (base, v) {
+        (Some(b), Some(v)) if b.is_finite() => {
+            if v <= b + (SLOWER_SHARE * b).max(SLOWER_MINUTES) {
+                Verdict::Met
+            } else {
+                Verdict::Missed
+            }
+        }
+        _ => Verdict::Inconclusive,
+    }
+}
+
+/// A run's verdict from its statistics': missed if any is, else
+/// inconclusive if any is, else met.
+fn overall(verdicts: &[Verdict]) -> Verdict {
+    if verdicts.contains(&Verdict::Missed) {
+        Verdict::Missed
+    } else if verdicts.contains(&Verdict::Inconclusive) {
+        Verdict::Inconclusive
+    } else {
+        Verdict::Met
+    }
+}
+
 /// The troll costs little: failed asks a subscriber online a day, and every
 /// node's asks and what they cost, against the run as is.
 fn troll_cost(out: &mut String, runs: &BTreeMap<Case, Run>) {
@@ -494,7 +533,11 @@ fn other_authors(out: &mut String, runs: &BTreeMap<Case, Run>) {
         let m = reach_minutes(r);
         (quantile(&m, 0.5), quantile(&m, 0.9))
     });
-    let allowed = |v: Option<f64>| v.map(|v| v + (SLOWER_SHARE * v).max(SLOWER_MINUTES));
+    // Only what the run as is reached gives an allowed time.
+    let allowed = |v: Option<f64>| {
+        v.filter(|v| v.is_finite())
+            .map(|v| v + (SLOWER_SHARE * v).max(SLOWER_MINUTES))
+    };
     let mut verdicts = Vec::new();
     for (case, r) in runs {
         let m = reach_minutes(r);
@@ -513,17 +556,26 @@ fn other_authors(out: &mut String, runs: &BTreeMap<Case, Run>) {
             }
         );
         if *case != Case::AsIs
-            && let Some((Some(a), Some(b))) = limits
+            && let Some((bm, b9)) = base
         {
-            let ok = med.is_some_and(|v| v <= a) && p90.is_some_and(|v| v <= b);
-            verdicts.push(format!("{case} {}", mark(ok)));
+            let v = overall(&[against_base(bm, med), against_base(b9, p90)]);
+            let unreached: Vec<&str> = [(bm, "median"), (b9, "90th percentile")]
+                .into_iter()
+                .filter(|(b, _)| !b.is_some_and(f64::is_finite))
+                .map(|(_, what)| what)
+                .collect();
+            verdicts.push(match v {
+                Verdict::Met => format!("{case} **met**"),
+                Verdict::Missed => format!("{case} **missed**"),
+                Verdict::Inconclusive => format!(
+                    "{case} **inconclusive**: the run as is didn't reach 95% at its {}",
+                    unreached.join(" or its ")
+                ),
+            });
         }
     }
     if verdicts.is_empty() {
-        let _ = writeln!(
-            out,
-            "\nNo run as is to compare with, or nothing reached in it."
-        );
+        let _ = writeln!(out, "\nNo run as is to compare with.");
     } else {
         let _ = writeln!(
             out,
@@ -749,6 +801,33 @@ mod tests {
         assert_eq!(t.len(), TAKERS);
         assert!(t.iter().all(|&n| n > TOM));
         assert_eq!(takers(3, &online), t);
+    }
+
+    #[test]
+    fn a_control_that_never_reached_95_percent_proves_nothing() {
+        let inf = Some(f64::INFINITY);
+        // Within 15 minutes, or 10% of a longer time.
+        assert_eq!(against_base(Some(30.0), Some(45.0)), Verdict::Met);
+        assert_eq!(against_base(Some(30.0), Some(46.0)), Verdict::Missed);
+        assert_eq!(against_base(Some(300.0), Some(330.0)), Verdict::Met);
+        // Reached as is, not with the troll: missed.
+        assert_eq!(against_base(Some(30.0), inf), Verdict::Missed);
+        // Never reached as is: inconclusive, whether the other run reached
+        // it or not, and never met.
+        assert_eq!(against_base(inf, inf), Verdict::Inconclusive);
+        assert_eq!(against_base(inf, Some(10.0)), Verdict::Inconclusive);
+        assert_eq!(against_base(None, Some(10.0)), Verdict::Inconclusive);
+        // A miss outweighs an inconclusive statistic; one inconclusive
+        // statistic keeps a run from being met.
+        assert_eq!(
+            overall(&[Verdict::Inconclusive, Verdict::Missed]),
+            Verdict::Missed
+        );
+        assert_eq!(
+            overall(&[Verdict::Met, Verdict::Inconclusive]),
+            Verdict::Inconclusive
+        );
+        assert_eq!(overall(&[Verdict::Met, Verdict::Met]), Verdict::Met);
     }
 
     #[test]
