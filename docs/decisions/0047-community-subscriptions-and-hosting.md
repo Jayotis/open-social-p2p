@@ -112,7 +112,7 @@ The harness reports them by day.
 - parts kept and let go;
 - fetches cut to the cycle's sources, file waits, evidence and short waits.
 
-The six numbers are options of `osp-hosting fails`, saved with each run, and so is the authors' budget (`--author-quota-mb`), so a run can check the owner's own post with a subscriber's budget.
+The six numbers are options of `osp-hosting fails`, saved with each run. The authors have a subscriber's budget: the small worlds confirmed the owner's own post is no longer refused with it, so their larger one is gone (2026-12-12).
 
 ### Order of work
 
@@ -122,8 +122,11 @@ The six numbers are options of `osp-hosting fails`, saved with each run, and so 
    - room in order, with the owner's own post;
    - what counts as use, and when copies go;
    - the file's own wait.
-4. Small exploratory worlds at 20, 50 and 100 subscribers, to choose the numbers: ordinary distribution, a troll, an honest outage, and full budgets.
-5. 4.6's measured runs resume, parts 1 and 8 first, with their marks unchanged.
+4. Small exploratory worlds at 20, 50 and 100 subscribers, to choose the numbers: ordinary distribution, a troll, an honest outage, and full budgets. Run 2026-12-11, [results](../testing/p12-hosting.md#part-8s-small-worlds-2026-12-11-and-12). The maintainer then set three more steps before 4.6 resumes (2026-12-12):
+   - trace the troll's two slow posts at 100 subscribers, from the nodes' decisions, before any change to when files are retried or in what order;
+   - a small world built to bring about the three numbers that never came into play (8 sources a fetch, the short waits, a stalled part), whose values stay as they are, provisionally;
+   - fix what these show.
+5. 4.6's measured runs resume, parts 1 and 8 first, with their marks unchanged but for part 8's "No failed file is starved", amended 2026-12-12 to judge delivery apart from turnover.
 
 Part 1's runs of 2026-12-10 and 11 finish and are reported as they ran, on the code before this amendment.
 
@@ -147,7 +150,7 @@ The first of the three PRs. What counts as use, when copies go and the file's ow
 - **Turnover for a wanted file** lets go of the automatic copies first. An automatic copy never takes the room of a file the owner opened; only a file she opened does.
 - **Recorded:** copies let go for records, records passed over, and the owner's records refused, in the node's counters. Which wanted file each copy went for (`TurnedOver` gaining the wanted file) comes with the PR on when copies go, and each subscription's behind state by the hour with the small worlds' harness.
 
-Node tests: `a_budget_full_of_copies_still_takes_new_posts_and_the_owners_own`, `an_automatic_copy_never_takes_an_opened_files_room` (in `tests/community_distribution.rs`), `records_take_room_from_copies`, `opened_files_go_after_the_automatic_copies` and `the_owners_records_go_last_and_never_for_her_own`. Part 8's `AUTHOR_QUOTA_MB` workaround stays until the small worlds confirm the owner's own post is no longer refused there.
+Node tests: `a_budget_full_of_copies_still_takes_new_posts_and_the_owners_own`, `an_automatic_copy_never_takes_an_opened_files_room` (in `tests/community_distribution.rs`), `records_take_room_from_copies`, `opened_files_go_after_the_automatic_copies` and `the_owners_records_go_last_and_never_for_her_own`. Part 8's authors had Alice's budget as a workaround until the small worlds confirmed the owner's own post is no longer refused there; they now have a subscriber's (2026-12-12).
 
 ### As built: what counts as use
 

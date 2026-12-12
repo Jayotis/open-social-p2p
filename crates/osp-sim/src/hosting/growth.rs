@@ -159,8 +159,10 @@ pub struct Settings {
     /// Part 8's world and case (`fails`): more authors, and the troll or
     /// Alice's outage.
     pub fails: Option<Case>,
-    /// Part 8's authors' and Tom's community budget, in MB.
-    pub author_quota_mb: u64,
+    /// Part 8: write each node's decisions on fetching to
+    /// `decisions.jsonl`, with the wanted files it passed over and why
+    /// (`SimSettings::record_passed`), to trace a slow post.
+    pub trace: bool,
     /// The file's own wait, the source waits and the stalled part.
     pub waits: Waits,
 }
@@ -872,7 +874,9 @@ pub struct Saved {
     #[serde(default)]
     pub fails: Option<Seen>,
     /// Part 8's authors' and Tom's community budget, in MB: 0 in runs
-    /// before it was kept, which gave them `fails::AUTHOR_QUOTA_MB`.
+    /// before it was kept, which gave them Alice's 1,024 MB; a
+    /// subscriber's since the owner's own post takes room first (ADR 0047,
+    /// amended 2026-12-11).
     #[serde(default)]
     pub author_quota_mb: u64,
     /// The file's own wait, the source waits and the stalled part: none in
@@ -907,7 +911,8 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut rng = Rng::new(s.seed);
     let settings = SimSettings {
         community_disk_floor: 0,
-        record_community_decisions: s.decision_record,
+        record_community_decisions: s.decision_record || s.trace,
+        record_passed: s.trace,
         own_community_rounds: false,
         scarcity: s.scarcity,
         community_counting: s.counts(),
@@ -924,8 +929,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut ready: BTreeMap<usize, Peer> = BTreeMap::new();
     if s.fails.is_some() {
         for n in 1..=fails::TOM {
-            let room = s.author_quota_mb;
-            let peer = Peer::start(&homes, &net, &name(n), room, settings.clone()).await?;
+            let peer = Peer::start(&homes, &net, &name(n), QUOTA_MB, settings.clone()).await?;
             ready.insert(n, peer);
         }
     }
@@ -949,11 +953,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         notifications: s.notifications && !s.counts(),
         opens: s.opens(),
         fails: s.fails.map(Seen::new),
-        author_quota_mb: if s.fails.is_some() {
-            s.author_quota_mb
-        } else {
-            0
-        },
+        author_quota_mb: if s.fails.is_some() { QUOTA_MB } else { 0 },
         waits: Some(s.waits),
         ..Saved::default()
     };
@@ -981,6 +981,12 @@ pub async fn run(s: &Settings) -> Result<String> {
     let total_hours = s.trial_hours.unwrap_or(s.days * 24);
 
     let mut hours_out = std::io::BufWriter::new(std::fs::File::create(s.dir.join("hours.jsonl"))?);
+    let mut trace_out = match s.trace {
+        true => Some(std::io::BufWriter::new(std::fs::File::create(
+            s.dir.join("decisions.jsonl"),
+        )?)),
+        false => None,
+    };
     let mut held: Vec<Bits> = Vec::new();
     let mut away_until: BTreeMap<usize, i64> = BTreeMap::new();
     let mut traffic_day_start: Vec<CommunityTraffic> = vec![CommunityTraffic::default()];
@@ -1296,6 +1302,12 @@ pub async fn run(s: &Settings) -> Result<String> {
                     if let Some(seen) = saved.fails.as_mut() {
                         seen.decision(by, &d, &by_blob, t0);
                     }
+                    if let Some(out) = trace_out.as_mut()
+                        && let Some(l) = fails::traced(by, &d, t0, &by_blob, &index, &saved.files)
+                    {
+                        serde_json::to_writer(&mut *out, &l)?;
+                        out.write_all(b"\n")?;
+                    }
                     tally(&mut decisions, d, &index, &peers);
                 }
                 for (from, taken) in p.node.take_community_introductions() {
@@ -1518,6 +1530,9 @@ pub async fn run(s: &Settings) -> Result<String> {
         serde_json::to_writer(&mut hours_out, &h)?;
         hours_out.write_all(b"\n")?;
         hours_out.flush()?;
+        if let Some(out) = trace_out.as_mut() {
+            out.flush()?;
+        }
         last_hours.push(h.wall_secs);
         info!(
             hour,
@@ -3414,7 +3429,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         notifications: saved.notifications,
         opens: saved.opens,
         fails: None,
-        author_quota_mb: fails::AUTHOR_QUOTA_MB,
+        trace: false,
         waits: saved.waits.unwrap_or_default(),
     };
     // Every node counted online: an upper bound.
@@ -3450,7 +3465,7 @@ mod tests {
             notifications: true,
             opens: true,
             fails: None,
-            author_quota_mb: fails::AUTHOR_QUOTA_MB,
+            trace: false,
             waits: Waits::default(),
         }
     }

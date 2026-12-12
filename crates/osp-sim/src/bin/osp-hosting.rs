@@ -200,11 +200,11 @@ enum Part {
         /// provisional limit every part runs with.
         #[arg(long, default_value_t = 3)]
         file_copies: usize,
-        /// Part 8's authors' and Tom's community budget, in MB: Alice's
-        /// unless set, as the owner's own post was refused with a
-        /// subscriber's before ADR 0047's amendment of 2026-12-11.
-        #[arg(long, default_value_t = fails::AUTHOR_QUOTA_MB)]
-        author_quota_mb: u64,
+        /// Write each node's decisions on fetching to `<case>/decisions.jsonl`,
+        /// with the wanted files it passed over and why, to trace a slow
+        /// post. Nothing a node does changes.
+        #[arg(long)]
+        trace: bool,
         #[command(flatten)]
         waits: WaitArgs,
     },
@@ -388,7 +388,7 @@ async fn main() -> Result<()> {
                 notifications: !no_notifications,
                 opens: !no_opens,
                 fails: None,
-                author_quota_mb: fails::AUTHOR_QUOTA_MB,
+                trace: false,
                 waits: growth::Waits::default(),
             };
             println!("{}", growth::run(&s).await?);
@@ -403,7 +403,7 @@ async fn main() -> Result<()> {
             wait_secs,
             clock_start,
             file_copies,
-            author_quota_mb,
+            trace,
             waits,
         } => {
             std::fs::create_dir_all(&dir)?;
@@ -429,7 +429,7 @@ async fn main() -> Result<()> {
                     notifications: true,
                     opens: true,
                     fails: Some(case),
-                    author_quota_mb,
+                    trace,
                     waits,
                 };
                 growth::run(&s).await?;

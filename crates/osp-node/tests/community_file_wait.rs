@@ -12,7 +12,7 @@ use std::{path::Path, time::Duration};
 use iroh::EndpointId;
 use osp_node::{
     Config, Node, SimSettings,
-    community::{CommunityDecision, Failures},
+    community::{CommunityDecision, Failures, PassedWhy},
     simnet::{Link, SimNet},
 };
 use osp_proto::{
@@ -95,7 +95,8 @@ async fn time_passes(by: Duration) {
 ///
 /// Alice posts file a. Kim's node asks Bob's, which says it doesn't hold
 /// it: the fetch brought nothing, so a waits 15 minutes, and Alice's node
-/// isn't asked meanwhile. Then it is, and a comes.
+/// isn't asked meanwhile; a trace records it passed over as it waits. Then
+/// it is, and a comes.
 ///
 /// Alice posts file b, which waits the same way. Then her node sends part
 /// of it and goes away: Kim's node knows b exists. When Bob's says it
@@ -124,6 +125,7 @@ async fn a_file_waits_after_a_fetch_that_brought_nothing() {
     let bobs = media(&bob).await;
     let kims = SimSettings {
         community_cycle_sources: 1,
+        record_passed: true,
         ..on(
             &net,
             Link {
@@ -145,9 +147,18 @@ async fn a_file_waits_after_a_fetch_that_brought_nothing() {
     let f = failures(&kim);
     assert_eq!((f.cycles_cut, f.file_waits_begun), (1, 1), "{f:?}");
     kim.pull_communities().await.unwrap();
+    let d = kim.take_community_decisions();
     assert!(
-        asked(&kim, &a.blob).is_empty(),
+        !d.iter()
+            .any(|d| matches!(d, CommunityDecision::Attempt { blob, .. } if *blob == a.blob)),
         "a was asked while it waited"
+    );
+    assert!(
+        d.iter().any(|d| matches!(
+            d,
+            CommunityDecision::Passed { blob, why: PassedWhy::FileWaiting, .. } if *blob == a.blob
+        )),
+        "a wasn't passed over as it waited: {d:?}"
     );
     assert!(failures(&kim).files_waiting >= 1);
     time_passes(16 * MINUTE).await;

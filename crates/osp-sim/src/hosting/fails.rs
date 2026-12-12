@@ -4,7 +4,7 @@
 //! to 4 are authors who post 4 files a day each at random hours through the
 //! whole run, and Tom (subscriber 5) posts one ordinary file on day 1, so
 //! his signed profile and his node are known as an author's are. The 5 of
-//! them never go away, and have Alice's budget.
+//! them never go away, and have a subscriber's budget.
 //!
 //! It runs three ways from the same start, with the same seed and posts:
 //!
@@ -41,6 +41,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use iroh::EndpointId;
 use osp_node::community::CommunityDecision;
 use osp_proto::BlobHash;
 use serde::{Deserialize, Serialize};
@@ -61,11 +62,6 @@ pub const AUTHOR_FILES: usize = 4;
 /// `TOM_FIRST_HOUR` in every run.
 pub const TOM: usize = AUTHORS + 1;
 pub const TOM_FIRST_HOUR: i64 = 30;
-/// The authors' and Tom's community budget: Alice's. With a subscriber's
-/// (11 MB), a node whose budget is full of others' copies refuses its own
-/// owner's post (`NoRoom`): found by this harness on 2026-12-10, a defect
-/// for the maintainer, not part 8's question.
-pub const AUTHOR_QUOTA_MB: u64 = 1024;
 /// The hour the troll posts, or Alice goes away.
 pub const EVENT_HOUR: i64 = 50;
 pub const TROLL_FILES: usize = 20;
@@ -85,6 +81,9 @@ const SLOWER_MINUTES: f64 = 15.0;
 /// Alice's files back within the longest wait and an hour.
 const BACK_HOURS: i64 = 9;
 const STARVED_HOURS: i64 = 24;
+/// A trace keeps the files passed over only this long after their post:
+/// each failed file is passed over every round at every node.
+const TRACE_PASSED_HOURS: i64 = 12;
 /// Posts this close to the run's end are left out of the reach times:
 /// they couldn't show a delay (part 1's 6 hours).
 const LEFT_OUT_HOURS: i64 = 6;
@@ -198,6 +197,10 @@ pub struct EventPick {
     pub first_fetch_ms: Option<i64>,
     pub failed_picked: u32,
     pub by_guard: u32,
+    /// When it first held the file at a round's end: none in runs before
+    /// it was kept, which are read from the hours' ends.
+    #[serde(default)]
+    pub first_held_ms: Option<i64>,
 }
 
 impl Seen {
@@ -283,7 +286,150 @@ impl Seen {
                 self.reached_ms.insert(f, now);
             }
         }
+        // When each subscriber first held each of the event's files, so a
+        // copy received and let go is told from one never received.
+        for &f in &self.event_files {
+            for (&n, has) in held {
+                if !has.contains(&f) {
+                    continue;
+                }
+                let i = *self.pick_index.entry((n, f)).or_insert_with(|| {
+                    self.picks.push(EventPick {
+                        node: n,
+                        file: f,
+                        ..EventPick::default()
+                    });
+                    self.picks.len() - 1
+                });
+                self.picks[i].first_held_ms.get_or_insert(now);
+            }
+        }
     }
+}
+
+/// One node's decision on fetching, for a trace (`osp-hosting fails
+/// --trace`): `decisions.jsonl`, a line each.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Traced {
+    pub node: usize,
+    /// Test-clock ms from hour 0: a round's decisions at a node share it.
+    pub ms: i64,
+    pub kind: String,
+    pub file: Option<usize>,
+    /// Attempt: the source asked.
+    pub peer: Option<usize>,
+    /// Fetch: why it was wanted. Attempt: how it ended. Passed: why.
+    /// Failed picked: `guard` or `place`.
+    pub what: Option<String>,
+    /// Attempt: the source's tier.
+    pub tier: Option<String>,
+    /// Attempt: part of the file came. Failed picked: its failures so far.
+    pub partial: bool,
+    pub fails: u32,
+    /// Turned over and part let go: the file it made room for.
+    pub wanted: Option<usize>,
+    /// Named: how many hosts the author's node named.
+    pub hosts: usize,
+}
+
+/// Node `node`'s decision `d` as a trace's line, if a trace keeps it: what
+/// it fetched, who it asked and how each ended, failed files picked again,
+/// what it passed over (files posted in the last `TRACE_PASSED_HOURS`),
+/// what it let go and for what, and hosts named.
+pub fn traced(
+    node: usize,
+    d: &CommunityDecision,
+    t0: i64,
+    by_blob: &HashMap<BlobHash, usize>,
+    index: &HashMap<EndpointId, usize>,
+    files: &[File],
+) -> Option<Traced> {
+    let file = |b: &BlobHash| by_blob.get(b).copied();
+    let l = |kind: &str, blob: &BlobHash, at: i64| Traced {
+        node,
+        ms: at - t0,
+        kind: kind.into(),
+        file: file(blob),
+        ..Traced::default()
+    };
+    Some(match d {
+        CommunityDecision::Fetch {
+            blob, why, at_ms, ..
+        } => Traced {
+            what: Some(format!("{why:?}")),
+            ..l("fetch", blob, *at_ms)
+        },
+        CommunityDecision::Attempt {
+            blob,
+            peer,
+            tier,
+            outcome,
+            partial,
+            at_ms,
+            ..
+        } => Traced {
+            peer: index.get(peer).copied(),
+            what: Some(outcome.clone()),
+            tier: Some(format!("{tier:?}")),
+            partial: *partial,
+            ..l("attempt", blob, *at_ms)
+        },
+        CommunityDecision::FailedPicked {
+            blob,
+            fails,
+            guard,
+            at_ms,
+            ..
+        } => Traced {
+            what: Some(if *guard { "guard" } else { "place" }.into()),
+            fails: *fails,
+            ..l("failed_picked", blob, *at_ms)
+        },
+        CommunityDecision::Passed {
+            blob, why, at_ms, ..
+        } => {
+            let f = file(blob)?;
+            if *at_ms - files[f].posted_ms > TRACE_PASSED_HOURS * HOUR_MS {
+                return None;
+            }
+            Traced {
+                what: Some(format!("{why:?}")),
+                ..l("passed", blob, *at_ms)
+            }
+        }
+        CommunityDecision::NoRoom { blob, at_ms, .. } => {
+            let f = file(blob)?;
+            if *at_ms - files[f].posted_ms > TRACE_PASSED_HOURS * HOUR_MS {
+                return None;
+            }
+            l("no_room", blob, *at_ms)
+        }
+        CommunityDecision::TurnedOver {
+            blob,
+            wanted,
+            at_ms,
+            ..
+        } => Traced {
+            wanted: wanted.as_ref().and_then(file),
+            ..l("turned_over", blob, *at_ms)
+        },
+        CommunityDecision::PartLetGo {
+            blob,
+            wanted,
+            at_ms,
+            ..
+        } => Traced {
+            wanted: wanted.as_ref().and_then(file),
+            ..l("part_let_go", blob, *at_ms)
+        },
+        CommunityDecision::Named {
+            blob, hosts, at_ms, ..
+        } => Traced {
+            hosts: hosts.len(),
+            ..l("named", blob, *at_ms)
+        },
+        _ => return None,
+    })
 }
 
 /// One run, read back.
@@ -672,29 +818,44 @@ fn alice_back(out: &mut String, r: &Run) {
 }
 
 /// No failed file is starved: none of the subscribers online through the
-/// 24 hours after Alice's return lacks one of her files then, with each
-/// file's picks.
+/// 24 hours after Alice's return has never received one of her files by
+/// then (amended 2026-12-12: a copy received and let go since, for other
+/// files' room, is delivery followed by turnover, and is counted apart),
+/// with each file's picks.
 fn not_starved(out: &mut String, r: &Run) {
     let _ = writeln!(out, "\n## No failed file is starved\n");
     let back = back_hour();
     let end = back + STARVED_HOURS - 1;
     let (all, _) = online_through(r, back..=end);
     let back_ms = r.saved.hour0_ms + back * HOUR_MS;
+    let end_ms = r.saved.hour0_ms + (end + 1) * HOUR_MS;
     let _ = writeln!(
         out,
-        "The {} subscribers online through hours {back} to {end}. Rounds from her return to the first pick of each file, at each subscriber that picked it; picks after failing, and by the guard (`FailedPicked`).\n",
+        "The {} subscribers online through hours {back} to {end}. Of those that don't hold a file at hour {end}'s end: never received it, and received it (held at a round's end since her return) then let it go. Rounds from her return to the first pick of each file, at each subscriber that picked it; picks after failing, and by the guard (`FailedPicked`).\n",
         all.len()
     );
     let _ = writeln!(
         out,
-        "| File | Lacking at hour {end}'s end | Picked at | Rounds to pick: median / most | Picked after failing / by the guard |"
+        "| File | Lacking at hour {end}'s end: never received / received, then let go | Picked at | Rounds to pick: median / most | Picked after failing / by the guard |"
     );
     let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
-    let mut starved = 0;
+    let (mut never, mut let_go) = (0, 0);
     for &f in &r.seen.event_files {
-        let lacking = all.len() - holding(r, end, f, &all);
-        starved += lacking;
         let picks: Vec<&EventPick> = r.seen.picks.iter().filter(|p| p.file == f).collect();
+        let received = |n: usize| {
+            picks
+                .iter()
+                .any(|p| p.node == n && p.first_held_ms.is_some_and(|at| at <= end_ms))
+                || (back..=end).any(|h| holding(r, h, f, &[n]) == 1)
+        };
+        let lacking: Vec<usize> = all
+            .iter()
+            .copied()
+            .filter(|&n| holding(r, end, f, &[n]) == 0)
+            .collect();
+        let gone = lacking.iter().filter(|&&n| received(n)).count();
+        never += lacking.len() - gone;
+        let_go += gone;
         let mut rounds: Vec<f64> = picks
             .iter()
             .filter_map(|p| p.first_fetch_ms)
@@ -703,7 +864,8 @@ fn not_starved(out: &mut String, r: &Run) {
         rounds.sort_by(f64::total_cmp);
         let _ = writeln!(
             out,
-            "| {f} | {lacking} | {} | {} / {} | {} / {} |",
+            "| {f} | {} / {gone} | {} | {} / {} | {} / {} |",
+            lacking.len() - gone,
             rounds.len(),
             super::show(quantile(&rounds, 0.5)),
             super::show(rounds.last().copied()),
@@ -724,8 +886,8 @@ fn not_starved(out: &mut String, r: &Run) {
     );
     let _ = writeln!(
         out,
-        "- No subscriber online for the {STARVED_HOURS} hours after her return still lacks one of her files then: {}",
-        mark(starved == 0)
+        "- No subscriber online for the {STARVED_HOURS} hours after her return has never received one of her files then: {} ({let_go} received and let go since, counted apart)",
+        mark(never == 0)
     );
 }
 

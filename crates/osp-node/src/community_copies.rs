@@ -311,6 +311,21 @@ pub(crate) fn rank_sources(
 /// and when each was confirmed: the node's estimate of it, for `osp-sim`.
 pub type FileEstimate = (BlobHash, Vec<(EndpointId, i64)>);
 
+/// Why ordinary distribution passed over a wanted file in a round
+/// (`CommunityDecision::Passed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassedWhy {
+    /// Waiting out its own wait (ADR 0047, amended 2026-12-11).
+    FileWaiting,
+    /// Only peers waiting out a busy delay may send it (`Sourcing::Waiting`).
+    SourcesBusy,
+    /// No ready peer, named host or author's node may (`Sourcing::None`).
+    NoSource,
+    /// The round's fetches were all taken by files before it; its sources
+    /// weren't looked at.
+    Slots,
+}
+
 /// One of a node's community decisions, kept for `osp-sim` with
 /// `SimSettings::record_community_decisions` (ADR 0047 §4.6). Times are the
 /// test clock's; `newest_ms` is the newest confirmation counted in the
@@ -462,6 +477,15 @@ pub enum CommunityDecision {
         first_ms: i64,
         last_ms: i64,
         guard: bool,
+        at_ms: i64,
+    },
+    /// A wanted file ordinary distribution looked at this round and didn't
+    /// fetch, and why; kept only with `SimSettings::record_passed`, to trace
+    /// a slow file. A file with no room is `NoRoom`.
+    Passed {
+        community: CommunityId,
+        blob: BlobHash,
+        why: PassedWhy,
         at_ms: i64,
     },
     /// A newcomer's first fill ended (ADR 0047, amended 2026-12-10), with

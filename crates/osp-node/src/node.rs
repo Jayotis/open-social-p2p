@@ -282,6 +282,11 @@ pub struct SimSettings {
     /// decisions, with the estimates they used, for `osp-sim`
     /// (`Node::take_community_decisions`).
     pub record_community_decisions: bool,
+    /// With `record_community_decisions`, also keep each wanted file
+    /// ordinary distribution passed over in a round, and why
+    /// (`CommunityDecision::Passed`): many a round, so only to trace a slow
+    /// file.
+    pub record_passed: bool,
     /// Keep the standing event log, for the measured run of ADR 0048 §5.6
     /// (`Node::take_standing_events`).
     pub record_standing_events: bool,
@@ -380,6 +385,7 @@ impl Default for SimSettings {
             false_claims: None,
             stranger_places: crate::strangers::MAX_CONNECTIONS,
             record_community_decisions: false,
+            record_passed: false,
             record_standing_events: false,
             ask_workers: true,
             bind_media_endpoint: true,

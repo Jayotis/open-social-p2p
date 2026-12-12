@@ -814,7 +814,8 @@ fn log(
         // Parts E and F run only with counting off, which this world never is.
         CommunityDecision::Named { .. }
         | CommunityDecision::AnnouncerChecked { .. }
-        | CommunityDecision::FailedPicked { .. } => {
+        | CommunityDecision::FailedPicked { .. }
+        | CommunityDecision::Passed { .. } => {
             return None;
         }
     })
