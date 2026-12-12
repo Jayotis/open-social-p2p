@@ -1050,3 +1050,98 @@ Minutes from a post to 95% of the subscribers online, for the 4 other authors' 4
 - **The small world's slow posts at hours 88 and 105 weren't slower than as is this time.**
 
 Next: the measured runs, part 8 and then part 1, on the same binary.
+
+### Part 8's results (2026-12-12)
+
+Part 8's measured run, on main at 2500b8e: the world of [part 8](#part-8-asks-that-fail-aims-1-and-2) at 50 subscribers for 7 days, seed 108, on run E's fixed clock (hour 0 was 2026-12-07T13:47:49.8Z). Its three cases ran one after another on an idle machine, pinned to 8 cores, with the nodes' decisions recorded: as is (66 minutes), the troll (82) and Alice's outage (69). The kernel log showed no crashes. Before each case's event, its post records were handed to three subscribers, then the cable went before any round could fetch a file, as the part describes.
+
+**All four marks met:**
+
+| Mark | Result |
+| --- | --- |
+| The troll costs little: failed asks a subscriber online, each day, at most 1,100 | **Met.** His worst day, day 2: 653, against 160 as is |
+| Failures don't delay other authors: median and 90th percentile within 10% or 15 minutes of as is (minutes to 95%; allowed 27 / 33) | **Met.** As is 12 / 18; the troll 12 / 21; Alice's outage 12 / 15 |
+| An honest author's files come back: 95% within 9 hours of her return, all within an hour of her next post | **Met.** Each of her 5 files: 45 of 45, then 45 of 45 |
+| No failed file is starved: none never received by a subscriber online the 24 hours after her return | **Met.** None never received; 77 received and let go since, counted apart |
+
+What the network did:
+- **Tom's files cost each subscriber about the same as in the small worlds.** His 20 files were picked again 16,803 times in the run, 2,874 of them by the starvation guard. On his day, failed asks a subscriber were 653, against 689 in the small world at 50.
+- **Alice's files came back as soon as she did.** Every subscriber online through the 9 hours after her return held all 5 of her files, and every one held them again an hour after her next post.
+- **The other authors' posts reached 95% of the subscribers online in 12 minutes at the median, in every case.** 7 of the 77 judged files never reached 95%: 1 as is, 6 with the troll and none with Alice's outage. Each was posted at hours 156 to 160, on the run's last day. They count as slower than any; the 90th percentile met the mark with them.
+
+**What the last days showed: the files the owner opened filled the room.** This is part 1's new-posts mark, reported in each case's report, not part 8's. It is the same in all three cases.
+- Six hours after posting, a new post was held by a median 98% to 100% of the subscribers online on days 3 and 4, 87% to 96% on day 5 and 28% to 36% on day 6. Each case missed the mark, for 57 of 141 files as is and with the troll, and 45 of 127 with Alice's outage.
+- The posts did arrive. As is, all 36 of day 5's posts reached 95% of the subscribers online at some hour in their first 6, and 21 of day 6's 33. Subscribers let them go within hours for the next ones.
+- At the end, read from each node's database, the median subscriber held 26 files it had opened and 3 copies fetched on its own, in all three cases. Six of the 50 held only files they had opened. Its room for files had shrunk from 43 files on day 2 to 29, as the records grew.
+- From hour 148, wanted files found no room: 6,581 times as is, 20,513 with the troll and 1,604 with Alice's outage, and never before. The 7 files that didn't reach 95% came in those hours.
+- The files Kim opened rank above the copies her node fetches on its own, and only another opened file may take their room. Nothing bounded how much they take, at about 5 opened a day. The maintainer decided a bound the same day: [the files the owner opened take at most half the room for media](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened). Most of the rest of the 11 MB was membership vouchers ([below](#membership-vouchers-storage-2026-12-12)).
+
+Part 1's other marks, as each case reports them:
+- Newcomers with 3 peers other than Alice within 24 hours: 45 of 47 in each case, missed.
+- Newcomers serving a record or a whole file: 50 of 50 in each, met.
+- Alice's share at most 10% from day 3: met with the troll and with her outage, missed as is.
+- Her upload on day 5 at most 2× day 1's: 2.85×, 3.02× and 2.40×, missed in each.
+
+Part 1's world, not this one, judges these. Here 4 other authors post 16 files a day besides Alice's 20.
+
+Other figures:
+- **The whole catalogue at the end:** 34 files held by no subscriber as is, 56 with the troll (his 20 among them) and 9 with Alice's outage. All the others' were Alice's, still on her node. Keeping files for good is the preservation stage's (9b).
+- **Cost:** 53 to 57 ms of CPU a node's round, growing from 29 on day 0 to 100 on day 6; peak memory 1.2 to 1.3 GiB for the whole world.
+
+**Part 1 waits.** The maintainer paused its launch until the bound on opened files and the voucher findings are reviewed. Its configuration is kept unchanged.
+
+### Membership vouchers' storage (2026-12-12)
+
+In part 8's measured run, a subscriber's records took 3.85 MB of its 11 MB, and 3.55 MB of that was membership vouchers ([ADR 0048](../decisions/0048-community-standing-and-sponsorship.md#52-membership-vouchers)). The maintainer asked for this to be investigated from existing measurements before part 1 runs again.
+
+**What was read.** Part 1's runs at 1,000 subscribers deleted each node's home after its report, so their databases are gone. What remains is every subscriber's database from four worlds, read without changing anything:
+- the small worlds at 20, 50 and 100 subscribers (main at dbc8601, seed 7, 5 days);
+- part 8's measured run as is (2500b8e, 50 subscribers, 7 days).
+
+Part 1's hourly counts bound what it could have held.
+
+| | 20, 5 days | 50, 5 days | 100, 5 days | 50, 7 days (part 8) |
+| --- | --- | --- | --- | --- |
+| Vouchers a subscriber holds (median) | 304 | 1,235 | 2,082 | 2,057 |
+| Their bytes in the budget (median) | 0.46 MB | 2.12 MB | 3.65 MB | 3.55 MB |
+| Valid at the end | all | all | all | all |
+| Expired, or superseded by a renewal | 0 | 0 | 0 | 0 |
+| Named as another voucher's basis | 121 | 440 | 634 | 1,038 |
+| Enough to prove every member's standing at the end | 157 (52%) | 531 (43%) | 796 (38%) | 1,115 (54%) |
+| Issuer and member pairs, of all possible | 304 of 420 | 1,235 of 2,550 | 2,082 of 10,100 | 2,057 of 2,550 |
+| Vouchers an issuer signed (median / most) | 16 / 19 | 26 / 36 | 26 / 49 | 41 / 48 |
+| The subscriber's database on disk (median) | 4.6 MB | 12.9 MB | 20.5 MB | 20.0 MB |
+
+**How many each subscriber holds, and how many are valid.** Each holds the whole community's vouchers: at 50 subscribers every one held the same 1,235, and at 100 the median held all 2,082. All of them were valid at the end. A voucher is valid for 30 days and renewed after 20, and these runs lasted 5 to 7, so none had expired or been renewed. A second voucher from the same issuer for the same member in the same 10-day period is dropped on arrival, so none is stored.
+
+**How many are kept as evidence.** A voucher names the issuer's own vouchers as its basis: why the issuer was a member when signing. Until a certified roster anchors the chain (stage 7.3), every voucher a kept one names is kept too. In part 8, 1,038 of the 2,057 were named by another. 1,285 vouchers named 8 basis vouchers, the most allowed, though 2 are enough.
+
+**Whether every subscriber needs every voucher.** Not to prove standing now. Two valid vouchers a member from different issuers, and the vouchers they name, prove every member's standing at the end: 38% to 54% of what each subscriber held. That's the latest two, not the smallest set possible. The rest are spares: when one issuer's voucher lapses, another carries the member. Each node does need vouchers for members it never meets, because it derives every member's standing itself (ADR 0048, choice 4: anyone may verify membership).
+
+**What the storage grows with.** Working relationships: an issuer vouches for each member whose node served it on 3 days in the last 30, once its own owner is a recognized member. It doesn't grow with membership as such.
+- In these worlds most members serve most others, so pairs approach every member vouching for every other: 72% and 81% of all possible pairs after 5 and 7 days at 20 and 50 subscribers. At 100, 21% after 5 days, still rising: 1,609 were signed on day 4.
+- Over time, each working pair renews every 20 days, and the chain is kept until stage 7.3. So a steady community grows by about one voucher per working pair every 20 days.
+- ADR 0048 estimated 150 to 300 vouchers a month for 100 members, about 400 bytes each, about a megabyte a year. Measured at 100 members: 2,082 in 5 days, about 1,750 bytes each.
+
+**Why a voucher is 1,750 bytes, not 400.** On average, in part 8:
+- the signed content, encoded: 1,051 bytes (base64 of JSON with hex IDs, most with 8 basis IDs);
+- the signer's key certificate, repeated in every record: 485 bytes;
+- the signature: 88 bytes;
+- the signer: 66 bytes.
+
+**At 1,000 subscribers.** Part 1 can't have held many. Its hourly counts record each record sent in answer to a pull. In part 8 those match the vouchers: 568 records a subscriber on day 3, when 534 vouchers and about 36 posts were new. In part 1 on 577699d, a subscriber received at most about 370 records besides posts in the 6 days, at most 0.64 MB even if all were vouchers. The vouching rules haven't changed since. At 1,000 members, vouching starts slowly: an issuer must be recognized itself, and each member needs 3 days of work with each issuer. So vouchers don't threaten part 1's 6 days. What they come to in a community of 1,000 after weeks hasn't been measured: it depends on how many members each node works with regularly at that size.
+
+**What the database holds.** One subscriber in part 8, 20.1 MB on disk:
+- **The records' signed bytes,** which the budget counts: 3.85 MB, 19%.
+- **The records table in all:** 7.3 MB. Each row also keeps its ID, community and author as hex text.
+- **The vouchers' dependencies:** 4.9 MB. That's 13,000 links between vouchers, each stored three times (a table and two indexes) as two 64-character hex IDs.
+- **The walk's verdicts:** 1.7 MB, and 1.1 MB of indexes on them.
+- **The rest:** about 2 MB.
+
+The budget counts the 3.85 MB; the disk holds about five times as much.
+
+**Nothing changes yet.** These are findings for the maintainer. The questions they raise are ADR 0048's:
+- How many vouchers should a member's standing rest on?
+- How many basis vouchers should a voucher name?
+- Should every record carry its key certificate?
+- What should vouchers cost a subscriber at 1,000 members after a month?
