@@ -30,6 +30,7 @@ pub(crate) mod community_budget;
 pub(crate) mod community_copies;
 pub(crate) mod community_distribution;
 pub(crate) mod community_failed;
+pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
 pub(crate) mod community_holds;
 pub(crate) mod community_hosting;
@@ -1766,6 +1767,27 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, blob)
     );
     CREATE INDEX community_failed_by_time ON community_failed(last_ms);",
+    // ADR 0047, amended 2026-12-11: a file's own wait, the credible
+    // evidence that ends it early (`db::community_file_wait`), and the
+    // short waits a source gets for a new post's file known to exist.
+    "CREATE TABLE community_file_waits (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        empty     INTEGER NOT NULL,
+        at_ms     INTEGER NOT NULL,
+        until_ms  INTEGER NOT NULL,
+        PRIMARY KEY (community, blob)
+    );
+    CREATE INDEX community_file_waits_by_time ON community_file_waits(at_ms);
+    CREATE TABLE community_file_evidence (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        at_ms     INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, peer)
+    );
+    CREATE INDEX community_file_evidence_by_time ON community_file_evidence(at_ms);
+    ALTER TABLE community_unheld ADD COLUMN shorts INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9315,6 +9337,7 @@ pub(crate) mod tests {
                      DROP TABLE community_hosting_out; DROP TABLE community_announcers;
                      DROP TABLE community_who_hosts; DROP TABLE community_named;
                      DROP TABLE community_failed;
+                     DROP TABLE community_file_waits; DROP TABLE community_file_evidence;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

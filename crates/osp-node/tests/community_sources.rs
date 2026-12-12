@@ -34,6 +34,21 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
 }
 
+/// As `start`, with no file's own wait (ADR 0047, amended 2026-12-11),
+/// which has its own test (`community_file_wait`): for what a source's
+/// word does alone.
+async fn start_without_file_waits(root: &Path, net: &SimNet, name: &str) -> Node {
+    let mut config = Config::local_test(name);
+    config.endpoints.enabled = true;
+    Node::init(&home(root, name), &config).unwrap();
+    let sim = SimSettings {
+        network: Some(net.link(Link::default())),
+        community_file_wait: std::time::Duration::ZERO,
+        ..SimSettings::default()
+    };
+    Node::spawn_sim(&home(root, name), sim).await.unwrap()
+}
+
 async fn media(node: &Node) -> EndpointId {
     node.media_addr().await.unwrap().id
 }
@@ -114,7 +129,9 @@ async fn gardeners(root: &Path, net: &SimNet) -> (Node, CommunityId, CommunityMe
 /// without asking him again. Bob then fetches it, which Kim can't know yet:
 /// she still doesn't pick it. Once he claims it, as a `have` answer would,
 /// she fetches it from him at once, a holder she knows. He stays her
-/// reachable peer throughout, his claims taken.
+/// reachable peer throughout, his claims taken. Kim's node has no file's
+/// own wait here: with one, the file would wait 15 minutes after Bob's no,
+/// claim or not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_no_peer_holds_waits_for_new_evidence() {
     let dir = tempfile::tempdir().unwrap();
@@ -131,7 +148,7 @@ async fn a_file_no_peer_holds_waits_for_new_evidence() {
     assert!(!held(&bob, &one.blob).await, "Bob had no room for it");
     let bobs = media(&bob).await;
 
-    let kim = start(root, &net, "Kim").await;
+    let kim = start_without_file_waits(root, &net, "Kim").await;
     kim.subscribe_community(&id, Some(bobs)).await.unwrap();
     kim.pull_communities().await.unwrap();
     assert!(!held(&kim, &one.blob).await);

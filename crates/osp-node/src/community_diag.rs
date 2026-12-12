@@ -740,6 +740,23 @@ pub struct Failures {
     pub guard_picks: u64,
     pub guard_none: u64,
     pub failed_picked: u64,
+    /// A file's own wait (ADR 0047, amended 2026-12-11): fetches cut to
+    /// the most sources a cycle asks; fetches that brought nothing, each
+    /// beginning a wait; picks passed over as the file waited; sources
+    /// whose checked bytes first counted as evidence the file exists, and
+    /// of those, ones that ended a wait early; short waits begun.
+    #[serde(default)]
+    pub cycles_cut: u64,
+    #[serde(default)]
+    pub file_waits_begun: u64,
+    #[serde(default)]
+    pub files_waiting: u64,
+    #[serde(default)]
+    pub evidence: u64,
+    #[serde(default)]
+    pub file_waits_ended: u64,
+    #[serde(default)]
+    pub short_waits: u64,
 }
 
 /// Each count of `Failures`, in its order, the asks first.
@@ -765,9 +782,15 @@ pub(crate) enum FailureCount {
     GuardPicks,
     GuardNone,
     FailedPicked,
+    CyclesCut,
+    FileWaitsBegun,
+    FilesWaiting,
+    Evidence,
+    FileWaitsEnded,
+    ShortWaits,
 }
 
-const FAILURE_COUNTS: usize = FailureCount::FailedPicked as usize + 1;
+const FAILURE_COUNTS: usize = FailureCount::ShortWaits as usize + 1;
 
 /// Each count of `Hosting`, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1018,6 +1041,23 @@ pub struct Exclusion {
     pub failures: Vec<TryFailure>,
 }
 
+/// `N` counters, for more than `Default` derives for an array.
+#[derive(Debug)]
+struct Counters<const N: usize>([AtomicU64; N]);
+
+impl<const N: usize> Default for Counters<N> {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| AtomicU64::new(0)))
+    }
+}
+
+impl<const N: usize> std::ops::Deref for Counters<N> {
+    type Target = [AtomicU64; N];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 /// The counters.
 #[derive(Debug, Default)]
 pub(crate) struct Diag {
@@ -1078,7 +1118,7 @@ pub(crate) struct Diag {
     hosting: [AtomicU64; HOSTING_COUNTS],
     /// `Failures`' counts: its asks by cause and outcome, then in
     /// `FailureCount`'s order.
-    part_f: [AtomicU64; FAILURE_COUNTS],
+    part_f: Counters<FAILURE_COUNTS>,
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -2437,6 +2477,12 @@ impl Diag {
                     guard_picks: n(C::GuardPicks),
                     guard_none: n(C::GuardNone),
                     failed_picked: n(C::FailedPicked),
+                    cycles_cut: n(C::CyclesCut),
+                    file_waits_begun: n(C::FileWaitsBegun),
+                    files_waiting: n(C::FilesWaiting),
+                    evidence: n(C::Evidence),
+                    file_waits_ended: n(C::FileWaitsEnded),
+                    short_waits: n(C::ShortWaits),
                 }
             },
             hosting: {
@@ -2595,6 +2641,12 @@ impl Tally for Failures {
             guard_picks: n(self.guard_picks, o.guard_picks),
             guard_none: n(self.guard_none, o.guard_none),
             failed_picked: n(self.failed_picked, o.failed_picked),
+            cycles_cut: n(self.cycles_cut, o.cycles_cut),
+            file_waits_begun: n(self.file_waits_begun, o.file_waits_begun),
+            files_waiting: n(self.files_waiting, o.files_waiting),
+            evidence: n(self.evidence, o.evidence),
+            file_waits_ended: n(self.file_waits_ended, o.file_waits_ended),
+            short_waits: n(self.short_waits, o.short_waits),
         }
     }
 }

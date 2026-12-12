@@ -140,6 +140,9 @@ impl Core {
                 stalled.push(k);
             }
         }
+        // Files waiting out their own wait: none of their sources is
+        // asked (amended 2026-12-11).
+        let waiting = self.db.files_waiting(community, now)?;
         let mut kept: Option<Vec<Kept>> = None;
         let mut fetch = Vec::new();
         let mut short = false;
@@ -158,6 +161,10 @@ impl Core {
                 }
                 seen_by_guard.insert(w.blob);
             } else if seen_by_guard.contains(&w.blob) {
+                continue;
+            }
+            if waiting.contains(&w.blob) {
+                self.community_diag.failures(FailureCount::FilesWaiting, 1);
                 continue;
             }
             // As when counting: a file no ready peer may be a source of

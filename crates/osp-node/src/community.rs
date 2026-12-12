@@ -956,6 +956,12 @@ impl Core {
             let offered: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             let authors = self.author_sources(community, &blob, &offered, now)?;
             tiers.extend(authors.iter().map(|(e, _)| (*e, SourceTier::Author)));
+            // A cycle asks at most so many sources, however large the
+            // community (ADR 0047, amended 2026-12-11: a file's own wait).
+            if !self.sim.community_counting && tiers.len() > self.sim.community_cycle_sources {
+                tiers.truncate(self.sim.community_cycle_sources);
+                diag.failures(FailureCount::CyclesCut, 1);
+            }
             let peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             log.push(|| crate::standing_events::StandingEvent::FileAsked {
                 community: *community,
@@ -970,8 +976,9 @@ impl Core {
                 continue;
             }
             diag.selected(&ranked);
-            diag.offered_authors(authors.len());
-            diag.offered_named(named.len());
+            let offered_as = |tier: SourceTier| tiers.iter().filter(|(_, t)| *t == tier).count();
+            diag.offered_authors(offered_as(SourceTier::Author));
+            diag.offered_named(offered_as(SourceTier::Named));
             diag.fetch(Fetch::Started {
                 sources: peers.len(),
             });
@@ -1011,6 +1018,14 @@ impl Core {
                     seen = fetched => {
                     if !known.is_empty() {
                         trace_sources(diag, &blob, &known, &seen);
+                    }
+                    // What it showed of the file (amended 2026-12-11): its
+                    // evidence first, as a short wait counts on it.
+                    if why.is_some()
+                        && seen.result.is_err()
+                        && let Err(e) = self.note_file_wait(community, &blob, &seen)
+                    {
+                        debug!("noting a file's own wait: {e:#}");
                     }
                     if let Err(e) = self.note_sources(community, &blob, &tiers, &seen) {
                         debug!("noting a fetch's sources: {e:#}");
@@ -1118,7 +1133,7 @@ impl Core {
         if let Some(f) = self.db.lift_failed(community, blob)? {
             self.community_diag.recovered(now_ms() - f.first_ms);
         }
-        Ok(())
+        self.db.file_came(community, blob)
     }
 
     /// What a fetch of `blob` showed of its sources `tiers`: each that said
@@ -1192,6 +1207,15 @@ impl Core {
             // An attempt that failed otherwise, on a connection kept from
             // before that no longer answers say, didn't reach it either:
             // the file waits for it as for one out of reach (part F).
+            // A new post's file known to exist: a short wait for a peer
+            // that may not have fetched it yet (amended 2026-12-11).
+            if *o == Outcome::NotHosting
+                && !self.sim.community_counting
+                && self.short_wait(community, blob, n, now)?
+            {
+                diag.noted(Noted::NoFetch, 1);
+                continue;
+            }
             let (why, noted) = match o {
                 Outcome::NotHosting => (Unheld::SaidNo, Noted::NoFetch),
                 Outcome::Unreachable | Outcome::Failed => {
@@ -1895,6 +1919,7 @@ impl Core {
             let freed = self.db.release_community(community)?;
             self.db.forget_use(community)?;
             self.db.forget_failed(community)?;
+            self.db.forget_file_waits(community)?;
             self.db.forget_fill(community)?;
             self.db.forget_hosting(community)?;
             // A declaration removed for room has nothing to withdraw.

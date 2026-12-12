@@ -18,6 +18,7 @@ mod community_budget;
 mod community_copies;
 mod community_diag;
 mod community_distribution;
+mod community_file_wait;
 mod community_fill;
 mod community_hosting;
 mod community_sponsorship;

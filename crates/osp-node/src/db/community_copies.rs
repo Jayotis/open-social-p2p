@@ -130,11 +130,24 @@ const UNHELD_UPSERT: &str =
     "INSERT INTO community_unheld (community, blob, peer, at_ms, unreachable, strikes, until_ms)
      VALUES (?1, ?2, ?3, ?4, ?5, 1, ?4 + ?6)
      ON CONFLICT(community, blob, peer) DO UPDATE SET
-         strikes = strikes + (until_ms <= excluded.at_ms),
+         strikes = MAX(strikes + (until_ms <= excluded.at_ms), 1),
          until_ms = excluded.at_ms
-             + (?6 << (MIN(strikes + (until_ms <= excluded.at_ms), ?7) - 1)),
+             + (?6 << (MIN(MAX(strikes + (until_ms <= excluded.at_ms), 1), ?7) - 1)),
          at_ms = excluded.at_ms, unreachable = excluded.unreachable
      RETURNING strikes";
+
+/// A short wait for a source that said "not held" of a new post's file
+/// known to exist (ADR 0047, amended 2026-12-11): `?5` long, `?6` at most
+/// for the file. It counts no strike, so the first wait after them is the
+/// one the source's strikes say. Returns nothing once they're used up.
+const SHORT_UPSERT: &str = "INSERT INTO community_unheld
+         (community, blob, peer, at_ms, unreachable, strikes, until_ms, shorts)
+     VALUES (?1, ?2, ?3, ?4, 0, 0, ?4 + ?5, 1)
+     ON CONFLICT(community, blob, peer) DO UPDATE SET
+         shorts = shorts + 1, until_ms = excluded.at_ms + ?5,
+         at_ms = excluded.at_ms, unreachable = 0
+     WHERE shorts < ?6
+     RETURNING shorts";
 
 /// Ends a source's wait for a file and forgets its strikes: it said it
 /// holds the file, a copy of it checked out, or the author's node named it.
@@ -289,6 +302,41 @@ impl Db {
             strikes: u32::try_from(strikes).unwrap_or(u32::MAX),
             again,
         })
+    }
+
+    /// `peer` said at `now` that it doesn't hold `blob` of `community`, a
+    /// new post's file this node knows exists: it waits `short_ms`, not
+    /// the 2 hours, if it has had fewer than `most` such waits for the file
+    /// (ADR 0047, amended 2026-12-11, choice 4). Returns how many it has
+    /// had, this one with them, or nothing if they're used up.
+    pub(crate) fn note_short_wait(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        peer: &EndpointId,
+        now: i64,
+        short_ms: i64,
+        most: u32,
+    ) -> Result<Option<u32>> {
+        if most == 0 {
+            return Ok(None);
+        }
+        let shorts: Option<i64> = self
+            .conn()
+            .query_row(
+                SHORT_UPSERT,
+                params![
+                    community.to_string(),
+                    blob.to_string(),
+                    peer.to_string(),
+                    now,
+                    short_ms,
+                    most
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(shorts.map(|n| u32::try_from(n).unwrap_or(u32::MAX)))
     }
 
     /// The author's node named `hosts` as holders of `blob` (ADR 0047, part
@@ -1322,6 +1370,45 @@ mod tests {
         assert!(rows(&db) >= 1, "its strikes are kept after its wait");
         db.prune_copies(T0 + 7 + STRIKES_KEPT_MS + 1).unwrap();
         assert_eq!(rows(&db), 0);
+    }
+
+    /// Short waits (ADR 0047, amended 2026-12-11): a source gets at most
+    /// so many for a file, each its set length, and they count no strike:
+    /// the first ordinary wait after them, and after a strike before them,
+    /// is the one its strikes say.
+    #[test]
+    fn a_source_gets_a_few_short_waits_for_a_file() {
+        let (_dir, db) = temp_db();
+        let (c, f, g) = (community(1), blob(1), blob(2));
+        let h = HAVE_EVERY_MS;
+        let short = |p: u8, b: &BlobHash, at: i64| {
+            db.note_short_wait(&c, b, &peer(p), at, h / 4, 2).unwrap()
+        };
+        let no = |p: u8, b: &BlobHash, at: i64| {
+            db.note_unheld(&c, b, &peer(p), Unheld::SaidNo, at)
+                .unwrap()
+                .strikes
+        };
+        let waiting = |b: &BlobHash, at: i64| db.unheld_peers(&c, b, at).unwrap();
+        assert_eq!(short(1, &f, T0), Some(1));
+        assert!(waiting(&f, T0 + h / 4 - 1).contains(&peer(1)));
+        assert!(waiting(&f, T0 + h / 4).is_empty());
+        assert_eq!(short(1, &f, T0 + h), Some(2));
+        assert_eq!(short(1, &f, T0 + 2 * h), None, "only 2 for one file");
+        // The first ordinary wait after them is a first one: 2 hours.
+        assert_eq!(no(1, &f, T0 + 2 * h), 1);
+        assert!(waiting(&f, T0 + 4 * h - 1).contains(&peer(1)));
+        assert!(waiting(&f, T0 + 4 * h).is_empty());
+        // A strike before them stays: the next is a second, 4 hours.
+        assert_eq!(no(2, &g, T0), 1);
+        assert_eq!(short(2, &g, T0 + 2 * h), Some(1));
+        assert_eq!(no(2, &g, T0 + 3 * h), 2);
+        assert!(waiting(&g, T0 + 7 * h - 1).contains(&peer(2)));
+        assert!(
+            db.note_short_wait(&c, &g, &peer(3), T0, h, 0)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// A source's wait for one file grows with each word against it that

@@ -232,6 +232,20 @@ pub struct SimSettings {
     /// bytes before it's the first to go for room (ADR 0047, amended
     /// 2026-12-11): a starting value the small worlds choose.
     pub community_part_stall: Duration,
+    /// A file's own wait (ADR 0047, amended 2026-12-11): how many sources
+    /// one fetch of a community file asks at most; how long the file waits
+    /// after a fetch no source sent anything for and none was busy, doubled
+    /// after each such fetch up to the cap. Starting values the small
+    /// worlds choose.
+    pub community_cycle_sources: usize,
+    pub community_file_wait: Duration,
+    pub community_file_wait_cap: Duration,
+    /// Short waits (amended 2026-12-11, choice 4): while a new post's file
+    /// is known to exist, a peer's "not held" makes it wait this long
+    /// instead of the 2 hours, this many times at most for one file.
+    /// Starting values the small worlds choose.
+    pub community_short_wait: Duration,
+    pub community_short_waits: u32,
     /// A newcomer's first fill (ADR 0047, amended 2026-12-10): how many
     /// peers are asked about a file before what they said counts. A file
     /// asked of fewer is unknown, not scarce. 4.6's spec sets it.
@@ -352,6 +366,11 @@ impl Default for SimSettings {
             community_counting: false,
             community_new_for: crate::community_distribution::NEW_FOR,
             community_part_stall: crate::community_distribution::PART_STALL,
+            community_cycle_sources: crate::community_file_wait::CYCLE_SOURCES,
+            community_file_wait: crate::community_file_wait::FILE_WAIT,
+            community_file_wait_cap: crate::community_file_wait::FILE_WAIT_CAP,
+            community_short_wait: crate::community_file_wait::SHORT_WAIT,
+            community_short_waits: crate::community_file_wait::SHORT_WAITS,
             community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
             community_hosting_notes: true,
