@@ -171,6 +171,11 @@ enum Part {
     GrowthTable {
         #[arg(long)]
         dir: PathBuf,
+        /// A new or empty directory to write the report in. Without it the
+        /// report is only printed: a finished run's own files are never
+        /// rewritten.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Part 8 of stage 4 as amended, asks that fail: growth's world at 50
     /// subscribers with 4 more authors, run as is, with the troll, and with
@@ -212,6 +217,11 @@ enum Part {
     FailsTable {
         #[arg(long)]
         dir: PathBuf,
+        /// A new or empty directory to write the report in. Without it the
+        /// report is only printed: a finished run's own files are never
+        /// rewritten.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// ADR 0051's fault world: part 1a's world with dishonest claims, busy
     /// holders, files really scarce, departures and tight budgets.
@@ -243,6 +253,11 @@ enum Part {
     FaultsTable {
         #[arg(long)]
         dir: PathBuf,
+        /// A new or empty directory to write the report in. Without it the
+        /// report is only printed: a finished run's own files are never
+        /// rewritten.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Every run's headline numbers under `--dir` (to two levels down), side
     /// by side, a table for each world.
@@ -255,6 +270,11 @@ enum Part {
     Table {
         #[arg(long)]
         dir: PathBuf,
+        /// A new or empty directory to write the report in. Without it the
+        /// report is only printed: a finished run's own files are never
+        /// rewritten.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -268,13 +288,36 @@ fn empty(dir: &Path) -> Result<()> {
 
 fn table(dir: &Path) -> Result<String> {
     let cells = grid::summaries(dir)?;
-    let text = format!(
+    Ok(format!(
         "# Part 1a: target and delay\n\n{}\n## The decision\n\n{}",
         grid::report(&cells),
         grid::decide(&cells)
-    );
-    std::fs::write(dir.join("report.md"), &text)?;
-    Ok(text)
+    ))
+}
+
+/// A report made again from what a finished run saved: printed, and
+/// written (with its key, if it has one) only in `out`, a new or empty
+/// directory outside the run's own, so the run's files stay as it wrote
+/// them.
+fn regenerated(
+    dir: &Path,
+    out: Option<&Path>,
+    text: &str,
+    key: Option<&hosting::Key>,
+) -> Result<()> {
+    println!("{text}");
+    let Some(out) = out else { return Ok(()) };
+    let run = std::fs::canonicalize(dir)?;
+    std::fs::create_dir_all(out)?;
+    if std::fs::canonicalize(out)?.starts_with(&run) {
+        bail!("{} is inside the run's directory", out.display());
+    }
+    empty(out)?;
+    std::fs::write(out.join("report.md"), text)?;
+    if let Some(key) = key {
+        key.write(out)?;
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -328,7 +371,9 @@ async fn main() -> Result<()> {
                     grid::run(&s).await?;
                 }
             }
-            println!("{}", table(&dir)?);
+            let text = table(&dir)?;
+            std::fs::write(dir.join("report.md"), &text)?;
+            println!("{text}");
         }
         Part::Scale {
             dir,
@@ -393,7 +438,10 @@ async fn main() -> Result<()> {
             };
             println!("{}", growth::run(&s).await?);
         }
-        Part::GrowthTable { dir } => println!("{}", growth::table(&dir)?),
+        Part::GrowthTable { dir, out } => {
+            let (text, key) = growth::table(&dir)?;
+            regenerated(&dir, out.as_deref(), &text, Some(&key))?;
+        }
         Part::Fails {
             dir,
             seed,
@@ -438,10 +486,8 @@ async fn main() -> Result<()> {
             std::fs::write(dir.join("report.md"), &text)?;
             println!("{text}");
         }
-        Part::FailsTable { dir } => {
-            let text = fails::report_dir(&dir)?;
-            std::fs::write(dir.join("report.md"), &text)?;
-            println!("{text}");
+        Part::FailsTable { dir, out } => {
+            regenerated(&dir, out.as_deref(), &fails::report_dir(&dir)?, None)?;
         }
         Part::Faults {
             dir,
@@ -466,13 +512,16 @@ async fn main() -> Result<()> {
             };
             println!("{}", faults::run(&s).await?);
         }
-        Part::FaultsTable { dir } => println!("{}", faults::table(&dir)?),
+        Part::FaultsTable { dir, out } => {
+            let (text, key) = faults::table(&dir)?;
+            regenerated(&dir, out.as_deref(), &text, Some(&key))?;
+        }
         Part::Compare { dir } => {
             let text = hosting::compare(&dir)?;
             std::fs::write(dir.join("compare.md"), &text)?;
             println!("{text}");
         }
-        Part::Table { dir } => println!("{}", table(&dir)?),
+        Part::Table { dir, out } => regenerated(&dir, out.as_deref(), &table(&dir)?, None)?,
     }
     Ok(())
 }

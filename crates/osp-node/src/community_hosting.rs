@@ -264,7 +264,7 @@ impl Core {
 
     /// The media endpoints of `author`'s node, as the newest profile of
     /// theirs held names them.
-    fn author_endpoints(&self, author: &PublicKey) -> Result<Vec<EndpointId>> {
+    pub(crate) fn author_endpoints(&self, author: &PublicKey) -> Result<Vec<EndpointId>> {
         let Some((obj, _)) = self.db.newest_author_profile(author)? else {
             return Ok(Vec::new());
         };

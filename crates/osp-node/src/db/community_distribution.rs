@@ -9,6 +9,7 @@
 //! once their file is neither held nor new any more.
 
 use anyhow::Result;
+use iroh::PublicKey;
 use osp_proto::{BlobHash, community::CommunityId};
 use rusqlite::{OptionalExtension, params};
 
@@ -42,6 +43,10 @@ pub(crate) struct Want {
     /// What was noted of its failed fetches, if any failed since it was
     /// wanted (ADR 0047, part F); only for a new post's file.
     pub failed: Option<Failed>,
+    /// Who signed its post, for a new post's file not yet tried: the
+    /// authors take turns (ADR 0047, amended 2026-12-12). Of a file in
+    /// several posts, the signer whose key sorts first.
+    pub author: Option<PublicKey>,
 }
 
 /// A file held for a community that turnover may let go.
@@ -78,11 +83,18 @@ impl Db {
     /// one tried longest ago first (ADR 0047, part F). None it holds. At
     /// most `limit` opened, and after those at most as many again untried
     /// and failed each as `limit` leaves.
+    ///
+    /// The untried come with their authors in turn (amended 2026-12-12):
+    /// each author's newest, then each one's second newest, and so on, the
+    /// authors whose keys sort after `after` first, then the rest from the
+    /// first key, so the turns go on round after round. One author's many
+    /// new files neither fill the `limit` nor come before the others'.
     pub(crate) fn distribution_wanted(
         &self,
         community: &CommunityId,
         new_since: i64,
         limit: usize,
+        after: Option<&PublicKey>,
     ) -> Result<Vec<Want>> {
         let conn = self.conn();
         let c = community.to_string();
@@ -108,6 +120,7 @@ impl Db {
                 why: Why::Opened,
                 since_ms: since,
                 failed: None,
+                author: None,
             });
         }
         let left = limit.saturating_sub(out.len() as i64);
@@ -120,23 +133,32 @@ impl Db {
                AND NOT EXISTS (SELECT 1 FROM community_use u
                                WHERE u.community = m.community AND u.blob = m.blob)";
         let untried = format!(
-            "SELECT m.blob, MAX(m.size), MAX(l.published_ms) AS published {lacked}
-               AND x.blob IS NULL
-             GROUP BY m.blob ORDER BY published DESC, m.blob LIMIT ?3"
+            "SELECT blob, size, published, author FROM (
+                 SELECT blob, size, published, author,
+                        ROW_NUMBER() OVER (PARTITION BY author
+                                           ORDER BY published DESC, blob) AS turn
+                 FROM (SELECT m.blob AS blob, MAX(m.size) AS size,
+                              MAX(l.published_ms) AS published, MIN(l.actor) AS author
+                       {lacked}
+                         AND x.blob IS NULL
+                       GROUP BY m.blob))
+             ORDER BY turn, author <= ?4, author, blob LIMIT ?3"
         );
-        let rows: Vec<(String, i64, i64)> = conn
+        let after = after.map(|a| a.to_string()).unwrap_or_default();
+        let rows: Vec<(String, i64, i64, String)> = conn
             .prepare(&untried)?
-            .query_map(params![c, new_since, left], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            .query_map(params![c, new_since, left, after], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        for (blob, size, since) in rows {
+        for (blob, size, since, author) in rows {
             out.push(Want {
                 blob: blob.parse()?,
                 size: size.max(0) as u64,
                 why: Why::New,
                 since_ms: since,
                 failed: None,
+                author: author.parse().ok(),
             });
         }
         let tried = format!(
@@ -166,6 +188,7 @@ impl Db {
                 why: Why::New,
                 since_ms: since,
                 failed: Some(failed(first, last, fails)),
+                author: None,
             });
         }
         Ok(out)
@@ -386,7 +409,7 @@ mod tests {
         let c = gardeners(&db, now, &[(1, 1), (2, 3), (3, 10)]);
         let since = now - 7 * DAY;
         // The two of the last week, the newest first; not the 10-day-old.
-        let wanted = db.distribution_wanted(&c, since, 64).unwrap();
+        let wanted = db.distribution_wanted(&c, since, 64, None).unwrap();
         assert_eq!(
             blobs(&wanted),
             vec![(blob(1), Why::New), (blob(2), Why::New)]
@@ -400,12 +423,12 @@ mod tests {
             Why::New
         );
         assert_eq!(
-            blobs(&db.distribution_wanted(&c, since, 64).unwrap()),
+            blobs(&db.distribution_wanted(&c, since, 64, None).unwrap()),
             vec![(blob(2), Why::New)]
         );
         db.release_community_file(&c, &blob(1)).unwrap();
         assert_eq!(
-            blobs(&db.distribution_wanted(&c, since, 64).unwrap()),
+            blobs(&db.distribution_wanted(&c, since, 64, None).unwrap()),
             vec![(blob(2), Why::New)]
         );
 
@@ -413,7 +436,7 @@ mod tests {
         db.note_community_opened(&c, &blob(1), now + 1).unwrap();
         db.note_community_opened(&c, &blob(3), now + 2).unwrap();
         assert_eq!(
-            blobs(&db.distribution_wanted(&c, since, 64).unwrap()),
+            blobs(&db.distribution_wanted(&c, since, 64, None).unwrap()),
             vec![
                 (blob(1), Why::Opened),
                 (blob(3), Why::Opened),
@@ -429,9 +452,80 @@ mod tests {
         );
         db.release_community_file(&c, &blob(1)).unwrap();
         assert_eq!(
-            blobs(&db.distribution_wanted(&c, since, 1).unwrap()),
+            blobs(&db.distribution_wanted(&c, since, 1, None).unwrap()),
             vec![(blob(3), Why::Opened)]
         );
+    }
+
+    /// `author`'s live note in `c` naming file `n`, published at
+    /// `published_ms`.
+    fn post_by(db: &Db, c: &CommunityId, n: u8, author: &PublicKey, published_ms: i64) -> BlobHash {
+        let record = format!("r{n}");
+        db.conn()
+            .execute(
+                "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
+                 VALUES (?1, ?2, 'fixture_note', 'public', ?3, ?4, ?5)",
+                params![
+                    record,
+                    c.to_string(),
+                    author.to_string(),
+                    published_ms,
+                    i64::from(n)
+                ],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO community_media (record, community, blob, size)
+                 VALUES (?1, ?2, ?3, 1000)",
+                params![record, c.to_string(), blob(n).to_string()],
+            )
+            .unwrap();
+        blob(n)
+    }
+
+    /// Authors in turn (amended 2026-12-12): each author's newest new
+    /// file, then each one's next, the authors whose keys sort after the
+    /// last turn's first. Tom's ten files, the newest of all, neither come
+    /// first nor fill a small limit.
+    #[test]
+    fn new_posts_come_with_their_authors_in_turn() {
+        let (_dir, db) = temp_db();
+        let now = now_ms();
+        let c = CommunityId::from_bytes([1; 32]);
+        let mut keys: Vec<PublicKey> = (1..=3u8)
+            .map(|n| iroh::SecretKey::from_bytes(&[n; 32]).public())
+            .collect();
+        keys.sort_by_key(|k| k.to_string());
+        let (a, b, tom) = (keys[0], keys[1], keys[2]);
+        const MIN: i64 = 60 * 1000;
+        let a1 = post_by(&db, &c, 1, &a, now - 50 * MIN);
+        let a2 = post_by(&db, &c, 2, &a, now - 40 * MIN);
+        let b1 = post_by(&db, &c, 3, &b, now - 45 * MIN);
+        let b2 = post_by(&db, &c, 4, &b, now - 35 * MIN);
+        let toms: Vec<BlobHash> = (0..10u8)
+            .map(|i| post_by(&db, &c, 10 + i, &tom, now - 10 * MIN + i64::from(i)))
+            .collect();
+        let since = now - 7 * DAY;
+        let order = |after: Option<&PublicKey>, limit: usize| -> Vec<BlobHash> {
+            db.distribution_wanted(&c, since, limit, after)
+                .unwrap()
+                .iter()
+                .map(|w| w.blob)
+                .collect()
+        };
+        assert_eq!(
+            order(None, 64)[..7],
+            [a2, b2, toms[9], a1, b1, toms[8], toms[7]]
+        );
+        assert_eq!(order(None, 64).len(), 14);
+        // The last turn was a's: b's comes next, then Tom's, then a's.
+        assert_eq!(order(Some(&a), 64)[..3], [b2, toms[9], a2]);
+        // Tom's turn last, the turns start again from the first key.
+        assert_eq!(order(Some(&tom), 64)[..3], [a2, b2, toms[9]]);
+        assert_eq!(order(None, 4), [a2, b2, toms[9], a1]);
+        let first = db.distribution_wanted(&c, since, 1, None).unwrap();
+        assert_eq!(first[0].author, Some(a));
     }
 
     #[test]

@@ -974,7 +974,7 @@ The maintainer asked for the cause before any change. Two corrections are possib
 - a bounded, seeded random spread of each file's wait, so unavailable files don't come due across the community at once;
 - telling a new post that failed once from a file pursued for days, without letting an author who posts unavailable files take the fetches.
 
-The next step is the same 100-subscriber troll case once more, with the nodes' decisions written to a file (`osp-hosting fails --trace`). That includes, for files posted in the last 12 hours, each wanted file a round passed over and why: its own wait, its sources busy, no source, or the round's fetches taken by files before it. The run has parts of real time in it, so the same posts may not be the slow ones; the trace explains whichever are, against the run as is.
+The same case ran once more with the nodes' decisions recorded: [the trace](#the-trace-of-the-trolls-slow-posts-2026-12-12).
 
 **The six numbers:**
 
@@ -991,3 +991,26 @@ Evidence that a file exists comes, in ordinary distribution, only from part of a
 - From day 3, part 1's new-posts mark (each new post held within 6 hours by 95% of the subscribers online) was met at 50 subscribers in all three cases. At 100 it held for 66 of 69 posts as is, 68 of 69 with the troll and all 55 with Alice's outage. At 20 it held for 38 of 69: there, 95% of 18 subscribers means all 18, and the lowest was 16 of 18.
 - The whole catalogue, for the preservation stage (9b): at the end, 12 to 16 of about 180 files were held by no subscriber, as is, and none to 4 with Alice's outage. All were Alice's, still on her node, and most were posted in hours 50 to 67. No owner opens those in this world, since owners open only files all three cases post, so turnover let them go first.
 - Cost: 22 to 43 ms of CPU a node's round; peak memory 0.4 to 2.0 GiB for the whole world.
+
+### The trace of the troll's slow posts (2026-12-12)
+
+The 100-subscriber troll case ran again on the same code, seed and clock, with each node's decisions recorded (`osp-hosting fails --trace`). For files posted in the last 12 hours, that includes each wanted file a round passed over and why: its own wait, its sources busy, no source, or the round's fetches taken by files before it. With the troll, the other authors' posts reached 95% in a median of 27 minutes and 36 at the 90th percentile, against 54 in the first troll run and 30 as is. The kernel log was clean.
+
+**1. Tom's batch took every node's fetches for about half an hour. Reproduced in both troll runs, and traced.**
+- The other authors' posts at hours 50 to 55 were slow both times: 84, 45, 45, 30 and 33 minutes to 95% in the trace, and 81, 54, 48, 45 and 57 in the first run.
+- A node fetches at most 2 files a round in a community, and the new posts' files it hasn't tried go newest first. Tom's 20 files, posted at hour 30 and taken by every node at hour 50, were the newest. So each node spent about 11 rounds, two files a round, trying them before anyone else's post.
+- At the 88 subscribers that got subscriber 2's hour-50 post more than 30 minutes late, its first fetch came 36 minutes after the post (the median). In the rounds it was passed over as the fetches were taken, 1,948 of the 2,072 fetches that went ahead of it were Tom's.
+- An author posting files nobody can send, batch after batch, could hold up every node's new posts for as long as he went on.
+
+**2. The first run's slow posts at hours 88 and 105 didn't come back.** They took 27 and 33 minutes, against 132 and 252. Tom's files still came due in waves every 8 hours, but no post near a wave was slow. The first run saved no decisions, so those two can't be traced. They stay as written, unexplained. Nothing here supports spreading the files' waits at random, or ranking a new post whose first fetch failed above long-failed files: no new post was held behind them.
+
+**3. A busy author's post waited on itself, with or without the troll.** Subscriber 3's hour-76 post reached 13 of the 91 subscribers online more than 30 minutes late, taking 57 minutes to 95%. At subscriber 12:
+- The first fetch asked three peers at random, which said they didn't hold it, and the author's node, which answered busy: it sends at most 3 copies of a file an hour.
+- The next fetch left the author's node out, as it was waiting out its busy delay. Three more peers said no. Nobody asked was busy, so the fetch counted as bringing nothing, and the post waited 15 minutes, later 30.
+- Only the sources asked were judged, though the amendment says a busy peer may hold the file and doesn't make it wait longer. The run as is had 63- and 57-minute posts too, at hours 55 and 60, probably the same, but it recorded no decisions.
+
+**The maintainer's decisions (2026-12-12):** both causes are corrected, as [ADR 0047's amendment of 2026-12-12](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out) describes, each with a regression test:
+- among the new posts' files not yet tried, the authors take turns, by signed identity, the turns going on from round to round;
+- a known source left out of a fetch only for its busy delay counts as busy, and the file waits only until that delay ends.
+
+The random spread of waits and the priority of a new post's failed first fetch are deferred. Next: the targeted node tests of the three numbers never used, then this case and its control again on the corrected code; if they meet the marks, the measured runs. Regenerated reports no longer overwrite a run's own: `osp-hosting *-table` prints the report, and writes it only to a new directory given with `--out`. The finished runs' directories are read-only.

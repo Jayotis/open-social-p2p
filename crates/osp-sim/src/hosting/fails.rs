@@ -903,7 +903,7 @@ fn room(out: &mut String, runs: &BTreeMap<Case, Run>) {
     );
     let _ = writeln!(
         out,
-        "| Run | For records | For wanted files (not come) | Records passed over (own refused) | Behind: most / hours | No room | Parts let go | Cycles cut | Files waited | Evidence | Short waits |"
+        "| Run | For records | For wanted files (not come) | Records passed over (own refused) | Behind: most / hours | No room | Parts let go | Cycles cut | Files waited (for a busy source) | Evidence | Short waits |"
     );
     let _ = writeln!(
         out,
@@ -930,7 +930,7 @@ fn room(out: &mut String, runs: &BTreeMap<Case, Run>) {
         let hours = r.hours.iter().filter(|h| h.behind > 0).count();
         let _ = writeln!(
             out,
-            "| {case} | {} | {wanted} ({}) | {} ({}) | {most} / {hours} | {} | {} | {} | {} | {} | {} |",
+            "| {case} | {} | {wanted} ({}) | {} ({}) | {most} / {hours} | {} | {} | {} | {} ({}) | {} | {} |",
             x.for_records,
             r.saved.let_go_waiting,
             x.records_passed_over,
@@ -939,6 +939,7 @@ fn room(out: &mut String, runs: &BTreeMap<Case, Run>) {
             x.parts_let_go,
             f.cycles_cut,
             f.file_waits_begun,
+            f.waited_for_busy,
             f.evidence,
             f.short_waits
         );

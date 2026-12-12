@@ -65,6 +65,30 @@ impl Db {
         })
     }
 
+    /// A fetch of `blob` for `community` brought nothing at `now` while a
+    /// known source of it waited out a busy delay to `until_ms` (amended
+    /// 2026-12-12): it counts as busy, so the file's own wait isn't begun
+    /// or lengthened; the file waits only until that delay ends, so asking
+    /// others isn't all the node does for it meanwhile. A longer wait going
+    /// on stands.
+    pub(crate) fn note_busy_source_wait(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+        until_ms: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO community_file_waits (community, blob, empty, at_ms, until_ms)
+             VALUES (?1, ?2, 0, ?3, ?4)
+             ON CONFLICT (community, blob) DO UPDATE SET
+                 at_ms = excluded.at_ms,
+                 until_ms = MAX(until_ms, excluded.until_ms)",
+            params![community.to_string(), blob.to_string(), now, until_ms],
+        )?;
+        Ok(())
+    }
+
     /// The files of `community` waiting at `now`: none of their sources is
     /// asked.
     pub(crate) fn files_waiting(
@@ -240,6 +264,39 @@ mod tests {
         // Its next wait after coming and going starts again.
         let w = db.note_empty_fetch(&c, &f, T0, 15 * MIN, 60 * MIN).unwrap();
         assert_eq!((w.empty, w.until_ms), (1, T0 + 15 * MIN));
+    }
+
+    /// A fetch that brought nothing while a known source waited out its
+    /// busy delay makes the file wait only until that delay ends, and adds
+    /// nothing to its own wait: the next fetch that brings nothing waits as
+    /// the first would. A longer wait going on stands.
+    #[test]
+    fn a_busy_sources_delay_is_waited_without_lengthening_the_files_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let c = CommunityId::from_bytes([1; 32]);
+        let f = BlobHash::from_bytes([1; 32]);
+        db.note_busy_source_wait(&c, &f, T0, T0 + 3 * MIN).unwrap();
+        assert_eq!(
+            db.files_waiting(&c, T0 + 2 * MIN).unwrap(),
+            HashSet::from([f])
+        );
+        assert!(db.files_waiting(&c, T0 + 3 * MIN).unwrap().is_empty());
+        let w = db
+            .note_empty_fetch(&c, &f, T0 + 3 * MIN, 15 * MIN, 60 * MIN)
+            .unwrap();
+        assert_eq!((w.empty, w.until_ms), (1, T0 + 18 * MIN));
+        // A busy delay ending sooner shortens nothing.
+        db.note_busy_source_wait(&c, &f, T0 + 4 * MIN, T0 + 7 * MIN)
+            .unwrap();
+        assert_eq!(
+            db.files_waiting(&c, T0 + 17 * MIN).unwrap(),
+            HashSet::from([f])
+        );
+        let w = db
+            .note_empty_fetch(&c, &f, T0 + 18 * MIN, 15 * MIN, 60 * MIN)
+            .unwrap();
+        assert_eq!((w.empty, w.until_ms), (2, T0 + 48 * MIN));
     }
 
     /// A new source's checked piece ends the file's wait at once; the

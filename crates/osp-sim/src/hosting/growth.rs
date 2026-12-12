@@ -1933,14 +1933,12 @@ pub fn read_hours(dir: &Path) -> Result<Vec<Hour>> {
         .collect()
 }
 
-/// The report of a run saved in `dir`, made again.
-pub fn table(dir: &Path) -> Result<String> {
+/// The report and key of a run saved in `dir`, made again; nothing in
+/// `dir` is written.
+pub fn table(dir: &Path) -> Result<(String, Key)> {
     let saved: Saved = serde_json::from_str(&std::fs::read_to_string(dir.join("saved.json"))?)?;
     let hours = read_hours(dir)?;
-    let text = report(&saved, &hours);
-    std::fs::write(dir.join("report.md"), &text)?;
-    key(&saved, &hours).write(dir)?;
-    Ok(text)
+    Ok((report(&saved, &hours), key(&saved, &hours)))
 }
 
 /// Reachable copies of file `f` at `h` held by subscribers, and held
@@ -3033,11 +3031,11 @@ fn room_section(
     }
     let _ = writeln!(
         out,
-        "Copies let go for a record's room, or for a wanted file's by why it was wanted, and those whose file came that day: fetched, or here already whole as a copy let go but not yet collected, held again with no source asked. Records passed over for room, and the owner's own refused. Subscriptions behind on their records at the day's last hour, and the most in any hour. Wanted files no copy could go for. Parts of stopped transfers kept, and let go with their MB. Fetches cut to the cycle's sources; fetches that brought nothing, and picks passed over as the file waited; sources first counted as evidence, and the waits they ended; short waits.\n"
+        "Copies let go for a record's room, or for a wanted file's by why it was wanted, and those whose file came that day: fetched, or here already whole as a copy let go but not yet collected, held again with no source asked. Records passed over for room, and the owner's own refused. Subscriptions behind on their records at the day's last hour, and the most in any hour. Wanted files no copy could go for. Parts of stopped transfers kept, and let go with their MB. Fetches cut to the cycle's sources; fetches that brought nothing, those of them that waited for a known source's busy delay instead (amended 2026-12-12), and picks passed over as the file waited; sources first counted as evidence, and the waits they ended; short waits.\n"
     );
     let _ = writeln!(
         out,
-        "| Day | Let go for: record / new / opened / fill / other | Their file came | Records passed over (own refused) | Behind: day's end / most | No room | Parts kept / let go (MB) | Cycles cut | Files waited / picks passed over | Evidence / waits ended | Short waits |"
+        "| Day | Let go for: record / new / opened / fill / other | Their file came | Records passed over (own refused) | Behind: day's end / most | No room | Parts kept / let go (MB) | Cycles cut | Files waited / for a busy source / picks passed over | Evidence / waits ended | Short waits |"
     );
     let _ = writeln!(
         out,
@@ -3056,7 +3054,7 @@ fn room_section(
         let (end, most) = behind.get(&d.day).copied().unwrap_or_default();
         let _ = writeln!(
             out,
-            "| {} | {} / {} / {} / {} / {} | {} | {} ({}) | {end} / {most} | {} | {} / {} ({:.0}) | {} | {} / {} | {} / {} | {} |",
+            "| {} | {} / {} / {} / {} / {} | {} | {} ({}) | {end} / {most} | {} | {} / {} ({:.0}) | {} | {} / {} / {} | {} / {} | {} |",
             d.day,
             g.record,
             g.new,
@@ -3072,6 +3070,7 @@ fn room_section(
             mb(x.parts_let_go_bytes),
             f.cycles_cut,
             f.file_waits_begun,
+            f.waited_for_busy,
             f.files_waiting,
             f.evidence,
             f.file_waits_ended,

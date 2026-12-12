@@ -285,6 +285,20 @@ impl BusyPeers {
         self.lock().get(peer).is_some_and(|w| w.until_ms > now)
     }
 
+    /// Whether any peer is waited for at `now`.
+    pub(crate) fn any_waiting(&self, now: i64) -> bool {
+        self.lock().values().any(|w| w.until_ms > now)
+    }
+
+    /// When the wait for `peer` going on at `now` ends, if one is. Reading
+    /// it changes nothing.
+    pub(crate) fn until(&self, peer: &EndpointId, now: i64) -> Option<i64> {
+        self.lock()
+            .get(peer)
+            .map(|w| w.until_ms)
+            .filter(|until| *until > now)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<EndpointId, Waiting>> {
         self.waits.lock().unwrap_or_else(|e| e.into_inner())
     }
