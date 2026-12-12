@@ -321,7 +321,8 @@ pub enum PassedWhy {
     SourcesBusy,
     /// No ready peer, named host or author's node may (`Sourcing::None`).
     NoSource,
-    /// The round's fetches were all taken by files before it.
+    /// The round's fetches were all taken by files before it; its sources
+    /// weren't looked at.
     Slots,
 }
 

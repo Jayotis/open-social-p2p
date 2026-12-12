@@ -167,7 +167,13 @@ impl Core {
                 // The files after the round's fetches, each once.
                 for (w, by_guard) in std::iter::once((w, by_guard)).chain(order.by_ref()) {
                     if !by_guard && !seen_by_guard.contains(&w.blob) {
-                        passed(w.blob, PassedWhy::Slots);
+                        passed(
+                            w.blob,
+                            match waiting.contains(&w.blob) {
+                                true => PassedWhy::FileWaiting,
+                                false => PassedWhy::Slots,
+                            },
+                        );
                     }
                 }
                 break;

@@ -353,7 +353,9 @@ pub fn traced(
         ..Traced::default()
     };
     Some(match d {
-        CommunityDecision::Fetch { blob, why, at_ms, .. } => Traced {
+        CommunityDecision::Fetch {
+            blob, why, at_ms, ..
+        } => Traced {
             what: Some(format!("{why:?}")),
             ..l("fetch", blob, *at_ms)
         },
