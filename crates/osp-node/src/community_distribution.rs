@@ -25,21 +25,25 @@
 //! only as the file's checked bytes come, the first only once its bytes
 //! outgrow the free room (amended 2026-12-11, when copies go): a fetch
 //! nobody sends lets nothing go, and one that stops frees no more room than
-//! what came needed. With none left to go, the fetch stops. Never
-//! one the owner opened since the wanted file was opened or posted, and
-//! never the author's own (`db::community_holds`). A send to another node
-//! orders the copies but protects none (amended 2026-12-11, what counts as
-//! use), so a file wanted before every copy was last sent still gets room. Room goes in order (amended
-//! 2026-12-11): the copies fetched automatically go before the files Kim
-//! opened, and only a file she opened takes the room of another she
-//! opened. Records come before all copies: a checked record that doesn't
-//! fit lets copies go too (`community_budget`). No wait and no check: the
-//! node counts nobody's copies. The owner's limits, the disk floor,
-//! deletes and unsubscribing let copies go as before
-//! (`fit_community_room`).
+//! what came needed. With none left to go, the fetch stops. What a fetch
+//! that stopped left of its file is kept for the next try, and counts in
+//! the budget like a copy; a part nothing came to for `PART_STALL` goes
+//! before any whole copy (`Part`).
+//!
+//! It never lets go of a copy the owner opened since the wanted file was
+//! opened or posted, nor of the author's own (`db::community_holds`). A
+//! send to another node orders the copies but protects none (amended
+//! 2026-12-11, what counts as use), so a file wanted before every copy was
+//! last sent still gets room. Room goes in order (amended 2026-12-11): the
+//! copies fetched automatically go before the files Kim opened, and only a
+//! file she opened takes the room of another she opened. Records come
+//! before all copies: a checked record that doesn't fit lets copies go too
+//! (`community_budget`). No wait and no check: the node counts nobody's
+//! copies. The owner's limits, the disk floor, deletes and unsubscribing
+//! let copies go as before (`fit_community_room`).
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
@@ -69,6 +73,24 @@ const WANTED_LOOKAHEAD: usize = 64;
 /// Every how many rounds with failed files waiting the first place goes to
 /// one of them (ADR 0047, part F): a starting value 4.6's spec may change.
 pub(crate) const GUARD_EVERY: u64 = 4;
+/// How long a part a stopped fetch left may go without new bytes before
+/// it's the first to go for room (ADR 0047, amended 2026-12-11): a
+/// starting value the small worlds choose. 6 hours outlast a failed
+/// file's first two waits, 2 and 4 hours (part F).
+pub(crate) const PART_STALL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// What a community fetch that stopped left of its file, kept for the next
+/// try (ADR 0047, amended 2026-12-11: a transfer that stops keeps what
+/// came). Its bytes count in the community's budget, as a copy's do.
+pub(crate) struct Part {
+    pub community: CommunityId,
+    /// The checked bytes here.
+    pub bytes: u64,
+    /// When bytes were last added to it.
+    pub added_ms: i64,
+    /// Keeps the store's collector off it.
+    _kept: crate::store::KeptPartial,
+}
 
 /// The room a picked file's fetch may make as its checked bytes come (ADR
 /// 0047, amended 2026-12-11: when copies go).
@@ -110,6 +132,14 @@ impl Core {
         let ready = self.db.reachable_ready(community, now)?;
         let (waited, free): (Vec<EndpointId>, Vec<EndpointId>) =
             ready.iter().partition(|p| self.busy.waiting(p, now));
+        // A stalled part whose file may be tried now stays: the try may
+        // bring the rest.
+        let mut stalled = Vec::new();
+        for k in self.stalled_parts(community) {
+            if self.sourcing(community, &k.blob, &free, &waited, now)? != Sourcing::Now {
+                stalled.push(k);
+            }
+        }
         let mut kept: Option<Vec<Kept>> = None;
         let mut fetch = Vec::new();
         let mut short = false;
@@ -143,13 +173,26 @@ impl Core {
                 }
             }
             let mut room_for = None;
-            if !budget.take(community, w.size) {
+            // What a stopped fetch left of it is counted already.
+            let size = w
+                .size
+                .saturating_sub(self.part_bytes_of(community, &w.blob));
+            if !budget.take(community, size) {
                 let free = budget.free(community);
-                let need = w.size.saturating_sub(free);
+                let need = size.saturating_sub(free);
                 let order = match &mut kept {
                     Some(k) => k,
-                    None => kept.insert(self.db.turnover_order(community)?),
+                    // Stalled parts go before any whole copy.
+                    None => kept.insert(
+                        stalled
+                            .iter()
+                            .copied()
+                            .chain(self.db.turnover_order(community)?)
+                            .collect(),
+                    ),
                 };
+                // Never its own part.
+                order.retain(|k| !(k.part && k.blob == w.blob));
                 // The least lately used first, none the owner opened since
                 // this file was wanted (only opening protects: amended
                 // 2026-12-11, what counts as use); a file she opened only
@@ -182,7 +225,7 @@ impl Core {
                 for k in &copies {
                     budget.give_back(community, k.size);
                 }
-                if !budget.take(community, w.size) {
+                if !budget.take(community, size) {
                     short = true;
                     continue;
                 }
@@ -272,6 +315,13 @@ impl Core {
             let Some(k) = room.copies.pop_front() else {
                 return false;
             };
+            if k.part {
+                if let Some(bytes) = self.drop_part(&k.blob) {
+                    room.made += bytes;
+                    self.part_went(*community, k.blob, bytes, Some(room.wanted));
+                }
+                continue;
+            }
             match self.db.community_opened_ms(community, &k.blob) {
                 Ok(Some(opened)) if room.why != Why::Opened || opened >= room.since_ms => continue,
                 Ok(_) => {}
@@ -352,5 +402,178 @@ impl Core {
             .chain(rest.into_iter().map(|w| (w, false)))
             .collect();
         (order, guard)
+    }
+
+    /// The bytes stopped fetches left of `community`'s files.
+    pub(crate) fn part_bytes(&self, community: &CommunityId) -> u64 {
+        self.parts()
+            .values()
+            .filter(|p| p.community == *community)
+            .map(|p| p.bytes)
+            .sum()
+    }
+
+    /// The bytes a stopped fetch left of `blob` for `community`.
+    pub(crate) fn part_bytes_of(&self, community: &CommunityId, blob: &BlobHash) -> u64 {
+        self.parts()
+            .get(blob)
+            .filter(|p| p.community == *community)
+            .map_or(0, |p| p.bytes)
+    }
+
+    /// `community`'s parts nothing came to for `community_part_stall`, the
+    /// stalled longest first, as turnover's candidates.
+    fn stalled_parts(&self, community: &CommunityId) -> Vec<Kept> {
+        let before = now_ms() - self.sim.community_part_stall.as_millis() as i64;
+        let mut stalled: Vec<Kept> = self
+            .parts()
+            .iter()
+            .filter(|(_, p)| p.community == *community && p.added_ms <= before)
+            .map(|(blob, p)| Kept {
+                blob: *blob,
+                size: p.bytes,
+                used_ms: Some(p.added_ms),
+                opened: false,
+                opened_ms: None,
+                part: true,
+            })
+            .collect();
+        stalled.sort_by_key(|k| (k.used_ms, k.blob));
+        stalled
+    }
+
+    /// Keeps what a stopped fetch of `blob` for `community` left, if any of
+    /// it came and not all: for the next try, counted in the budget.
+    pub(crate) async fn keep_part(&self, community: &CommunityId, blob: &BlobHash, size: u64) {
+        let bytes = match self.store.present_bytes(blob).await {
+            Ok(bytes) if bytes > 0 && bytes < size => bytes,
+            Ok(_) => {
+                self.drop_part(blob);
+                return;
+            }
+            Err(e) => {
+                debug!("reading what a stopped fetch left: {e:#}");
+                return;
+            }
+        };
+        let kept = match self.store.keep_partial(blob).await {
+            Ok(kept) => kept,
+            Err(e) => {
+                debug!("keeping what a stopped fetch left: {e:#}");
+                return;
+            }
+        };
+        let now = now_ms();
+        let mut parts = self.parts();
+        let added_ms = match parts.get(blob) {
+            Some(p) if p.bytes >= bytes => p.added_ms,
+            _ => now,
+        };
+        parts.insert(
+            *blob,
+            Part {
+                community: *community,
+                bytes,
+                added_ms,
+                _kept: kept,
+            },
+        );
+        self.community_diag.part_kept();
+    }
+
+    /// Forgets the part of `blob`, if one was kept: the store may collect
+    /// it. Returns its bytes.
+    pub(crate) fn drop_part(&self, blob: &BlobHash) -> Option<u64> {
+        self.parts().remove(blob).map(|p| p.bytes)
+    }
+
+    /// Lets go of parts, `community`'s or any, the longest without new
+    /// bytes first, until `need` bytes went: for the owner's limits or the
+    /// disk floor, at once. Returns the bytes that went.
+    pub(crate) fn let_go_parts(&self, community: Option<&CommunityId>, need: u64) -> u64 {
+        let gone: Vec<(BlobHash, Part)> = {
+            let mut parts = self.parts();
+            let mut order: Vec<(i64, BlobHash)> = parts
+                .iter()
+                .filter(|(_, p)| community.is_none_or(|c| p.community == *c))
+                .map(|(b, p)| (p.added_ms, *b))
+                .collect();
+            order.sort();
+            let mut went = 0;
+            let mut gone = Vec::new();
+            for (_, blob) in order {
+                if went >= need {
+                    break;
+                }
+                if let Some(p) = parts.remove(&blob) {
+                    went += p.bytes;
+                    gone.push((blob, p));
+                }
+            }
+            gone
+        };
+        let mut went = 0;
+        for (blob, p) in gone {
+            went += p.bytes;
+            self.part_went(p.community, blob, p.bytes, None);
+        }
+        went
+    }
+
+    /// Lets go of the parts of communities no longer subscribed, and the
+    /// stalled parts of those behind: their records come first (amended
+    /// 2026-12-11, room in order).
+    pub(crate) fn fit_parts(&self) -> Result<()> {
+        let before = now_ms() - self.sim.community_part_stall.as_millis() as i64;
+        let communities: HashSet<CommunityId> =
+            self.parts().values().map(|p| p.community).collect();
+        for c in communities {
+            let active = self.db.subscription_active(&c)?;
+            let behind = active && self.db.behind(&c)?;
+            let gone: Vec<(BlobHash, u64)> = {
+                let mut parts = self.parts();
+                let blobs: Vec<BlobHash> = parts
+                    .iter()
+                    .filter(|(_, p)| {
+                        p.community == c && (!active || (behind && p.added_ms <= before))
+                    })
+                    .map(|(b, _)| *b)
+                    .collect();
+                blobs
+                    .into_iter()
+                    .filter_map(|b| parts.remove(&b).map(|p| (b, p.bytes)))
+                    .collect()
+            };
+            for (blob, bytes) in gone {
+                self.part_went(c, blob, bytes, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts and records a part let go, for `wanted`'s room if any.
+    fn part_went(
+        &self,
+        community: CommunityId,
+        blob: BlobHash,
+        bytes: u64,
+        wanted: Option<BlobHash>,
+    ) {
+        self.community_diag.part_let_go(bytes);
+        self.record(|| {
+            Ok(CommunityDecision::PartLetGo {
+                community,
+                blob,
+                bytes,
+                wanted,
+                at_ms: now_ms(),
+            })
+        });
+    }
+
+    fn parts(&self) -> std::sync::MutexGuard<'_, HashMap<BlobHash, Part>> {
+        self.community_parts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }

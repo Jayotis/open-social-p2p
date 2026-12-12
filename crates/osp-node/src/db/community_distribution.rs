@@ -59,6 +59,10 @@ pub(crate) struct Kept {
     /// When the owner last opened it. Only that protects a copy from a file
     /// wanted before it (amended 2026-12-11: what counts as use).
     pub opened_ms: Option<i64>,
+    /// A part a stopped fetch left, not a whole copy: `size` is what came
+    /// of it, and `used_ms` when bytes were last added (amended
+    /// 2026-12-11).
+    pub part: bool,
 }
 
 /// A `holds` row `h`'s file is held for the community of `u`.
@@ -198,6 +202,7 @@ impl Db {
                     used_ms,
                     opened,
                     opened_ms,
+                    part: false,
                 })
             })
             .collect()

@@ -228,6 +228,10 @@ pub struct SimSettings {
     /// How long after it's published a community post's files count as new,
     /// fetched as their records arrive (ADR 0047, amended 2026-12-10).
     pub community_new_for: Duration,
+    /// How long a part a stopped community fetch left may go without new
+    /// bytes before it's the first to go for room (ADR 0047, amended
+    /// 2026-12-11): a starting value the small worlds choose.
+    pub community_part_stall: Duration,
     /// A newcomer's first fill (ADR 0047, amended 2026-12-10): how many
     /// peers are asked about a file before what they said counts. A file
     /// asked of fewer is unknown, not scarce. 4.6's spec sets it.
@@ -347,6 +351,7 @@ impl Default for SimSettings {
             community_file_copies_an_hour: 0,
             community_counting: false,
             community_new_for: crate::community_distribution::NEW_FOR,
+            community_part_stall: crate::community_distribution::PART_STALL,
             community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
             community_hosting_notes: true,
@@ -559,6 +564,13 @@ pub(crate) struct Core {
     /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
     /// forgotten them already, so they're refused meanwhile.
     pub letting_go: std::sync::Mutex<Vec<osp_proto::BlobHash>>,
+    /// What stopped community fetches left of their files, kept for their
+    /// next tries and counted in their communities' budgets (ADR 0047,
+    /// amended 2026-12-11). In memory, as a follower's fetch keeps its
+    /// part: after a restart the store collects them.
+    pub(crate) community_parts: std::sync::Mutex<
+        std::collections::HashMap<osp_proto::BlobHash, crate::community_distribution::Part>,
+    >,
     /// The community budget and what the owner is told of it (ADR 0047
     /// §4.4).
     pub community_room: crate::community_copies::Room,
@@ -997,6 +1009,7 @@ impl Node {
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),
             letting_go: std::sync::Mutex::new(Vec::new()),
+            community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
             hosting: Default::default(),
             failed_rounds: Default::default(),

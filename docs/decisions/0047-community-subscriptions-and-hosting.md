@@ -4,7 +4,7 @@
 
 ## Amendment (2026-12-11): records before copies, the owner first, and a file's own wait
 
-**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). Room in order, what counts as use and when copies go are built ([room in order](#as-built-room-in-order), [what counts as use](#as-built-what-counts-as-use), [when copies go](#as-built-when-copies-go)); the rest comes in separate PRs, in the [order of work](#order-of-work).
+**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). Room in order, what counts as use and when copies go are built ([room in order](#as-built-room-in-order), [what counts as use](#as-built-what-counts-as-use), [when copies go](#as-built-when-copies-go), [a stopped transfer's part](#as-built-a-stopped-transfers-part)); the rest comes in separate PRs, in the [order of work](#order-of-work).
 
 ### Why
 
@@ -156,9 +156,25 @@ Node test: `only_opening_protects_a_copy_from_a_file_wanted_before` (fails as bu
 - A file already on disk for another reason takes all its room at once, as a file that came whole.
 - What went is deleted from the disk once the round's fetches end.
 - **Bad data was already handled.** The "why" above says a fetch's bad data counts only in the node's record of that peer. In fact a fetch already did what a piece check does: a source whose bytes fail the hash, for a file any community names, is no partner of those communities for 30 days, its claims aren't taken for 7, and its work stops counting (`ContentStore::record`, tested by `bad_data_of_a_community_file_marks_its_sender_in_the_community`). Its sending ends there, so nothing more goes for it.
-- **Not yet:** a transfer that stops doesn't yet keep what came for the next try or count it in the budget, and a stalled part isn't yet first to go. That's the next PR. Until then, what a stopped fetch left is deleted when the store next collects, and the room its copies freed stays free.
+- A transfer that stops keeps what came: see the next section.
 
 Node tests: `a_fetch_nobody_sends_lets_nothing_go` and `a_fetch_that_stops_frees_no_more_than_what_came_needed` (both fail as built before: file 1 went when the file was picked).
+
+### As built: a stopped transfer's part
+
+- **A stopped transfer keeps its part.** When Kim's fetch of a community file stops partway, the checked bytes that came stay on disk for the next try, which asks only for the rest. Her node keeps the part in memory, as a follower's fetch does: after a restart the store collects it.
+- **A part counts in the budget,** as a copy does: in what the community holds, and in what it wants with the rest of the file. Its file's next pick takes only the rest. No record takes a part's room: records take only whole copies' room.
+- **A stalled part goes first.** A part that has had no new bytes for a set time is the first to go for another file's room, before any whole copy, and goes as that file's bytes come, as copies do. A try that brings nothing doesn't restart its time. A stalled part whose own file may be tried in the same round stays, because that try may bring the rest.
+- The set time is a sim setting, `SimSettings::community_part_stall`, 6 hours by default (`PART_STALL`), which outlasts a failed file's first two waits (2 and 4 hours, part F). The small worlds choose it.
+- **When parts go anyway:**
+  - a community left: its parts go at the fit;
+  - a community behind on its records: its stalled parts go at the fit, as its records come first;
+  - the disk under its floor: parts go first, the longest without new bytes first;
+  - a community over its share after the owner lowered a limit: its parts go first, before any copy.
+  - A part also goes when its file comes whole, or when its fetch stops because the subscription stopped.
+- **The record.** Each part let go is recorded (`PartLetGo`, with the file it made room for, if any), and counted in the distribution diagnostic: parts kept, and parts let go with their bytes. The owner's view counts parts in what a community holds.
+
+Node test: `a_stopped_fetch_keeps_its_part_and_a_stalled_one_goes_first`, in a file of its own as it moves the test clock. Its first run found the case of a stalled part whose own file is tried in the same round, after the file whose room counts on it: the part went for that room while its own file resumed from it, which put the budget over by the part. The test fails with either rule turned off: stalled parts first, or a part whose file may be tried left out.
 
 ## Amendment (2026-12-10): ordinary distribution now, preservation later
 
