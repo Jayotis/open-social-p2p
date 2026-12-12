@@ -873,7 +873,9 @@ New with part F. 50 subscribers, founders online, owners opening files, 7 days o
 | The troll costs little | Each day, subscribers' failed asks with the troll average at most 1,100 a subscriber. All nodes' failed asks a day are reported against the run without him, with what they cost: messages, connections opened, bytes and CPU time |
 | Failures don't delay other authors | In the troll's run and in Alice's outage, the 4 other authors' new posts reach 95% of the subscribers online at a median and 90th percentile within 10% or 15 minutes of the run as is, whichever is larger |
 | An honest author's files come back | Within 9 hours of Alice's return (the longest wait, 8 hours, and an hour), 95% of the subscribers online then hold each of her 5 files. Within an hour of her next post, all of them that are online |
-| No failed file is starved | No subscriber online for the 24 hours after Alice's return still lacks one of her 5 files then. Reported for each: the rounds from her return to its pick, whether the guard picked it (`FailedPicked`), and the guard's rounds with nothing to pick |
+| No failed file is starved | No subscriber online for the 24 hours after Alice's return has never received one of her 5 files by then. A subscriber that received one and let it go since, for other files' room, had it delivered: it's counted apart, never as starved (amended 2026-12-12). Reported for each: the subscribers that never received it, those that received it and let it go, the rounds from her return to its pick, whether the guard picked it (`FailedPicked`), and the guard's rounds with nothing to pick |
+
+**Amended 2026-12-12** (the maintainer, after [part 8's small worlds](#part-8s-small-worlds-2026-12-11-and-12)): the mark first read "still lacks one of her 5 files then". In the small worlds every subscriber it counted had received the file and let it go a few hours later for newer posts' room: turnover in a full budget, not starvation. The mark now judges delivery. Received means held at a round's end since her return.
 
 ### Part 9: a newcomer to a large catalogue (aim 2)
 
@@ -929,3 +931,63 @@ Alice's records were at most 1.0% of what subscribers received from day 3 in all
 5. **Cost.** Peak memory 11.3 to 12.0 GiB for the 1,001 nodes; 39 to 46 ms of CPU a node's round. The most failed asks one node made in a day: 1,434 on seed 101, 1,477 on seed 201, 223 without the limit, 1,660 without notifications. The mark is on the average, so these are reported, not marked.
 
 The maintainer's review is next. No mark changes; the misses stay missed.
+
+### Part 8's small worlds (2026-12-11 and 12)
+
+Step 4 of [ADR 0047's order of work](../decisions/0047-community-subscriptions-and-hosting.md#order-of-work): part 8's world at 20, 50 and 100 subscribers, to see the amendment of 2026-12-11 at work and choose its numbers. Main at dbc8601, seed 7, 5 days, on part 8's clock (hour 0 was 2026-12-07T13:47:50Z). The authors and Tom had a subscriber's 11 MB budget, not Alice's, and the six numbers their starting values. Each size ran its three cases from the same start: as is, the troll, and Alice's outage. The three sizes ran side by side on separate cores, 26 to 65 minutes a case. These were exploratory runs, not the measured run. The kernel log showed no crashes.
+
+**What the network does now.** The 20-subscriber world is the first small world's ([#453](https://github.com/Jayotis/open-social-p2p/pull/453)), which ran on the code before the amendment:
+
+| At 20 subscribers | First small world | Now |
+| --- | --- | --- |
+| Subscribers behind on the community's records at the end | 14 of 15 ordinary subscribers | none, at any hour, in any of the nine runs |
+| New posts from day 3: share of the subscribers online holding one 6 hours after its post (median) | 22% to 28% | 100% |
+| Wanted files that found no room | about 10,000 a day | none |
+| Failed asks a subscriber on the troll's day | 2,182 | 636 |
+| Times Tom's files were picked again after failing | 23,498 | 4,530 |
+| Copies let go on days 3 and 4 with the troll, against without him | 2.4 and 7.6 times as many | 0.95 times as many, and none for a file that then never came |
+| Authors' own posts refused | the run stopped at hour 85 on one | none |
+
+At every size, no record and no wanted file was passed over for room. The subscribers' nodes let copies go for records 39 to 1,367 times a run, and for wanted files 2,242 to 14,569 times, and every file a copy went for came. The authors' nodes held 43 others' copies from about hour 30, a full 11 MB, and posted for three and a half days more with nothing refused. So part 8's larger budget for them is gone ([room in order](../decisions/0047-community-subscriptions-and-hosting.md#as-built-room-in-order)).
+
+**What Tom costs no longer grows with the community.** Each subscriber's node picked his files again about 230 times in the 70 hours after his cable went: 4,530 times at 20 subscribers, 11,527 at 50, 23,131 at 100. His day's failed asks a subscriber were 636, 689 and 737. Each of his files waits at each node 15 minutes after a fetch that brought nothing, then twice as long after each, up to 8 hours.
+
+**Part 8's marks, as read in these worlds:**
+
+| Mark | 20 | 50 | 100 |
+| --- | --- | --- | --- |
+| The troll costs little: failed asks a subscriber, his worst day, at most 1,100 | Met: 636 | Met: 689 | Met: 737 |
+| Failures don't delay other authors: the troll (median / 90th percentile, minutes, against as is) | Met: 9 / 36 against 9 / 24 | Met: 24 / 27 against 24 / 27 | **Missed:** 27 / 54 against 27 / 30, 45 allowed |
+| The same, Alice's outage | Met: 24 / 24 | Met: 24 / 27 | Met: 27 / 33 |
+| An honest author's files come back: 95% within 9 hours of her return, all within an hour of her next post | Met: 18 of 18, then 18 of 18 | Met: 46 of 46, then 47 of 47 | Met: 93 of 93, then 94 of 94 |
+| No failed file is starved, as the mark read then | **Missed:** 5 to 12 lacking a file, of 17 | **Missed:** 10 to 23, of 43 | **Missed:** 6 to 32, of 88 |
+
+**Why "starved" missed: delivery, then turnover.** Every subscriber counted as lacking one of Alice's files at hour 97 had received it. All of them held each of her 5 files from her return to at least hour 86. Each let the file go between hours 89 and 96, most in hours 95 and 96, for newer posts' room. Their budgets were full, and 36 posts a day kept coming. Her files had come about 20 hours earlier, and turnover lets the least lately used copies go first. The mark stays missed as it was read. The maintainer accepted the explanation and [amended the mark](#part-8-asks-that-fail-aims-1-and-2) to judge delivery; the harness now counts never received apart from received and let go.
+
+**Why the troll's 90th percentile missed at 100 subscribers: not yet traced.**
+- Seven of the 46 other authors' posts were more than 15 minutes slower with the troll, two of them by far. Subscriber 2's posts at hours 88 and 105 took 132 and 252 minutes to reach 95%, against 30 and 27 without him. Without him, 94 nodes held each at the end of its first hour; with him, 3 and 4.
+- Tom's files come back at every node in the same hours. Every node took his records at about the same time, so each file's wait doubles in step everywhere. His files were picked again in waves at hours 51, 52, 54, 58 and 66, then every 8 hours: 74, 82, 90, 98, 106 and 114. That was the same at every size.
+- The post at hour 105 went out an hour before a wave. The one at hour 88 was slow in its first hour, before the next wave, so the waves don't explain all of it.
+- A node fetches at most 2 files a round in a community, and a new post whose first try failed joins the failed files, ordered by when each last failed. That could put it behind Tom's. It's a possible cause, not a traced one: these runs didn't save each node's decisions.
+
+The maintainer asked for the cause before any change. Two corrections are possible, neither approved:
+- a bounded, seeded random spread of each file's wait, so unavailable files don't come due across the community at once;
+- telling a new post that failed once from a file pursued for days, without letting an author who posts unavailable files take the fetches.
+
+The next step is the same 100-subscriber troll case once more, with the nodes' decisions written to a file (`osp-hosting fails --trace`). That includes, for files posted in the last 12 hours, each wanted file a round passed over and why: its own wait, its sources busy, no source, or the round's fetches taken by files before it. The run has parts of real time in it, so the same posts may not be the slow ones; the trace explains whichever are, against the run as is.
+
+**The six numbers:**
+
+| Number | Starting value | In these worlds |
+| --- | --- | --- |
+| A file's own wait, and its cap | 15 minutes, doubling to 8 hours | Worked: Tom's cost stays flat a subscriber and under the mark at every size |
+| Sources a fetch asks at most | 8 | Never reached: no fetch had more than 8 sources to ask |
+| Short source waits, and how many a file gets | 15 minutes, 3 | Never used: no evidence came that a file exists |
+| A stalled part goes after | 6 hours | Never used: no fetch stopped partway |
+
+Evidence that a file exists comes, in ordinary distribution, only from part of a file received in a fetch that stopped. No fetch stopped partway in any of the nine runs, so no evidence came, and the short waits never started. New posts spread well without them up to 100 subscribers. The maintainer's choices: keep 15 minutes and 3 short waits, and 6 hours, provisionally; don't piece-check claims yet; and test the three numbers that never came into play in a small world built to bring each about, not in more ordinary worlds.
+
+**Other figures.**
+- From day 3, part 1's new-posts mark (each new post held within 6 hours by 95% of the subscribers online) was met at 50 subscribers in all three cases. At 100 it held for 66 of 69 posts as is, 68 of 69 with the troll and all 55 with Alice's outage. At 20 it held for 38 of 69: there, 95% of 18 subscribers means all 18, and the lowest was 16 of 18.
+- The whole catalogue, for the preservation stage (9b): at the end, 12 to 16 of about 180 files were held by no subscriber, as is, and none to 4 with Alice's outage. All were Alice's, still on her node, and most were posted in hours 50 to 67. No owner opens those in this world, since owners open only files all three cases post, so turnover let them go first.
+- Cost: 22 to 43 ms of CPU a node's round; peak memory 0.4 to 2.0 GiB for the whole world.

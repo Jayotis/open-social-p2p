@@ -53,7 +53,7 @@ use osp_proto::{BlobHash, community::CommunityId};
 use tracing::debug;
 
 use crate::{
-    community_copies::{Budget, CommunityDecision, Sourcing},
+    community_copies::{Budget, CommunityDecision, PassedWhy, Sourcing},
     community_diag::FailureCount,
     db::{
         community_copies::File,
@@ -149,8 +149,27 @@ impl Core {
         let (order, guard) = self.guard_order(community, wanted);
         let mut guarded = false;
         let mut seen_by_guard: HashSet<BlobHash> = HashSet::new();
-        for (w, by_guard) in order {
+        let passed = |blob: BlobHash, why: PassedWhy| {
+            if self.sim.record_passed {
+                self.record(|| {
+                    Ok(CommunityDecision::Passed {
+                        community: *community,
+                        blob,
+                        why,
+                        at_ms: now,
+                    })
+                });
+            }
+        };
+        let mut order = order.into_iter();
+        while let Some((w, by_guard)) = order.next() {
             if fetch.len() == at_most {
+                // The files after the round's fetches, each once.
+                for (w, by_guard) in std::iter::once((w, by_guard)).chain(order.by_ref()) {
+                    if !by_guard && !seen_by_guard.contains(&w.blob) {
+                        passed(w.blob, PassedWhy::Slots);
+                    }
+                }
                 break;
             }
             // The guard's place goes to one file; the others wait in
@@ -165,6 +184,7 @@ impl Core {
             }
             if waiting.contains(&w.blob) {
                 self.community_diag.failures(FailureCount::FilesWaiting, 1);
+                passed(w.blob, PassedWhy::FileWaiting);
                 continue;
             }
             // As when counting: a file no ready peer may be a source of
@@ -173,8 +193,14 @@ impl Core {
                 let sourcing = self.sourcing(community, &w.blob, &free, &waited, now)?;
                 if sourcing != Sourcing::Now && self.store.stored_size(&w.blob).await?.is_none() {
                     match sourcing {
-                        Sourcing::Waiting => self.community_diag.file_waiting(),
-                        _ => self.community_diag.no_source(),
+                        Sourcing::Waiting => {
+                            self.community_diag.file_waiting();
+                            passed(w.blob, PassedWhy::SourcesBusy);
+                        }
+                        _ => {
+                            self.community_diag.no_source();
+                            passed(w.blob, PassedWhy::NoSource);
+                        }
                     }
                     continue;
                 }

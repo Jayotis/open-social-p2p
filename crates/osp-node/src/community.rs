@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use crate::community_copies::{CommunityDecision, FileEstimate, SourceTier};
+pub use crate::community_copies::{CommunityDecision, FileEstimate, PassedWhy, SourceTier};
 pub use crate::community_diag::{
     AskOutcomes, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag,
     Distribution, Exclusion, Failures, FetchAttempts, FetchFailures, FetchSources, Fills, Hosting,
