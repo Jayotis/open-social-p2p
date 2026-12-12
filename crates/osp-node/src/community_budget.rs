@@ -280,7 +280,8 @@ impl Core {
                 reserve: s.ceiling / 5,
                 records: s.records.all,
                 essential: s.records.essential,
-                copies: s.held.saturating_sub(s.records.all),
+                // Parts aren't copies: no record takes their room.
+                copies: s.held.saturating_sub(s.records.all + s.parts),
             };
             // Its copies count: they go for its records.
             let free = room

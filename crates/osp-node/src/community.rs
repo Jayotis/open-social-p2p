@@ -897,6 +897,7 @@ impl Core {
                 if let Some(mut room) = room_for {
                     self.make_room(community, &mut room, size);
                 }
+                self.drop_part(&blob);
                 self.db.note_community_fetched(community, &blob, now_ms())?;
                 self.note_came(community, &blob)?;
                 self.queue_hosting(community, &blob)?;
@@ -1029,6 +1030,7 @@ impl Core {
                     }
                     match seen.result {
                         Ok(_) => {
+                            self.drop_part(&blob);
                             match self.db.note_community_fetched(community, &blob, now_ms()) {
                                 // Transfers by cause (ADR 0047, amended
                                 // 2026-12-10), while nobody's copies are
@@ -1055,6 +1057,11 @@ impl Core {
                                 seen.failure.unwrap_or(crate::store::DownloadFailure::Other),
                                 seen.attempts,
                             ));
+                            // What came is kept for the next try, counted
+                            // in the budget (ADR 0047, amended 2026-12-11).
+                            if why.is_some() {
+                                self.keep_part(community, &blob, size).await;
+                            }
                             // It waits behind the files not failed on
                             // (part F), unless a source answered busy: a
                             // holder busy now isn't a file nobody can send.
@@ -1079,6 +1086,7 @@ impl Core {
                         }
                     }},
                     () = self.until_inactive(community) => {
+                        self.drop_part(&blob);
                         diag.fetch(Fetch::Stopped);
                         log.push(|| crate::standing_events::StandingEvent::FileNotDone {
                             community: *community,

@@ -423,6 +423,16 @@ pub enum CommunityDecision {
         wanted: Option<BlobHash>,
         at_ms: i64,
     },
+    /// What a stopped fetch left of a file, let go (ADR 0047, amended
+    /// 2026-12-11): stalled, for `wanted`'s room, or with none `wanted` as
+    /// the community was left or fell behind on its records.
+    PartLetGo {
+        community: CommunityId,
+        blob: BlobHash,
+        bytes: u64,
+        wanted: Option<BlobHash>,
+        at_ms: i64,
+    },
     /// Hosts an author's node named for a file it answered busy for (ADR
     /// 0047, part E), from `author`, its media endpoint.
     Named {
@@ -517,6 +527,9 @@ pub(crate) fn mark(set: &Mutex<BTreeSet<CommunityId>>, community: &CommunityId, 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Share {
     pub held: u64,
+    /// Of `held`, what stopped fetches left of files (ADR 0047, amended
+    /// 2026-12-11): counted as copies are, but no record takes their room.
+    pub parts: u64,
     pub share: u64,
     /// Its records and files held, and the files it would fetch, those
     /// under the target, within the owner's cap on it.
@@ -726,6 +739,8 @@ impl Core {
             if sub.state == SubscriptionState::Checking {
                 continue;
             }
+            // What stopped fetches left counts as held.
+            let parts = self.part_bytes(&sub.community);
             // Under ADR 0051's variants B to E, only eligible files with a
             // known holder are wanted.
             let (media, media_want) = if !self.sim.community_counting {
@@ -733,11 +748,12 @@ impl Core {
                 // opened files it lacks.
                 let held = self.db.community_held_bytes(&sub.community)?;
                 let since = now - self.sim.community_new_for.as_millis() as i64;
+                // What they lack: their parts are counted as held.
                 let wanted: u64 = self
                     .db
                     .distribution_wanted(&sub.community, since, usize::MAX)?
                     .iter()
-                    .map(|w| w.size)
+                    .map(|w| w.size - self.part_bytes_of(&sub.community, &w.blob).min(w.size))
                     .sum();
                 // A newcomer's first fill wants the files it found too.
                 let found = self.fill_wanted_bytes(&sub.community)?;
@@ -760,16 +776,23 @@ impl Core {
             let want = if sub.behind {
                 limit.unwrap_or(quota)
             } else {
-                records.all + media_want
+                records.all + media_want + parts
             }
             .min(limit.unwrap_or(u64::MAX));
-            rows.push((sub.community, media + records.all, want, records, limit));
+            rows.push((
+                sub.community,
+                media + parts + records.all,
+                want,
+                records,
+                limit,
+                parts,
+            ));
         }
         let wants: Vec<(CommunityId, u64)> = rows.iter().map(|r| (r.0, r.2)).collect();
         let shares = shares_of(&wants, quota);
         let total: u64 = rows.iter().map(|r| r.1).sum();
         let mut out = HashMap::new();
-        for (c, held, want, records, limit) in rows {
+        for (c, held, want, records, limit, parts) in rows {
             let more: Vec<(CommunityId, u64)> = wants
                 .iter()
                 .map(|&(o, w)| (o, if o == c { limit.unwrap_or(quota) } else { w }))
@@ -779,6 +802,7 @@ impl Core {
                 c,
                 Share {
                     held,
+                    parts,
                     share: shares.get(&c).copied().unwrap_or(0),
                     want,
                     ceiling,
@@ -806,6 +830,7 @@ impl Core {
         self.db
             .prune_use(now, self.sim.community_new_for.as_millis() as i64)?;
         self.db.prune_failed(now)?;
+        self.fit_parts()?;
         let mut freed = Vec::new();
         let floor = self.community_room.floor.load(Ordering::Relaxed);
         let under = self.store.disk_free().is_some_and(|free| free < floor);
@@ -816,6 +841,8 @@ impl Core {
             && free < floor
         {
             let mut need = floor - free;
+            // What stopped fetches left goes first: no one can use it yet.
+            need = need.saturating_sub(self.let_go_parts(None, need));
             let mut held = Vec::new();
             for sub in self.db.subscriptions()? {
                 for f in self.db.held_for(&sub.community, now)? {
@@ -913,7 +940,10 @@ impl Core {
                 continue;
             }
             if must {
-                let mut held = s.held;
+                // What stopped fetches left goes before any copy.
+                let mut held = s
+                    .held
+                    .saturating_sub(self.let_go_parts(Some(c), s.held - s.share));
                 for f in self.db.held_for(c, now)? {
                     if held <= s.share {
                         break;

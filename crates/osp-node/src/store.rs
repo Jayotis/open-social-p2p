@@ -715,6 +715,18 @@ impl ContentStore {
         Ok(KeptPartial(tag))
     }
 
+    /// The checked bytes of `hash` here, all of it or what a stopped fetch
+    /// left.
+    pub(crate) async fn present_bytes(&self, hash: &BlobHash) -> Result<u64> {
+        let request = Arc::new(GetRequest::blob(to_hash(hash)));
+        Ok(self
+            .store
+            .remote()
+            .local_for_request(request)
+            .await?
+            .local_bytes())
+    }
+
     /// Checks that `source` serves a blob we hold, as it says it does (doc
     /// 13): asks it for one 1 KiB chunk picked at random, which is checked
     /// against the hash as it arrives. A node without the blob can't send

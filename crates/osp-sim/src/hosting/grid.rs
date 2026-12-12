@@ -537,6 +537,9 @@ fn log(
         CommunityDecision::TurnedOver { blob, at_ms, .. } => {
             (l.kind, l.file, l.hour) = ("turned_over".into(), file(&blob), hour_of(at_ms))
         }
+        CommunityDecision::PartLetGo { blob, at_ms, .. } => {
+            (l.kind, l.file, l.hour) = ("part_let_go".into(), file(&blob), hour_of(at_ms))
+        }
         CommunityDecision::OwnKept { blob, at_ms, .. } => {
             (l.kind, l.file, l.hour) = ("own_kept".into(), file(&blob), hour_of(at_ms))
         }
