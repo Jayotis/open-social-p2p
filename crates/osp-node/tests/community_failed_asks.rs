@@ -96,13 +96,16 @@ fn picks(node: &Node) -> (Vec<BlobHash>, Vec<(BlobHash, bool)>) {
 ///
 /// Bob posts b once the 2 hours are over: it comes first, before the
 /// failed files, whose sources each get a second ask and wait 4 hours; a
-/// third waits 8. Bob's claim of t6 lifts it back in its place, and his
-/// posts arriving every round don't starve the failed files: every 4th
-/// round the first place goes to the one tried longest ago.
+/// third waits 8. Bob's posts arriving every round don't starve the
+/// failed files: every 4th round the first place goes to the one tried
+/// longest ago. Bob's claim of another troll file lifts it back in its
+/// place.
 ///
 /// Alice is back and posts n: her node's waits end at once, and Kim's node
 /// fetches n and the troll's files from it, the one Kim opened first, the
-/// rest once their own waits are over (ADR 0047, amended 2026-12-11).
+/// rest once their own waits are over (ADR 0047, amended 2026-12-11). The
+/// guard's pick brought nothing, so it waits on its own then, and a claim
+/// doesn't end that wait: the files claimed and opened are two others.
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
     osp_node::community::set_network_wait(Duration::from_secs(1));
@@ -204,7 +207,7 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
     // first place goes to the failed file tried longest ago.
     osp_proto::clock::advance(8 * HOUR);
     let before = failures(&kim);
-    let mut left = None;
+    let (mut left, mut guarded) = (None, None);
     for r in 0..4 {
         let older = post(&bob, &id, root, &format!("s{r}0"), 16).await;
         post(&bob, &id, root, &format!("s{r}1"), 16).await;
@@ -217,6 +220,7 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
             );
             assert_eq!(fetched.len(), 2);
             left = Some(older);
+            guarded = Some(failed[0].0);
             break;
         }
         assert!(failed.is_empty(), "round {r}: a failed file took a place");
@@ -230,31 +234,40 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
         (1, 1)
     );
     let left = left.expect("no guard round in 4");
+    // Which one the guard picked depends on milliseconds. It brought
+    // nothing, so that file waits on its own now: the claim and the
+    // opening below are for two others.
+    let guarded = guarded.unwrap();
+    let others: Vec<_> = t.iter().filter(|f| f.blob != guarded).collect();
+    let (opened, claimed) = (others[0], others[others.len() - 1]);
 
-    // Fresh word: Bob's node claims t6, which is back in its place among
+    // Fresh word: Bob's node claims one, which is back in its place among
     // the files not failed on, before the failed files. His node doesn't
     // hold it, so it fails again.
     let bobs = media(&bob).await;
-    kim.note_community_claim(&id, &t[5].blob, &bobs).unwrap();
+    kim.note_community_claim(&id, &claimed.blob, &bobs).unwrap();
     assert_eq!(failures(&kim).lifted_claim, 1);
     kim.pull_communities().await.unwrap();
     let (fetched, failed) = picks(&kim);
-    assert_eq!(fetched, [left.blob, t[5].blob]);
+    assert_eq!(fetched, [left.blob, claimed.blob]);
     assert!(failed.is_empty(), "picked as failed: {failed:?}");
-    assert!(!held(&kim, &t[5].blob).await);
+    assert!(!held(&kim, &claimed.blob).await);
 
     // Alice is back and posts n. Her node's waits end at once: Kim opens
-    // t1, which comes first, then n, then the rest of the troll's files,
-    // once their own waits are over.
+    // another troll file, which comes first, then n, then the rest of the
+    // troll's files, once their own waits are over.
     assert!(net.set_online(alices, true));
     let n = post(&alice, &id, root, "n", 1024).await;
     bob.pull_communities().await.unwrap();
-    kim.open_community_file(&id, &t[0].blob).unwrap();
+    kim.open_community_file(&id, &opened.blob).unwrap();
     kim.pull_communities().await.unwrap();
     assert!(failures(&kim).ended_author_back >= 1);
     let (fetched, _) = picks(&kim);
-    assert_eq!(fetched[..2], [t[0].blob, n.blob]);
-    assert!(held(&kim, &t[0].blob).await, "the opened file didn't come");
+    assert_eq!(fetched[..2], [opened.blob, n.blob]);
+    assert!(
+        held(&kim, &opened.blob).await,
+        "the opened file didn't come"
+    );
     assert!(held(&kim, &n.blob).await, "n didn't come");
     // Each fetch of theirs that brought nothing made them wait longer, up
     // to 8 hours, and her post is no evidence they exist (ADR 0047,
