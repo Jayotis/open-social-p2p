@@ -476,6 +476,7 @@ impl ContentStore {
             attempts: tally.attempts,
             per_source: std::mem::take(&mut tally.per_source),
             partial: std::mem::take(&mut tally.partial),
+            sent: std::mem::take(&mut tally.sent),
         }
     }
 
@@ -1992,6 +1993,8 @@ pub(crate) struct Observed {
     /// header and then lacked a chunk: a partial copy, not an attributable
     /// "not hosting" (ADR 0051).
     pub partial: Vec<EndpointId>,
+    /// The checked bytes each node that sent any sent.
+    pub sent: Vec<(EndpointId, u64)>,
 }
 
 impl Tally {

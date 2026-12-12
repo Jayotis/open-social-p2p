@@ -101,7 +101,8 @@ fn picks(node: &Node) -> (Vec<BlobHash>, Vec<(BlobHash, bool)>) {
 /// round the first place goes to the one tried longest ago.
 ///
 /// Alice is back and posts n: her node's waits end at once, and Kim's node
-/// fetches n and the troll's files from it, the one Kim opened first.
+/// fetches n and the troll's files from it, the one Kim opened first, the
+/// rest once their own waits are over (ADR 0047, amended 2026-12-11).
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
     osp_node::community::set_network_wait(Duration::from_secs(1));
@@ -243,7 +244,8 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
     assert!(!held(&kim, &t[5].blob).await);
 
     // Alice is back and posts n. Her node's waits end at once: Kim opens
-    // t1, which comes first, then n, then the rest of the troll's files.
+    // t1, which comes first, then n, then the rest of the troll's files,
+    // once their own waits are over.
     assert!(net.set_online(alices, true));
     let n = post(&alice, &id, root, "n", 1024).await;
     bob.pull_communities().await.unwrap();
@@ -254,6 +256,10 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
     assert_eq!(fetched[..2], [t[0].blob, n.blob]);
     assert!(held(&kim, &t[0].blob).await, "the opened file didn't come");
     assert!(held(&kim, &n.blob).await, "n didn't come");
+    // Each fetch of theirs that brought nothing made them wait longer, up
+    // to 8 hours, and her post is no evidence they exist (ADR 0047,
+    // amended 2026-12-11: a file's own wait).
+    osp_proto::clock::advance(8 * HOUR);
     for _ in 0..4 {
         kim.pull_communities().await.unwrap();
     }

@@ -4,7 +4,7 @@
 
 ## Amendment (2026-12-11): records before copies, the owner first, and a file's own wait
 
-**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). Room in order, what counts as use and when copies go are built ([room in order](#as-built-room-in-order), [what counts as use](#as-built-what-counts-as-use), [when copies go](#as-built-when-copies-go), [a stopped transfer's part](#as-built-a-stopped-transfers-part)); the rest comes in separate PRs, in the [order of work](#order-of-work).
+**Decided by the maintainer the same day:** [the answers](#the-maintainers-answers-2026-12-11). All of it is built ([room in order](#as-built-room-in-order), [what counts as use](#as-built-what-counts-as-use), [when copies go](#as-built-when-copies-go), [a stopped transfer's part](#as-built-a-stopped-transfers-part), [a file's own wait](#as-built-a-files-own-wait)); the small worlds come next, in the [order of work](#order-of-work).
 
 ### Why
 
@@ -175,6 +175,25 @@ Node tests: `a_fetch_nobody_sends_lets_nothing_go` and `a_fetch_that_stops_frees
 - **The record.** Each part let go is recorded (`PartLetGo`, with the file it made room for, if any), and counted in the distribution diagnostic: parts kept, and parts let go with their bytes. The owner's view counts parts in what a community holds.
 
 Node test: `a_stopped_fetch_keeps_its_part_and_a_stalled_one_goes_first`, in a file of its own as it moves the test clock. Its first run found the case of a stalled part whose own file is tried in the same round, after the file whose room counts on it: the part went for that room while its own file resumed from it, which put the budget over by the part. The test fails with either rule turned off: stalled parts first, or a part whose file may be tried left out.
+
+### As built: a file's own wait
+
+- **A cycle asks at most a set number of sources.** One fetch of a community file asks at most `SimSettings::community_cycle_sources` sources, 8 by default, in the order they're ranked: known holders, a few peers at random, the hosts the author's node named, then the authors' nodes.
+- **A fetch that brought nothing makes the file wait.** That is a fetch where some source was asked, none sent a checked byte and none was busy. No source is asked for the file until its wait ends, not even one never asked. The wait is `community_file_wait` (15 minutes by default), doubled after each such fetch up to `community_file_wait_cap` (8 hours). A fetch with a source busy adds nothing, and nor does one where a source sent part of the file before it stopped.
+  - The wait sits apart from the failed file's place behind the rest (part F). A claim or a name from the author's node puts a failed file back in its place, as before, but ends neither the file's own wait nor the doubling.
+  - It goes when the file comes, a week after its last fetch that brought nothing, or when the community is left.
+  - Files the owner opened wait the same way. The starvation guard picks only among files not waiting.
+- **Credible evidence.** Each source that sent checked bytes of a file in a fetch that didn't complete counts once, by community. Evidence from a source not counted before ends the file's wait at once. The same source's again ends nothing. The doubling built up stays: the next fetch that brings nothing waits longer.
+  - In ordinary distribution today, nothing brings evidence while a file waits. No piece check of a claim runs, and a waiting file isn't fetched. So for now evidence comes only from a fetch before the wait, and serves the short waits. Whether a claim should be piece-checked, a busy holder's say, is the maintainer's to decide once the small worlds show whether evidence comes soon enough.
+- **Short waits.** While a post published in the last 7 days names the file and the node holds evidence of it, a peer's "not held" makes it wait `community_short_wait` (15 minutes), not the 2 hours. That happens `community_short_waits` times at most for the file (3). Short waits count no strike: the first ordinary wait after them is the one the peer's strikes say. A failure to reach a peer still waits as before.
+- **The record.** The failed-ask diagnostic counts fetches cut to the cycle's sources, fetches that brought nothing, picks passed over as the file waited, sources first counted as evidence and waits they ended, and short waits.
+- All five numbers are starting values the small worlds choose.
+
+Node tests:
+- `a_file_waits_after_a_fetch_that_brought_nothing`, in a file of its own as it moves the test clock. It fails with the file's wait turned off, and with the short waits turned off.
+- Database tests for the doubling and the cap, for evidence ending a wait once per source, and for the short waits' bound and strikes.
+- A unit test for which fetches brought nothing.
+- Two earlier tests now say how a file's own wait meets them. In `community_failed_asks`, the troll's files come once 8 hours pass, as each fetch of theirs that brought nothing made them wait longer, and Alice's new post is no evidence they exist. `community_sources`' test of a file no peer holds runs Kim's node with no file's own wait: it tests what a source's word does alone, and with the wait the file would wait 15 minutes after Bob's no, claim or not.
 
 ## Amendment (2026-12-10): ordinary distribution now, preservation later
 

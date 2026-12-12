@@ -830,6 +830,7 @@ impl Core {
         self.db
             .prune_use(now, self.sim.community_new_for.as_millis() as i64)?;
         self.db.prune_failed(now)?;
+        self.db.prune_file_waits(now)?;
         self.fit_parts()?;
         let mut freed = Vec::new();
         let floor = self.community_room.floor.load(Ordering::Relaxed);
