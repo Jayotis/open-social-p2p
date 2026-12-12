@@ -2700,6 +2700,13 @@ impl Node {
         self.core.introductions.introducing(community)
     }
 
+    /// Whether `community`'s ordinary records were passed over for room,
+    /// and it waits for room to fetch them (ADR 0047, amended 2026-12-11,
+    /// room in order). For `osp-sim`.
+    pub fn community_behind(&self, community: &CommunityId) -> Result<bool> {
+        self.core.db.behind(community)
+    }
+
     /// The estimating checks this node has had today (UTC), and the files
     /// that have had their 2. For `osp-sim`.
     pub fn community_checks_today(&self) -> Result<(u64, u64)> {

@@ -363,6 +363,7 @@ fn report(runs: &BTreeMap<Case, Run>) -> String {
         not_starved(&mut out, r);
     }
     catalogue(&mut out, runs);
+    room(&mut out, runs);
     out
 }
 
@@ -731,6 +732,57 @@ fn not_starved(out: &mut String, r: &Run) {
 /// The whole catalogue (for 9b): the most files with no reachable copy at
 /// any hour's end, and at the run's end, files with no reachable copy and
 /// with no copy held anywhere.
+/// Room, records and waits over the whole run, by case (ADR 0047, amended
+/// 2026-12-11); each run's own report has them by day.
+fn room(out: &mut String, runs: &BTreeMap<Case, Run>) {
+    let _ = writeln!(
+        out,
+        "\n## Room, records and waits (ADR 0047, amended 2026-12-11)\n\nOver the whole run; each run's own report has them by day, with the numbers it ran with. Copies let go for records; for wanted files, and of those whose file hadn't come by the end. Records passed over (the owner's own refused). Subscriptions behind: the most in an hour, and the hours with any. Wanted files no copy could go for. Parts let go. Fetches cut to the cycle's sources; files waited; evidence; short waits.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Run | For records | For wanted files (not come) | Records passed over (own refused) | Behind: most / hours | No room | Parts let go | Cycles cut | Files waited | Evidence | Short waits |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    for (case, r) in runs {
+        let all = r
+            .hours
+            .iter()
+            .fold(osp_node::community::CommunityDiag::default(), |a, h| {
+                a.plus(&h.diag)
+            });
+        let (x, f) = (all.distribution, all.failures);
+        let wanted: usize = r
+            .saved
+            .days_seen
+            .iter()
+            .map(|d| {
+                let g = &d.decisions.let_go_for;
+                g.new + g.opened + g.fill + g.other
+            })
+            .sum();
+        let most = r.hours.iter().map(|h| h.behind).max().unwrap_or(0);
+        let hours = r.hours.iter().filter(|h| h.behind > 0).count();
+        let _ = writeln!(
+            out,
+            "| {case} | {} | {wanted} ({}) | {} ({}) | {most} / {hours} | {} | {} | {} | {} | {} | {} |",
+            x.for_records,
+            r.saved.let_go_waiting,
+            x.records_passed_over,
+            x.own_refused,
+            x.no_room,
+            x.parts_let_go,
+            f.cycles_cut,
+            f.file_waits_begun,
+            f.evidence,
+            f.short_waits
+        );
+    }
+}
+
 fn catalogue(out: &mut String, runs: &BTreeMap<Case, Run>) {
     let _ = writeln!(out, "\n## The whole catalogue\n");
     let _ = writeln!(
