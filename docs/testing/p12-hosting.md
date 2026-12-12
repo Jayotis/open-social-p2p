@@ -1030,4 +1030,23 @@ What they found:
 - **A defect in the stalled part, fixed.** A part that had stalled still stayed whenever some ready peer might send its file, even while the file waited out its own wait and so couldn't be tried. In a community of any size some ready peer always might, so the 6 hours would almost never have taken effect. The amendment says a stalled part stays only if its own file may be tried in that round. Now a part whose file is waiting goes as stalled. The test fails without the fix: Kim's node let file 1 go and kept the part.
 - **Seen in passing, not changed:** a node with no ready peer for a community picks files but fetches none that round. It asks neither the authors' nodes nor the named hosts, though they don't depend on its peers, and the trace records the pick as a fetch. It came up as Alice's node, the test's only other peer, was away. Whether it matters is for the maintainer.
 
-Next: part 8's 100-subscriber troll case and its control, on the corrected code.
+Next: [part 8's 100-subscriber troll case and its control, on the corrected code](#the-troll-at-100-subscribers-on-the-corrected-code-2026-12-12).
+
+### The troll at 100 subscribers, on the corrected code (2026-12-12)
+
+The small worlds' troll case at 100 subscribers missed its mark. This repeats it and its control on main at 2500b8e, with authors in turn, a busy source left out counted as busy, and the stalled-part fix. The world is the same: seed 7, 5 days, part 8's clock, each author on a subscriber's 11 MB budget. The run as is came first, then the troll, one after the other on an idle machine, pinned to 6 cores, with the trace on. They took 53 and 61 minutes. The kernel log showed no crashes. Like the small worlds, this is exploratory, not the measured run.
+
+| Run | Code | Median as is | 90th as is | Median, troll | 90th, troll | Mark |
+| --- | --- | --- | --- | --- | --- | --- |
+| Small world (12-11) | dbc8601 | 27 | 30 | 27 | 54 | **Missed** |
+| Trace (12-12) | dbc8601, traced | – | – | 27 | 36 | – |
+| Corrected (12-12) | 2500b8e | 18 | 24 | 18 | 24 | Met (allowed 33 / 39) |
+
+Minutes from a post to 95% of the subscribers online, for the 4 other authors' 46 files posted from hour 50. None failed to get there.
+
+- **The troll costs little: met.** On its worst day, day 2, the troll's run had 679 failed asks per subscriber online, against 266 as is. The small world had 737 against 238.
+- **New posts came faster as is too.** In the small world, files waited 8,438 times in the run as is. Here they waited 448 times on their own and 7,937 times for a busy source. Most new posts that waited were waiting for their author's node at its upload limit. Now a post waits only until that node's busy delay ends, not 15 minutes and then 30.
+- **Three posts were still slow with the troll.** Three files posted at hours 50 and 51, as Tom posted his 20, took 42 minutes against 18 to 24 as is. At each subscriber they reached late, the first fetches brought nothing and the file waited. After that it was a failed file, behind the new posts the node hadn't tried. By then only Tom's files hadn't been tried, so with no other author waiting, his turns took both fetches of each round until each of his 20 had been tried once, about half an hour. Most of the three files came right after that; a few sooner, as a peer's claim put them back in their place. This is the priority of a new post's failed first fetch, which the maintainer deferred on 12-12. The mark was met with it.
+- **The small world's slow posts at hours 88 and 105 weren't slower than as is this time.**
+
+Next: the measured runs, part 8 and then part 1, on the same binary.
