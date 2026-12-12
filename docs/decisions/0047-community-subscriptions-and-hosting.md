@@ -103,6 +103,17 @@ To trace what's still open, the nodes record:
 
 The harness reports them by day.
 
+**As built in the harness (2026-12-11).** Each `osp-hosting fails` run's report has a section "Room, records and waits", by day. The part's report sums it by case. It shows:
+- copies let go for a record's room, or for a wanted file's by why that file was wanted;
+- whether each such file came: fetched, or here already as a copy let go but not yet collected, held again with no source asked;
+- records passed over, and the owner's own refused;
+- subscriptions behind at each hour's end;
+- wanted files with no room;
+- parts kept and let go;
+- fetches cut to the cycle's sources, file waits, evidence and short waits.
+
+The six numbers are options of `osp-hosting fails`, saved with each run, and so is the authors' budget (`--author-quota-mb`), so a run can check the owner's own post with a subscriber's budget.
+
 ### Order of work
 
 1. Part 8's harness ([#453](https://github.com/Jayotis/open-social-p2p/pull/453)), reporting a comparison with a control that never reached the target as inconclusive, never met.

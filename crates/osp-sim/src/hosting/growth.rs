@@ -159,6 +159,61 @@ pub struct Settings {
     /// Part 8's world and case (`fails`): more authors, and the troll or
     /// Alice's outage.
     pub fails: Option<Case>,
+    /// Part 8's authors' and Tom's community budget, in MB.
+    pub author_quota_mb: u64,
+    /// The file's own wait, the source waits and the stalled part.
+    pub waits: Waits,
+}
+
+/// What a fetch asks and how long a file and a part wait (ADR 0047, amended
+/// 2026-12-11): the node's own numbers unless set, as the small worlds
+/// choose them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waits {
+    /// The most sources one fetch asks.
+    pub cycle_sources: usize,
+    /// A file's first wait after a fetch that brought nothing, and the
+    /// longest, in minutes.
+    pub file_wait_mins: u64,
+    pub file_wait_cap_mins: u64,
+    /// A source's short wait after "not held" for a new post's file known
+    /// to exist, in minutes, and how many it gets for one file.
+    pub short_wait_mins: u64,
+    pub short_waits: u32,
+    /// How long a part goes with no new bytes before it's stalled, in
+    /// minutes.
+    pub part_stall_mins: u64,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        let s = SimSettings::default();
+        let mins = |d: Duration| d.as_secs() / 60;
+        Waits {
+            cycle_sources: s.community_cycle_sources,
+            file_wait_mins: mins(s.community_file_wait),
+            file_wait_cap_mins: mins(s.community_file_wait_cap),
+            short_wait_mins: mins(s.community_short_wait),
+            short_waits: s.community_short_waits,
+            part_stall_mins: mins(s.community_part_stall),
+        }
+    }
+}
+
+impl Waits {
+    /// `settings` with these numbers.
+    pub fn apply(&self, settings: SimSettings) -> SimSettings {
+        let mins = |m: u64| Duration::from_secs(m * 60);
+        SimSettings {
+            community_cycle_sources: self.cycle_sources,
+            community_file_wait: mins(self.file_wait_mins),
+            community_file_wait_cap: mins(self.file_wait_cap_mins),
+            community_short_wait: mins(self.short_wait_mins),
+            community_short_waits: self.short_waits,
+            community_part_stall: mins(self.part_stall_mins),
+            ..settings
+        }
+    }
 }
 
 impl Settings {
@@ -267,6 +322,10 @@ pub struct Hour {
     pub introducing: usize,
     #[serde(default)]
     pub introducing_settled: usize,
+    /// Nodes whose subscription was behind on its records at the hour's
+    /// end, online or not (ADR 0047, amended 2026-12-11, room in order).
+    #[serde(default)]
+    pub behind: usize,
 }
 
 /// One hour's sampled fetches: reachability, as a node outside the
@@ -375,6 +434,10 @@ pub struct Decisions {
     /// Copies turnover let go, by what last counted as their use.
     #[serde(default)]
     pub let_go: ByUse,
+    /// Copies let go, by what they made room for, and those whose wanted
+    /// file came whole in the day (ADR 0047, amended 2026-12-11).
+    #[serde(default)]
+    pub let_go_for: LetGoFor,
     /// Files the owners opened (4.6 as amended).
     #[serde(default)]
     pub opens: Opens,
@@ -439,6 +502,21 @@ impl ByUse {
     }
 }
 
+/// Copies let go, by what they made room for (ADR 0047, amended
+/// 2026-12-11): a checked record, as records come before copies; or a
+/// wanted file, by why the node wanted it (other: a reason the harness
+/// didn't see). `came`: copies let go for files that came to the node
+/// that day, fetched or here already.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct LetGoFor {
+    pub record: usize,
+    pub new: usize,
+    pub opened: usize,
+    pub fill: usize,
+    pub other: usize,
+    pub came: usize,
+}
+
 /// What the harness follows of each node's fetches, to count sends by why
 /// they were wanted and each copy's last use (ADR 0047, part F).
 #[derive(Default)]
@@ -447,9 +525,29 @@ struct Uses {
     wanted: HashMap<(usize, BlobHash), FetchWhy>,
     /// Each node's copies' last use.
     last: HashMap<(usize, BlobHash), Use>,
+    /// Copies each node let go for each wanted file that hasn't come to it
+    /// yet.
+    making_room: HashMap<(usize, BlobHash), usize>,
 }
 
 impl Uses {
+    /// What each node holds at an hour's end, by file: a file copies were
+    /// let go for has come once its node holds it, whichever way. One here
+    /// already whole, a copy let go but not yet collected, is held again
+    /// with no source asked, so no attempt says it came.
+    fn held(&mut self, held: &[Bits], by_blob: &HashMap<BlobHash, usize>, day: &mut Decisions) {
+        self.making_room.retain(|&(n, b), copies| {
+            let came = held
+                .get(n)
+                .zip(by_blob.get(&b))
+                .is_some_and(|(h, &f)| h.contains(f));
+            if came {
+                day.let_go_for.came += *copies;
+            }
+            !came
+        });
+    }
+
     /// `by`'s decision `d`, before it's tallied.
     fn note(
         &mut self,
@@ -472,6 +570,7 @@ impl Uses {
                 ..
             } if outcome == "Completed" => {
                 let why = self.wanted.get(&(by, *blob)).copied();
+                day.let_go_for.came += self.making_room.remove(&(by, *blob)).unwrap_or(0);
                 let s = &mut day.sends;
                 match why {
                     Some(FetchWhy::New) => s.new += 1,
@@ -499,8 +598,27 @@ impl Uses {
                 };
                 self.last.insert((by, *blob), used);
             }
-            CommunityDecision::TurnedOver { blob, .. } => {
+            CommunityDecision::TurnedOver {
+                blob,
+                for_record,
+                wanted,
+                ..
+            } => {
                 day.let_go.note(self.last.remove(&(by, *blob)));
+                let g = &mut day.let_go_for;
+                match wanted {
+                    _ if *for_record => g.record += 1,
+                    Some(w) => {
+                        match self.wanted.get(&(by, *w)) {
+                            Some(FetchWhy::New) => g.new += 1,
+                            Some(FetchWhy::Opened) => g.opened += 1,
+                            Some(FetchWhy::Fill) => g.fill += 1,
+                            _ => g.other += 1,
+                        }
+                        *self.making_room.entry((by, *w)).or_default() += 1;
+                    }
+                    None => g.other += 1,
+                }
             }
             _ => {}
         }
@@ -753,6 +871,17 @@ pub struct Saved {
     /// Part 8's case and what it saw (`fails`).
     #[serde(default)]
     pub fails: Option<Seen>,
+    /// Part 8's authors' and Tom's community budget, in MB: 0 in runs
+    /// before it was kept, which gave them `fails::AUTHOR_QUOTA_MB`.
+    #[serde(default)]
+    pub author_quota_mb: u64,
+    /// The file's own wait, the source waits and the stalled part: none in
+    /// runs before they were built.
+    #[serde(default)]
+    pub waits: Option<Waits>,
+    /// Copies let go for wanted files that hadn't come by the run's end.
+    #[serde(default)]
+    pub let_go_waiting: usize,
 }
 
 fn yes() -> bool {
@@ -785,7 +914,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         community_room_files: s.room_files,
         community_file_copies_an_hour: s.file_copies,
         community_hosting_notes: s.notifications,
-        ..SimSettings::default()
+        ..s.waits.apply(SimSettings::default())
     };
     let homes = s.dir.join("homes");
     let mut peers: Vec<Peer> =
@@ -795,7 +924,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut ready: BTreeMap<usize, Peer> = BTreeMap::new();
     if s.fails.is_some() {
         for n in 1..=fails::TOM {
-            let room = fails::AUTHOR_QUOTA_MB;
+            let room = s.author_quota_mb;
             let peer = Peer::start(&homes, &net, &name(n), room, settings.clone()).await?;
             ready.insert(n, peer);
         }
@@ -820,6 +949,12 @@ pub async fn run(s: &Settings) -> Result<String> {
         notifications: s.notifications && !s.counts(),
         opens: s.opens(),
         fails: s.fails.map(Seen::new),
+        author_quota_mb: if s.fails.is_some() {
+            s.author_quota_mb
+        } else {
+            0
+        },
+        waits: Some(s.waits),
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -1253,6 +1388,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             .collect();
         last_holders.clone_from(&holders);
         last_online.clone_from(&online);
+        uses.held(&held, &by_blob, &mut decisions);
         // The late files: what each subscriber online knows of the files it
         // lacks, read without moving anything on.
         let mut lacked: HashMap<usize, Vec<LackedSeen>> = HashMap::new();
@@ -1334,6 +1470,10 @@ pub async fn run(s: &Settings) -> Result<String> {
                 introducing_settled += usize::from(!first_day);
             }
         }
+        let mut behind = 0;
+        for p in &peers {
+            behind += usize::from(p.node.community_behind(&community)?);
+        }
         let diag_now: Vec<CommunityDiag> = peers.iter().map(|p| p.node.community_diag()).collect();
         diag_hour_start.resize(diag_now.len(), CommunityDiag::default());
         for (&n, c) in saved.newcomers.iter_mut() {
@@ -1373,6 +1513,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             estimates: estimate,
             introducing,
             introducing_settled,
+            behind,
         };
         serde_json::to_writer(&mut hours_out, &h)?;
         hours_out.write_all(b"\n")?;
@@ -1498,6 +1639,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             saved.kept_at_end.note(uses.last.get(&(n, blob)).copied());
         }
     }
+    saved.let_go_waiting = uses.making_room.values().sum();
     saved.late.pairs = follow.pairs();
     saved.late.let_go = follow.let_go();
 
@@ -2659,6 +2801,7 @@ fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
     } else {
         distribution_table(out, &days);
         failures_section(out, saved, hours, &days);
+        room_section(out, saved, hours, &days);
     }
     let at6 = copies_after(saved, hours, 6);
     let at24 = copies_after(saved, hours, 24);
@@ -2835,6 +2978,104 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
         n.not_hosting,
         n.unreachable,
         n.busy
+    );
+}
+
+/// Room, records and waits (ADR 0047, amended 2026-12-11), by day: what
+/// copies were let go for, and whether the files they made room for came;
+/// records passed over and the owner's own refused; subscriptions behind on
+/// their records; stopped transfers' parts; and the file's own wait.
+fn room_section(
+    out: &mut String,
+    saved: &Saved,
+    hours: &[Hour],
+    days: &BTreeMap<i64, CommunityDiag>,
+) {
+    let _ = writeln!(
+        out,
+        "\n### Room, records and waits (ADR 0047, amended 2026-12-11)\n"
+    );
+    match saved.waits {
+        Some(w) => {
+            let _ = writeln!(
+                out,
+                "A fetch asks at most {} sources. A file waits {} minutes after a fetch that brought nothing, doubled after each up to {} minutes. A new post's file known to exist gets {} short source waits of {} minutes. A part is stalled after {} minutes with no new bytes.{}\n",
+                w.cycle_sources,
+                w.file_wait_mins,
+                w.file_wait_cap_mins,
+                w.short_waits,
+                w.short_wait_mins,
+                w.part_stall_mins,
+                match saved.author_quota_mb {
+                    0 => String::new(),
+                    mb => format!(" The authors' and Tom's community budget: {mb} MB."),
+                }
+            );
+        }
+        None => {
+            let _ = writeln!(out, "A run from before the file's own wait.\n");
+        }
+    }
+    let _ = writeln!(
+        out,
+        "Copies let go for a record's room, or for a wanted file's by why it was wanted, and those whose file came that day: fetched, or here already whole as a copy let go but not yet collected, held again with no source asked. Records passed over for room, and the owner's own refused. Subscriptions behind on their records at the day's last hour, and the most in any hour. Wanted files no copy could go for. Parts of stopped transfers kept, and let go with their MB. Fetches cut to the cycle's sources; fetches that brought nothing, and picks passed over as the file waited; sources first counted as evidence, and the waits they ended; short waits.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Let go for: record / new / opened / fill / other | Their file came | Records passed over (own refused) | Behind: day's end / most | No room | Parts kept / let go (MB) | Cycles cut | Files waited / picks passed over | Evidence / waits ended | Short waits |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let mut behind: BTreeMap<i64, (usize, usize)> = BTreeMap::new();
+    for h in hours {
+        let b = behind.entry(h.hour / 24).or_default();
+        *b = (h.behind, b.1.max(h.behind));
+    }
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    for d in &saved.days_seen {
+        let c = days.get(&d.day).copied().unwrap_or_default();
+        let (x, f) = (&c.distribution, &c.failures);
+        let g = &d.decisions.let_go_for;
+        let (end, most) = behind.get(&d.day).copied().unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "| {} | {} / {} / {} / {} / {} | {} | {} ({}) | {end} / {most} | {} | {} / {} ({:.0}) | {} | {} / {} | {} / {} | {} |",
+            d.day,
+            g.record,
+            g.new,
+            g.opened,
+            g.fill,
+            g.other,
+            g.came,
+            x.records_passed_over,
+            x.own_refused,
+            x.no_room,
+            x.parts_kept,
+            x.parts_let_go,
+            mb(x.parts_let_go_bytes),
+            f.cycles_cut,
+            f.file_waits_begun,
+            f.files_waiting,
+            f.evidence,
+            f.file_waits_ended,
+            f.short_waits
+        );
+    }
+    let all = days
+        .values()
+        .fold(CommunityDiag::default(), |a, c| a.plus(c));
+    let x = all.distribution;
+    let hours_behind = hours.iter().filter(|h| h.behind > 0).count();
+    let _ = writeln!(
+        out,
+        "\n- Copies let go for records: {} ({:.0} MB). Copies let go for wanted files that hadn't come by the run's end: {}. Hours with a subscription behind: {} of {}.",
+        x.for_records,
+        mb(x.for_records_bytes),
+        saved.let_go_waiting,
+        hours_behind,
+        hours.len()
     );
 }
 
@@ -3173,6 +3414,8 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         notifications: saved.notifications,
         opens: saved.opens,
         fails: None,
+        author_quota_mb: fails::AUTHOR_QUOTA_MB,
+        waits: saved.waits.unwrap_or_default(),
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -3207,7 +3450,78 @@ mod tests {
             notifications: true,
             opens: true,
             fails: None,
+            author_quota_mb: fails::AUTHOR_QUOTA_MB,
+            waits: Waits::default(),
         }
+    }
+
+    /// Each copy let go is counted by what it made room for: a record, or
+    /// a wanted file by why it was wanted; and as come once its file comes
+    /// whole to that node, not to another (ADR 0047, amended 2026-12-11).
+    #[test]
+    fn copies_let_go_are_counted_by_what_they_made_room_for() {
+        let community = CommunityId::from_bytes([1; 32]);
+        let blob = |n: u8| BlobHash::from_bytes([n; 32]);
+        let peer = iroh::SecretKey::from_bytes(&[9; 32]).public();
+        let fetch = |b: u8, why| CommunityDecision::Fetch {
+            community,
+            blob: blob(b),
+            copies: 0,
+            newest_ms: None,
+            claimed: 0,
+            why,
+            at_ms: 0,
+        };
+        let let_go = |b: u8, for_record, wanted: Option<u8>| CommunityDecision::TurnedOver {
+            community,
+            blob: blob(b),
+            used_ms: None,
+            for_record,
+            wanted: wanted.map(blob),
+            at_ms: 0,
+        };
+        let came = |b: u8| CommunityDecision::Attempt {
+            community,
+            blob: blob(b),
+            peer,
+            tier: osp_node::community::SourceTier::Confirmed,
+            outcome: "Completed".into(),
+            partial: false,
+            at_ms: 0,
+        };
+        let (mut uses, mut day) = (Uses::default(), Decisions::default());
+        let index = HashMap::new();
+        for (by, d) in [
+            (1, fetch(10, FetchWhy::New)),
+            (1, fetch(11, FetchWhy::Opened)),
+            (1, let_go(1, true, None)),
+            (1, let_go(2, false, Some(10))),
+            (1, let_go(3, false, Some(10))),
+            (1, let_go(4, false, Some(11))),
+            (1, let_go(5, false, Some(12))),
+            (2, came(10)),
+            (1, came(10)),
+        ] {
+            uses.note(&d, by, &index, &mut day);
+        }
+        let g = day.let_go_for;
+        assert_eq!(
+            (g.record, g.new, g.opened, g.fill, g.other),
+            (1, 2, 1, 0, 1)
+        );
+        assert_eq!(g.came, 2, "node 2's file isn't node 1's");
+        assert_eq!(uses.making_room.values().sum::<usize>(), 2);
+        // File 11 is held again with no attempt, as it was here already;
+        // file 12 isn't held by node 1, only by node 2.
+        let by_blob = HashMap::from([(blob(11), 0), (blob(12), 1)]);
+        let held = vec![
+            Bits::default(),
+            [0].into_iter().collect(),
+            [1].into_iter().collect(),
+        ];
+        uses.held(&held, &by_blob, &mut day);
+        assert_eq!(day.let_go_for.came, 3);
+        assert_eq!(uses.making_room.values().sum::<usize>(), 1);
     }
 
     #[test]

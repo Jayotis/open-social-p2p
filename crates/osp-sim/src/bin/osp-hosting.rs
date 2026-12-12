@@ -16,6 +16,45 @@ struct Cli {
     part: Part,
 }
 
+/// What a fetch asks and how long a file and a part wait (ADR 0047, amended
+/// 2026-12-11): the node's own numbers unless set.
+#[derive(clap::Args)]
+struct WaitArgs {
+    /// The most sources one fetch asks.
+    #[arg(long)]
+    cycle_sources: Option<usize>,
+    /// A file's first wait after a fetch that brought nothing, in minutes,
+    /// doubled after each up to `--file-wait-cap-mins`.
+    #[arg(long)]
+    file_wait_mins: Option<u64>,
+    #[arg(long)]
+    file_wait_cap_mins: Option<u64>,
+    /// A source's short wait after "not held" for a new post's file known
+    /// to exist, in minutes, and how many it gets for one file.
+    #[arg(long)]
+    short_wait_mins: Option<u64>,
+    #[arg(long)]
+    short_waits: Option<u32>,
+    /// How long a part goes with no new bytes before it's stalled, in
+    /// minutes.
+    #[arg(long)]
+    part_stall_mins: Option<u64>,
+}
+
+impl WaitArgs {
+    fn waits(&self) -> growth::Waits {
+        let d = growth::Waits::default();
+        growth::Waits {
+            cycle_sources: self.cycle_sources.unwrap_or(d.cycle_sources),
+            file_wait_mins: self.file_wait_mins.unwrap_or(d.file_wait_mins),
+            file_wait_cap_mins: self.file_wait_cap_mins.unwrap_or(d.file_wait_cap_mins),
+            short_wait_mins: self.short_wait_mins.unwrap_or(d.short_wait_mins),
+            short_waits: self.short_waits.unwrap_or(d.short_waits),
+            part_stall_mins: self.part_stall_mins.unwrap_or(d.part_stall_mins),
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Part {
     /// Part 1a, one cell: a target and a delay.
@@ -161,6 +200,13 @@ enum Part {
         /// provisional limit every part runs with.
         #[arg(long, default_value_t = 3)]
         file_copies: usize,
+        /// Part 8's authors' and Tom's community budget, in MB: Alice's
+        /// unless set, as the owner's own post was refused with a
+        /// subscriber's before ADR 0047's amendment of 2026-12-11.
+        #[arg(long, default_value_t = fails::AUTHOR_QUOTA_MB)]
+        author_quota_mb: u64,
+        #[command(flatten)]
+        waits: WaitArgs,
     },
     /// Part 8's report again, from the runs under `--dir`.
     FailsTable {
@@ -342,6 +388,8 @@ async fn main() -> Result<()> {
                 notifications: !no_notifications,
                 opens: !no_opens,
                 fails: None,
+                author_quota_mb: fails::AUTHOR_QUOTA_MB,
+                waits: growth::Waits::default(),
             };
             println!("{}", growth::run(&s).await?);
         }
@@ -355,8 +403,11 @@ async fn main() -> Result<()> {
             wait_secs,
             clock_start,
             file_copies,
+            author_quota_mb,
+            waits,
         } => {
             std::fs::create_dir_all(&dir)?;
+            let waits = waits.waits();
             for case in case.map_or(fails::Case::ALL.to_vec(), |c| vec![c]) {
                 let d = dir.join(case.to_string());
                 empty(&d)?;
@@ -378,6 +429,8 @@ async fn main() -> Result<()> {
                     notifications: true,
                     opens: true,
                     fails: Some(case),
+                    author_quota_mb,
+                    waits,
                 };
                 growth::run(&s).await?;
             }
