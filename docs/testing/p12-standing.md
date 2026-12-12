@@ -240,6 +240,9 @@ In part 1's Philosophy, Alice (moderator) recognizes 3 Readers as Writers on day
 | --- | --- |
 | Vouchers and bytes | Per member a month, each community of part 1 |
 | Work table | Rows per node and community, at its highest |
+| Working pairs (added 2026-12-12) | **Reported:** issuer and member pairs with a counted voucher, per community and day: how dense working relationships get over 120 days ([stage 4.6's findings](p12-hosting.md#membership-vouchers-storage-2026-12-12)) |
+| What vouchers keep (added 2026-12-12) | **Reported:** per node, the vouchers' signed bytes; those kept only as another's basis; the database and its indexes; the walk's CPU; and the room they take from a community's media |
+| Work from membership records (added 2026-12-12) | **Reported:** the share of credited work days whose only item was a membership record, by community: whether vouchers make the work that makes more vouchers |
 | Deriving 1,000 members | **Reported:** time to derive standing for a community of 1,000 members, from records alone, on the ODROID M1S (or the Pixel stand-in if it hasn't come). Run apart from the simulation, from a generated chain of 120 days of vouchers |
 
 ## Part 12: sponsorship under storage pressure (from the maintainer's review of #403)
