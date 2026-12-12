@@ -757,6 +757,11 @@ pub struct Failures {
     pub file_waits_ended: u64,
     #[serde(default)]
     pub short_waits: u64,
+    /// Fetches that brought nothing while a known source of the file
+    /// waited out its busy delay (amended 2026-12-12): counted as busy, the
+    /// file waited for that delay to end, its own wait unchanged.
+    #[serde(default)]
+    pub waited_for_busy: u64,
 }
 
 /// Each count of `Failures`, in its order, the asks first.
@@ -788,9 +793,10 @@ pub(crate) enum FailureCount {
     Evidence,
     FileWaitsEnded,
     ShortWaits,
+    WaitedForBusy,
 }
 
-const FAILURE_COUNTS: usize = FailureCount::ShortWaits as usize + 1;
+const FAILURE_COUNTS: usize = FailureCount::WaitedForBusy as usize + 1;
 
 /// Each count of `Hosting`, in its order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2483,6 +2489,7 @@ impl Diag {
                     evidence: n(C::Evidence),
                     file_waits_ended: n(C::FileWaitsEnded),
                     short_waits: n(C::ShortWaits),
+                    waited_for_busy: n(C::WaitedForBusy),
                 }
             },
             hosting: {
@@ -2647,6 +2654,7 @@ impl Tally for Failures {
             evidence: n(self.evidence, o.evidence),
             file_waits_ended: n(self.file_waits_ended, o.file_waits_ended),
             short_waits: n(self.short_waits, o.short_waits),
+            waited_for_busy: n(self.waited_for_busy, o.waited_for_busy),
         }
     }
 }

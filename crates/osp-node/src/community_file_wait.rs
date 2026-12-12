@@ -19,18 +19,27 @@
 //!   held" makes it wait `community_short_wait` instead of the 2 hours,
 //!   `community_short_waits` times at most for the file. A peer that
 //!   hasn't fetched the file yet is asked again soon.
+//! - A known source left out of a fetch only for its busy delay, still
+//!   going when the fetch ends, counts as busy (amended 2026-12-12): the
+//!   author's node, a host it named, a peer known to hold the file. The
+//!   file's own wait isn't begun or lengthened; it waits only until the
+//!   first such delay ends, so a busy source doesn't let the node ask other
+//!   peers for the file every round. Leaving a source out doesn't touch
+//!   its delay; once the delay ends it's asked, and what it answers counts
+//!   as any answer does.
 //!
 //! The numbers are starting values the small worlds choose.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use anyhow::Result;
 use iroh::EndpointId;
 use osp_proto::{BlobHash, community::CommunityId};
 
 use crate::{
+    community_copies::known_holder,
     community_diag::FailureCount,
-    db::now_ms,
+    db::{community_copies::Evidence, now_ms},
     node::Core,
     store::{Observed, Outcome},
 };
@@ -56,14 +65,62 @@ pub(crate) fn brought_nothing(seen: &Observed) -> bool {
 }
 
 impl Core {
+    /// The known sources of `blob` a fetch starting at `now` leaves out only
+    /// for their busy delays (amended 2026-12-12): of the ready peers
+    /// waited for, `waited`, those `evidence` says hold it; the hosts an
+    /// author's node named for it and the nodes of its authors, each as a
+    /// fetch would offer it but for the delay: not this node's, none whose
+    /// latest word on the file is against it. A peer explored at random is
+    /// no known source.
+    pub(crate) fn busy_left_out(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        waited: &[EndpointId],
+        evidence: &HashMap<EndpointId, Evidence>,
+        now: i64,
+    ) -> Result<Vec<EndpointId>> {
+        let mut out: Vec<EndpointId> = waited
+            .iter()
+            .filter(|p| evidence.get(*p).is_some_and(|e| known_holder(e, now)))
+            .copied()
+            .collect();
+        if self.sim.community_counting || !self.busy.any_waiting(now) {
+            return Ok(out);
+        }
+        let own = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .map(|m| m.endpoint.id());
+        let unheld = self.db.unheld_peers(community, blob, now)?;
+        let mut known = self.db.named_hosts(community, blob, now)?;
+        for author in self.db.blob_authors(community, blob)? {
+            known.extend(self.author_endpoints(&author)?);
+        }
+        for e in known {
+            if Some(e) != own
+                && !unheld.contains(&e)
+                && !out.contains(&e)
+                && self.busy.waiting(&e, now)
+            {
+                out.push(e);
+            }
+        }
+        Ok(out)
+    }
+
     /// What `seen`, a failed fetch of `blob` for `community`, says of the
     /// file: each source that sent checked bytes is credible evidence it
-    /// exists; one that brought nothing makes the file wait.
+    /// exists; one that brought nothing makes the file wait, unless a
+    /// known source of it, `left_out` for its busy delay, still waits it
+    /// out: then the file waits only for that.
     pub(crate) fn note_file_wait(
         &self,
         community: &CommunityId,
         blob: &BlobHash,
         seen: &Observed,
+        left_out: &[EndpointId],
     ) -> Result<()> {
         let now = now_ms();
         let diag = &self.community_diag;
@@ -75,7 +132,17 @@ impl Core {
             diag.failures(FailureCount::Evidence, u64::from(new));
             diag.failures(FailureCount::FileWaitsEnded, u64::from(ended));
         }
-        if brought_nothing(seen) {
+        if !brought_nothing(seen) {
+            return Ok(());
+        }
+        let busy_until = left_out
+            .iter()
+            .filter_map(|p| self.busy.until(p, now))
+            .min();
+        if let Some(until) = busy_until {
+            self.db.note_busy_source_wait(community, blob, now, until)?;
+            diag.failures(FailureCount::WaitedForBusy, 1);
+        } else {
             let ms = |d: Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
             self.db.note_empty_fetch(
                 community,

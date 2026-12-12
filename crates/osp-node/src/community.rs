@@ -945,6 +945,13 @@ impl Core {
                     diag.busy_skipped(BusyPath::Fetch);
                 }
             }
+            // The known sources left out only for their busy delays: busy,
+            // if the fetch brings nothing (amended 2026-12-12).
+            let left_out = if self.sim.community_counting {
+                Vec::new()
+            } else {
+                self.busy_left_out(community, &blob, &waited, &evidence, now)?
+            };
             let ranked = rank_sources(ready, &evidence, now, explore);
             let mut tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
             // Then the hosts a busy author's node named for it (ADR 0047,
@@ -1023,7 +1030,7 @@ impl Core {
                     // evidence first, as a short wait counts on it.
                     if why.is_some()
                         && seen.result.is_err()
-                        && let Err(e) = self.note_file_wait(community, &blob, &seen)
+                        && let Err(e) = self.note_file_wait(community, &blob, &seen, &left_out)
                     {
                         debug!("noting a file's own wait: {e:#}");
                     }

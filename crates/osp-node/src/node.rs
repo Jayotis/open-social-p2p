@@ -605,6 +605,10 @@ pub(crate) struct Core {
     /// Each community's rounds with failed files waiting, for the
     /// starvation guard (ADR 0047, part F).
     pub failed_rounds: std::sync::Mutex<HashMap<osp_proto::CommunityId, u64>>,
+    /// Each community's author whose new post's file took the last turn
+    /// (ADR 0047, amended 2026-12-12): the next round's turns start after
+    /// them. One key a community.
+    pub author_turns: std::sync::Mutex<HashMap<osp_proto::CommunityId, iroh::PublicKey>>,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
     pub sim: SimSettings,
@@ -1038,6 +1042,7 @@ impl Node {
             community_room,
             hosting: Default::default(),
             failed_rounds: Default::default(),
+            author_turns: Default::default(),
             trying_replies: Default::default(),
             sim,
             #[cfg(feature = "sim")]

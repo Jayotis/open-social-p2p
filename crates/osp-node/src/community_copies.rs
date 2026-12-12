@@ -775,7 +775,7 @@ impl Core {
                 // What they lack: their parts are counted as held.
                 let wanted: u64 = self
                     .db
-                    .distribution_wanted(&sub.community, since, usize::MAX)?
+                    .distribution_wanted(&sub.community, since, usize::MAX, None)?
                     .iter()
                     .map(|w| w.size - self.part_bytes_of(&sub.community, &w.blob).min(w.size))
                     .sum();

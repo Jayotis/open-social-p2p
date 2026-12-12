@@ -99,7 +99,7 @@ fn picks(node: &Node) -> (Vec<BlobHash>, Vec<(BlobHash, bool)>) {
 /// third waits 8. Bob's posts arriving every round don't starve the
 /// failed files: every 4th round the first place goes to the one tried
 /// longest ago. Bob's claim of another troll file lifts it back in its
-/// place.
+/// place, and its author takes her turn before Bob (amended 2026-12-12).
 ///
 /// Alice is back and posts n: her node's waits end at once, and Kim's node
 /// fetches n and the troll's files from it, the one Kim opened first, the
@@ -242,14 +242,16 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
     let (opened, claimed) = (others[0], others[others.len() - 1]);
 
     // Fresh word: Bob's node claims one, which is back in its place among
-    // the files not failed on, before the failed files. His node doesn't
-    // hold it, so it fails again.
+    // the files not failed on, before the failed files. Its author's turn
+    // comes before Bob's, whose file took the last turn (amended
+    // 2026-12-12: authors in turn). His node doesn't hold it, so it fails
+    // again.
     let bobs = media(&bob).await;
     kim.note_community_claim(&id, &claimed.blob, &bobs).unwrap();
     assert_eq!(failures(&kim).lifted_claim, 1);
     kim.pull_communities().await.unwrap();
     let (fetched, failed) = picks(&kim);
-    assert_eq!(fetched, [left.blob, claimed.blob]);
+    assert_eq!(fetched, [claimed.blob, left.blob]);
     assert!(failed.is_empty(), "picked as failed: {failed:?}");
     assert!(!held(&kim, &claimed.blob).await);
 

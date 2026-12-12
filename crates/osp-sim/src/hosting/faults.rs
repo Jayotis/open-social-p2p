@@ -623,7 +623,11 @@ pub async fn run(s: &Settings) -> Result<String> {
     for p in peers {
         p.shutdown().await.ok();
     }
-    table(&s.dir)
+    // The run's own report and key, written once, as it ends.
+    let (text, key) = table(&s.dir)?;
+    std::fs::write(s.dir.join("report.md"), &text)?;
+    key.write(&s.dir)?;
+    Ok(text)
 }
 
 /// `peer` unsubscribes for good, and stays online.
@@ -828,17 +832,14 @@ fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
         .collect()
 }
 
-/// The report of a run saved in `dir`, made again from what it saved;
-/// writes `report.md` and `key.json`.
-pub fn table(dir: &Path) -> Result<String> {
+/// The report and key of a run saved in `dir`, made again from what it
+/// saved; nothing in `dir` is written.
+pub fn table(dir: &Path) -> Result<(String, Key)> {
     let meta: Meta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json"))?)?;
     let files: Vec<File> = serde_json::from_str(&std::fs::read_to_string(dir.join("files.json"))?)?;
     let hours: Vec<Hour> = read_lines(&dir.join("hours.jsonl"))?;
     let logged: Vec<Logged> = read_lines(&dir.join("decisions.jsonl"))?;
-    let (text, key) = analyze(&meta, &files, &hours, &logged);
-    std::fs::write(dir.join("report.md"), &text)?;
-    key.write(dir)?;
-    Ok(text)
+    Ok(analyze(&meta, &files, &hours, &logged))
 }
 
 /// Reachable copies of file `f` at `h`, leaving out `without`: online, not

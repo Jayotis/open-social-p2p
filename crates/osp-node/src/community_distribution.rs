@@ -9,6 +9,15 @@
 //! opens it. Older files come when opened, or in a newcomer's first fill
 //! (`community_fill`), after these and in the room left.
 //!
+//! **Authors in turn** (amended 2026-12-12). Among the new posts' files
+//! not yet tried, the authors take turns, each one's newest first, the
+//! turns going on from round to round: one author posting many files at
+//! once, or file after file nobody can send, takes one turn in as many as
+//! there are authors with files waiting, not every fetch. An author alone
+//! takes every fetch, and one whose files can't be fetched just now gives
+//! up the turn to the next. Turns go by who signed the post, however many
+//! nodes they have.
+//!
 //! **Files that failed** (part F). A new post's file the node tried and
 //! failed to fetch waits behind the new posts' files it hasn't failed on,
 //! the one tried longest ago first, so files nobody can send don't take the
@@ -126,9 +135,15 @@ impl Core {
         }
         let now = now_ms();
         let since = now - self.sim.community_new_for.as_millis() as i64;
-        let wanted = self
-            .db
-            .distribution_wanted(community, since, WANTED_LOOKAHEAD)?;
+        let after = self
+            .author_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(community)
+            .copied();
+        let wanted =
+            self.db
+                .distribution_wanted(community, since, WANTED_LOOKAHEAD, after.as_ref())?;
         let ready = self.db.reachable_ready(community, now)?;
         let (waited, free): (Vec<EndpointId>, Vec<EndpointId>) =
             ready.iter().partition(|p| self.busy.waiting(p, now));
@@ -149,6 +164,8 @@ impl Core {
         let (order, guard) = self.guard_order(community, wanted);
         let mut guarded = false;
         let mut seen_by_guard: HashSet<BlobHash> = HashSet::new();
+        // Whose new post took the last turn this round.
+        let mut last_turn = None;
         let passed = |blob: BlobHash, why: PassedWhy| {
             if self.sim.record_passed {
                 self.record(|| {
@@ -316,6 +333,9 @@ impl Core {
                     at_ms: now,
                 })
             });
+            if w.author.is_some() {
+                last_turn = w.author;
+            }
             fetch.push((
                 File {
                     blob: w.blob,
@@ -324,6 +344,12 @@ impl Core {
                 },
                 room_for,
             ));
+        }
+        if let Some(author) = last_turn {
+            self.author_turns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(*community, author);
         }
         if guard && !guarded {
             self.community_diag.failures(FailureCount::GuardNone, 1);

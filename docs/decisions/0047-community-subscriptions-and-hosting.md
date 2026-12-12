@@ -1,6 +1,63 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11).
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers.
+
+## Amendment (2026-12-12): authors in turn, and a busy source left out
+
+**Decided by the maintainer on 2026-12-12**, after the trace of part 8's troll at 100 subscribers ([results](../testing/p12-hosting.md#the-trace-of-the-trolls-slow-posts-2026-12-12)). Both corrections are built, with a regression test each.
+
+### Why
+
+The trace found two causes of slow posts.
+
+- **One author's batch took every fetch.** A node fetches at most 2 files a round in a community, and the new posts' files it hasn't tried go newest first. Tom's 20 files nobody could send were the newest, so for about half an hour they took both of every node's fetches, and the other authors' posts waited. An author posting files nobody can send, batch after batch, could hold up every node's new posts for as long as he went on.
+- **A busy author's file waited on itself.** An author's node at its per-file upload limit answers busy, and the next fetch leaves it out for its busy delay. When the peers asked instead all said no, the fetch counted as bringing nothing, since only the sources asked were judged, so the new post waited 15 minutes and then 30. That goes against "busy stays apart from no" ([a file's own wait](#a-files-own-wait)). It happens with or without a troll.
+
+The trace gave no evidence for the other two corrections considered: bounded random variation on file retries, and ranking a new post whose first fetch failed above files that failed for days. Both are deferred.
+
+### The decisions (the maintainer, 2026-12-12)
+
+**Authors in turn.** Among the new posts' files the node hasn't tried, the authors with files waiting take turns, each author's newest first. Safeguards:
+
+- The turns go on from round to round, not starting again each round.
+- An author alone with files waiting may take both fetches.
+- Files the owner opened keep their place first.
+- The starvation guard stays.
+- An author whose files can't be fetched just now is passed over without spending a fetch: the round stays work-conserving.
+- What the node keeps for it is bounded and per community.
+- Turns go by the signed author identity, not by media endpoint: several nodes of one author give no extra turns.
+
+**A busy source left out counts as busy** when judging whether a fetch brought nothing. Safeguards:
+
+- The busy delay must still be going on, and the source must otherwise be one the fetch would ask for that file.
+- Leaving a busy source out doesn't renew its delay.
+- Once the delay ends, the usual rules apply.
+- It must not let the node ask other peers without limit, nor get round any existing limit.
+
+### As built: authors in turn
+
+- `db::distribution_wanted` takes the untried new posts' files with their authors in turn: each author's newest, then each one's second newest, and so on. An author is the record's signer (`community_live.actor`, checked against the signature); for a file in several posts, the signer whose key sorts first. Within a turn the authors go in key order, starting with the first key after the last turn's author. So one author's many files neither come first nor fill the 64 files looked at a round.
+- Each community keeps one key, the author whose file took the last turn in a round (`Core::author_turns`), and the next round's turns start after it. It goes on until the node restarts.
+- The round goes down that order as before. A file that can't be fetched now (no source, sources busy, no room) is passed over and the next file in the order is looked at, so no fetch is spent on it. The files the owner opened still come first; the failed files still come after the untried, the one tried longest ago first, with the starvation guard's place.
+
+### As built: a busy source left out
+
+- As a fetch starts, the node notes the known sources of the file it leaves out only because their busy delays are going on (`Core::busy_left_out`):
+  - the ready peers known to hold it (confirmed or claimed);
+  - the hosts the author's node named for it;
+  - the nodes of its authors, as their profiles name them.
+  Each is one the fetch would otherwise ask: not this node, none whose latest word on the file is against it. A peer explored at random is no known source.
+- If the fetch brings nothing and one of those delays is still going on when it ends, the fetch counts as busy. The file's own wait isn't begun or doubled. Instead the file waits until the first such delay ends (`db::note_busy_source_wait`; a longer wait going on stands), so while the source is busy the node asks other peers for the file once per delay at most, not every round. A busy delay is 3 minutes, doubled after each busy answer up to 30.
+- Nothing touches the source's delay. When it ends, the file can be fetched, the source is asked as any is, and its answer counts as usual: busy again, no wait; no, or nothing, the file's own wait.
+- The failed-ask diagnostic counts these fetches (`waited_for_busy`). The run reports show them beside the files' own waits.
+
+### Node tests
+
+- `community_author_turns`:
+  - `an_author_posting_files_nobody_holds_takes_only_his_turns`: Tom posts the newest files, which nobody holds, and two more before every round. He takes one turn in four with three honest authors, every four turns in a row have each author once, and the honest files all come in 6 rounds. With the old order, Tom takes both fetches of the first round and the test fails.
+  - `an_author_alone_takes_every_fetch`: Bob's files take both fetches of each round, while Tom's, too large for the room, pass their turns.
+- `community_busy_author`, in a file of its own as it moves the test clock: an author's node at its upload limit answers busy. The next fetch asks a peer that says no and leaves her node out. The file waits only for her delay, and no own wait begins. When her delay ends she is asked, and is busy again. When she goes offline, the next fetch begins the file's first own wait, 15 minutes. It fails without the change, with the own wait begun on the second fetch.
+- Database tests for the order of turns and the wait for a busy source.
 
 ## Amendment (2026-12-11): records before copies, the owner first, and a file's own wait
 
@@ -126,6 +183,8 @@ The six numbers are options of `osp-hosting fails`, saved with each run. The aut
    - trace the troll's two slow posts at 100 subscribers, from the nodes' decisions, before any change to when files are retried or in what order;
    - a small world built to bring about the three numbers that never came into play (8 sources a fetch, the short waits, a stalled part), whose values stay as they are, provisionally;
    - fix what these show.
+
+   The trace (2026-12-12) found two causes, fixed by the [amendment of 2026-12-12](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out). The 100-subscriber troll case and its control run again on the fixed code. If they meet the marks, the measured runs follow, with no broader exploratory round unless the targeted tests find a substantial defect.
 5. 4.6's measured runs resume, parts 1 and 8 first, with their marks unchanged but for part 8's "No failed file is starved", amended 2026-12-12 to judge delivery apart from turnover.
 
 Part 1's runs of 2026-12-10 and 11 finish and are reported as they ran, on the code before this amendment.
