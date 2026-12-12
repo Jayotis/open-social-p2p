@@ -1014,3 +1014,20 @@ The 100-subscriber troll case ran again on the same code, seed and clock, with e
 - a known source left out of a fetch only for its busy delay counts as busy, and the file waits only until that delay ends.
 
 The random spread of waits and the priority of a new post's failed first fetch are deferred. Next: the targeted node tests of the three numbers never used, then this case and its control again on the corrected code; if they meet the marks, the measured runs. Regenerated reports no longer overwrite a run's own: `osp-hosting *-table` prints the report, and writes it only to a new directory given with `--out`. The finished runs' directories are read-only.
+
+### The three numbers, brought about (2026-12-12)
+
+The small worlds never used three of the six numbers. The maintainer asked for a small world built to bring about each, not more ordinary worlds. Each is a node test at the number as built, with a second subscriber, Lee, as the control: the same world, the mechanism turned off.
+
+| Number | Test | At the number as built (Kim) | Control (Lee) |
+| --- | --- | --- | --- |
+| Sources a fetch asks at most: 8 | `community_cycle_sources` | Nine peers claim file a without holding it; Alice's node holds it. Kim's node asks 8 of the nine, not Alice's: the fetch is cut and brings nothing, so a waits 15 minutes, then comes from the ninth and Alice's. | No limit: asks all ten, Alice's last, and a comes at once. |
+| Short waits: 15 minutes, 3 a file | `community_short_waits` | Alice's node sends part of b, then goes away, so b is known to exist. Bob's node, which doesn't hold b, is asked again 16, 32 and 63 minutes on, as b's own wait allows: three short waits, then the 2 hours of a first ordinary no. | No short waits: Bob's node waits 2 hours from its first no. |
+| A stalled part goes after: 6 hours | `community_stalled_part` | A part with no bytes for 6 hours 10 minutes, whose file waits out its own wait, goes first for file 5's room. | Parts never stall: file 1, the copy used least lately, goes, and the part stays. |
+
+What they found:
+- **The 8 sources and the short waits work as built.** Two first drafts of the tests were wrong, not the code. A claim of a file no post names is forgotten, so the claims must come after the post. Evidence from a fetch is noted before its answers, so a peer's no in that same fetch is already a short wait.
+- **A defect in the stalled part, fixed.** A part that had stalled still stayed whenever some ready peer might send its file, even while the file waited out its own wait and so couldn't be tried. In a community of any size some ready peer always might, so the 6 hours would almost never have taken effect. The amendment says a stalled part stays only if its own file may be tried in that round. Now a part whose file is waiting goes as stalled. The test fails without the fix: Kim's node let file 1 go and kept the part.
+- **Seen in passing, not changed:** a node with no ready peer for a community picks files but fetches none that round. It asks neither the authors' nodes nor the named hosts, though they don't depend on its peers, and the trace records the pick as a fetch. It came up as Alice's node, the test's only other peer, was away. Whether it matters is for the maintainer.
+
+Next: part 8's 100-subscriber troll case and its control, on the corrected code.

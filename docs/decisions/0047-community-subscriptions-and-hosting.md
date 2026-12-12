@@ -184,7 +184,7 @@ The six numbers are options of `osp-hosting fails`, saved with each run. The aut
    - a small world built to bring about the three numbers that never came into play (8 sources a fetch, the short waits, a stalled part), whose values stay as they are, provisionally;
    - fix what these show.
 
-   The trace (2026-12-12) found two causes, fixed by the [amendment of 2026-12-12](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out). The 100-subscriber troll case and its control run again on the fixed code. If they meet the marks, the measured runs follow, with no broader exploratory round unless the targeted tests find a substantial defect.
+   The trace (2026-12-12) found two causes, fixed by the [amendment of 2026-12-12](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out). The node tests built for the three numbers ([results](../testing/p12-hosting.md#the-three-numbers-brought-about-2026-12-12)) found one defect, fixed: a stalled part was kept while its file waited out its own wait ([as built](#as-built-a-stopped-transfers-part)). The 100-subscriber troll case and its control run again on the fixed code. If they meet the marks, the measured runs follow, with no broader exploratory round unless the targeted tests find a substantial defect.
 5. 4.6's measured runs resume, parts 1 and 8 first, with their marks unchanged but for part 8's "No failed file is starved", amended 2026-12-12 to judge delivery apart from turnover.
 
 Part 1's runs of 2026-12-10 and 11 finish and are reported as they ran, on the code before this amendment.
@@ -237,7 +237,7 @@ Node tests: `a_fetch_nobody_sends_lets_nothing_go` and `a_fetch_that_stops_frees
 
 - **A stopped transfer keeps its part.** When Kim's fetch of a community file stops partway, the checked bytes that came stay on disk for the next try, which asks only for the rest. Her node keeps the part in memory, as a follower's fetch does: after a restart the store collects it.
 - **A part counts in the budget,** as a copy does: in what the community holds, and in what it wants with the rest of the file. Its file's next pick takes only the rest. No record takes a part's room: records take only whole copies' room.
-- **A stalled part goes first.** A part that has had no new bytes for a set time is the first to go for another file's room, before any whole copy, and goes as that file's bytes come, as copies do. A try that brings nothing doesn't restart its time. A stalled part whose own file may be tried in the same round stays, because that try may bring the rest.
+- **A stalled part goes first.** A part that has had no new bytes for a set time is the first to go for another file's room, before any whole copy, and goes as that file's bytes come, as copies do. A try that brings nothing doesn't restart its time. A stalled part whose own file may be tried in the same round stays, because that try may bring the rest. A file waiting out its own wait may not be tried, so its part goes as stalled (fixed 2026-12-12: before, a ready peer that might be a source kept the part, so in a community of any size a stalled part almost never went first).
 - The set time is a sim setting, `SimSettings::community_part_stall`, 6 hours by default (`PART_STALL`), which outlasts a failed file's first two waits (2 and 4 hours, part F). The small worlds choose it.
 - **When parts go anyway:**
   - a community left: its parts go at the fit;
@@ -247,7 +247,7 @@ Node tests: `a_fetch_nobody_sends_lets_nothing_go` and `a_fetch_that_stops_frees
   - A part also goes when its file comes whole, or when its fetch stops because the subscription stopped.
 - **The record.** Each part let go is recorded (`PartLetGo`, with the file it made room for, if any), and counted in the distribution diagnostic: parts kept, and parts let go with their bytes. The owner's view counts parts in what a community holds.
 
-Node test: `a_stopped_fetch_keeps_its_part_and_a_stalled_one_goes_first`, in a file of its own as it moves the test clock. Its first run found the case of a stalled part whose own file is tried in the same round, after the file whose room counts on it: the part went for that room while its own file resumed from it, which put the budget over by the part. The test fails with either rule turned off: stalled parts first, or a part whose file may be tried left out.
+Node tests: `community_stalled_part` (2026-12-12, step 5 of the order of work) at the 6 hours as built, against a control whose parts never stall; it found the waiting file's part kept, and fails without the fix. And `a_stopped_fetch_keeps_its_part_and_a_stalled_one_goes_first`, in a file of its own as it moves the test clock. Its first run found the case of a stalled part whose own file is tried in the same round, after the file whose room counts on it: the part went for that room while its own file resumed from it, which put the budget over by the part. The test fails with either rule turned off: stalled parts first, or a part whose file may be tried left out.
 
 ### As built: a file's own wait
 

@@ -147,17 +147,19 @@ impl Core {
         let ready = self.db.reachable_ready(community, now)?;
         let (waited, free): (Vec<EndpointId>, Vec<EndpointId>) =
             ready.iter().partition(|p| self.busy.waiting(p, now));
-        // A stalled part whose file may be tried now stays: the try may
-        // bring the rest.
-        let mut stalled = Vec::new();
-        for k in self.stalled_parts(community) {
-            if self.sourcing(community, &k.blob, &free, &waited, now)? != Sourcing::Now {
-                stalled.push(k);
-            }
-        }
         // Files waiting out their own wait: none of their sources is
         // asked (amended 2026-12-11).
         let waiting = self.db.files_waiting(community, now)?;
+        // A stalled part whose file may be tried now stays: the try may
+        // bring the rest. A file waiting out its own wait may not be.
+        let mut stalled = Vec::new();
+        for k in self.stalled_parts(community) {
+            if waiting.contains(&k.blob)
+                || self.sourcing(community, &k.blob, &free, &waited, now)? != Sourcing::Now
+            {
+                stalled.push(k);
+            }
+        }
         let mut kept: Option<Vec<Kept>> = None;
         let mut fetch = Vec::new();
         let mut short = false;
