@@ -69,6 +69,7 @@ use crate::{
     community_diag::{BusyPath, Heard, Noted, ScarcityCount},
     config::StorageConfig,
     db::{
+        community_announce::SOURCE_ANNOUNCED_FOR_MS,
         community_budget::{MAX_FORMER, RecordBytes},
         community_copies::{
             CHECKS_PER_FILE_A_DAY, CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence, FRESH_CLAIM_MS,
@@ -225,6 +226,10 @@ pub enum SourceTier {
     /// file (ADR 0047, part E), for that file only. Asked after the peers,
     /// before the authors' nodes.
     Named = 4,
+    /// It announced the file in the last 24 hours (ADR 0047, amended
+    /// 2026-12-13). Asked after the confirmed and claimed, before any
+    /// explored peer, named host or author's node.
+    Announced = 5,
 }
 
 /// Whether `e` makes its peer a known holder of the file at `now`: one
@@ -232,7 +237,9 @@ pub enum SourceTier {
 pub(crate) fn known_holder(e: &Evidence, now: i64) -> bool {
     !e.unheld
         && (e.confirmed_ms.is_some_and(|t| t >= now - CONFIRMED_FOR_MS)
-            || e.claimed_ms.is_some_and(|t| t >= now - CLAIM_FRESH_MS))
+            || e.claimed_ms.is_some_and(|t| t >= now - CLAIM_FRESH_MS)
+            || e.announced_ms
+                .is_some_and(|t| t >= now - SOURCE_ANNOUNCED_FOR_MS))
 }
 
 /// Where a file to fetch may come from just now (`Core::sourcing`).
@@ -261,7 +268,8 @@ pub(crate) struct Ranked {
 /// Orders the reachable peers `ready` as sources of one file by what
 /// `known` says of each one's copy at `now` (ADR 0047 §4.4, amended
 /// 2026-12-07): those confirmed in the last 7 days, then those that claimed
-/// it in the last 2 hours, each at random among equals; then up to
+/// it in the last 2 hours, then those that announced it in the last 24
+/// (amended 2026-12-13), each at random among equals; then up to
 /// `explore` of those nothing current is known of, at random:
 /// `EXPLORE_A_FETCH` under variant A, none under ADR 0051's B to E. A
 /// peer whose latest word is against the file (`Evidence::unheld`) is left
@@ -273,7 +281,7 @@ pub(crate) fn rank_sources(
     now: i64,
     explore: usize,
 ) -> Ranked {
-    let mut tiers: [Vec<EndpointId>; 3] = Default::default();
+    let mut tiers: [Vec<EndpointId>; 4] = Default::default();
     let mut avoided = 0;
     for peer in ready {
         let e = known.get(&peer).copied().unwrap_or_default();
@@ -283,16 +291,22 @@ pub(crate) fn rank_sources(
             tiers[0].push(peer);
         } else if e.claimed_ms.is_some_and(|t| t >= now - CLAIM_FRESH_MS) {
             tiers[1].push(peer);
-        } else {
+        } else if e
+            .announced_ms
+            .is_some_and(|t| t >= now - SOURCE_ANNOUNCED_FOR_MS)
+        {
             tiers[2].push(peer);
+        } else {
+            tiers[3].push(peer);
         }
     }
-    let [confirmed, claimed, unknown] = tiers.map(crate::community::shuffled);
+    let [confirmed, claimed, announced, unknown] = tiers.map(crate::community::shuffled);
     let unexplored = unknown.len().saturating_sub(explore);
     let sources = confirmed
         .into_iter()
         .map(|p| (p, SourceTier::Confirmed))
         .chain(claimed.into_iter().map(|p| (p, SourceTier::Claimed)))
+        .chain(announced.into_iter().map(|p| (p, SourceTier::Announced)))
         .chain(
             unknown
                 .into_iter()
@@ -885,6 +899,8 @@ impl Core {
             .prune_use(now, self.sim.community_new_for.as_millis() as i64)?;
         self.db.prune_failed(now)?;
         self.db.prune_file_waits(now)?;
+        self.db
+            .prune_announcements(now, self.sim.community_new_for.as_millis() as i64)?;
         self.fit_parts()?;
         let mut freed = Vec::new();
         let floor = self.community_room.floor.load(Ordering::Relaxed);
@@ -1807,12 +1823,16 @@ mod tests {
         iroh::SecretKey::from_bytes(&[n; 32]).public()
     }
 
-    /// Sources go confirmed holders first, then fresh claims, then at most
-    /// 3 peers nothing current is known of; a peer whose latest word is
-    /// against the file is left out, whatever it passed before.
+    /// Sources go confirmed holders first, then fresh claims, then peers
+    /// that announced the file in the last 24 hours, then at most 3 peers
+    /// nothing current is known of; a peer whose latest word is against
+    /// the file is left out, whatever it passed before.
     #[test]
     fn sources_are_ranked_by_what_is_known_of_each_copy() {
-        use crate::db::community_copies::{CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence};
+        use crate::db::{
+            community_announce::SOURCE_ANNOUNCED_FOR_MS,
+            community_copies::{CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence},
+        };
         let now = 100 * CONFIRMED_FOR_MS;
         let known = HashMap::from([
             (
@@ -1820,7 +1840,7 @@ mod tests {
                 Evidence {
                     confirmed_ms: Some(now - 10),
                     claimed_ms: Some(now - 10),
-                    unheld: false,
+                    ..Evidence::default()
                 },
             ),
             (
@@ -1828,7 +1848,7 @@ mod tests {
                 Evidence {
                     confirmed_ms: Some(now - CONFIRMED_FOR_MS - 1),
                     claimed_ms: Some(now - 1),
-                    unheld: false,
+                    ..Evidence::default()
                 },
             ),
             (
@@ -1844,6 +1864,21 @@ mod tests {
                     confirmed_ms: Some(now - 10),
                     claimed_ms: Some(now - 10),
                     unheld: true,
+                    ..Evidence::default()
+                },
+            ),
+            (
+                ep(5),
+                Evidence {
+                    announced_ms: Some(now - SOURCE_ANNOUNCED_FOR_MS + 1),
+                    ..Evidence::default()
+                },
+            ),
+            (
+                ep(6),
+                Evidence {
+                    announced_ms: Some(now - SOURCE_ANNOUNCED_FOR_MS - 1),
+                    ..Evidence::default()
                 },
             ),
         ]);
@@ -1852,12 +1887,13 @@ mod tests {
             let r = rank_sources(ready, &known, now, EXPLORE_A_FETCH);
             assert_eq!(r.sources[0], (ep(1), SourceTier::Confirmed));
             assert_eq!(r.sources[1], (ep(2), SourceTier::Claimed));
-            assert_eq!(r.sources.len(), 2 + EXPLORE_A_FETCH);
-            for (p, t) in &r.sources[2..] {
+            assert_eq!(r.sources[2], (ep(5), SourceTier::Announced));
+            assert_eq!(r.sources.len(), 3 + EXPLORE_A_FETCH);
+            for (p, t) in &r.sources[3..] {
                 assert_eq!(*t, SourceTier::Explored);
-                assert!([3, 5, 6, 7, 8].map(ep).contains(p), "{p}");
+                assert!([3, 6, 7, 8].map(ep).contains(p), "{p}");
             }
-            assert_eq!((r.avoided, r.unexplored), (1, 2));
+            assert_eq!((r.avoided, r.unexplored), (1, 1));
         }
         // Among equals, at random: each unknown peer comes first sometimes.
         let firsts: BTreeSet<EndpointId> = (0..200)

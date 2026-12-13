@@ -281,12 +281,23 @@ impl Core {
         to: EndpointId,
         req: &CommunityRequest,
     ) -> Result<CommunityResponse> {
+        self.ask_from_media_as(ConnKind::Hosting, to, req).await
+    }
+
+    /// One question to `to`'s media endpoint from this node's, counted as
+    /// `kind`.
+    pub(crate) async fn ask_from_media_as(
+        &self,
+        kind: ConnKind,
+        to: EndpointId,
+        req: &CommunityRequest,
+    ) -> Result<CommunityResponse> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             bail!("no media endpoint");
         };
         let conn = self
             .measured_connect(
-                ConnKind::Hosting,
+                kind,
                 media
                     .endpoint
                     .connect(EndpointAddr::new(to), COMMUNITY_ALPN),
@@ -416,6 +427,9 @@ impl Core {
                     // and the file, if it failed, is back in its place
                     // (part F).
                     if !hosts.is_empty() {
+                        // A new source: the file's wait for a busy one ends
+                        // (ADR 0047, amended 2026-12-13, item 8).
+                        self.new_source(community, &blob, now)?;
                         let ended = self.db.end_unheld(community, &blob, &hosts, now)?;
                         diag.failures(F::EndedNamed, ended as u64);
                         if self.db.lift_failed(community, &blob)?.is_some() {

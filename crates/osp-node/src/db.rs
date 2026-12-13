@@ -25,6 +25,7 @@ mod activity;
 mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
+pub(crate) mod community_announce;
 pub(crate) mod community_authors;
 pub(crate) mod community_budget;
 pub(crate) mod community_copies;
@@ -1788,6 +1789,44 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX community_file_evidence_by_time ON community_file_evidence(at_ms);
     ALTER TABLE community_unheld ADD COLUMN shorts INTEGER NOT NULL DEFAULT 0;",
+    // ADR 0047, amended 2026-12-13: holders announce
+    // (`db::community_announce`). The files this node announces, kept while
+    // their posts are new so none goes twice; the sources announced to it;
+    // the announcements of posts it hasn't seen yet; a file's own wait
+    // apart from a wait for a busy source, and the early ends of that.
+    "CREATE TABLE community_announce_out (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        author    INTEGER NOT NULL,
+        queued_ms INTEGER NOT NULL,
+        sent_ms   INTEGER,
+        PRIMARY KEY (community, blob)
+    );
+    CREATE INDEX community_announce_out_by_time ON community_announce_out(queued_ms);
+    CREATE TABLE community_announced (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        at_ms     INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, peer)
+    );
+    CREATE INDEX community_announced_by_time ON community_announced(at_ms);
+    CREATE TABLE community_announce_unseen (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        at_ms     INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, peer)
+    );
+    CREATE INDEX community_announce_unseen_by_time ON community_announce_unseen(at_ms);
+    CREATE TABLE community_busy_wait_ends (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        at_ms     INTEGER NOT NULL
+    );
+    CREATE INDEX community_busy_wait_ends_by_file ON community_busy_wait_ends(community, blob);
+    ALTER TABLE community_file_waits ADD COLUMN own_until_ms INTEGER NOT NULL DEFAULT 0;
+    UPDATE community_file_waits SET own_until_ms = until_ms WHERE empty > 0;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9338,6 +9377,9 @@ pub(crate) mod tests {
                      DROP TABLE community_who_hosts; DROP TABLE community_named;
                      DROP TABLE community_failed;
                      DROP TABLE community_file_waits; DROP TABLE community_file_evidence;
+                     DROP TABLE community_announce_out; DROP TABLE community_announced;
+                     DROP TABLE community_announce_unseen;
+                     DROP TABLE community_busy_wait_ends;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

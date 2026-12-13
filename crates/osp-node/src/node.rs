@@ -257,6 +257,13 @@ pub struct SimSettings {
     /// busy author's node `who_hosts` (ADR 0047, part E). On, as built; off
     /// for 4.6's control.
     pub community_hosting_notes: bool,
+    /// Whether holders announce new posts' files to some of their peers,
+    /// and a new post's file is fetched only from sources known to hold
+    /// it, never from peers asked at random (ADR 0047, amended
+    /// 2026-12-13). Off until recovery from missed announcements is built
+    /// (item 9): without it, a node that missed every announcement has no
+    /// source but the authors' nodes. Its tests turn it on.
+    pub community_announce: bool,
     /// The longest random wait before a hosting notification goes, after
     /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
     /// Tests set none.
@@ -379,6 +386,7 @@ impl Default for SimSettings {
             community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
             community_hosting_notes: true,
+            community_announce: false,
             community_hosting_delay: Duration::from_secs(60 * 60),
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
@@ -602,6 +610,10 @@ pub(crate) struct Core {
     /// Hosting notifications (ADR 0047, part E): an author's node's piece
     /// checks this hour and the names it gave each asker today.
     pub hosting: crate::community_hosting::HostingState,
+    /// Holders' announcements (ADR 0047, amended 2026-12-13): the files
+    /// taken this hour by sender, community and node, and the pulls
+    /// brought forward.
+    pub announce: crate::community_announce::AnnounceState,
     /// Each community's rounds with failed files waiting, for the
     /// starvation guard (ADR 0047, part F).
     pub failed_rounds: std::sync::Mutex<HashMap<osp_proto::CommunityId, u64>>,
@@ -1041,6 +1053,7 @@ impl Node {
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
             hosting: Default::default(),
+            announce: Default::default(),
             failed_rounds: Default::default(),
             author_turns: Default::default(),
             trying_replies: Default::default(),

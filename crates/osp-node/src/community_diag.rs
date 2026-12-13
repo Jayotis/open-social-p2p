@@ -281,8 +281,9 @@ pub struct Selection {
     /// ready had said lately it doesn't hold the file, or couldn't be
     /// reached for it.
     pub no_source: u64,
-    /// Downloads started with a known holder (confirmed or claimed) among
-    /// their sources, and those with only peers to explore.
+    /// Downloads started with a known holder (confirmed, claimed or
+    /// announced) among their sources, and those with only peers to
+    /// explore.
     pub with_known: u64,
     pub exploring: u64,
     /// Sources offered, by tier, over the downloads started.
@@ -319,6 +320,12 @@ pub struct Selection {
     pub offered_named: u64,
     #[serde(default)]
     pub named: AttemptsByOutcome,
+    /// Peers that announced the file (ADR 0047, amended 2026-12-13),
+    /// offered after the confirmed and claimed, and their attempts.
+    #[serde(default)]
+    pub offered_announced: u64,
+    #[serde(default)]
+    pub announced: AttemptsByOutcome,
 }
 
 /// A whole community file fetched, and the source that sent it, while
@@ -679,6 +686,102 @@ pub struct Hosting {
     pub names_received: u64,
 }
 
+/// Holders announce (ADR 0047, amended 2026-12-13): what a node announced,
+/// and what it made of the announcements it received.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Announcements {
+    /// As a holder: files queued to announce, as an author's or as any
+    /// holder's, and dropped as the queue was full; files announced, each
+    /// to however many peers; messages sent, failed, and files named in
+    /// them; and files with no peer to tell.
+    pub queued: u64,
+    pub queued_author: u64,
+    pub queue_full: u64,
+    pub files_announced: u64,
+    pub messages: u64,
+    pub messages_failed: u64,
+    pub files_named: u64,
+    pub no_peer: u64,
+    /// As a receiver: messages and files received; messages dropped as not
+    /// from a bound media endpoint, for a community not subscribed or
+    /// paused, or from a sender that isn't an established peer (an
+    /// introduction then); files past a limit of the sender's, the
+    /// community's or the node's an hour.
+    pub received: u64,
+    pub files_received: u64,
+    pub unbound: u64,
+    pub not_subscribed: u64,
+    pub unknown_sender: u64,
+    pub sender_limit: u64,
+    pub community_limit: u64,
+    pub node_limit: u64,
+    /// Files taken: a new announced source, one announced again, a source
+    /// kept for a file already held, and those dropped as a table of
+    /// sources was full; files not wanted (not a new post's).
+    pub taken: u64,
+    pub renewed: u64,
+    pub already_held: u64,
+    pub sources_full: u64,
+    pub not_wanted: u64,
+    /// Files whose post hadn't been seen: kept to wait for it, dropped as
+    /// that table was full, matched by a record later, and expired with
+    /// none; pulls brought forward for them, those refused by the hour's
+    /// limits, and how the pulls went.
+    pub unseen: u64,
+    pub unseen_full: u64,
+    pub unseen_matched: u64,
+    pub unseen_expired: u64,
+    pub pulls_forward: u64,
+    pub pulls_forward_refused: u64,
+    pub pulls_forward_answered: u64,
+    pub pulls_forward_failed: u64,
+    /// A new source ended a file's wait for a busy source (item 8), and
+    /// those it couldn't as the file's 4 a day were spent; a sender's wait
+    /// after a no ended by its announcement.
+    pub busy_waits_ended: u64,
+    pub busy_wait_ends_spent: u64,
+    pub unheld_ended: u64,
+}
+
+/// Each count of `Announcements`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnnounceCount {
+    Queued,
+    QueuedAuthor,
+    QueueFull,
+    FilesAnnounced,
+    Messages,
+    MessagesFailed,
+    FilesNamed,
+    NoPeer,
+    Received,
+    FilesReceived,
+    Unbound,
+    NotSubscribed,
+    UnknownSender,
+    SenderLimit,
+    CommunityLimit,
+    NodeLimit,
+    Taken,
+    Renewed,
+    AlreadyHeld,
+    SourcesFull,
+    NotWanted,
+    Unseen,
+    UnseenFull,
+    UnseenMatched,
+    UnseenExpired,
+    PullsForward,
+    PullsForwardRefused,
+    PullsForwardAnswered,
+    PullsForwardFailed,
+    BusyWaitsEnded,
+    BusyWaitEndsSpent,
+    UnheldEnded,
+}
+
+const ANNOUNCE_COUNTS: usize = AnnounceCount::UnheldEnded as usize + 1;
+
 /// Asks of one cause that didn't get the file, by how each ended (ADR 0047,
 /// part F).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -941,6 +1044,10 @@ pub struct ConnsByKind {
     /// Hosting notifications and `who_hosts`: from the media endpoint.
     #[serde(default)]
     pub hosting: Conns,
+    /// Announcements: from the media endpoint (ADR 0047, amended
+    /// 2026-12-13).
+    #[serde(default)]
+    pub announce: Conns,
 }
 
 /// Time in one phase of `pull_communities`, over the rounds.
@@ -1022,6 +1129,8 @@ pub struct CommunityDiag {
     pub hosting: Hosting,
     #[serde(default)]
     pub failures: Failures,
+    #[serde(default)]
+    pub announcements: Announcements,
 }
 
 /// Why one try of a potential peer failed.
@@ -1078,7 +1187,7 @@ pub(crate) struct Diag {
     fetch_attempts: [[AtomicU64; Outcome::COUNT]; 2],
     haves: [AtomicU64; 6],
     work: [AtomicU64; 11],
-    conns: [ConnCounters; 5],
+    conns: [ConnCounters; 6],
     phases: [PhaseCounters; 11],
     /// Each potential peer's failed tries since its last success.
     failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
@@ -1096,8 +1205,8 @@ pub(crate) struct Diag {
     failed_by_sources: [AtomicU64; 5],
     piece_checks: [AtomicU64; 9],
     /// `Selection`'s counts, in its order, then its attempts by tier.
-    selection: [AtomicU64; 16],
-    selection_attempts: [[AtomicU64; Outcome::COUNT]; 5],
+    selection: [AtomicU64; 17],
+    selection_attempts: [[AtomicU64; Outcome::COUNT]; 6],
     /// Whole files fetched and who sent them, while decisions are
     /// recorded, until `osp-sim` takes them.
     served: Mutex<Vec<ServedFetch>>,
@@ -1122,6 +1231,8 @@ pub(crate) struct Diag {
     profiles: [AtomicU64; 12],
     /// `Hosting`'s counts, in `HostingCount`'s order.
     hosting: [AtomicU64; HOSTING_COUNTS],
+    /// `Announcements`' counts, in `AnnounceCount`'s order.
+    announce: [AtomicU64; ANNOUNCE_COUNTS],
     /// `Failures`' counts: its asks by cause and outcome, then in
     /// `FailureCount`'s order.
     part_f: Counters<FAILURE_COUNTS>,
@@ -1281,6 +1392,7 @@ pub(crate) enum ConnKind {
     Referral = 2,
     Profile = 3,
     Hosting = 4,
+    Announce = 5,
 }
 
 /// How a connection attempt ended.
@@ -1876,6 +1988,13 @@ impl Diag {
         }
     }
 
+    /// `n` more of `what` (holders' announcements).
+    pub(crate) fn announce(&self, what: AnnounceCount, n: u64) {
+        if n > 0 {
+            self.announce[what as usize].fetch_add(n, Relaxed);
+        }
+    }
+
     /// `n` more of `what` (part F's failures).
     pub(crate) fn failures(&self, what: FailureCount, n: u64) {
         if n > 0 {
@@ -1923,18 +2042,20 @@ impl Diag {
     /// A download's sources, as ranked.
     pub(crate) fn selected(&self, r: &Ranked) {
         let n = |t: SourceTier| r.sources.iter().filter(|(_, x)| *x == t).count() as u64;
-        let (confirmed, claimed, explored) = (
+        let (confirmed, claimed, announced, explored) = (
             n(SourceTier::Confirmed),
             n(SourceTier::Claimed),
+            n(SourceTier::Announced),
             n(SourceTier::Explored),
         );
-        bump(&self.selection[if confirmed + claimed > 0 { 1 } else { 2 }]);
+        let known = confirmed + claimed + announced;
+        bump(&self.selection[if known > 0 { 1 } else { 2 }]);
         self.selection[3].fetch_add(confirmed, Relaxed);
         self.selection[4].fetch_add(claimed, Relaxed);
         self.selection[5].fetch_add(explored, Relaxed);
         self.selection[6].fetch_add(r.avoided as u64, Relaxed);
         self.selection[7].fetch_add(r.unexplored as u64, Relaxed);
-        let known = confirmed + claimed;
+        self.selection[16].fetch_add(announced, Relaxed);
         bump(&self.eligible[known.min(3) as usize]);
         bump(
             &self.eligible[match r.sources.len() + r.unexplored {
@@ -2246,6 +2367,8 @@ impl Diag {
                     author: by(3),
                     offered_named: c[15],
                     named: by(4),
+                    offered_announced: c[16],
+                    announced: by(5),
                 }
             },
             haves: Haves {
@@ -2275,6 +2398,7 @@ impl Diag {
                 referral: conn(2),
                 profile: conn(3),
                 hosting: conn(4),
+                announce: conn(5),
             },
             phases: Phases {
                 expire: phase(0),
@@ -2528,6 +2652,45 @@ impl Diag {
                     names_received: n(C::NamesReceived),
                 }
             },
+            announcements: {
+                let a = load(&self.announce);
+                let n = |c: AnnounceCount| a[c as usize];
+                use AnnounceCount as C;
+                Announcements {
+                    queued: n(C::Queued),
+                    queued_author: n(C::QueuedAuthor),
+                    queue_full: n(C::QueueFull),
+                    files_announced: n(C::FilesAnnounced),
+                    messages: n(C::Messages),
+                    messages_failed: n(C::MessagesFailed),
+                    files_named: n(C::FilesNamed),
+                    no_peer: n(C::NoPeer),
+                    received: n(C::Received),
+                    files_received: n(C::FilesReceived),
+                    unbound: n(C::Unbound),
+                    not_subscribed: n(C::NotSubscribed),
+                    unknown_sender: n(C::UnknownSender),
+                    sender_limit: n(C::SenderLimit),
+                    community_limit: n(C::CommunityLimit),
+                    node_limit: n(C::NodeLimit),
+                    taken: n(C::Taken),
+                    renewed: n(C::Renewed),
+                    already_held: n(C::AlreadyHeld),
+                    sources_full: n(C::SourcesFull),
+                    not_wanted: n(C::NotWanted),
+                    unseen: n(C::Unseen),
+                    unseen_full: n(C::UnseenFull),
+                    unseen_matched: n(C::UnseenMatched),
+                    unseen_expired: n(C::UnseenExpired),
+                    pulls_forward: n(C::PullsForward),
+                    pulls_forward_refused: n(C::PullsForwardRefused),
+                    pulls_forward_answered: n(C::PullsForwardAnswered),
+                    pulls_forward_failed: n(C::PullsForwardFailed),
+                    busy_waits_ended: n(C::BusyWaitsEnded),
+                    busy_wait_ends_spent: n(C::BusyWaitEndsSpent),
+                    unheld_ended: n(C::UnheldEnded),
+                }
+            },
         }
     }
 }
@@ -2621,6 +2784,7 @@ tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ende
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
+tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
@@ -2705,7 +2869,8 @@ tally_of!(ConnsByKind {
     have,
     referral,
     profile,
-    hosting
+    hosting,
+    announce
 });
 tally_of!(Phases {
     expire,
@@ -2745,6 +2910,8 @@ impl Tally for Selection {
             author: self.author.combine(&o.author, sub),
             offered_named: n(self.offered_named, o.offered_named),
             named: self.named.combine(&o.named, sub),
+            offered_announced: n(self.offered_announced, o.offered_announced),
+            announced: self.announced.combine(&o.announced, sub),
         }
     }
 }
@@ -2774,7 +2941,8 @@ tally_of!(CommunityDiag {
     fills,
     profiles,
     hosting,
-    failures
+    failures,
+    announcements
 });
 
 impl CommunityDiag {

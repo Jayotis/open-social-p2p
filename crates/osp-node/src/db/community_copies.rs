@@ -106,6 +106,9 @@ pub(crate) struct Evidence {
     /// It said no, or couldn't be reached, and its wait for the file
     /// hasn't ended, with no claim or confirmation since.
     pub unheld: bool,
+    /// When it announced the file, if it did in the last 24 hours (ADR
+    /// 0047, amended 2026-12-13).
+    pub announced_ms: Option<i64>,
 }
 
 /// One of a community's files, with its size and the copies confirmed
@@ -206,6 +209,9 @@ impl Db {
                 "DELETE FROM community_copies WHERE community = ?1 AND blob = ?2 AND peer = ?3",
             )?;
             let mut said_no = tx.prepare_cached(UNHELD_UPSERT)?;
+            let mut unannounced = tx.prepare_cached(
+                "DELETE FROM community_announced WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+            )?;
             for blob in asked {
                 let b = blob.to_string();
                 if held.contains(blob) {
@@ -214,6 +220,7 @@ impl Db {
                     end.execute(params![c, b, p])?;
                 } else {
                     gone.execute(params![c, b, p])?;
+                    unannounced.execute(params![c, b, p])?;
                     said_no.query_row(
                         params![c, b, p, now, false, UNHELD_FOR_MS, WAIT_LEVELS],
                         |_| Ok(()),
@@ -284,6 +291,14 @@ impl Db {
             )
             .optional()?
             .unwrap_or(false);
+        // An announced source that says no isn't one any more (ADR 0047,
+        // amended 2026-12-13); one out of reach stays, waiting.
+        if why == Unheld::SaidNo {
+            tx.execute(
+                "DELETE FROM community_announced WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+                params![c, b, p],
+            )?;
+        }
         let strikes: i64 = tx.query_row(
             UNHELD_UPSERT,
             params![
@@ -337,6 +352,29 @@ impl Db {
             )
             .optional()?;
         Ok(shorts.map(|n| u32::try_from(n).unwrap_or(u32::MAX)))
+    }
+
+    /// `peer` announced `blob` of `community` at `now` (ADR 0047, amended
+    /// 2026-12-13): its wait for the file after a no ends, so it's asked,
+    /// but its strikes stay, so a false announcement makes the next wait
+    /// longer. True if it was waiting.
+    pub(crate) fn end_unheld_on_announce(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        peer: &EndpointId,
+        now: i64,
+    ) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE community_unheld SET until_ms = ?4
+             WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND until_ms > ?4",
+            params![
+                community.to_string(),
+                blob.to_string(),
+                peer.to_string(),
+                now
+            ],
+        )? > 0)
     }
 
     /// The author's node named `hosts` as holders of `blob` (ADR 0047, part
@@ -424,6 +462,9 @@ impl Db {
             let e = known.entry(peer.parse()?).or_default();
             e.claimed_ms = Some(claimed);
             e.confirmed_ms = confirmed;
+        }
+        for (peer, at) in self.announced_sources(community, blob, now)? {
+            known.entry(peer).or_default().announced_ms = Some(at);
         }
         // The connection is free again: `unheld_peers` takes it.
         for peer in self.unheld_peers(community, blob, now)? {
