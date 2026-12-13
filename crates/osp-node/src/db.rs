@@ -33,6 +33,7 @@ pub(crate) mod community_distribution;
 pub(crate) mod community_failed;
 pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
+pub(crate) mod community_first_spread;
 pub(crate) mod community_holds;
 pub(crate) mod community_hosting;
 pub(crate) mod community_peers;
@@ -1847,6 +1848,13 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, blob, peer)
     );
     CREATE INDEX community_announce_notes_by_time ON community_announce_notes(at_ms);",
+    // ADR 0047, amended 2026-12-13, item 4: when the owner first posted
+    // each of her files, for its first spread. One row a file, kept, so a
+    // restart or a new post with the same file starts no new spread.
+    "CREATE TABLE community_first_posted (
+        blob     TEXT PRIMARY KEY,
+        first_ms INTEGER NOT NULL
+    );",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9401,6 +9409,7 @@ pub(crate) mod tests {
                      DROP TABLE community_announce_unseen;
                      DROP TABLE community_busy_wait_ends;
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
+                     DROP TABLE community_first_posted;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
