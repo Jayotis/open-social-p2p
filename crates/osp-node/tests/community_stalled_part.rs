@@ -48,6 +48,9 @@ async fn start(
         // that Bob's no waits 2 hours.
         community_file_wait: 4 * HOUR,
         community_short_waits: 0,
+        // What this file tests came before ADR 0047's 2026-12-13 amendment,
+        // and its fixtures count on peers asked at random for new posts' files.
+        community_announce: false,
         ..d
     };
     Node::spawn_sim(&home, sim).await.unwrap()

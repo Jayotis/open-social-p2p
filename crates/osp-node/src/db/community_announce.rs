@@ -12,6 +12,13 @@
 //!   for the community and for the node; past a bound a new one is dropped
 //!   and nothing kept is pushed out.
 //!
+//! - **Recovery** (item 9). `community_recovery_asks` keeps whom this node
+//!   asked about which new post's file it had no source for, and how many
+//!   times: again only after `ASK_AGAIN_AFTER_MS`, `MAX_ASKS` in all.
+//!   `community_announce_notes` keeps, for `NOTE_FOR_MS`, the established
+//!   peers that asked it about a file it lacked, so it tells them first if
+//!   it comes to hold the file; the oldest go first past the bounds.
+//!
 //! Times are passed in, so tests can run days in a moment.
 
 use anyhow::Result;
@@ -41,6 +48,21 @@ pub(crate) const MAX_QUEUED: i64 = 1_024;
 /// Early ends of one file's wait for a busy source, in 24 hours (amended
 /// 2026-12-13, clarified): whichever sources bring them.
 pub(crate) const BUSY_WAIT_ENDS: i64 = 4;
+
+/// How long a wanted new post's file goes with no source but the authors'
+/// nodes, since its record came, before a peer is asked about it.
+pub(crate) const RECOVER_AFTER_MS: i64 = 30 * 60 * 1000;
+/// Files named in one recovery question, and noted from one.
+pub(crate) const RECOVERY_FILES: usize = 8;
+/// How long a peer that said no about a file isn't asked again, and how
+/// many times it's asked in all.
+pub(crate) const ASK_AGAIN_AFTER_MS: i64 = 2 * HOUR_MS;
+pub(crate) const MAX_ASKS: i64 = 3;
+/// How long a note of a peer's question is kept, and the files of how many
+/// notes: in one community, on the node.
+pub(crate) const NOTE_FOR_MS: i64 = 2 * HOUR_MS;
+pub(crate) const NOTED_A_COMMUNITY: i64 = 256 * RECOVERY_FILES as i64;
+pub(crate) const NOTED_ON_NODE: i64 = 1_024 * RECOVERY_FILES as i64;
 
 /// What became of an announced source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +140,7 @@ impl Db {
     }
 
     /// `blobs` of `community` were announced at `now`, or had no one to
-    /// tell: never again while they're new.
+    /// tell: never again while they're new, and their notes are done.
     pub(crate) fn announce_sent(
         &self,
         community: &CommunityId,
@@ -132,8 +154,13 @@ impl Db {
                 "UPDATE community_announce_out SET sent_ms = ?3
                  WHERE community = ?1 AND blob = ?2",
             )?;
+            // Its notes are done: it's never announced again.
+            let mut notes = tx.prepare_cached(
+                "DELETE FROM community_announce_notes WHERE community = ?1 AND blob = ?2",
+            )?;
             for b in blobs {
                 stmt.execute(params![community.to_string(), b.to_string(), now])?;
+                notes.execute(params![community.to_string(), b.to_string()])?;
             }
         }
         tx.commit()?;
@@ -316,6 +343,174 @@ impl Db {
         Ok((seen, expired))
     }
 
+    /// `community`'s new posts' files (published since `new_since`) that
+    /// this node doesn't hold for it, whose first record came by `now -
+    /// RECOVER_AFTER_MS`, and that the owner didn't open or ask for: the
+    /// files recovery may ask about, if no source of theirs is known. At
+    /// most `limit`, the newest first.
+    pub(crate) fn recovery_candidates(
+        &self,
+        community: &CommunityId,
+        now: i64,
+        new_since: i64,
+        limit: usize,
+    ) -> Result<Vec<BlobHash>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT m.blob FROM community_media m
+             JOIN community_live l ON l.id = m.record
+             JOIN community_records r ON r.id = m.record
+             WHERE m.community = ?1 AND l.published_ms >= ?2
+               AND NOT EXISTS (SELECT 1 FROM holds h
+                               WHERE h.kind = 'community' AND h.post = ?1 AND h.hash = m.blob)
+               AND NOT EXISTS (SELECT 1 FROM community_use u
+                               WHERE u.community = ?1 AND u.blob = m.blob)
+             GROUP BY m.blob
+             HAVING MIN(r.received_ms) <= ?3
+             ORDER BY MAX(l.published_ms) DESC, m.blob
+             LIMIT ?4",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![
+                    community.to_string(),
+                    new_since,
+                    now - RECOVER_AFTER_MS,
+                    limit as i64
+                ],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(|b| b.parse()).collect()
+    }
+
+    /// Of `files`, those `peer` may be asked about at `now`: never asked,
+    /// or asked fewer than `MAX_ASKS` times and not in the last
+    /// `ASK_AGAIN_AFTER_MS`.
+    pub(crate) fn recovery_askable(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        files: &[BlobHash],
+        now: i64,
+    ) -> Result<Vec<BlobHash>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT asks, last_ms FROM community_recovery_asks
+             WHERE community = ?1 AND blob = ?2 AND peer = ?3",
+        )?;
+        let mut out = Vec::new();
+        for b in files {
+            let asked: Option<(i64, i64)> = stmt
+                .query_row(
+                    params![community.to_string(), b.to_string(), peer.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if asked.is_none_or(|(asks, last)| asks < MAX_ASKS && last <= now - ASK_AGAIN_AFTER_MS)
+            {
+                out.push(*b);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `peer` was asked about `files` at `now`.
+    pub(crate) fn note_recovery_asked(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        files: &[BlobHash],
+        now: i64,
+    ) -> Result<()> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO community_recovery_asks (community, blob, peer, asks, last_ms)
+                 VALUES (?1, ?2, ?3, 1, ?4)
+                 ON CONFLICT (community, blob, peer) DO UPDATE SET
+                     asks = asks + 1, last_ms = excluded.last_ms",
+            )?;
+            for b in files {
+                stmt.execute(params![
+                    community.to_string(),
+                    b.to_string(),
+                    peer.to_string(),
+                    now
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// `peer` asked at `now` about `files`, which this node lacks: noted,
+    /// at most `RECOVERY_FILES`, the oldest notes going first past the
+    /// bounds. Returns how many old ones went.
+    pub(crate) fn keep_notes(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        files: &[BlobHash],
+        now: i64,
+    ) -> Result<usize> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, p) = (community.to_string(), peer.to_string());
+        tx.execute(
+            "DELETE FROM community_announce_notes WHERE at_ms <= ?1",
+            params![now - NOTE_FOR_MS],
+        )?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO community_announce_notes (community, blob, peer, at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (community, blob, peer) DO UPDATE SET at_ms = excluded.at_ms",
+            )?;
+            for b in files.iter().take(RECOVERY_FILES) {
+                stmt.execute(params![c, b.to_string(), p, now])?;
+            }
+        }
+        let mut gone = tx.execute(
+            "DELETE FROM community_announce_notes WHERE rowid IN
+                 (SELECT rowid FROM community_announce_notes WHERE community = ?1
+                  ORDER BY at_ms DESC, rowid DESC LIMIT -1 OFFSET ?2)",
+            params![c, NOTED_A_COMMUNITY],
+        )?;
+        gone += tx.execute(
+            "DELETE FROM community_announce_notes WHERE rowid IN
+                 (SELECT rowid FROM community_announce_notes
+                  ORDER BY at_ms DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+            params![NOTED_ON_NODE],
+        )?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// The peers whose questions about `blob` of `community` are noted at
+    /// `now`, the latest first.
+    pub(crate) fn noted_askers(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<Vec<EndpointId>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT peer FROM community_announce_notes
+             WHERE community = ?1 AND blob = ?2 AND at_ms > ?3
+             ORDER BY at_ms DESC, peer",
+        )?;
+        let rows = stmt
+            .query_map(
+                params![community.to_string(), blob.to_string(), now - NOTE_FOR_MS],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(|p| Ok(p.parse()?)).collect()
+    }
+
     /// Forgets announcements a day old at `now`, and files announced while
     /// new once `new_for_ms` passed.
     pub(crate) fn prune_announcements(&self, now: i64, new_for_ms: i64) -> Result<()> {
@@ -337,6 +532,14 @@ impl Db {
             "DELETE FROM community_busy_wait_ends WHERE at_ms <= ?1",
             params![now - DAY_MS],
         )?;
+        tx.execute(
+            "DELETE FROM community_recovery_asks WHERE last_ms <= ?1",
+            params![now - new_for_ms],
+        )?;
+        tx.execute(
+            "DELETE FROM community_announce_notes WHERE at_ms <= ?1",
+            params![now - NOTE_FOR_MS],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -350,6 +553,8 @@ impl Db {
             "community_announced",
             "community_announce_unseen",
             "community_busy_wait_ends",
+            "community_recovery_asks",
+            "community_announce_notes",
         ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE community = ?1"),
@@ -475,6 +680,85 @@ mod tests {
         assert_eq!(
             db.take_announced(&c, &blob(1), &node(50), later).unwrap(),
             Taken::New
+        );
+    }
+
+    /// A peer is asked about a file again only 2 hours after it was last,
+    /// and 3 times in all.
+    #[test]
+    fn a_peer_is_asked_again_after_two_hours_three_times_at_most() {
+        let (_dir, db) = open();
+        let c = community(1);
+        let files = [blob(1), blob(2)];
+        assert_eq!(
+            db.recovery_askable(&c, &node(1), &files, T0).unwrap(),
+            files
+        );
+        db.note_recovery_asked(&c, &node(1), &files[..1], T0)
+            .unwrap();
+        assert_eq!(
+            db.recovery_askable(&c, &node(1), &files, T0 + 1).unwrap(),
+            [blob(2)]
+        );
+        assert_eq!(
+            db.recovery_askable(&c, &node(2), &files, T0 + 1).unwrap(),
+            files
+        );
+        let mut at = T0;
+        for _ in 1..MAX_ASKS {
+            at += ASK_AGAIN_AFTER_MS;
+            assert_eq!(
+                db.recovery_askable(&c, &node(1), &files[..1], at).unwrap(),
+                [blob(1)]
+            );
+            db.note_recovery_asked(&c, &node(1), &files[..1], at)
+                .unwrap();
+        }
+        assert!(
+            db.recovery_askable(&c, &node(1), &files[..1], at + 10 * ASK_AGAIN_AFTER_MS)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// Notes: 8 files a question at most, kept 2 hours, the latest asker
+    /// first; past a community's bound the oldest go.
+    #[test]
+    fn notes_last_two_hours_and_the_oldest_go_first() {
+        let (_dir, db) = open();
+        let c = community(1);
+        let files: Vec<BlobHash> = (0..10).map(blob).collect();
+        db.keep_notes(&c, &node(1), &files, T0).unwrap();
+        db.keep_notes(&c, &node(2), &files[..1], T0 + 1).unwrap();
+        assert_eq!(
+            db.noted_askers(&c, &blob(0), T0 + 2).unwrap(),
+            [node(2), node(1)]
+        );
+        assert!(db.noted_askers(&c, &blob(8), T0 + 2).unwrap().is_empty());
+        assert_eq!(
+            db.noted_askers(&c, &blob(0), T0 + NOTE_FOR_MS).unwrap(),
+            [node(2)]
+        );
+        db.announce_sent(&c, &[blob(0)], T0 + 2).unwrap();
+        assert!(db.noted_askers(&c, &blob(0), T0 + 2).unwrap().is_empty());
+        // The community's bound: the oldest go.
+        let per = RECOVERY_FILES as u32;
+        let mut gone = 0;
+        for n in 0..(NOTED_A_COMMUNITY as u32 / per + 1) {
+            let fs: Vec<BlobHash> = (0..per).map(|f| blob(1000 + n * per + f)).collect();
+            gone += db
+                .keep_notes(&c, &node(3), &fs, T0 + 10 + i64::from(n))
+                .unwrap();
+        }
+        assert_eq!(
+            gone,
+            7 + RECOVERY_FILES,
+            "the first notes' files and one question's"
+        );
+        assert!(
+            db.noted_askers(&c, &blob(1000), T0 + 2000)
+                .unwrap()
+                .is_empty()
         );
     }
 

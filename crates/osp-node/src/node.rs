@@ -258,11 +258,11 @@ pub struct SimSettings {
     /// for 4.6's control.
     pub community_hosting_notes: bool,
     /// Whether holders announce new posts' files to some of their peers,
-    /// and a new post's file is fetched only from sources known to hold
-    /// it, never from peers asked at random (ADR 0047, amended
-    /// 2026-12-13). Off until recovery from missed announcements is built
-    /// (item 9): without it, a node that missed every announcement has no
-    /// source but the authors' nodes. Its tests turn it on.
+    /// a node that missed every announcement of one recovers a source by
+    /// asking, and a new post's file is fetched only from sources known to
+    /// hold it, never from peers asked at random (ADR 0047, amended
+    /// 2026-12-13). On, as built; off, the node does as before the
+    /// amendment: the comparison.
     pub community_announce: bool,
     /// The longest random wait before a hosting notification goes, after
     /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
@@ -386,7 +386,7 @@ impl Default for SimSettings {
             community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
             community_hosting_notes: true,
-            community_announce: false,
+            community_announce: true,
             community_hosting_delay: Duration::from_secs(60 * 60),
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,

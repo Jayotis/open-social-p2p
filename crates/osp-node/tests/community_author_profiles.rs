@@ -34,6 +34,9 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     Node::init(&home, &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
+        // What this file tests came before ADR 0047's 2026-12-13 amendment,
+        // and its fixtures count on peers asked at random for new posts' files.
+        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()

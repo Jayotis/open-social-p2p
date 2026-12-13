@@ -1827,6 +1827,26 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX community_busy_wait_ends_by_file ON community_busy_wait_ends(community, blob);
     ALTER TABLE community_file_waits ADD COLUMN own_until_ms INTEGER NOT NULL DEFAULT 0;
     UPDATE community_file_waits SET own_until_ms = until_ms WHERE empty > 0;",
+    // ADR 0047, amended 2026-12-13, item 9: recovery from missed
+    // announcements. Who this node asked about which file, and how often;
+    // and the peers that asked it about a file it lacked, to tell first.
+    "CREATE TABLE community_recovery_asks (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        asks      INTEGER NOT NULL,
+        last_ms   INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, peer)
+    );
+    CREATE INDEX community_recovery_asks_by_time ON community_recovery_asks(last_ms);
+    CREATE TABLE community_announce_notes (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        peer      TEXT NOT NULL,
+        at_ms     INTEGER NOT NULL,
+        PRIMARY KEY (community, blob, peer)
+    );
+    CREATE INDEX community_announce_notes_by_time ON community_announce_notes(at_ms);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9380,6 +9400,7 @@ pub(crate) mod tests {
                      DROP TABLE community_announce_out; DROP TABLE community_announced;
                      DROP TABLE community_announce_unseen;
                      DROP TABLE community_busy_wait_ends;
+                     DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

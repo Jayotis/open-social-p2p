@@ -31,6 +31,9 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
     let mut sim = SimSettings {
         network: Some(net.link(Link::default())),
         community_hosting_delay: Duration::ZERO,
+        // What this file tests came before ADR 0047's 2026-12-13 amendment,
+        // and its fixtures count on peers asked at random for new posts' files.
+        community_announce: false,
         ..SimSettings::default()
     };
     tweak(&mut sim);

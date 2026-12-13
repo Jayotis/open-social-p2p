@@ -1,3 +1,4 @@
+index community_announce_notes_by_time on community_announce_notes: CREATE INDEX community_announce_notes_by_time ON community_announce_notes(at_ms)
 index community_announce_out_by_time on community_announce_out: CREATE INDEX community_announce_out_by_time ON community_announce_out(queued_ms)
 index community_announce_unseen_by_time on community_announce_unseen: CREATE INDEX community_announce_unseen_by_time ON community_announce_unseen(at_ms)
 index community_announced_by_time on community_announced: CREATE INDEX community_announced_by_time ON community_announced(at_ms)
@@ -25,6 +26,7 @@ index community_records_by_scope on community_records: CREATE INDEX community_re
 index community_records_by_target on community_records: CREATE INDEX community_records_by_target ON community_records(target) WHERE target IS NOT NULL
 index community_records_links on community_records: CREATE INDEX community_records_links ON community_records(community, actor) WHERE kind IN ('membership_withdrawal', 'membership_reactivation')
 index community_records_nominations on community_records: CREATE INDEX community_records_nominations ON community_records(community, actor) WHERE kind = 'nomination'
+index community_recovery_asks_by_time on community_recovery_asks: CREATE INDEX community_recovery_asks_by_time ON community_recovery_asks(last_ms)
 index community_referral_asks_by_peer on community_referral_asks: CREATE INDEX community_referral_asks_by_peer ON community_referral_asks(community, peer, at_ms)
 index community_referral_asks_by_time on community_referral_asks: CREATE INDEX community_referral_asks_by_time ON community_referral_asks(at_ms)
 index community_standing_by_change on community_standing: CREATE INDEX community_standing_by_change ON community_standing(community, next_change_ms)
@@ -95,6 +97,8 @@ table carrier_tips on carrier_tips: CREATE TABLE carrier_tips ( machine TEXT PRI
   index sqlite_autoindex_carrier_tips_1 unique=1 origin=pk partial=0: machine asc BINARY
 table carriers_worked on carriers_worked: CREATE TABLE carriers_worked ( machine TEXT PRIMARY KEY, first_ms INTEGER NOT NULL )
   index sqlite_autoindex_carriers_worked_1 unique=1 origin=pk partial=0: machine asc BINARY
+table community_announce_notes on community_announce_notes: CREATE TABLE community_announce_notes ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
+  index sqlite_autoindex_community_announce_notes_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
 table community_announce_out on community_announce_out: CREATE TABLE community_announce_out ( community TEXT NOT NULL, blob TEXT NOT NULL, author INTEGER NOT NULL, queued_ms INTEGER NOT NULL, sent_ms INTEGER, PRIMARY KEY (community, blob) )
   index sqlite_autoindex_community_announce_out_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
 table community_announce_unseen on community_announce_unseen: CREATE TABLE community_announce_unseen ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
@@ -162,6 +166,8 @@ table community_recognitions on community_recognitions: CREATE TABLE community_r
 table community_records on community_records: CREATE TABLE community_records ( id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT, actor TEXT NOT NULL, target TEXT, published_ms INTEGER NOT NULL, received_ms INTEGER NOT NULL, signed TEXT NOT NULL , bytes INTEGER NOT NULL DEFAULT 0)
   index sqlite_autoindex_community_records_1 unique=1 origin=pk partial=0: id asc BINARY
   index sqlite_autoindex_community_records_2 unique=1 origin=u partial=0: seq asc BINARY
+table community_recovery_asks on community_recovery_asks: CREATE TABLE community_recovery_asks ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, asks INTEGER NOT NULL, last_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
+  index sqlite_autoindex_community_recovery_asks_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
 table community_referral_asks on community_referral_asks: CREATE TABLE community_referral_asks ( community TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, retry INTEGER NOT NULL, answered INTEGER )
 table community_referred on community_referred: CREATE TABLE community_referred ( community TEXT NOT NULL, referrer TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (community, referrer, day) )
   index sqlite_autoindex_community_referred_1 unique=1 origin=pk partial=0: community asc BINARY, referrer asc BINARY, day asc BINARY

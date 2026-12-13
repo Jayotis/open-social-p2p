@@ -38,6 +38,9 @@ async fn start(root: &Path, name: &str, sim: SimSettings) -> Node {
 fn on(net: &SimNet, link: Link) -> SimSettings {
     SimSettings {
         network: Some(net.link(link)),
+        // What this file tests came before ADR 0047's 2026-12-13 amendment,
+        // and its fixtures count on peers asked at random for new posts' files.
+        community_announce: false,
         ..SimSettings::default()
     }
 }

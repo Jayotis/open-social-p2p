@@ -489,6 +489,12 @@ impl Core {
                 let mut held = self.db.holds_for_community(community, blobs)?;
                 // Told now: none of these copies goes for a while.
                 self.note_claimed(community, &held, now_ms());
+                // An established peer's question about new posts' files
+                // this node lacks: noted, to tell it first (ADR 0047,
+                // amended 2026-12-13, item 9).
+                if let Err(e) = self.note_question(community, blobs, &held, asker) {
+                    debug!("noting a question: {e:#}");
+                }
                 if let Some(claims) = &self.sim.false_claims {
                     let lies: Vec<_> = blobs
                         .iter()
@@ -651,7 +657,13 @@ impl Core {
             active.rotate_left(first);
         }
         for community in &active {
-            self.pull_places(community, &mut pulled).await?;
+            let answered = self.pull_places(community, &mut pulled).await?;
+            // Files that missed every announcement, asked about from one
+            // of the peers just pulled (ADR 0047, amended 2026-12-13, item
+            // 9).
+            if let Err(e) = self.recovery_round(community, &answered).await {
+                debug!("recovery: {e:#}");
+            }
             // The authors of posts it holds whose profile it lacks, asked
             // about from one of its peers (ADR 0047 item 5).
             if let Err(e) = self.ask_profiles(community).await {
@@ -745,8 +757,13 @@ impl Core {
     /// potential peer due a try, each at random among its kind. A place
     /// with no one of its kind goes to a reachable peer, and a busy or
     /// absent node gives its place to the next of its kind at once, up to
-    /// `MAX_ATTEMPTS` a place.
-    async fn pull_places(&self, community: &CommunityId, pulled: &mut Pulled) -> Result<()> {
+    /// `MAX_ATTEMPTS` a place. Returns the reachable peers that answered,
+    /// in turn.
+    async fn pull_places(
+        &self,
+        community: &CommunityId,
+        pulled: &mut Pulled,
+    ) -> Result<Vec<EndpointId>> {
         let now = now_ms();
         // Partners and other reachable peers, less any that didn't answer
         // in the last hour: a failed attempt waits as a potential peer's
@@ -770,6 +787,7 @@ impl Core {
         potential.retain(|p| !self.waiting_for(p, BusyPath::Try));
         let mut used = HashSet::new();
         let mut answered = false;
+        let mut answered_by = Vec::new();
         let diag = &self.community_diag;
         let result = async {
             // First, the peers that announced a post not seen yet, within
@@ -785,6 +803,7 @@ impl Core {
                 match self.pull_community(community, peer, pulled).await {
                     Ok(_) => {
                         answered = true;
+                        answered_by.push(peer);
                         self.note_not_busy(&peer);
                         self.note_reach(community, &peer, true);
                         diag.announce(AnnounceCount::PullsForwardAnswered, 1);
@@ -857,6 +876,9 @@ impl Core {
                     match done {
                         Ok(served) => {
                             answered = true;
+                            if !is_try {
+                                answered_by.push(peer);
+                            }
                             self.note_not_busy(&peer);
                             self.note_reach(community, &peer, true);
                             if is_try && !served {
@@ -898,7 +920,7 @@ impl Core {
         // A community catching up shows as unavailable while none of its
         // peers answers (§4.5).
         crate::community_copies::mark(&self.community_room.unanswered, community, !answered);
-        result
+        result.map(|()| answered_by)
     }
 
     /// Notes a failed try of the potential peer `peer`, `busy` if it
