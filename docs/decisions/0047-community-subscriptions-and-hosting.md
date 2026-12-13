@@ -52,7 +52,7 @@ This is separate from the rule, and [investigated](../testing/p12-hosting.md#mem
   - the half shrinks with the records.
 - **An hourly count in the runs,** by subscriber: the room taken by records, by files opened and by automatic copies.
 - **An exploratory run:** part 8's world as is on the branch, 7 days. New posts' reach by day, and the room split at the end, against this run.
-- **Then the measured runs:** part 8's three cases and part 1, on the merged code.
+- **Then part 1,** on the merged code: seeds 101 and 201, overnight, with the same workloads, clock and marks, the upload limit of 3 and notifications on. Part 1's two controls aren't run again. Part 8's three cases aren't run again either: only the exploratory run above, unless it or part 1 shows that the bound changes what the troll or the outage measures.
 
 ### The maintainer's decisions (2026-12-12)
 

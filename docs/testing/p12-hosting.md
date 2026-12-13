@@ -901,7 +901,7 @@ Part 1 first: it's the stage's main claim, and its harness exists. Then part 8, 
 
 ### Part 1's results (2026-12-10 and 11)
 
-Four runs of the same world at 1,000 subscribers for 6 days, one after another on an idle machine, from main at 577699d (#449), on run E's fixed clock: hour 0 was 2026-12-07T13:47:48.6Z. The size trial put the 6 days at about 9 hours at most, so the run is at full size. Each took 3.6 to 4.5 hours of wall time. The two controls differ from the run on seed 101 in one setting each: no per-file upload limit, and no hosting notifications. The kernel log showed no crashes.
+Four runs of the same world at 1,000 subscribers for 6 days, one after another, from evening to the next afternoon on the maintainer's desktop (the later ones alongside its ordinary use), from main at 577699d (#449), on run E's fixed clock: hour 0 was 2026-12-07T13:47:48.6Z. The size trial put the 6 days at about 9 hours at most, so the run is at full size. Each took 3.6 to 4.5 hours of wall time. The two controls differ from the run on seed 101 in one setting each: no per-file upload limit, and no hosting notifications. The kernel log showed no crashes.
 
 | Mark | Seed 101 | Seed 201 | Control: no upload limit | Control: no notifications |
 | --- | --- | --- | --- | --- |
@@ -1034,7 +1034,7 @@ Next: [part 8's 100-subscriber troll case and its control, on the corrected code
 
 ### The troll at 100 subscribers, on the corrected code (2026-12-12)
 
-The small worlds' troll case at 100 subscribers missed its mark. This repeats it and its control on main at 2500b8e, with authors in turn, a busy source left out counted as busy, and the stalled-part fix. The world is the same: seed 7, 5 days, part 8's clock, each author on a subscriber's 11 MB budget. The run as is came first, then the troll, one after the other on an idle machine, pinned to 6 cores, with the trace on. They took 53 and 61 minutes. The kernel log showed no crashes. Like the small worlds, this is exploratory, not the measured run.
+The small worlds' troll case at 100 subscribers missed its mark. This repeats it and its control on main at 2500b8e, with authors in turn, a busy source left out counted as busy, and the stalled-part fix. The world is the same: seed 7, 5 days, part 8's clock, each author on a subscriber's 11 MB budget. The run as is came first, then the troll, one after the other in the daytime on the maintainer's desktop, alongside its ordinary use, pinned to 6 cores, with the trace on. They took 53 and 61 minutes. The kernel log showed no crashes. Like the small worlds, this is exploratory, not the measured run.
 
 | Run | Code | Median as is | 90th as is | Median, troll | 90th, troll | Mark |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -1053,7 +1053,7 @@ Next: the measured runs, part 8 and then part 1, on the same binary.
 
 ### Part 8's results (2026-12-12)
 
-Part 8's measured run, on main at 2500b8e: the world of [part 8](#part-8-asks-that-fail-aims-1-and-2) at 50 subscribers for 7 days, seed 108, on run E's fixed clock (hour 0 was 2026-12-07T13:47:49.8Z). Its three cases ran one after another on an idle machine, pinned to 8 cores, with the nodes' decisions recorded: as is (66 minutes), the troll (82) and Alice's outage (69). The kernel log showed no crashes. Before each case's event, its post records were handed to three subscribers, then the cable went before any round could fetch a file, as the part describes.
+Part 8's measured run, on main at 2500b8e: the world of [part 8](#part-8-asks-that-fail-aims-1-and-2) at 50 subscribers for 7 days, seed 108, on run E's fixed clock (hour 0 was 2026-12-07T13:47:49.8Z). Its three cases ran one after another in the daytime on the maintainer's desktop, alongside its ordinary use (a browser, video), pinned to 8 cores, with the nodes' decisions recorded: as is (66 minutes), the troll (82) and Alice's outage (69). Times are rough for that reason. Measured runs go overnight from now on, when the desktop isn't in use. The kernel log showed no crashes. Before each case's event, its post records were handed to three subscribers, then the cable went before any round could fetch a file, as the part describes.
 
 **All four marks met:**
 
