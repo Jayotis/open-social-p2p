@@ -206,7 +206,7 @@ Needs trial 1b's go.
 
 - **7.1 Revisions.** Proposal records and named approvals: each approver signs the proposal's ID. Each revision links back to the previous one, all the way to the founding record. A derived view gives the current rules, rosters and seats. Compatible changes can go into one revision. There's no last-writer-wins.
 - **7.2 Consensus.** One instance per community and revision height, run only when there's a change to make, with a fixed roster at each height. Votes travel over community sync and direct requests. Voting state survives a restart. Timeouts run on the test clock.
-- **7.3 Rosters.** Roster changes are certified ahead of need, from membership evidence, and batched. A member leaves the roster when their membership expires or they withdraw. A node being unreachable doesn't count as leaving.
+- **7.3 Rosters.** Roster changes are certified ahead of need, from membership evidence, and batched. A member leaves the roster when their membership expires or they withdraw. A node being unreachable doesn't count as leaving. Its measured run must also show that a roster anchor lets older voucher chains go, so a community's membership history stops growing without bound (added 2026-12-12, after [stage 4.6's voucher findings](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12)).
 - **7.4 First use.** Promoting a moderator: two-thirds of the founders approve, then the change is certified.
 - **7.5 Measured run.** Rosters of 3, 7, 20 and 100; a 60/40 split; crash and restart; churn. Report: `docs/testing/p12-certification.md`.
 

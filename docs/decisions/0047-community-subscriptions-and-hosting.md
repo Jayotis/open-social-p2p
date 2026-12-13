@@ -1,6 +1,65 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers.
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run.
+
+## Amendment (2026-12-12): a bound on the files the owner opened
+
+**Decided by the maintainer on 2026-12-12** ([the decisions](#the-maintainers-decisions-2026-12-12)), from [part 8's measured run](../testing/p12-hosting.md#part-8s-results-2026-12-12) on main at 2500b8e. Not built yet.
+
+### Why
+
+[Room in order](#room-in-order) puts the files the owner opened above the copies her node fetched on its own, and only another file she opened can take their room. Nothing bounds how much room they take. In part 8's world each subscriber online opens about 5 files a day: 3 posted in the last 48 hours and 2 older. Over a week, the files Kim opened fill most of her community's room, and her node stops helping new posts spread.
+
+In part 8's measured run without the troll (with him, the figures are the same or worse):
+- At the end of the 7 days, the median subscriber held 26 files it had opened and 3 copies it had fetched on its own. 6 of the 50 held only files they had opened. This is read from each node's database at the end.
+- Kim's room for files shrank as well, from 43 files on day 2 to 29 on day 6. The community's records took the rest of the 11 MB, most of it membership vouchers ([below](#also-found-vouchers-take-a-third-of-the-room)).
+- New posts still came, but didn't stay. On day 5, every new post reached 95% of the subscribers online at some hour in its first 6, as before, and was let go within hours for the next ones. Held 6 hours after posting, by the median post: 100% and 97.8% of the subscribers online on days 3 and 4, 87.0% on day 5, 29.8% on day 6.
+- From hour 148, some subscribers had no copy left that a new post could take: all their room was files they had opened. Wanted files found no room 6,581 times on day 6 (20,513 with the troll), and never before.
+
+So the longer Kim uses the community, the less her node does for it. Someone who opens more files a day would get there sooner. Part 1's runs on 577699d came before this rule, so their new posts weren't affected by it.
+
+### The rule
+
+**The files the owner opened may take at most half of a community's room for media, in bytes.** Room for media is the community's share of the budget less what its records take: essential, the owner's own and ordinary. The parts of stopped transfers are media and count within it, as copies do. Should a later stage set room aside ahead of media, it comes off first too.
+
+- Within that half, nothing changes: the files Kim opened come first, take room from the automatic copies, and no automatic copy takes theirs.
+- Past it, the files she opened least lately lose their places until the rest fit in half, by their bytes. Each becomes an ordinary copy in the turnover order, by when it was last used. Nothing is deleted then: it goes only when room is needed, like any copy. Copies are never let go on a timer (2026-12-09).
+- Opening it again gives it back its place, as the most lately opened.
+- If the records grow and the room for files shrinks, the half shrinks with it, and the least lately opened lose their places first.
+- It all happens on Kim's node. Nothing is published, and what she opened stays private.
+- Saving a file on purpose (the app's stage 6) is how she'd keep one. This bound doesn't apply to saved files.
+
+In part 8's world on day 6, Kim's node would keep about half of its room, 14 of its 29 places, for new posts' copies, against 3.
+
+### Not chosen
+
+- **Protection that lapses after a few days.** It doesn't bound someone who opens many files in a day: 30 files opened in a morning fill the room just as surely. It could be added on top later.
+- **A fixed number of files.** Files differ in size, and budgets differ.
+- **No protection at all**, with opened files ranked with the automatic copies by last use. Simplest, but a file Kim opened an hour ago could go for a new post, and she'd fetch it again to reopen it. It undoes [what counts as use](#what-counts-as-use).
+- **A larger budget.** Discovery stays fair by keeping copies by relationship, not by giving more room (2026-12-02).
+
+### Also found: vouchers take a third of the room
+
+This is separate from the rule, and [investigated](../testing/p12-hosting.md#membership-vouchers-storage-2026-12-12) from existing measurements. At the end of the week, records took 3.85 MB of a subscriber's 11 MB, and 3.55 MB of that was 2,057 membership vouchers ([ADR 0048](0048-community-standing-and-sponsorship.md)). The posts' records were 0.29 MB. Vouchers are signed from day 3, about 500 a day across the 50 members, and those still valid are essential records, so no copy can take their room. In the small worlds after 5 days, one subscriber held 0.46 MB of vouchers at 20 members, 2.1 MB at 50 and 3.6 MB at 100. Part 1's community has 1,000 members. [Records grow without bound](#room-in-order) until stage 12 trims them by age.
+
+### Testing
+
+- **Node tests:**
+  - new posts still get room after Kim opens files for many simulated days while new posts arrive;
+  - the least lately opened file loses its place first;
+  - opening a file again protects it again;
+  - losing its place deletes nothing;
+  - the half shrinks with the records.
+- **An hourly count in the runs,** by subscriber: the room taken by records, by files opened and by automatic copies.
+- **An exploratory run:** part 8's world as is on the branch, 7 days. New posts' reach by day, and the room split at the end, against this run.
+- **Then part 1,** on the merged code: seeds 101 and 201, overnight, with the same workloads, clock and marks, the upload limit of 3 and notifications on. Part 1's two controls aren't run again. Part 8's three cases aren't run again either: only the exploratory run above, unless it or part 1 shows that the bound changes what the troll or the outage measures.
+
+### The maintainer's decisions (2026-12-12)
+
+1. **50%, measured in bytes,** not in files, against the community's room for media left after its records and any other room set aside ahead of media. The least lately opened go first. The share is reconsidered only if later measurements show it unsuitable; no runs are made to choose between 40%, 50% and 60%.
+2. **The bound alone, with no time limit.** It solves the problem shown without another timer, setting or mechanism to maintain.
+3. **The vouchers' storage is investigated from existing measurements before part 1 runs again.** Part 1 stays paused until the maintainer has reviewed this amendment and that investigation.
+4. **Approved with it:** node tests over long horizons, and the runs' hourly room split by subscriber ([Testing](#testing)).
 
 ## Amendment (2026-12-12): authors in turn, and a busy source left out
 
