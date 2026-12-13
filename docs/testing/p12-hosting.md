@@ -1180,3 +1180,40 @@ Part 1's other marks, as they read in this world:
 - **Newcomers:** 45 of 47 had 3 peers within their first day, as before.
 
 Next: part 1 on seeds 101 and 201, overnight, on main at 441f0d3.
+
+### Part 1 after the bound (2026-12-12 and 13)
+
+Part 1 again, with the [bound on the files the owner opened](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened): the same world of 1,000 subscribers for 6 days, on seeds 101 and 201, from main at 441f0d3 (#467), on run E's fixed clock. The two runs went one after the other, overnight on an idle desktop, and took 4.4 hours each. The kernel log showed no crashes. The two controls (no upload limit, no notifications) weren't run again.
+
+| Mark | Seed 101 | Seed 201 | Before the bound: seed 101 / 201 |
+| --- | --- | --- | --- |
+| The founder isn't the source: Alice's share of the file bytes subscribers received, at most 10% from day 3 (her highest day) | Met: 2.5% | Met: 2.3% | 2.6% / 2.6% |
+| The founder's upload doesn't grow: day 5 at most 2× day 1 | Met: 1.76× | Met: 1.67× | 2.00× / 1.66× |
+| New posts reach subscribers: from day 3, each file held within 6 hours by 95% of the subscribers online for them (of 59 files) | **Missed:** 50, the lowest 69.4% | **Missed:** 55, the lowest 80.5% | 50, the lowest 63.2% / 44, the lowest 78.5% |
+| Newcomers find 3 peers other than Alice within 24 hours (of those online all their first day) | **Missed:** 931 of 951 | **Missed:** 938 of 955 | 937 of 951 / 939 of 955 |
+| Newcomers serve a record or a whole file (of 999) | Met: 999 | Met: 999 | 999 / 999 |
+| Shared fairly: the top 1% sent at most 10% on day 5 | Met: 4.4% | Met: 4.3% | 4.7% / 4.5% |
+| Failed asks average at most 1,100 a subscriber a day (the highest day) | Met: 721 | Met: 713 | 781 / 876 |
+
+Alice's records were at most 1.0% of what subscribers received from day 3, on both seeds.
+
+**What the runs show.**
+
+1. **The same marks met and missed as before, on both seeds.** In part 1's world the bound has little to hold back. Subscribers open 5 files a day, and by day 5 the files Kim opened took 4.2 MB of her 10.9 MB, within the half of the room the bound allows. Records took 0.1 MB. Part 1's subscribers never become members, so no membership vouchers are signed, unlike in part 8's world.
+2. **Which new posts miss changes from run to run.** Seed 101 missed 9 files, as before, but only 2 of them had missed before. Seed 201 missed 4, against 15 before; 3 of the 4 missed before too. Every file that missed reached 95% by the end of its 7th or 8th hour.
+3. **The first hour is slower; by the third, the posts catch up.** The median new post from day 3, as a share of the subscribers online for it, at the end of each hour after it was posted:
+
+   | Hour | 1 | 2 | 3 | 4 | 5 | 6 |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | Seed 101 | 16% | 53% | 89% | 99% | 99% | 99% |
+   | Seed 201 | 12% | 63% | 94% | 99% | 100% | 100% |
+   | Before the bound, seed 101 | 53% | 67% | 98% | 98% | 99% | 99% |
+   | Before the bound, seed 201 | 46% | 58% | 95% | 96% | 97% | 98% |
+
+   The slowest tenth of the posts were further behind at hour 3 (20% and 43%, against 80% on both seeds before), and had caught up by hour 6 (92% and 98%, against 93% and 94%).
+4. **Why: subscribers fetch new posts' files almost blind.** A new post's record reaches the subscribers within the hour. A node first knows who else holds the file 34 to 40 hours after the post, long after it has fetched the file. On day 3, 975 of 198,609 fetches (seed 101) and 961 of 179,634 (seed 201) started out knowing a holder; the rest asked peers picked at random, and 84% and 81% of those asks were answered "not held". Alice's node named other holders 538 and 561 times in the 6 days. Her 32 places for strangers were all taken about 15,000 times a day. Subscribers' nodes almost never refused a request, and refusals for the per-file limit aren't counted on the serving side. The figures and their causes are in [ADR 0047's amendment of 2026-12-13](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-holders-announce-inside-the-community), which the maintainer decided after reading these runs: holders tell their peers when they come to hold a new post's file.
+5. **Nothing was lost.** At every hour's end, every file had a reachable copy, and at each day's end all 120 had 3. All 1,385 sampled fetches from outside the community worked, on each seed.
+6. **No short wait began, and no evidence was kept,** as in every run since they were added. The amendment of 2026-12-13 leaves them to consolidation.
+7. **Cost.** Peak memory 11.7 GiB for the 1,001 nodes, against 11.3 to 12.0 before. CPU: 45 ms a node's round, against 39 to 46.
+
+No mark changes; the misses stay missed. Next: the [holders announce](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-holders-announce-inside-the-community) amendment in the small worlds, then part 1 again.
