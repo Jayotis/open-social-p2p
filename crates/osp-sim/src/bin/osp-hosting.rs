@@ -55,6 +55,34 @@ impl WaitArgs {
     }
 }
 
+/// Holders announce and the first spreads (ADR 0047, amended 2026-12-13):
+/// the node's own unless set, for the small worlds' comparisons.
+#[derive(clap::Args)]
+struct SpreadArgs {
+    /// Holders don't announce, nobody recovers missed announcements, and
+    /// new posts' files are asked of peers at random, as before.
+    #[arg(long)]
+    no_announce: bool,
+    /// Alice's new files have no first spread.
+    #[arg(long)]
+    no_first_spread: bool,
+    /// A holder's new posts' files have a first spread of their own, a
+    /// variant.
+    #[arg(long)]
+    holder_spread: bool,
+}
+
+impl SpreadArgs {
+    fn spread(&self) -> growth::Spread {
+        let d = growth::Spread::default();
+        growth::Spread {
+            announce: d.announce && !self.no_announce,
+            first_spread: d.first_spread && !self.no_first_spread,
+            holder_spread: d.holder_spread || self.holder_spread,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Part {
     /// Part 1a, one cell: a target and a delay.
@@ -166,6 +194,8 @@ enum Part {
         /// amendment. With `--counting`, none open whatever this says.
         #[arg(long)]
         no_opens: bool,
+        #[command(flatten)]
+        spread: SpreadArgs,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -191,7 +221,8 @@ enum Part {
         subscribers: usize,
         #[arg(long, default_value_t = fails::DAYS)]
         days: i64,
-        /// One case only (as-is, troll or outage); all three unless set.
+        /// One case only (as-is, troll, outage or seeding); as-is, troll
+        /// and outage unless set.
         #[arg(long)]
         case: Option<fails::Case>,
         /// The cap on every wait for a peer that doesn't answer, in
@@ -210,8 +241,14 @@ enum Part {
         /// post. Nothing a node does changes.
         #[arg(long)]
         trace: bool,
+        /// Subscribers send no hosting notifications and ask no busy
+        /// author `who_hosts` (ADR 0047, part E).
+        #[arg(long)]
+        no_notifications: bool,
         #[command(flatten)]
         waits: WaitArgs,
+        #[command(flatten)]
+        spread: SpreadArgs,
     },
     /// Part 8's report again, from the runs under `--dir`.
     FailsTable {
@@ -413,6 +450,7 @@ async fn main() -> Result<()> {
             counting,
             no_notifications,
             no_opens,
+            spread,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -435,6 +473,7 @@ async fn main() -> Result<()> {
                 fails: None,
                 trace: false,
                 waits: growth::Waits::default(),
+                spread: spread.spread(),
             };
             println!("{}", growth::run(&s).await?);
         }
@@ -452,11 +491,14 @@ async fn main() -> Result<()> {
             clock_start,
             file_copies,
             trace,
+            no_notifications,
             waits,
+            spread,
         } => {
             std::fs::create_dir_all(&dir)?;
             let waits = waits.waits();
-            for case in case.map_or(fails::Case::ALL.to_vec(), |c| vec![c]) {
+            let spread = spread.spread();
+            for case in case.map_or(fails::Case::RUN.to_vec(), |c| vec![c]) {
                 let d = dir.join(case.to_string());
                 empty(&d)?;
                 let s = growth::Settings {
@@ -474,11 +516,12 @@ async fn main() -> Result<()> {
                     room_files: SimSettings::default().community_room_files,
                     file_copies,
                     counting: false,
-                    notifications: true,
+                    notifications: !no_notifications,
                     opens: true,
                     fails: Some(case),
                     trace,
                     waits,
+                    spread,
                 };
                 growth::run(&s).await?;
             }

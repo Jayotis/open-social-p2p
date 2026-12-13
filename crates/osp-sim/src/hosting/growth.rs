@@ -49,7 +49,7 @@ use osp_node::{
     SimSettings,
     community::{
         AskOutcomes, ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, FetchWhy,
-        LackedSeen, Received, RoomSplit, Scarcity,
+        LackedSeen, Received, RoomSplit, Scarcity, SourceTier,
     },
     simnet::SimNet,
 };
@@ -165,6 +165,65 @@ pub struct Settings {
     pub trace: bool,
     /// The file's own wait, the source waits and the stalled part.
     pub waits: Waits,
+    /// Holders announce and the first spreads (ADR 0047, amended
+    /// 2026-12-13).
+    pub spread: Spread,
+}
+
+/// Holders announce and the first spreads (ADR 0047, amended 2026-12-13):
+/// the node's own unless set, for the small worlds' comparisons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spread {
+    /// Holders announce new posts' files, and nodes recover missed
+    /// announcements.
+    pub announce: bool,
+    /// The author's first spread.
+    pub first_spread: bool,
+    /// A holder's own first spread, a variant.
+    pub holder_spread: bool,
+}
+
+impl Default for Spread {
+    fn default() -> Self {
+        let s = SimSettings::default();
+        Spread {
+            announce: s.community_announce,
+            first_spread: s.community_first_spread,
+            holder_spread: s.community_holder_first_spread,
+        }
+    }
+}
+
+impl Spread {
+    /// As every run before the amendment was: none of it.
+    pub fn before() -> Self {
+        Spread {
+            announce: false,
+            first_spread: false,
+            holder_spread: false,
+        }
+    }
+
+    /// `settings` with these.
+    pub fn apply(&self, settings: SimSettings) -> SimSettings {
+        SimSettings {
+            community_announce: self.announce,
+            community_first_spread: self.first_spread,
+            community_holder_first_spread: self.holder_spread,
+            ..settings
+        }
+    }
+
+    /// How a report names them.
+    pub fn describe(&self) -> String {
+        let on = |b: bool| if b { "on" } else { "off" };
+        format!(
+            "holders announce {}, the author's first spread {}, a holder's own {}",
+            on(self.announce),
+            on(self.first_spread),
+            on(self.holder_spread)
+        )
+    }
 }
 
 /// What a fetch asks and how long a file and a part wait (ADR 0047, amended
@@ -891,7 +950,28 @@ pub struct Saved {
     /// Copies let go for wanted files that hadn't come by the run's end.
     #[serde(default)]
     pub let_go_waiting: usize,
+    /// Holders announce and the first spreads: none in runs before them.
+    #[serde(default = "Spread::before")]
+    pub spread: Spread,
+    /// For each file, by its index, the whole copies its author's node
+    /// sent subscribers in each half hour since it was posted, for
+    /// `SPREAD_HALF_HOURS` (ADR 0047, amended 2026-12-13): none in runs
+    /// before it was kept.
+    #[serde(default)]
+    pub author_copies: BTreeMap<usize, Vec<u32>>,
+    /// For each new post and subscriber, the minutes from the post to the
+    /// node's first fetch attempt at a known source other than the post's
+    /// author's node, within `FIRST_KNOWN_HOURS`, and that source's tier
+    /// (ADR 0047, amended 2026-12-13): none in runs before it was kept.
+    #[serde(default)]
+    pub first_known: Vec<(u32, String)>,
 }
+
+/// How long after a post a first known source counts.
+const FIRST_KNOWN_HOURS: i64 = 24;
+
+/// Half hours of an author's copies kept for each file: 6 hours.
+const SPREAD_HALF_HOURS: usize = 12;
 
 fn yes() -> bool {
     true
@@ -924,7 +1004,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         community_room_files: s.room_files,
         community_file_copies_an_hour: s.file_copies,
         community_hosting_notes: s.notifications,
-        ..s.waits.apply(SimSettings::default())
+        ..s.spread.apply(s.waits.apply(SimSettings::default()))
     };
     let homes = s.dir.join("homes");
     let mut peers: Vec<Peer> =
@@ -960,6 +1040,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         fails: s.fails.map(Seen::new),
         author_quota_mb: if s.fails.is_some() { QUOTA_MB } else { 0 },
         waits: Some(s.waits),
+        spread: s.spread,
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -1010,6 +1091,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     // Each node's reachable peers at the last hour's end, by number.
     let mut last_reachable: Vec<Vec<usize>> = Vec::new();
     let mut follow = Follow::new(s.scarcity != Scarcity::A);
+    let mut first_known_seen: HashSet<(usize, usize)> = HashSet::new();
     let mut uses = Uses::default();
     let mut open_rng = Rng::new(s.seed ^ OPEN_SEED);
     // The day's opens, by the round of the day they're due in: who opens,
@@ -1056,7 +1138,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         // Alice's file for the hour. In part 8 the files of her time away
         // and quiet are posted in some runs only, and in the outage not.
         let quiet = s.fails.is_some() && fails::alice_quiet(hour);
-        if hh < DAILY_FILES && !(quiet && s.fails == Some(Case::Outage)) {
+        if hh < DAILY_FILES && !(quiet && s.fails.is_some_and(Case::alice_away)) {
             let post = match s.fails {
                 Some(_) => Post::part8(ALICE, hour, 0, quiet),
                 None => Post::alice(saved.files.len()),
@@ -1104,7 +1186,12 @@ pub async fn run(s: &Settings) -> Result<String> {
                     _ => (ALICE, fails::OUTAGE_FILES),
                 };
                 let online: Vec<usize> = (1..peers.len()).filter(|&m| peers[m].online()).collect();
-                let takers = fails::takers(s.seed, &online);
+                // After seeding nobody is handed the posts: Alice's node
+                // stays online and the records go out as any.
+                let takers = match case {
+                    Case::Seeding => Vec::new(),
+                    _ => fails::takers(s.seed, &online),
+                };
                 let mut posted = Vec::new();
                 for k in 0..count {
                     let post = Post::part8(n, hour, 1 + k, true);
@@ -1139,7 +1226,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                         }
                     }
                 }
-                peers[n].set_online(false);
+                if case.alice_leaves_round() == 0 {
+                    peers[n].set_online(false);
+                }
                 if case == Case::Outage {
                     away_until.insert(ALICE, fails::back_hour());
                 }
@@ -1159,6 +1248,16 @@ pub async fn run(s: &Settings) -> Result<String> {
             // to fetch the records.
             clock_to(t0 + hour * HOUR_MS + r * ROUND_MS);
             let now = osp_proto::clock::now_ms();
+            // After seeding, Alice's node goes once her minutes are up.
+            if hour == fails::EVENT_HOUR
+                && let Some(case) = s.fails
+                && case.alice_leaves_round() > 0
+                && r == case.alice_leaves_round()
+            {
+                peers[ALICE].set_online(false);
+                away_until.insert(ALICE, fails::back_hour());
+                info!(round = r, "Alice goes away after seeding");
+            }
             let earlier: Vec<usize> = saved
                 .newcomers
                 .iter()
@@ -1300,6 +1399,23 @@ pub async fn run(s: &Settings) -> Result<String> {
                             &last_online,
                         );
                     }
+                    // A new post's first known source at this node: one
+                    // ranked before the explored peers, not its author's.
+                    if let CommunityDecision::Attempt {
+                        blob, tier, at_ms, ..
+                    } = &d
+                        && !matches!(tier, SourceTier::Explored | SourceTier::Author)
+                        && let Some(&f) = by_blob.get(blob)
+                        && by != saved.files[f].author
+                        && at_ms - saved.files[f].posted_ms < FIRST_KNOWN_HOURS * HOUR_MS
+                        && first_known_seen.insert((by, f))
+                    {
+                        let minutes = (at_ms - saved.files[f].posted_ms).max(0) / (HOUR_MS / 60);
+                        saved.first_known.push((
+                            u32::try_from(minutes).unwrap_or(u32::MAX),
+                            format!("{tier:?}"),
+                        ));
+                    }
                     follow.decision(by, hour, &d, &by_blob, &saved.files, || {
                         p.node.community_lacked(&community)
                     })?;
@@ -1336,6 +1452,18 @@ pub async fn run(s: &Settings) -> Result<String> {
                     let (Some(&n), Some(&f)) = (index.get(&s.server), by_blob.get(&s.blob)) else {
                         continue;
                     };
+                    // Its author's copies, by half hour since posting.
+                    let file = &saved.files[f];
+                    let half = (osp_proto::clock::now_ms() - file.posted_ms) / (HOUR_MS / 2);
+                    if n == file.author
+                        && let Ok(half) = usize::try_from(half)
+                        && half < SPREAD_HALF_HOURS
+                    {
+                        saved
+                            .author_copies
+                            .entry(f)
+                            .or_insert_with(|| vec![0; SPREAD_HALF_HOURS])[half] += 1;
+                    }
                     let theirs = last_reachable.get(by).map_or(&[][..], Vec::as_slice);
                     let other_holders = last_holders.get(f).map_or(0, |h| {
                         theirs
@@ -2091,6 +2219,11 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             } else {
                 "none".to_string()
             }
+        );
+        let _ = writeln!(
+            out,
+            "ADR 0047's amendment of 2026-12-13: {}.\n",
+            saved.spread.describe()
         );
     }
     if trial {
@@ -2856,6 +2989,7 @@ fn scarcity_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         distribution_table(out, &days);
         failures_section(out, saved, hours, &days);
         room_section(out, saved, hours, &days);
+        spread_section(out, saved, hours);
     }
     let at6 = copies_after(saved, hours, 6);
     let at24 = copies_after(saved, hours, 24);
@@ -3033,6 +3167,204 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
         n.unreachable,
         n.busy
     );
+}
+
+/// Holders announce and the first spreads (ADR 0047, amended 2026-12-13):
+/// what every node counted, over the run.
+fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
+    let all = hours
+        .iter()
+        .fold(CommunityDiag::default(), |a, h| a.plus(&h.diag));
+    let a = all.announcements;
+    let _ = writeln!(
+        out,
+        "\n- Holders announce ({}). As holders: {} files queued and {} of the author's ({} past the queue's bound); {} announced, {} with no peer to tell; {} messages naming {} files, {} failed; {} peers told first for a note. As receivers: {} messages naming {} files; dropped {} as unbound, {} as not subscribed, {} from a sender not an established peer (an introduction then); {} files past a sender's hour, {} past the community's, {} past the node's. Taken: {} new sources, {} again, {} of files held already, {} past the bounds on sources, {} not wanted. Posts not seen yet: {} kept, {} past the bound, {} matched later, {} expired; {} pulls brought forward ({} refused by the hour's limits), {} answered and {} failed. Busy waits ended by a new source {}, {} past the day's 4; waits after a no ended by an announcement {}.",
+        saved.spread.describe(),
+        a.queued,
+        a.queued_author,
+        a.queue_full,
+        a.files_announced,
+        a.no_peer,
+        a.messages,
+        a.files_named,
+        a.messages_failed,
+        a.noted_first,
+        a.received,
+        a.files_received,
+        a.unbound,
+        a.not_subscribed,
+        a.unknown_sender,
+        a.sender_limit,
+        a.community_limit,
+        a.node_limit,
+        a.taken,
+        a.renewed,
+        a.already_held,
+        a.sources_full,
+        a.not_wanted,
+        a.unseen,
+        a.unseen_full,
+        a.unseen_matched,
+        a.unseen_expired,
+        a.pulls_forward,
+        a.pulls_forward_refused,
+        a.pulls_forward_answered,
+        a.pulls_forward_failed,
+        a.busy_waits_ended,
+        a.busy_wait_ends_spent,
+        a.unheld_ended
+    );
+    let _ = writeln!(
+        out,
+        "- Recovery: {} questions, {} unanswered, naming {} files; {} said held (each taken as an announced source above), {} not; {} rounds with files due and no peer pulled to ask. Notes: {} files noted for askers, {} pushed out by the bounds.",
+        a.recovery_questions,
+        a.recovery_failed,
+        a.recovery_files_asked,
+        a.recovery_held,
+        a.recovery_not_held,
+        a.recovery_unasked,
+        a.notes_kept,
+        a.notes_dropped
+    );
+    let sent = |t: fn(&Hour) -> &CommunityTraffic| {
+        hours
+            .iter()
+            .fold(CommunityTraffic::default(), |a, h| a.plus(t(h)))
+    };
+    let (every, alice) = (sent(|h| &h.sent), sent(|h| &h.alice_sent));
+    let _ = writeln!(
+        out,
+        "- First spreads. Alice's node: {} strangers' requests taken in her files' first spreads, {} refused as past the hour's copies, {} as past the file's share of the places. Every node's: {} taken in a holder's own first spread, {} refused as past its copies.",
+        alice.first_spread_taken,
+        alice.first_spread_over_copies,
+        alice.first_spread_over_share,
+        every.holder_spread_taken,
+        every.holder_spread_over_copies
+    );
+    let s = all.selection;
+    let _ = writeln!(
+        out,
+        "- Announced sources offered {} times; {} attempts sent {} files.",
+        s.offered_announced,
+        super::selection::attempts(&s.announced),
+        s.announced.completed
+    );
+    first_known(out, saved);
+    spread_table(out, saved, hours);
+}
+
+/// How soon a subscriber first tried a known source for a new post, other
+/// than its author's node.
+fn first_known(out: &mut String, saved: &Saved) {
+    if saved.first_known.is_empty() {
+        return;
+    }
+    let mut minutes: Vec<f64> = saved
+        .first_known
+        .iter()
+        .map(|(m, _)| f64::from(*m))
+        .collect();
+    minutes.sort_by(f64::total_cmp);
+    let mut by_tier: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, t) in &saved.first_known {
+        *by_tier.entry(t.as_str()).or_default() += 1;
+    }
+    let q = |p: f64| quantile(&minutes, p).map_or("-".to_string(), |v| format!("{v:.0}"));
+    let _ = writeln!(
+        out,
+        "- First known sources: {} times a subscriber's node first tried a known source for a new post other than its author's node (confirmed, claimed, announced or named), within {FIRST_KNOWN_HOURS} hours of the post: {} minutes after it at the median, {} at the 90th percentile. That source was {}.",
+        minutes.len(),
+        q(0.5),
+        q(0.9),
+        by_tier
+            .iter()
+            .map(|(t, n)| format!("{} {n} times", t.to_lowercase()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+}
+
+/// How each new post spread over its first hours: the whole copies its
+/// author's node sent subscribers by half hour, over the posts with the
+/// whole 6 hours in the run; and the share of subscribers online holding
+/// it at each hour's end, the median and 10th percentile over those posts.
+fn spread_table(out: &mut String, saved: &Saved, hours: &[Hour]) {
+    let last = hours.iter().map(|h| h.hour).max().unwrap_or(0);
+    let posts: Vec<usize> = saved
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.posted_hour >= 0 && f.posted_hour + 6 <= last)
+        .map(|(i, _)| i)
+        .collect();
+    if posts.is_empty() || saved.author_copies.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nThe first hours of the {} posts with 6 hours left in the run. The author's node's whole copies to subscribers by half hour since posting, together and the most for one post; then the share of subscribers online holding a post at the end of each hour after its own (its posting hour is hour 0), median and 10th percentile over the posts.\n",
+        posts.len()
+    );
+    let _ = writeln!(
+        out,
+        "| Half hour | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let mut together = [0u64; SPREAD_HALF_HOURS];
+    let mut most = [0u32; SPREAD_HALF_HOURS];
+    for f in &posts {
+        if let Some(v) = saved.author_copies.get(f) {
+            for (i, c) in v.iter().take(SPREAD_HALF_HOURS).enumerate() {
+                together[i] += u64::from(*c);
+                most[i] = most[i].max(*c);
+            }
+        }
+    }
+    let row = |v: Vec<String>| v.join(" | ");
+    let _ = writeln!(
+        out,
+        "| Copies, together | {} |",
+        row(together.iter().map(u64::to_string).collect())
+    );
+    let _ = writeln!(
+        out,
+        "| Copies, most for one post | {} |",
+        row(most.iter().map(u32::to_string).collect())
+    );
+    let _ = writeln!(out, "\n| Hour after | 0 | 1 | 2 | 3 | 4 | 5 | 6 |");
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
+    let mut medians = Vec::new();
+    let mut tenths = Vec::new();
+    for k in 0..=6 {
+        let mut shares: Vec<f64> = posts
+            .iter()
+            .filter_map(|&f| {
+                let h = hours
+                    .iter()
+                    .find(|h| h.hour == saved.files[f].posted_hour + k)?;
+                let author = saved.files[f].author;
+                let online = h.online.iter().filter(|&m| m != author).count();
+                let held = h
+                    .holders
+                    .get(f)?
+                    .and(&h.online)
+                    .iter()
+                    .filter(|&m| m != author)
+                    .count();
+                (online > 0).then(|| held as f64 / online as f64)
+            })
+            .collect();
+        shares.sort_by(f64::total_cmp);
+        let pct =
+            |q: f64| quantile(&shares, q).map_or("-".to_string(), |v| format!("{:.0}%", v * 100.0));
+        medians.push(pct(0.5));
+        tenths.push(pct(0.1));
+    }
+    let _ = writeln!(out, "| Held, median | {} |", row(medians));
+    let _ = writeln!(out, "| Held, 10th percentile | {} |", row(tenths));
 }
 
 /// Room, records and waits (ADR 0047, amended 2026-12-11), by day: what
@@ -3294,6 +3626,16 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
         if !saved.notifications {
             label.push_str(", no hosting notifications");
         }
+        let s = saved.spread;
+        if s.announce {
+            label.push_str(", announcing");
+        }
+        if s.first_spread {
+            label.push_str(", author's first spread");
+        }
+        if s.holder_spread {
+            label.push_str(", holders' first spread");
+        }
     }
     let mut k = Key::new("growth", label);
     let all: CommunityDiag = hours
@@ -3501,6 +3843,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         fails: None,
         trace: false,
         waits: saved.waits.unwrap_or_default(),
+        spread: saved.spread,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -3537,6 +3880,7 @@ mod tests {
             fails: None,
             trace: false,
             waits: Waits::default(),
+            spread: Spread::default(),
         }
     }
 

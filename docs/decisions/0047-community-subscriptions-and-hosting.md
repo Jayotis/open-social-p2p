@@ -194,7 +194,7 @@ Made before building item 4. The burst at first and the per-file limit later are
 
 ### As built: announcements (2026-12-13)
 
-The first part of the build: items 1 to 3 and 6 to 8, with the busy-source correction. Recovery and its notes [follow](#as-built-recovery-and-notes-2026-12-13), then [the author's first spread](#as-built-the-authors-first-spread-2026-12-13) and [a holder's own, a variant](#as-built-a-holders-own-first-spread-a-variant-2026-12-13); the switches and records the small worlds need come next. Everything here runs only with `SimSettings::community_announce` (`community_announce.rs`, `db::community_announce`), on since recovery was built. Off, the node does as before this amendment: the comparison.
+The first part of the build: items 1 to 3 and 6 to 8, with the busy-source correction. Recovery and its notes [follow](#as-built-recovery-and-notes-2026-12-13), then [the author's first spread](#as-built-the-authors-first-spread-2026-12-13) and [a holder's own, a variant](#as-built-a-holders-own-first-spread-a-variant-2026-12-13); then [the switches and records the small worlds need](#as-built-the-small-worlds-switches-and-records-2026-12-13). Everything here runs only with `SimSettings::community_announce` (`community_announce.rs`, `db::community_announce`), on since recovery was built. Off, the node does as before this amendment: the comparison.
 
 - **The message.** `announce` (community, at most 32 files, the sender's media endpoint binding), answered `announced` whatever the answering node made of it.
 - **Queued once.** A file is queued when the node comes to hold it for the community, fetched or already here, or when the owner posts it, and only while its post is new. The queue keeps it while the post is new, so it's never announced twice, a repost's included. At most 1,024 wait to go.
@@ -241,6 +241,20 @@ Item 5, for the small worlds to try; off unless `SimSettings::community_holder_f
 - **When it came to hold it:** when the file was queued to be announced, which happens only for new posts' files, once, when the node comes to hold one for a community.
 - **Counted** in `CommunityTraffic`: strangers' requests taken in a holder's first spread, and those refused busy as past its copies.
 - **Node test:** `community_holder_spread`. With a per-file limit of 1, Bob's node sends a new post's file to Dan's and Kim's in its first hour holding it; with the variant off, Kim's finds it busy.
+
+### As built: the small worlds' switches and records (2026-12-13)
+
+What the [testing](#testing-holders-announce) needs from the simulator, `osp-hosting`:
+
+- **Switches** for `growth` and `fails` (part 8's world): `--no-announce`, `--no-first-spread` and `--holder-spread`, and for `fails` also `--no-notifications` (part E off). `--file-copies 0` is the world with no per-file limit, the default on real nodes. Saved with each run and named in its report. A run saved before these were built reads back as having none of them.
+- **Alice goes away after seeding:** part 8's fourth case, made only with `--case seeding`. At hour 50 Alice posts the outage's 5 files and nobody is handed them, as a taker is in the outage. Her node stays online 30 minutes, the first spread's time with no copy counted, so subscribers pull the records and fetch from her as usual. Then it goes away for 24 hours as in the outage. The part's report gives, for each file, her copies before she went and how many subscribers online held it 1, 3, 6, 12 and 24 hours after the post and 9 hours after her return, and the time to 95% of them. No marks are set for this world. With `--no-notifications` it is the run with part E off.
+- **Recorded in each run's report**, in a section of its own:
+  - holders' announcements sent, taken and dropped, by why; recovery's questions and answers; the notes;
+  - Alice's node's strangers' requests taken in her first spreads, and refused as past the hour's copies or past the file's share of the places; a holder's own first spread, taken and refused;
+  - announced sources offered, and the files they sent (fetches by source, as before);
+  - the time from a post to a subscriber's first fetch attempt at a known source other than its author's node (confirmed, claimed, announced or named), and which. It counts from the post rather than from the record's arrival, which for a subscriber online comes within a round. The attempt stands in for when the source became known, as a source is tried in the round after it is taken.
+  - for each new post with 6 hours left in the run, its author's node's whole copies to subscribers by half hour since posting, together and the most for one post; and the share of the subscribers online holding it at each hour's end for 6 hours, median and 10th percentile over the posts.
+- **Not yet:** the asks for a file reaching Alice's node, her busy answers and part E's checked notifications by half hour. They are for the investigation of an evidence cut, which comes only if the time cut falls short.
 
 ## Amendment (2026-12-12): a bound on the files the owner opened
 
