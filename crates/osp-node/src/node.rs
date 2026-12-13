@@ -223,6 +223,11 @@ pub struct SimSettings {
     /// for the small worlds' comparisons, and for tests of an author's node
     /// busy at its upload limit.
     pub community_first_spread: bool,
+    /// Whether a holder's new posts' files have a first spread of their
+    /// own (ADR 0047, amended 2026-12-13, item 5): with a per-file limit,
+    /// up to 8 copies of one an hour in the node's first hour holding it.
+    /// A variant the small worlds try; off, as built.
+    pub community_holder_first_spread: bool,
     /// Whether the node counts copies of its communities' files: the timed
     /// `have` survey, the estimating checks, fetching the scarcest first and
     /// the checked, delayed releases (ADR 0047 §4.4 as first built). Off by
@@ -383,6 +388,7 @@ impl Default for SimSettings {
             community_claim_hold: Duration::ZERO,
             community_file_copies_an_hour: 0,
             community_first_spread: true,
+            community_holder_first_spread: false,
             community_counting: false,
             community_new_for: crate::community_distribution::NEW_FOR,
             community_part_stall: crate::community_distribution::PART_STALL,
@@ -1088,6 +1094,9 @@ impl Node {
         }
         if !core.sim.community_first_spread {
             core.store.no_first_spread();
+        }
+        if core.sim.community_holder_first_spread {
+            core.store.holder_first_spread();
         }
         // Each community's room for records, before any record comes in
         // (ADR 0047 §4.5).

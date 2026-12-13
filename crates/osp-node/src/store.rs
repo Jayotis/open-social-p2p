@@ -62,7 +62,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     busy::{CloseWatch, PeerBusy},
-    community_first_spread::{self as first_spread, FIRST_SPREAD_MS},
+    community_first_spread::{self as first_spread, FIRST_SPREAD_MS, HOLDER_FIRST_MS, Spread},
     community_traffic::FirstSpread,
     config::{ServingConfig, StorageConfig, SwarmConfig},
     db::{BlobClass, BlobHold, Db, ServingList, day_of, now_ms, partners::Way},
@@ -233,6 +233,9 @@ pub(crate) struct ContentStore {
     /// Set with `SimSettings::community_first_spread` off: the owner's new
     /// files have no first spread (`community_first_spread`).
     no_first_spread: OnceLock<()>,
+    /// Set with `SimSettings::community_holder_first_spread` on: a holder's
+    /// own first spread, a variant (`community_first_spread`).
+    holder_first_spread: OnceLock<()>,
     /// What's been sent for communities, by kind.
     pub(crate) traffic: Arc<crate::community_traffic::Counters>,
 }
@@ -274,6 +277,7 @@ impl ContentStore {
             serve_share: OnceLock::new(),
             file_copies: OnceLock::new(),
             no_first_spread: OnceLock::new(),
+            holder_first_spread: OnceLock::new(),
             traffic,
         };
         this.reconcile().await?;
@@ -314,6 +318,7 @@ impl ContentStore {
         let mut places = Places::new(serving.max_upload_mbps);
         places.sends = FileSends::new(self.file_copies.get().copied().unwrap_or(0));
         places.first_spread = self.no_first_spread.get().is_none();
+        places.holder_first_spread = self.holder_first_spread.get().is_some();
         let _ = self.large_places.set(places.large.clone());
         let connections = Connections::default();
         // With a cap, nothing is measured.
@@ -835,6 +840,12 @@ impl ContentStore {
     /// served as any file is. Before `protocol`.
     pub(crate) fn no_first_spread(&self) {
         let _ = self.no_first_spread.set(());
+    }
+
+    /// Gives a new post's file this node came to hold a holder's own first
+    /// spread from now on, a variant. Before `protocol`.
+    pub(crate) fn holder_first_spread(&self) {
+        let _ = self.holder_first_spread.set(());
     }
 
     /// Space free on the disk the blobs are on, if it can be read.
@@ -2655,12 +2666,28 @@ async fn enforce_serving_rules(
                     .map(|first| now - first)
                     .filter(|age| *age < FIRST_SPREAD_MS)
             });
+        // Else, with the variant on and a per-file limit, a new post's file
+        // this node came to hold lately: a holder's own first spread (item
+        // 5).
+        let spread = match (first_age, to_stranger) {
+            (Some(age_ms), _) => Spread::Author { age_ms },
+            (None, Some((hash, _))) if places.holder_first_spread && places.sends.copies > 0 => db
+                .held_new_since(&to_blob_hash(hash))
+                .ok()
+                .flatten()
+                .map(|since| now - since)
+                .filter(|held| *held < HOLDER_FIRST_MS)
+                .map_or(Spread::Ordinary, |held_ms| Spread::Holder { held_ms }),
+            _ => Spread::Ordinary,
+        };
         if let Some((hash, (size, bytes))) = to_stranger
-            && !places.sends.take(hash, size, bytes, now, first_age)
+            && !places.sends.take(hash, size, bytes, now, spread)
         {
             debug!(?peer, hash = %hash.fmt_short(), "busy: the file's copies for the hour are sent");
-            if first_age.is_some() {
-                traffic.first_spread(FirstSpread::OverCopies);
+            match spread {
+                Spread::Author { .. } => traffic.first_spread(FirstSpread::OverCopies),
+                Spread::Holder { .. } => traffic.first_spread(FirstSpread::HolderOverCopies),
+                Spread::Ordinary => {}
             }
             answer.send(Err(AbortReason::RateLimited)).await.ok();
             if let Some(peer) = peer {
@@ -2691,8 +2718,10 @@ async fn enforce_serving_rules(
                 }
             }
         }
-        if first_age.is_some() {
-            traffic.first_spread(FirstSpread::Taken);
+        match spread {
+            Spread::Author { .. } => traffic.first_spread(FirstSpread::Taken),
+            Spread::Holder { .. } => traffic.first_spread(FirstSpread::HolderTaken),
+            Spread::Ordinary => {}
         }
         let keep = places.kept.clone();
         let db = db.clone();
@@ -2860,17 +2889,9 @@ impl FileSends {
 
     /// Whether `bytes` more of `hash`, a file of `size` bytes, may be sent
     /// at `now`: while less than the limit's whole copies of it were taken
-    /// in the hour before, or, `first_age` after the owner first posted it,
-    /// its first spread's (`community_first_spread`). If so, they count
-    /// from now.
-    fn take(
-        &mut self,
-        hash: Hash,
-        size: u64,
-        bytes: u64,
-        now: i64,
-        first_age: Option<i64>,
-    ) -> bool {
+    /// in the hour before, or, in a first spread (`community_first_spread`),
+    /// what that allows. If so, they count from now.
+    fn take(&mut self, hash: Hash, size: u64, bytes: u64, now: i64, spread: Spread) -> bool {
         if self.copies == 0 {
             return true;
         }
@@ -2882,7 +2903,7 @@ impl FileSends {
             !taken.is_empty()
         });
         let taken = self.sent.entry(hash).or_default();
-        if let Some(copies) = first_spread::copies_an_hour(first_age, self.copies) {
+        if let Some(copies) = spread.copies_an_hour(self.copies) {
             let total: u64 = taken.iter().map(|(_, b)| b).sum();
             if total >= copies.saturating_mul(size.max(1)) {
                 return false;
@@ -2958,8 +2979,10 @@ struct Places {
     kept: KeptPlaces,
     /// Whole copies of one community file sent an hour.
     sends: FileSends,
-    /// Whether the owner's new files have a first spread.
+    /// Whether the owner's new files have a first spread, and whether a
+    /// holder's new posts' files have one of their own.
     first_spread: bool,
+    holder_first_spread: bool,
     /// For each file in its first spread being sent, its transfers: each
     /// holds one of its permits.
     spreading: HashMap<Hash, Arc<Semaphore>>,
@@ -2975,6 +2998,7 @@ impl Places {
             kept: KeptPlaces::default(),
             sends: FileSends::new(0),
             first_spread: true,
+            holder_first_spread: false,
             spreading: HashMap::new(),
         }
     }
@@ -3582,17 +3606,20 @@ mod tests {
         let (one, two) = (Hash::new(b"one"), Hash::new(b"two"));
         let min = 60_000;
         let mut sends = FileSends::new(2);
-        assert!(sends.take(one, 100, 100, 0, None));
-        assert!(sends.take(one, 100, 50, 10 * min, None));
-        assert!(sends.take(one, 100, 50, 20 * min, None));
-        assert!(!sends.take(one, 100, 100, 30 * min, None), "2 copies sent");
-        assert!(sends.take(two, 100, 100, 30 * min, None));
+        assert!(sends.take(one, 100, 100, 0, Spread::Ordinary));
+        assert!(sends.take(one, 100, 50, 10 * min, Spread::Ordinary));
+        assert!(sends.take(one, 100, 50, 20 * min, Spread::Ordinary));
+        assert!(
+            !sends.take(one, 100, 100, 30 * min, Spread::Ordinary),
+            "2 copies sent"
+        );
+        assert!(sends.take(two, 100, 100, 30 * min, Spread::Ordinary));
         // The first copy is an hour old: one copy's room again.
-        assert!(sends.take(one, 100, 100, 60 * min, None));
-        assert!(!sends.take(one, 100, 1, 61 * min, None));
+        assert!(sends.take(one, 100, 100, 60 * min, Spread::Ordinary));
+        assert!(!sends.take(one, 100, 1, 61 * min, Spread::Ordinary));
         let mut none = FileSends::new(0);
         for at in 0..10 {
-            assert!(none.take(one, 100, 100, at, None));
+            assert!(none.take(one, 100, 100, at, Spread::Ordinary));
         }
     }
 
@@ -3605,19 +3632,27 @@ mod tests {
         let min = 60_000;
         let mut sends = FileSends::new(3);
         for at in 0..100 {
-            assert!(sends.take(one, 100, 100, at, Some(at)));
+            assert!(sends.take(one, 100, 100, at, Spread::Author { age_ms: at }));
         }
-        assert!(!sends.take(one, 100, 100, 31 * min, Some(31 * min)));
+        assert!(!sends.take(one, 100, 100, 31 * min, Spread::Author { age_ms: 31 * min }));
         for at in 0..32 {
-            assert!(sends.take(one, 100, 100, 61 * min + at, Some(61 * min + at)));
+            assert!(sends.take(
+                one,
+                100,
+                100,
+                61 * min + at,
+                Spread::Author {
+                    age_ms: 61 * min + at
+                }
+            ));
         }
-        assert!(!sends.take(one, 100, 100, 62 * min, Some(62 * min)));
+        assert!(!sends.take(one, 100, 100, 62 * min, Spread::Author { age_ms: 62 * min }));
         // An ordinary file: 3.
         let two = Hash::new(b"two");
         for at in 0..3 {
-            assert!(sends.take(two, 100, 100, at, None));
+            assert!(sends.take(two, 100, 100, at, Spread::Ordinary));
         }
-        assert!(!sends.take(two, 100, 100, 3, None));
+        assert!(!sends.take(two, 100, 100, 3, Spread::Ordinary));
     }
 
     /// With 8 places, 4 for strangers: the files in their first spread

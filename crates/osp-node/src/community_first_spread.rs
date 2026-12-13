@@ -19,6 +19,13 @@
 //!   a limit: the files in their first spread take at most half the places
 //!   for strangers' large transfers together, shared evenly among those
 //!   being sent, so one new file doesn't take all of the owner's upload.
+//!
+//! **A holder's own first spread** (item 5) is a variant the small worlds
+//! try, off unless `SimSettings::community_holder_first_spread` turns it
+//! on: with a per-file limit configured, in its first hour holding a new
+//! post's file for a community, a node may send up to 8 copies of it an
+//! hour, as many as the peers it told, within its own places; then the
+//! ordinary limit.
 
 /// How long a file is in its first spread after its first post.
 pub(crate) const FIRST_SPREAD_MS: i64 = 3 * HOUR_MS;
@@ -28,8 +35,44 @@ const OPEN_MS: i64 = 30 * MINUTE_MS;
 const FIRST_COPIES: u64 = 64;
 const HALVED_EVERY_MS: i64 = 30 * MINUTE_MS;
 
+/// How long a holder's own first spread lasts, and its copies an hour.
+pub(crate) const HOLDER_FIRST_MS: i64 = HOUR_MS;
+const HOLDER_COPIES: u64 = 8;
+
 const MINUTE_MS: i64 = 60 * 1000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
+
+/// What a stranger's request for a community file is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spread {
+    /// The per-file limit.
+    Ordinary,
+    /// The owner's own post's file, `age_ms` after she first posted it.
+    Author { age_ms: i64 },
+    /// A new post's file, `held_ms` after this node came to hold it for a
+    /// community, with the holder's variant on.
+    Holder { held_ms: i64 },
+}
+
+impl Spread {
+    /// The whole copies an hour, with `ordinary` the per-file limit (0
+    /// for none): `None` for no limit.
+    pub(crate) fn copies_an_hour(self, ordinary: u64) -> Option<u64> {
+        match self {
+            Spread::Ordinary => (ordinary > 0).then_some(ordinary),
+            Spread::Author { age_ms } => copies_an_hour(Some(age_ms), ordinary),
+            Spread::Holder { held_ms } => {
+                if ordinary == 0 {
+                    None
+                } else if held_ms.max(0) < HOLDER_FIRST_MS {
+                    Some(HOLDER_COPIES.max(ordinary))
+                } else {
+                    Some(ordinary)
+                }
+            }
+        }
+    }
+}
 
 /// The whole copies of a file a node sends strangers an hour, with
 /// `ordinary` the per-file limit (0 for none) and `age_ms` the time since
@@ -95,6 +138,24 @@ mod tests {
         assert_eq!(copies_an_hour(None, 0), None);
         // A clock that went back counts as the start.
         assert_eq!(copies_an_hour(at(-5), 3), None);
+    }
+
+    /// A holder's own first spread: 8 an hour in its first hour, never
+    /// below the ordinary limit; then the ordinary limit; none with no
+    /// limit.
+    #[test]
+    fn a_holder_sends_up_to_8_copies_in_its_first_hour() {
+        let held = |minutes: i64| Spread::Holder {
+            held_ms: minutes * MINUTE_MS,
+        };
+        assert_eq!(held(0).copies_an_hour(3), Some(8));
+        assert_eq!(held(59).copies_an_hour(3), Some(8));
+        assert_eq!(held(60).copies_an_hour(3), Some(3));
+        assert_eq!(held(10).copies_an_hour(10), Some(10));
+        assert_eq!(held(10).copies_an_hour(0), None);
+        assert_eq!(Spread::Ordinary.copies_an_hour(3), Some(3));
+        assert_eq!(Spread::Ordinary.copies_an_hour(0), None);
+        assert_eq!(Spread::Author { age_ms: 0 }.copies_an_hour(3), None);
     }
 
     /// Half the strangers' places, rounded up, shared evenly, at least one

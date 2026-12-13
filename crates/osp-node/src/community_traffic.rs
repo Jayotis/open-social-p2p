@@ -55,6 +55,12 @@ pub struct CommunityTraffic {
     pub first_spread_over_copies: u64,
     #[serde(default)]
     pub first_spread_over_share: u64,
+    /// A holder's own first spread (item 5), a variant: strangers' requests
+    /// taken in it, and those refused busy as past its copies.
+    #[serde(default)]
+    pub holder_spread_taken: u64,
+    #[serde(default)]
+    pub holder_spread_over_copies: u64,
 }
 
 impl CommunityTraffic {
@@ -85,6 +91,12 @@ impl CommunityTraffic {
             first_spread_over_share: self
                 .first_spread_over_share
                 .saturating_sub(earlier.first_spread_over_share),
+            holder_spread_taken: self
+                .holder_spread_taken
+                .saturating_sub(earlier.holder_spread_taken),
+            holder_spread_over_copies: self
+                .holder_spread_over_copies
+                .saturating_sub(earlier.holder_spread_over_copies),
         }
     }
 
@@ -108,6 +120,9 @@ impl CommunityTraffic {
             first_spread_over_copies: self.first_spread_over_copies
                 + other.first_spread_over_copies,
             first_spread_over_share: self.first_spread_over_share + other.first_spread_over_share,
+            holder_spread_taken: self.holder_spread_taken + other.holder_spread_taken,
+            holder_spread_over_copies: self.holder_spread_over_copies
+                + other.holder_spread_over_copies,
         }
     }
 }
@@ -128,7 +143,7 @@ pub(crate) struct Counters {
     hosting_bytes: AtomicU64,
     connects: AtomicU64,
     connects_failed: AtomicU64,
-    first_spread: [AtomicU64; 3],
+    first_spread: [AtomicU64; 5],
 }
 
 /// What became of a stranger's request for a file in its first spread.
@@ -137,6 +152,8 @@ pub(crate) enum FirstSpread {
     Taken = 0,
     OverCopies = 1,
     OverShare = 2,
+    HolderTaken = 3,
+    HolderOverCopies = 4,
 }
 
 /// What a blob transfer was, by what it asked for.
@@ -222,6 +239,9 @@ impl Counters {
                 .load(Relaxed),
             first_spread_over_share: self.first_spread[FirstSpread::OverShare as usize]
                 .load(Relaxed),
+            holder_spread_taken: self.first_spread[FirstSpread::HolderTaken as usize].load(Relaxed),
+            holder_spread_over_copies: self.first_spread[FirstSpread::HolderOverCopies as usize]
+                .load(Relaxed),
         }
     }
 }
@@ -265,6 +285,8 @@ mod tests {
                 first_spread_taken: 1,
                 first_spread_over_copies: 0,
                 first_spread_over_share: 1,
+                holder_spread_taken: 0,
+                holder_spread_over_copies: 0,
             }
         );
         c.have(10);
