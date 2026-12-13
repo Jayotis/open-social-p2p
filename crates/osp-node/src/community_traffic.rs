@@ -45,6 +45,16 @@ pub struct CommunityTraffic {
     pub connects: u64,
     #[serde(default)]
     pub connects_failed: u64,
+    /// The owner's files in their first spread (ADR 0047, amended
+    /// 2026-12-13, item 4): strangers' requests taken, and those refused
+    /// busy as past the hour's copies or as the file's share of the first
+    /// spreads' places was in use.
+    #[serde(default)]
+    pub first_spread_taken: u64,
+    #[serde(default)]
+    pub first_spread_over_copies: u64,
+    #[serde(default)]
+    pub first_spread_over_share: u64,
 }
 
 impl CommunityTraffic {
@@ -66,6 +76,15 @@ impl CommunityTraffic {
             hosting_bytes: self.hosting_bytes.saturating_sub(earlier.hosting_bytes),
             connects: self.connects.saturating_sub(earlier.connects),
             connects_failed: self.connects_failed.saturating_sub(earlier.connects_failed),
+            first_spread_taken: self
+                .first_spread_taken
+                .saturating_sub(earlier.first_spread_taken),
+            first_spread_over_copies: self
+                .first_spread_over_copies
+                .saturating_sub(earlier.first_spread_over_copies),
+            first_spread_over_share: self
+                .first_spread_over_share
+                .saturating_sub(earlier.first_spread_over_share),
         }
     }
 
@@ -85,6 +104,10 @@ impl CommunityTraffic {
             hosting_bytes: self.hosting_bytes + other.hosting_bytes,
             connects: self.connects + other.connects,
             connects_failed: self.connects_failed + other.connects_failed,
+            first_spread_taken: self.first_spread_taken + other.first_spread_taken,
+            first_spread_over_copies: self.first_spread_over_copies
+                + other.first_spread_over_copies,
+            first_spread_over_share: self.first_spread_over_share + other.first_spread_over_share,
         }
     }
 }
@@ -105,6 +128,15 @@ pub(crate) struct Counters {
     hosting_bytes: AtomicU64,
     connects: AtomicU64,
     connects_failed: AtomicU64,
+    first_spread: [AtomicU64; 3],
+}
+
+/// What became of a stranger's request for a file in its first spread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirstSpread {
+    Taken = 0,
+    OverCopies = 1,
+    OverShare = 2,
 }
 
 /// What a blob transfer was, by what it asked for.
@@ -148,6 +180,10 @@ impl Counters {
         self.connects_failed.fetch_add(1, Relaxed);
     }
 
+    pub(crate) fn first_spread(&self, what: FirstSpread) {
+        self.first_spread[what as usize].fetch_add(1, Relaxed);
+    }
+
     pub(crate) fn blob(&self, sent: Sent, bytes: u64) {
         match sent {
             Sent::Check => {
@@ -181,6 +217,11 @@ impl Counters {
             hosting_bytes: self.hosting_bytes.load(Relaxed),
             connects: self.connects.load(Relaxed),
             connects_failed: self.connects_failed.load(Relaxed),
+            first_spread_taken: self.first_spread[FirstSpread::Taken as usize].load(Relaxed),
+            first_spread_over_copies: self.first_spread[FirstSpread::OverCopies as usize]
+                .load(Relaxed),
+            first_spread_over_share: self.first_spread[FirstSpread::OverShare as usize]
+                .load(Relaxed),
         }
     }
 }
@@ -202,6 +243,8 @@ mod tests {
         c.hosting(200);
         c.connected();
         c.connect_failed();
+        c.first_spread(FirstSpread::Taken);
+        c.first_spread(FirstSpread::OverShare);
         let first = c.now();
         assert_eq!(
             first,
@@ -219,6 +262,9 @@ mod tests {
                 hosting_bytes: 200,
                 connects: 1,
                 connects_failed: 1,
+                first_spread_taken: 1,
+                first_spread_over_copies: 0,
+                first_spread_over_share: 1,
             }
         );
         c.have(10);

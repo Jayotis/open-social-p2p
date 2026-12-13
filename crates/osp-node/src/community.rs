@@ -424,6 +424,9 @@ impl Core {
         if blobs.is_empty() {
             return Ok(());
         }
+        // Each file's first post starts its first spread; a later one
+        // starts none (ADR 0047, amended 2026-12-13, item 4).
+        self.db.note_first_posted(&blobs, now)?;
         for blob in self.db.hold_own_post_files(&id, &blobs)? {
             self.record(|| {
                 Ok(CommunityDecision::OwnKept {

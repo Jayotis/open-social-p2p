@@ -41,6 +41,10 @@ fn on(net: &SimNet, link: Link) -> SimSettings {
         // What this file tests came before ADR 0047's 2026-12-13 amendment,
         // and its fixtures count on peers asked at random for new posts' files.
         community_announce: false,
+        // Nodes fetch Alice's new file from hers at once, which her first
+        // spread's share of her places wouldn't let them: off (ADR 0047,
+        // amended 2026-12-13, item 4).
+        community_first_spread: false,
         ..SimSettings::default()
     }
 }

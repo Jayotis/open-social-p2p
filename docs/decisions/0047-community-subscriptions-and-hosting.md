@@ -138,6 +138,7 @@ Each is judged by the runs' measurements.
   - the author's first spread alone, cut by time only;
   - both;
   - both with holders' own first spread (item 5);
+  - announcements with no per-file limit, the default real nodes run with ([the maintainer's decision](#the-maintainers-decision-on-the-first-spread-2026-12-13)): whether announcements alone move the load off Alice as asks for her copies fall;
   - all against the same worlds on main.
 - **Then, only if needed:** an evidence cut, if the time cut falls short and ordinary activity gives credible evidence early enough; Alice's own checks after that, as a variant of their own.
 - **Alice goes away after seeding.** In a world of its own: Alice posts, her first spread runs for some minutes, and her node goes away for a day. Then once more with part E off.
@@ -181,9 +182,19 @@ Made while building, with the order of building and testing [above](#testing-hol
 1. **Bob is within Charlie's 8.** A note puts Bob first among the 8 peers Charlie's node announces to; it never adds a ninth ([item 9](#part-2-holders-announce-and-the-authors-first-spread)).
 2. **Sources kept aren't sources taken.** The 16 announced sources a file keeps are a limit at one time, not 16 new sources a day. Sources expiring or being removed mustn't allow unlimited attempts to get round the wait for a busy source, so that has a bound of its own ([item 8](#part-2-holders-announce-and-the-authors-first-spread)).
 
+### The maintainer's decision on the first spread (2026-12-13)
+
+Made before building item 4. The burst at first and the per-file limit later are two separate things: with no per-file limit, a node already sends a new file as fast as its serving capacity allows, and there is nothing to lift.
+
+1. **With a per-file limit configured:** the burst and the time cut, as approved (item 4).
+2. **With none,** as real nodes run by default: no copy count, only the existing bandwidth and connection limits.
+3. **A fair share of serving capacity** is separate from copy limits: a newly published file mustn't monopolize the node's upload, whether a copy limit is configured or not.
+4. **No 3-copies-an-hour limit on real nodes** until measurements justify it.
+5. **A small world with announcements and no per-file limit,** the production default ([Testing](#testing-holders-announce)). If falling demand for Alice's copies shifts the load as intended, real nodes may need no time-based throttle; if not, that's the evidence for a production policy.
+
 ### As built: announcements (2026-12-13)
 
-The first part of the build: items 1 to 3 and 6 to 8, with the busy-source correction. Recovery and its notes [follow](#as-built-recovery-and-notes-2026-12-13); the author's first spread (item 4) and holders' own first spread (item 5) follow, each in a PR of its own, then the switches and records the small worlds need. Everything here runs only with `SimSettings::community_announce` (`community_announce.rs`, `db::community_announce`), on since recovery was built. Off, the node does as before this amendment: the comparison.
+The first part of the build: items 1 to 3 and 6 to 8, with the busy-source correction. Recovery and its notes [follow](#as-built-recovery-and-notes-2026-12-13), then [the author's first spread](#as-built-the-authors-first-spread-2026-12-13); holders' own first spread (item 5) follows in a PR of its own, then the switches and records the small worlds need. Everything here runs only with `SimSettings::community_announce` (`community_announce.rs`, `db::community_announce`), on since recovery was built. Off, the node does as before this amendment: the comparison.
 
 - **The message.** `announce` (community, at most 32 files, the sender's media endpoint binding), answered `announced` whatever the answering node made of it.
 - **Queued once.** A file is queued when the node comes to hold it for the community, fetched or already here, or when the owner posts it, and only while its post is new. The queue keeps it while the post is new, so it's never announced twice, a repost's included. At most 1,024 wait to go.
@@ -207,6 +218,20 @@ The second part: item 9, and noted peers first in item 1. With it, `SimSettings:
 - **A file's own wait isn't ended** by a source recovery finds, as by none an announcement brings ([a file's own wait](#as-built-a-files-own-wait): only checked bytes end it). A node that tried the authors' nodes while they were away has the file wait 15 minutes, then 30, and so on; a source found meanwhile is asked once that wait ends. The small worlds show what it costs.
 - **Counted** in `CommunityDiag::announcements`: questions sent and unanswered, files asked about, held and not held, rounds with files due but no peer to ask; files noted, notes pushed out, peers told first. The questions' connections are counted with announcements' (`conns.announce`).
 - **Node tests:** `community_announce_recovery` (a node out of reach while a file was announced asks after 30 minutes, not before, gets it from the peer that said yes, and asks nothing once it's held; it fails without recovery); `community_announce_notes` (a peer with no room says no, notes the question, fetches nothing for it, and once it holds the file tells the asker first; the asker gets it from that peer); and database tests of asking again and of notes' bounds. The older tests whose fixtures count on peers asked at random for new posts' files, or on nodes that never announce, set `community_announce: false`, each with a note why.
+
+### As built: the author's first spread (2026-12-13)
+
+The third part: item 4, with [the maintainer's decision](#the-maintainers-decision-on-the-first-spread-2026-12-13) (`community_first_spread.rs`, `db::community_first_spread`, the blob server in `store.rs`).
+
+- **When it starts.** When the owner posts a file, her node keeps the time of that file's first post (`community_first_posted`, one row a file, kept). A restart carries the schedule on; a new post with the same file starts no new spread. A file is in its first spread for 3 hours from then.
+- **Copies.** With a per-file limit configured (`SimSettings::community_file_copies_an_hour`), a stranger's request for a file in its first spread isn't counted against a copy limit for 30 minutes; then the limit is 64 whole copies an hour, halved every 30 minutes, never below the ordinary limit, which it is from 3 hours on. The hour's count is the one the ordinary limit keeps, so what went in the first 30 minutes counts against the 64. With no per-file limit, the default, no copy is counted, as for any file.
+- **A fair share, either way.** A stranger's large transfer of a file in its first spread takes two more places besides the usual ones: one counting that file's transfers, and one of the places the first spreads share, half the places for strangers' large transfers, rounded up (with the most places, 8, that's 2 of the strangers' 4). A file with as many transfers in progress as its even share of those places (the places over the files in their first spread being sent, at least one) is busy at once for the next request; a request that gets its share but finds the shared places full waits as any request does. Her followers and devices are served as always, and the limit on transfers to one node stays.
+- **Nothing she's told cuts it short.** Only the time since the first post does.
+- **A switch:** `SimSettings::community_first_spread`, on by default, off for the small worlds' comparisons and for the tests of an author's node busy at its per-file limit.
+- **Counted** in `CommunityTraffic`: strangers' requests for files in their first spread taken, and those refused busy as past the hour's copies or as the file's share was in use.
+- **Found while building: the share can leave places idle.** The rule caps the first spreads at half the strangers' places even when nothing else uses the other half. A node has 2 to 8 places for large transfers. With 2, strangers have 1 and the first spreads 1, as before. With 3 or 4, strangers have 2 and a lone new file now gets 1 transfer at a time where it had 2; with 5 to 8, it gets 2 of 3 or 4. So in her first minutes Alice's node can send a lone new file more slowly than before. The small worlds show whether that matters; letting a first spread use strangers' places that nothing else is using would avoid it, if they show it does. Two older tests met it: in `community_stalled_part` and `community_short_waits`, two nodes fetch Alice's new file from hers at once, and one of them now waits. They, and the four tests of an author's node busy at its per-file limit for a file she just posted (`community_announce`, `community_announce_busy`, `community_busy_author`, `community_hosting`, and one in `community_copies`), turn the first spread off, each with a note why.
+- **Node test:** `community_first_spread`. With an ordinary limit of 1, Alice's node sends a new file to two nodes within minutes, and 3 hours later, the file posted again, one copy an hour. It fails without the first spread. Unit tests cover the schedule, the copies counted through it, the even share of places and the first post kept.
+- **Not built:** the evidence cut and Alice's checks, which come only if the runs ask for them (item 4, and the maintainer's answers); holders' own first spread (item 5), next, as a variant the small worlds try.
 
 ## Amendment (2026-12-12): a bound on the files the owner opened
 
