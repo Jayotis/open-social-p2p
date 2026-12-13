@@ -27,6 +27,20 @@ impl Db {
         Ok(())
     }
 
+    /// When this node first came to hold `blob` for a community while its
+    /// post was new, as its queue of files to announce keeps it (the
+    /// owner's own posts' files aside): for a holder's own first spread
+    /// (item 5).
+    pub(crate) fn held_new_since(&self, blob: &BlobHash) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT MIN(queued_ms) FROM community_announce_out
+                 WHERE blob = ?1 AND author = 0",
+            )?
+            .query_row(params![blob.to_string()], |r| r.get(0))?)
+    }
+
     /// When the owner first posted `blob`, if she did.
     pub(crate) fn first_posted(&self, blob: &BlobHash) -> Result<Option<i64>> {
         Ok(self
