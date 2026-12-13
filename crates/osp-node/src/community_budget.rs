@@ -71,6 +71,10 @@ pub(crate) struct RecordRoom {
     /// Bytes of its copies that may go for its records: all it holds but
     /// the owner's own files.
     pub copies: u64,
+    /// Its room for media: its share less its records. The files the owner
+    /// opened keep their place within their share of it (ADR 0047, amended
+    /// 2026-12-12).
+    pub media: u64,
 }
 
 /// Every community's room for records, and the budget left.
@@ -152,9 +156,11 @@ impl RecordRooms {
             r.copies -= copies;
             self.left += copies;
         }
+        let media_room = self.by.get(community).map_or(0, |r| r.media);
         self.note(community, size, essential);
         Admission {
             removals,
+            media_room,
             copies: if copies > 0 {
                 vec![(*community, copies)]
             } else {
@@ -282,6 +288,7 @@ impl Core {
                 essential: s.records.essential,
                 // Parts aren't copies: no record takes their room.
                 copies: s.held.saturating_sub(s.records.all + s.parts),
+                media: s.share.saturating_sub(s.records.all),
             };
             // Its copies count: they go for its records.
             let free = room
@@ -731,6 +738,7 @@ mod tests {
             records,
             essential,
             copies: 0,
+            media: 0,
         };
         (
             c,

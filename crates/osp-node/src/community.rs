@@ -25,6 +25,7 @@ pub use crate::community_diag::{
     Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
+pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
 pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
@@ -2924,6 +2925,14 @@ impl Node {
     /// on. For `osp-sim`, to follow files step by step.
     pub fn community_lacked(&self, community: &CommunityId) -> Result<Vec<LackedSeen>> {
         self.core.lacked_seen(community, now_ms())
+    }
+
+    /// How `community`'s room is taken now, in bytes: records and vouchers,
+    /// the files the owner opened in and past their share, automatic
+    /// copies and parts (ADR 0047, amended 2026-12-12). Read without moving
+    /// anything on. For `osp-sim`'s hourly room split.
+    pub fn community_room_split(&self, community: &CommunityId) -> Result<RoomSplit> {
+        self.core.room_split(community, now_ms())
     }
 
     /// Notes `peer` as a confirmed copy of `blob` for `community` now, as

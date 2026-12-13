@@ -260,7 +260,9 @@ async fn a_subscriber_fetches_the_last_weeks_files_and_older_ones_once_opened() 
 /// Kim's node sends it, so file 2 becomes the copy used least lately. When
 /// Alice posts file 3, file 2 goes at once for it, with nobody asked. File
 /// 2 doesn't come back by itself; once Kim opens it, it comes, and file 1,
-/// used least lately now, goes for it.
+/// used least lately now, goes for it. Bob's file 1, though he opened it,
+/// is more than half his room for media, so it's an ordinary copy (ADR
+/// 0047, amended 2026-12-12): it goes for the next new file.
 #[tokio::test(flavor = "multi_thread")]
 async fn turnover_lets_go_of_the_copy_used_least_lately() {
     let dir = tempfile::tempdir().unwrap();
@@ -280,8 +282,7 @@ async fn turnover_lets_go_of_the_copy_used_least_lately() {
     assert!(held(&kim, &two.blob).await, "file 2 didn't come");
 
     // Bob's share holds one file: the one he opened, which Kim's node
-    // sends, as Alice's is offline. File 2 can't take its room: it was
-    // used after file 2 was posted.
+    // sends, as Alice's is offline.
     assert!(net.set_online(alices, false));
     let bob = start(dir.path(), &net, "Bob").await;
     bob.set_community_quota(3 * MB).await.unwrap();
@@ -291,9 +292,6 @@ async fn turnover_lets_go_of_the_copy_used_least_lately() {
         .unwrap();
     bob.pull_communities().await.unwrap();
     assert!(held(&bob, &one.blob).await, "Bob didn't get file 1");
-    bob.pull_communities().await.unwrap();
-    assert!(held(&bob, &one.blob).await, "file 1 went for file 2");
-    assert!(!held(&bob, &two.blob).await);
     assert!(net.set_online(alices, true));
 
     let three = gardeners.post(dir.path(), "three", 2).await;
@@ -334,6 +332,15 @@ async fn turnover_lets_go_of_the_copy_used_least_lately() {
         (2, 4 * MB, 0)
     );
     assert_eq!(diag.haves.asked, 0, "Kim's node asked who holds what");
+
+    // Bob's next round, once Kim's are done: the newest file takes his
+    // opened one's room.
+    bob.pull_communities().await.unwrap();
+    assert!(held(&bob, &three.blob).await, "file 3 didn't come to Bob");
+    assert!(
+        !held(&bob, &one.blob).await,
+        "file 1, more than half Bob's room, kept its place"
+    );
 }
 
 /// Records come before copies (ADR 0047, amended 2026-12-11). Kim's
@@ -396,12 +403,13 @@ async fn a_budget_full_of_copies_still_takes_new_posts_and_the_owners_own() {
 }
 
 /// Room in order (ADR 0047, amended 2026-12-11): a file the owner opened
-/// comes before copies fetched automatically. Kim opened an old note's
-/// file, and two new posts' files came after it. When a third new post's
-/// file needs room, the opened file is the copy used least lately, but
-/// the automatic copy of file 1 goes instead.
+/// comes before copies fetched automatically, while the files she opened
+/// fit in half her room for media (amended 2026-12-12); this one does.
+/// Kim opened an old note's file, and two new posts' files came after it.
+/// When a third new post's file needs room, the opened file is the copy
+/// used least lately, but the automatic copy of file 1 goes instead.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_automatic_copy_never_takes_an_opened_files_room() {
+async fn an_automatic_copy_never_takes_the_room_of_an_opened_file_within_half() {
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(87);
     let gardeners = Gardeners::found(dir.path(), &net).await;

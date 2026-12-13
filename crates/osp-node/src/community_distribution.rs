@@ -107,8 +107,8 @@ pub(crate) struct Part {
 pub(crate) struct RoomFor {
     /// The file it's for.
     pub wanted: BlobHash,
-    pub since_ms: i64,
-    pub why: Why,
+    /// When its copies were chosen: one the owner opened since stays.
+    pub picked_ms: i64,
     /// New bytes it takes before a copy goes: the free room it was given.
     pub free: u64,
     /// The copies that may go for it, in order.
@@ -245,7 +245,10 @@ impl Core {
                         stalled
                             .iter()
                             .copied()
-                            .chain(self.db.turnover_order(community)?)
+                            .chain(
+                                self.db
+                                    .turnover_order(community, budget.media_room(community))?,
+                            )
                             .collect(),
                     ),
                 };
@@ -289,8 +292,7 @@ impl Core {
                 }
                 room_for = Some(RoomFor {
                     wanted: w.blob,
-                    since_ms: w.since_ms,
-                    why: w.why,
+                    picked_ms: now,
                     free,
                     copies,
                     arrived: 0,
@@ -390,7 +392,7 @@ impl Core {
                 continue;
             }
             match self.db.community_opened_ms(community, &k.blob) {
-                Ok(Some(opened)) if room.why != Why::Opened || opened >= room.since_ms => continue,
+                Ok(Some(opened)) if opened >= room.picked_ms => continue,
                 Ok(_) => {}
                 Err(e) => {
                     debug!("reading when a copy was opened: {e:#}");

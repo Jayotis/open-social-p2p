@@ -49,7 +49,7 @@ use osp_node::{
     SimSettings,
     community::{
         AskOutcomes, ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, FetchWhy,
-        LackedSeen, Received, Scarcity,
+        LackedSeen, Received, RoomSplit, Scarcity,
     },
     simnet::SimNet,
 };
@@ -328,6 +328,11 @@ pub struct Hour {
     /// end, online or not (ADR 0047, amended 2026-12-11, room in order).
     #[serde(default)]
     pub behind: usize,
+    /// What the subscribers' room for the community held at the hour's
+    /// end, each part the median of theirs (ADR 0047, amended 2026-12-12:
+    /// a bound on the files the owner opened).
+    #[serde(default)]
+    pub room: RoomSplit,
 }
 
 /// One hour's sampled fetches: reachability, as a node outside the
@@ -1486,6 +1491,12 @@ pub async fn run(s: &Settings) -> Result<String> {
         for p in &peers {
             behind += usize::from(p.node.community_behind(&community)?);
         }
+        let splits = peers
+            .iter()
+            .skip(1)
+            .map(|p| p.node.community_room_split(&community))
+            .collect::<Result<Vec<_>>>()?;
+        let room = median_room(&splits);
         let diag_now: Vec<CommunityDiag> = peers.iter().map(|p| p.node.community_diag()).collect();
         diag_hour_start.resize(diag_now.len(), CommunityDiag::default());
         for (&n, c) in saved.newcomers.iter_mut() {
@@ -1526,6 +1537,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             introducing,
             introducing_settled,
             behind,
+            room,
         };
         serde_json::to_writer(&mut hours_out, &h)?;
         hours_out.write_all(b"\n")?;
@@ -2460,18 +2472,36 @@ fn subscriber_days(hours: &[Hour]) -> BTreeMap<i64, f64> {
 /// and were online at every hour's end since. Those away for part of it
 /// are reported apart. A node goes away and comes back at an hour's start,
 /// so online at an hour's end is online all of it.
+/// Each part of the subscribers' rooms, the median of theirs.
+fn median_room(splits: &[RoomSplit]) -> RoomSplit {
+    let median = |part: fn(&RoomSplit) -> u64| {
+        let mut v: Vec<u64> = splits.iter().map(part).collect();
+        v.sort_unstable();
+        v.get(v.len() / 2).copied().unwrap_or(0)
+    };
+    RoomSplit {
+        share: median(|r| r.share),
+        records: median(|r| r.records),
+        vouchers: median(|r| r.vouchers),
+        opened: median(|r| r.opened),
+        opened_past: median(|r| r.opened_past),
+        automatic: median(|r| r.automatic),
+        parts: median(|r| r.parts),
+    }
+}
+
 fn reach_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
     let _ = writeln!(out, "\n## New posts reach subscribers\n");
     let _ = writeln!(
         out,
-        "Each file's holders {REACH_HOURS} hours after it was posted, among the subscribers that had joined before and were online all {REACH_HOURS} hours; those away for some of them are left out and counted apart. Files posted too late for {REACH_HOURS} hours before the run ended aren't judged.\n"
+        "Each file's holders {REACH_HOURS} hours after it was posted, among the subscribers that had joined before and were online all {REACH_HOURS} hours; those away for some of them are left out and counted apart. Beside it, the share that held it at the end of any of those hours: a file that came and went is in the second, not the first. Files posted too late for {REACH_HOURS} hours before the run ended aren't judged.\n"
     );
     let _ = writeln!(
         out,
-        "| Day posted | Files judged | Share holding it: median | Lowest | Files at {:.0}% | Subscribers judged a file (median) | Away some of the hours (median) |",
+        "| Day posted | Files judged | Share holding it: median | Lowest | Files at {:.0}% | Held at some hour's end: median / lowest | Subscribers judged a file (median) | Away some of the hours (median) |",
         100.0 * REACH_SHARE
     );
-    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
     let at = |hour: i64| {
         usize::try_from(hour)
             .ok()
@@ -2488,6 +2518,7 @@ fn reach_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         .unwrap_or(-1);
     for day in 0..=last_day {
         let (mut shares, mut counted, mut apart) = (Vec::new(), Vec::new(), Vec::new());
+        let mut came = Vec::new();
         for (f, file) in saved.files.iter().enumerate() {
             let p = file.posted_hour;
             if p < 0 || p / 24 != day {
@@ -2498,7 +2529,7 @@ fn reach_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
                 continue;
             };
             let end = window[window.len() - 1];
-            let (mut of, mut held, mut away) = (0, 0, 0);
+            let (mut of, mut held, mut away, mut once) = (0, 0, 0, 0);
             for (&n, c) in &saved.newcomers {
                 if c.joined_hour >= p {
                     continue;
@@ -2506,6 +2537,11 @@ fn reach_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
                 if window.iter().all(|h| h.online.contains(n)) {
                     of += 1;
                     held += usize::from(end.holders.get(f).is_some_and(|b| b.contains(n)));
+                    once += usize::from(
+                        window
+                            .iter()
+                            .any(|h| h.holders.get(f).is_some_and(|b| b.contains(n))),
+                    );
                 } else {
                     away += 1;
                 }
@@ -2522,22 +2558,25 @@ fn reach_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
                 }
             }
             shares.push(share);
+            came.push(once as f64 / of as f64);
             counted.push(of as f64);
             apart.push(away as f64);
         }
         if shares.is_empty() {
             continue;
         }
-        for v in [&mut shares, &mut counted, &mut apart] {
+        for v in [&mut shares, &mut came, &mut counted, &mut apart] {
             v.sort_by(f64::total_cmp);
         }
         let _ = writeln!(
             out,
-            "| {day} | {} | {:.1}% | {:.1}% | {} | {} | {} |",
+            "| {day} | {} | {:.1}% | {:.1}% | {} | {:.1}% / {:.1}% | {} | {} |",
             shares.len(),
             100.0 * quantile(&shares, 0.5).unwrap_or(0.0),
             100.0 * shares[0],
             shares.iter().filter(|&&x| x >= REACH_SHARE).count(),
+            100.0 * quantile(&came, 0.5).unwrap_or(0.0),
+            100.0 * came[0],
             show(quantile(&counted, 0.5)),
             show(quantile(&apart, 0.5)),
         );
@@ -3091,6 +3130,36 @@ fn room_section(
         hours_behind,
         hours.len()
     );
+    // Hours from before the room split was kept have none.
+    if hours.iter().all(|h| h.room.share == 0) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nA subscriber's room for the community at each day's last hour, in MB, each part the median of the subscribers' (ADR 0047, amended 2026-12-12): the room; its records, and the vouchers among them; the files the owner opened that keep their place, within half the room left for media, and those past it, which go as ordinary copies; automatic copies; parts of stopped transfers.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Room | Records (vouchers) | Opened: in place / past it | Automatic | Parts |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+    let mut last: BTreeMap<i64, &RoomSplit> = BTreeMap::new();
+    for h in hours {
+        last.insert(h.hour / 24, &h.room);
+    }
+    for (day, r) in last {
+        let _ = writeln!(
+            out,
+            "| {day} | {:.1} | {:.1} ({:.1}) | {:.1} / {:.1} | {:.1} | {:.1} |",
+            mb(r.share),
+            mb(r.records),
+            mb(r.vouchers),
+            mb(r.opened),
+            mb(r.opened_past),
+            mb(r.automatic),
+            mb(r.parts)
+        );
+    }
 }
 
 /// Part F's measures (ADR 0047, the second review): failed asks a node a
