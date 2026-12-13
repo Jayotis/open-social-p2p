@@ -15,6 +15,13 @@
 //!   away for 24 hours; back, she posts nothing for 12 hours, then posts as
 //!   before. In the other two runs she posts every hour as usual.
 //!
+//! A fourth run, **Alice goes away after seeding** (ADR 0047, amended
+//! 2026-12-13), is made only when asked for (`--case seeding`): at hour 50
+//! Alice posts the same 5 files, nobody is handed them, and her node stays
+//! online `SEED_MINUTES` for her first spread before going away as in the
+//! outage. Her files can then spread only from the copies she sent in those
+//! minutes. It has no marks; its table shows how far they spread.
+//!
 //! The posts get out, the files don't: before the cable is pulled the
 //! harness writes the signed records into 3 subscribers' nodes, as received
 //! from the author's node, as part F's test has Bob's node take the troll's
@@ -66,6 +73,9 @@ pub const TOM_FIRST_HOUR: i64 = 30;
 pub const EVENT_HOUR: i64 = 50;
 pub const TROLL_FILES: usize = 20;
 pub const OUTAGE_FILES: usize = 5;
+/// After seeding, how long Alice's node stays online: her first spread's
+/// half hour with no copy counted.
+pub const SEED_MINUTES: i64 = 30;
 /// Alice is away this long, then posts nothing for `QUIET_HOURS`.
 pub const AWAY_HOURS: i64 = 24;
 pub const QUIET_HOURS: i64 = 12;
@@ -88,17 +98,35 @@ const TRACE_PASSED_HOURS: i64 = 12;
 /// they couldn't show a delay (part 1's 6 hours).
 const LEFT_OUT_HOURS: i64 = 6;
 
-/// One of the three runs.
+/// One of the runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Case {
     #[default]
     AsIs,
     Troll,
     Outage,
+    /// Alice goes away after seeding: made only when asked for.
+    Seeding,
 }
 
 impl Case {
-    pub const ALL: [Case; 3] = [Case::AsIs, Case::Troll, Case::Outage];
+    pub const ALL: [Case; 4] = [Case::AsIs, Case::Troll, Case::Outage, Case::Seeding];
+    /// The runs made unless one is asked for.
+    pub const RUN: [Case; 3] = [Case::AsIs, Case::Troll, Case::Outage];
+
+    /// Whether Alice goes away at the event, and posts nothing while away
+    /// and quiet.
+    pub fn alice_away(self) -> bool {
+        matches!(self, Case::Outage | Case::Seeding)
+    }
+
+    /// The round of the event's hour Alice's node goes away at.
+    pub fn alice_leaves_round(self) -> i64 {
+        match self {
+            Case::Seeding => SEED_MINUTES * 60_000 / ROUND_MS,
+            _ => 0,
+        }
+    }
 }
 
 impl fmt::Display for Case {
@@ -107,6 +135,7 @@ impl fmt::Display for Case {
             Case::AsIs => "as-is",
             Case::Troll => "troll",
             Case::Outage => "outage",
+            Case::Seeding => "seeding",
         })
     }
 }
@@ -118,7 +147,7 @@ impl FromStr for Case {
         Self::ALL
             .into_iter()
             .find(|c| c.to_string() == s.to_ascii_lowercase())
-            .ok_or_else(|| anyhow::anyhow!("no case {s:?}: as-is, troll or outage"))
+            .ok_or_else(|| anyhow::anyhow!("no case {s:?}: as-is, troll, outage or seeding"))
     }
 }
 
@@ -177,9 +206,9 @@ pub struct Seen {
     pub takers: Vec<usize>,
     /// The event's files: Tom's 20 or Alice's 5.
     pub event_files: Vec<usize>,
-    /// The authors' files: when each was first held by 95% of the
-    /// subscribers online at a round's end that had joined before it was
-    /// posted, its author apart.
+    /// The authors' files, and Alice's 5 after seeding: when each was first
+    /// held by 95% of the subscribers online at a round's end that had
+    /// joined before it was posted, its author apart.
     pub reached_ms: BTreeMap<usize, i64>,
     /// The event's files at each subscriber, from the event (the troll) or
     /// Alice's return (the outage).
@@ -268,10 +297,9 @@ impl Seen {
         joined_ms: impl Fn(usize) -> Option<i64>,
     ) {
         for (f, file) in files.iter().enumerate() {
-            if !(1..=AUTHORS).contains(&file.author)
-                || file.case_only
-                || self.reached_ms.contains_key(&f)
-            {
+            let followed = ((1..=AUTHORS).contains(&file.author) && !file.case_only)
+                || (self.case == Case::Seeding && self.event_files.contains(&f));
+            if !followed || self.reached_ms.contains_key(&f) {
                 continue;
             }
             let (mut eligible, mut holding) = (0, 0);
@@ -475,20 +503,30 @@ fn report(runs: &BTreeMap<Case, Run>) -> String {
     let s = &any.saved;
     let _ = writeln!(
         out,
-        "Seed {}, {} subscribers all joined during day 0, {} days, test clock from {}. Alice posts {} files a day, one an hour; subscribers 1 to {AUTHORS} post {AUTHOR_FILES} a day each at random hours; Tom (subscriber {TOM}) posts one file at hour {TOM_FIRST_HOUR}. Most whole copies of one file a node sends an hour: {}. Runs here: {}. Each run's own report (`<case>/report.md`) has the whole catalogue, transfers by cause and what asking costs; part 1's marks in it aren't this part's.\n",
+        "Seed {}, {} subscribers all joined during day 0, {} days, test clock from {}. Alice posts {} files a day, one an hour; subscribers 1 to {AUTHORS} post {AUTHOR_FILES} a day each at random hours; Tom (subscriber {TOM}) posts one file at hour {TOM_FIRST_HOUR}. Most whole copies of one file a node sends an hour: {}. Hosting notifications: {}. ADR 0047's amendment of 2026-12-13: {}. Runs here: {}. Each run's own report (`<case>/report.md`) has the whole catalogue, transfers by cause and what asking costs; part 1's marks in it aren't this part's.\n",
         s.seed,
         s.subscribers,
         s.days,
         osp_proto::rfc3339_from_ms(s.hour0_ms.max(0) as u64),
         growth::DAILY_FILES,
-        s.file_copies,
+        match s.file_copies {
+            0 => "no limit".to_string(),
+            n => n.to_string(),
+        },
+        if s.notifications { "sent" } else { "none" },
+        s.spread.describe(),
         runs.keys()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", "),
     );
     for r in runs.values() {
-        if r.seen.case != Case::AsIs {
+        if r.seen.case == Case::Seeding {
+            let _ = writeln!(
+                out,
+                "- seeding: nobody was handed the posts; Alice's node stayed online {SEED_MINUTES} minutes after posting, then went away."
+            );
+        } else if r.seen.case != Case::AsIs {
             let _ = writeln!(
                 out,
                 "- {}: the posts were taken by {} before the cable was pulled.",
@@ -507,6 +545,9 @@ fn report(runs: &BTreeMap<Case, Run>) -> String {
     if let Some(r) = runs.get(&Case::Outage) {
         alice_back(&mut out, r);
         not_starved(&mut out, r);
+    }
+    if let Some(r) = runs.get(&Case::Seeding) {
+        seeded(&mut out, r);
     }
     catalogue(&mut out, runs);
     room(&mut out, runs);
@@ -817,6 +858,57 @@ fn alice_back(out: &mut String, r: &Run) {
     );
 }
 
+/// Alice goes away after seeding: how far her 5 files spread from the
+/// copies she sent before going, while she was away and after her return.
+fn seeded(out: &mut String, r: &Run) {
+    let _ = writeln!(out, "\n## Alice goes away after seeding\n");
+    let back = back_hour();
+    // The hours' ends to read, after the posts at hour EVENT_HOUR's start.
+    let at = [
+        ("1 hour", EVENT_HOUR),
+        ("3 hours", EVENT_HOUR + 2),
+        ("6 hours", EVENT_HOUR + 5),
+        ("12 hours", EVENT_HOUR + 11),
+        ("24 hours, as she's back", back - 1),
+        ("9 hours after her return", back + BACK_HOURS - 1),
+    ];
+    let online = |h: i64| -> Vec<usize> {
+        r.hours.get(h as usize).map_or_else(Vec::new, |x| {
+            x.online.iter().filter(|&n| n != growth::ALICE).collect()
+        })
+    };
+    let _ = writeln!(
+        out,
+        "Alice posted her {} files at hour {EVENT_HOUR}, nobody handed them; her node stayed online {SEED_MINUTES} minutes, then was away until hour {back}. Her whole copies of each to other nodes before she went; then, at each hour's end, the subscribers online holding it, of those online; and the minutes from her post to the first round's end at which 95% of the subscribers online held it. No marks are set for this world.\n",
+        r.seen.event_files.len()
+    );
+    let mut head = String::from("| File | Her copies |");
+    let mut rule = String::from("| --- | --- |");
+    for (label, _) in &at {
+        let _ = write!(head, " {label} |");
+        rule.push_str(" --- |");
+    }
+    let _ = writeln!(out, "{head} To 95% (minutes) |\n{rule} --- |");
+    for &f in &r.seen.event_files {
+        let copies: u32 = r.saved.author_copies.get(&f).map_or(0, |v| v.iter().sum());
+        let mut row = format!("| {f} | {copies} |");
+        for (_, h) in &at {
+            let on = online(*h);
+            let _ = write!(row, " {} of {} |", holding(r, *h, f, &on), on.len());
+        }
+        let to = r
+            .seen
+            .reached_ms
+            .get(&f)
+            .map(|&ms| (ms - r.saved.files[f].posted_ms) as f64 / 60_000.0);
+        let _ = writeln!(
+            out,
+            "{row} {} |",
+            minutes(Some(to.unwrap_or(f64::INFINITY)))
+        );
+    }
+}
+
 /// No failed file is starved: none of the subscribers online through the
 /// 24 hours after Alice's return has never received one of her files by
 /// then (amended 2026-12-12: a copy received and let go since, for other
@@ -1050,6 +1142,8 @@ mod tests {
         for c in Case::ALL {
             assert_eq!(c.to_string().parse::<Case>().unwrap(), c);
         }
+        assert!(Case::RUN.iter().all(|c| *c != Case::Seeding));
+        assert_eq!(Case::Seeding.alice_leaves_round(), 10);
         assert!("tom".parse::<Case>().is_err());
     }
 }
