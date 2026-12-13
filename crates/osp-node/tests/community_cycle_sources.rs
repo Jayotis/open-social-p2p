@@ -33,6 +33,9 @@ async fn start(root: &Path, net: &SimNet, name: &str, cycle_sources: usize) -> N
         network: Some(net.link(Link::default())),
         record_community_decisions: true,
         community_cycle_sources: cycle_sources,
+        // What this file tests came before ADR 0047's 2026-12-13 amendment,
+        // and its fixtures count on peers asked at random for new posts' files.
+        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()

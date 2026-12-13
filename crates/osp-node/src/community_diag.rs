@@ -741,6 +741,23 @@ pub struct Announcements {
     pub busy_waits_ended: u64,
     pub busy_wait_ends_spent: u64,
     pub unheld_ended: u64,
+    /// Recovery (item 9), as the asker: questions sent, and those with no
+    /// answer; files named in them, those the peer said it holds (each
+    /// then taken as an announced source, counted above) and those it said
+    /// it doesn't; rounds with files due that no peer pulled could be
+    /// asked about.
+    pub recovery_questions: u64,
+    pub recovery_failed: u64,
+    pub recovery_files_asked: u64,
+    pub recovery_held: u64,
+    pub recovery_not_held: u64,
+    pub recovery_unasked: u64,
+    /// As the peer asked: files noted for an established peer that asked
+    /// about them, notes pushed out by the bounds, and peers told first
+    /// in an announcement because of a note.
+    pub notes_kept: u64,
+    pub notes_dropped: u64,
+    pub noted_first: u64,
 }
 
 /// Each count of `Announcements`, in its order.
@@ -778,9 +795,18 @@ pub(crate) enum AnnounceCount {
     BusyWaitsEnded,
     BusyWaitEndsSpent,
     UnheldEnded,
+    RecoveryQuestions,
+    RecoveryFailed,
+    RecoveryFilesAsked,
+    RecoveryHeld,
+    RecoveryNotHeld,
+    RecoveryUnasked,
+    NotesKept,
+    NotesDropped,
+    NotedFirst,
 }
 
-const ANNOUNCE_COUNTS: usize = AnnounceCount::UnheldEnded as usize + 1;
+const ANNOUNCE_COUNTS: usize = AnnounceCount::NotedFirst as usize + 1;
 
 /// Asks of one cause that didn't get the file, by how each ended (ADR 0047,
 /// part F).
@@ -1044,8 +1070,8 @@ pub struct ConnsByKind {
     /// Hosting notifications and `who_hosts`: from the media endpoint.
     #[serde(default)]
     pub hosting: Conns,
-    /// Announcements: from the media endpoint (ADR 0047, amended
-    /// 2026-12-13).
+    /// Announcements and recovery's questions: from the media endpoint
+    /// (ADR 0047, amended 2026-12-13).
     #[serde(default)]
     pub announce: Conns,
 }
@@ -1232,7 +1258,7 @@ pub(crate) struct Diag {
     /// `Hosting`'s counts, in `HostingCount`'s order.
     hosting: [AtomicU64; HOSTING_COUNTS],
     /// `Announcements`' counts, in `AnnounceCount`'s order.
-    announce: [AtomicU64; ANNOUNCE_COUNTS],
+    announce: Counters<ANNOUNCE_COUNTS>,
     /// `Failures`' counts: its asks by cause and outcome, then in
     /// `FailureCount`'s order.
     part_f: Counters<FAILURE_COUNTS>,
@@ -2689,6 +2715,15 @@ impl Diag {
                     busy_waits_ended: n(C::BusyWaitsEnded),
                     busy_wait_ends_spent: n(C::BusyWaitEndsSpent),
                     unheld_ended: n(C::UnheldEnded),
+                    recovery_questions: n(C::RecoveryQuestions),
+                    recovery_failed: n(C::RecoveryFailed),
+                    recovery_files_asked: n(C::RecoveryFilesAsked),
+                    recovery_held: n(C::RecoveryHeld),
+                    recovery_not_held: n(C::RecoveryNotHeld),
+                    recovery_unasked: n(C::RecoveryUnasked),
+                    notes_kept: n(C::NotesKept),
+                    notes_dropped: n(C::NotesDropped),
+                    noted_first: n(C::NotedFirst),
                 }
             },
         }
@@ -2784,7 +2819,7 @@ tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ende
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
-tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended } max {});
+tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, notes_kept, notes_dropped, noted_first } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };

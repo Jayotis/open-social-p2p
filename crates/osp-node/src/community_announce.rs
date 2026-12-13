@@ -27,8 +27,23 @@
 //! A new source (not one known before, nor one waiting out a no for the
 //! file) ends the file's wait for a busy source, at most 4 times a day for
 //! a file (item 8). Past any limit, an announcement is dropped and counted;
-//! nothing kept is pushed out. None of it runs while copies are counted, or
-//! with `SimSettings::community_announce` off.
+//! nothing kept is pushed out.
+//!
+//! **Recovery** (item 9). A node can miss every announcement of a file.
+//! Once a wanted new post's file has had no known source for 30 minutes
+//! since its record came, the node asks one of the peers it just pulled
+//! which of up to 8 such files it holds: a `have`, from its community
+//! media endpoint, one question a community a round. A peer that holds
+//! one becomes an announced source of it. A peer is asked about a file
+//! again only 2 hours later, 3 times at most. The authors' nodes don't
+//! count as sources here: the community carries the file. The peer asked,
+//! if it lacks a file, notes the question for 2 hours when it comes from
+//! an established peer; if it comes to hold the file meanwhile, by its
+//! ordinary distribution, the asker is among the 8 it announces to, ahead
+//! of those picked at random. A note never makes it fetch.
+//!
+//! None of it runs while copies are counted, or with
+//! `SimSettings::community_announce` off.
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -47,7 +62,7 @@ use crate::{
     community_diag::{AnnounceCount as A, ConnKind},
     community_hosting::bound_media,
     db::{
-        community_announce::{Taken, Unseen},
+        community_announce::{RECOVERY_FILES, Taken, Unseen},
         now_ms,
     },
     node::Core,
@@ -69,6 +84,9 @@ pub(crate) const PULLS_A_COMMUNITY: u32 = 4;
 pub(crate) const PULLS_ON_NODE: u32 = 16;
 /// Announcements sent at once.
 const SENDS_AT_ONCE: usize = 8;
+/// The candidates a round looks at for recovery's question, the newest
+/// first.
+const RECOVERY_LOOKAHEAD: usize = 64;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
 /// What one hour took: by sender in a community, by community, and on the
@@ -202,7 +220,8 @@ impl Core {
 
     /// Announces `community`'s files due, each once: to up to `FANOUT` of
     /// the reachable peers not known to hold it, `AUTHOR_FANOUT` for the
-    /// owner's own posts' files, at random, one message a peer.
+    /// owner's own posts' files, those whose question about it was noted
+    /// first, the rest at random, one message a peer.
     pub(crate) async fn announce_round(&self, community: &CommunityId) -> Result<()> {
         if !self.announcing() {
             return Ok(());
@@ -233,14 +252,27 @@ impl Core {
                 continue;
             }
             let evidence = self.db.source_evidence(community, &blob, now)?;
-            let mut to = shuffled(
-                peers
-                    .iter()
-                    .filter(|p| !evidence.get(*p).is_some_and(|e| known_holder(e, now)))
-                    .copied()
-                    .collect(),
-            );
-            to.truncate(if author { AUTHOR_FANOUT } else { FANOUT });
+            let tell = |p: &EndpointId| {
+                peers.contains(p) && !evidence.get(p).is_some_and(|e| known_holder(e, now))
+            };
+            let fanout = if author { AUTHOR_FANOUT } else { FANOUT };
+            // The peers that asked about it lately first, the latest of
+            // them if more did (item 9), within the fan-out.
+            let mut to: Vec<EndpointId> = self
+                .db
+                .noted_askers(community, &blob, now)?
+                .into_iter()
+                .filter(|p| tell(p))
+                .take(fanout)
+                .collect();
+            diag.announce(A::NotedFirst, to.len() as u64);
+            let rest: Vec<EndpointId> = peers
+                .iter()
+                .filter(|p| tell(p) && !to.contains(p))
+                .copied()
+                .collect();
+            to.extend(shuffled(rest));
+            to.truncate(fanout);
             if to.is_empty() {
                 diag.announce(A::NoPeer, 1);
                 continue;
@@ -457,6 +489,133 @@ impl Core {
             Some(false) => {}
             None => self.community_diag.announce(A::BusyWaitEndsSpent, 1),
         }
+        Ok(())
+    }
+
+    /// `community`'s files due a recovery question at `now` (item 9):
+    /// wanted new posts' files whose records came 30 minutes ago or more,
+    /// with no peer known to hold them and no host named. The newest
+    /// first.
+    fn recovery_due(&self, community: &CommunityId, now: i64) -> Result<Vec<BlobHash>> {
+        let candidates = self.db.recovery_candidates(
+            community,
+            now,
+            now - self.new_for_ms(),
+            RECOVERY_LOOKAHEAD,
+        )?;
+        let mut due = Vec::new();
+        for blob in candidates {
+            let evidence = self.db.source_evidence(community, &blob, now)?;
+            if evidence.values().any(|e| known_holder(e, now))
+                || !self.named_sources(community, &blob, &[], now)?.is_empty()
+            {
+                continue;
+            }
+            due.push(blob);
+        }
+        Ok(due)
+    }
+
+    /// After `community`'s pulls: one recovery question, to the first of
+    /// `pulled`, the reachable peers that answered a pull this round in
+    /// turn, that may be asked about a file due, naming up to 8 of them.
+    pub(crate) async fn recovery_round(
+        &self,
+        community: &CommunityId,
+        pulled: &[EndpointId],
+    ) -> Result<()> {
+        if !self.announcing() || pulled.is_empty() {
+            return Ok(());
+        }
+        let now = now_ms();
+        let due = self.recovery_due(community, now)?;
+        if due.is_empty() {
+            return Ok(());
+        }
+        for peer in pulled {
+            let mut files = self.db.recovery_askable(community, peer, &due, now)?;
+            if files.is_empty() {
+                continue;
+            }
+            files.truncate(RECOVERY_FILES);
+            return self.ask_recovery(community, *peer, files, now).await;
+        }
+        self.community_diag.announce(A::RecoveryUnasked, 1);
+        Ok(())
+    }
+
+    /// Asks `peer`, from the media endpoint, which of `files` it holds for
+    /// `community`: those it does become announced sources of theirs.
+    async fn ask_recovery(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        files: Vec<BlobHash>,
+        now: i64,
+    ) -> Result<()> {
+        let diag = &self.community_diag;
+        diag.announce(A::RecoveryQuestions, 1);
+        diag.announce(A::RecoveryFilesAsked, files.len() as u64);
+        self.db.note_recovery_asked(community, &peer, &files, now)?;
+        let req = CommunityRequest::Have {
+            community: *community,
+            blobs: files.clone(),
+        };
+        let held = match self.ask_from_media_as(ConnKind::Announce, peer, &req).await {
+            Ok(CommunityResponse::Have { blobs }) => blobs,
+            answer => {
+                diag.announce(A::RecoveryFailed, 1);
+                if let Err(e) = answer {
+                    debug!(to = %peer.fmt_short(), "a recovery question: {e:#}");
+                }
+                return Ok(());
+            }
+        };
+        self.note_not_busy(&peer);
+        let now = now_ms();
+        for blob in &files {
+            if held.contains(blob) {
+                diag.announce(A::RecoveryHeld, 1);
+                self.take_announced(community, blob, &peer, now)?;
+            } else {
+                diag.announce(A::RecoveryNotHeld, 1);
+            }
+        }
+        Ok(())
+    }
+
+    /// `asker` asked which of `blobs` this node holds for `community`, and
+    /// it holds `held`. If `asker` is an established peer there, the new
+    /// posts' files it lacks are noted, 8 at most, so it's told first if
+    /// they come (item 9). Nothing is fetched for a note.
+    pub(crate) fn note_question(
+        &self,
+        community: &CommunityId,
+        blobs: &[BlobHash],
+        held: &[BlobHash],
+        asker: &EndpointId,
+    ) -> Result<()> {
+        if !self.announcing() || !self.db.reachable_peers(community)?.contains(asker) {
+            return Ok(());
+        }
+        let now = now_ms();
+        let since = now - self.new_for_ms();
+        let mut lacked = Vec::new();
+        for blob in blobs.iter().filter(|b| !held.contains(b)) {
+            if lacked.len() == RECOVERY_FILES {
+                break;
+            }
+            if !lacked.contains(blob) && self.db.file_is_new(community, blob, since)? {
+                lacked.push(*blob);
+            }
+        }
+        if lacked.is_empty() {
+            return Ok(());
+        }
+        let gone = self.db.keep_notes(community, asker, &lacked, now)?;
+        let diag = &self.community_diag;
+        diag.announce(A::NotesKept, lacked.len() as u64);
+        diag.announce(A::NotesDropped, gone as u64);
         Ok(())
     }
 
