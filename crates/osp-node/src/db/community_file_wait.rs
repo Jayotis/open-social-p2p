@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use anyhow::Result;
 use osp_proto::{BlobHash, community::CommunityId};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::{Db, community_failed::FAILED_KEPT_MS};
 
@@ -38,12 +38,14 @@ impl Db {
         cap_ms: i64,
     ) -> Result<FileWait> {
         let empty: i64 = self.conn().query_row(
-            "INSERT INTO community_file_waits (community, blob, empty, at_ms, until_ms)
-             VALUES (?1, ?2, 1, ?3, ?3 + MIN(?4, ?5))
+            "INSERT INTO community_file_waits
+                 (community, blob, empty, at_ms, until_ms, own_until_ms)
+             VALUES (?1, ?2, 1, ?3, ?3 + MIN(?4, ?5), ?3 + MIN(?4, ?5))
              ON CONFLICT (community, blob) DO UPDATE SET
                  empty = empty + 1,
                  at_ms = excluded.at_ms,
-                 until_ms = excluded.at_ms + MIN(?4 << MIN(empty, 30), ?5)
+                 until_ms = excluded.at_ms + MIN(?4 << MIN(empty, 30), ?5),
+                 own_until_ms = excluded.at_ms + MIN(?4 << MIN(empty, 30), ?5)
              RETURNING empty",
             params![
                 community.to_string(),
@@ -87,6 +89,57 @@ impl Db {
             params![community.to_string(), blob.to_string(), now, until_ms],
         )?;
         Ok(())
+    }
+
+    /// A new source of `blob` of `community` became known at `now` (ADR
+    /// 0047, amended 2026-12-13, item 8): if the file waits only for a busy
+    /// source's delay, past its own wait, that wait ends, at most
+    /// `BUSY_WAIT_ENDS` times in 24 hours whatever the sources. The busy
+    /// source's own delay doesn't change, and neither does the file's own
+    /// wait. Returns whether it ended one, or `None` if it would have but
+    /// the day's early ends were spent.
+    pub(crate) fn end_busy_wait(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<Option<bool>> {
+        use super::community_announce::BUSY_WAIT_ENDS;
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, b) = (community.to_string(), blob.to_string());
+        let busy: bool = tx
+            .query_row(
+                "SELECT until_ms > MAX(own_until_ms, ?3) FROM community_file_waits
+                 WHERE community = ?1 AND blob = ?2",
+                params![c, b, now],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !busy {
+            return Ok(Some(false));
+        }
+        let ends: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM community_busy_wait_ends
+             WHERE community = ?1 AND blob = ?2 AND at_ms > ?3",
+            params![c, b, now - crate::db::carriers::DAY_MS],
+            |r| r.get(0),
+        )?;
+        if ends >= BUSY_WAIT_ENDS {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE community_file_waits SET until_ms = MAX(own_until_ms, ?3)
+             WHERE community = ?1 AND blob = ?2",
+            params![c, b, now],
+        )?;
+        tx.execute(
+            "INSERT INTO community_busy_wait_ends (community, blob, at_ms) VALUES (?1, ?2, ?3)",
+            params![c, b, now],
+        )?;
+        tx.commit()?;
+        Ok(Some(true))
     }
 
     /// The files of `community` waiting at `now`: none of their sources is
@@ -297,6 +350,55 @@ mod tests {
             .note_empty_fetch(&c, &f, T0 + 18 * MIN, 15 * MIN, 60 * MIN)
             .unwrap();
         assert_eq!((w.empty, w.until_ms), (2, T0 + 48 * MIN));
+    }
+
+    /// A new source ends a wait for a busy source's delay, never the
+    /// file's own wait, and at most 4 times in 24 hours (ADR 0047, amended
+    /// 2026-12-13, item 8): sources coming and going can't make the node
+    /// ask without limit.
+    #[test]
+    fn a_new_source_ends_only_a_busy_wait_and_only_four_times_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let c = CommunityId::from_bytes([1; 32]);
+        let f = BlobHash::from_bytes([1; 32]);
+        // No wait: nothing to end.
+        assert_eq!(db.end_busy_wait(&c, &f, T0).unwrap(), Some(false));
+        // A busy source's 30 minutes: ended at once.
+        db.note_busy_source_wait(&c, &f, T0, T0 + 30 * MIN).unwrap();
+        assert_eq!(db.end_busy_wait(&c, &f, T0 + MIN).unwrap(), Some(true));
+        assert!(db.files_waiting(&c, T0 + MIN).unwrap().is_empty());
+        // The file's own wait stands, and so does its part of a longer busy
+        // wait.
+        db.note_empty_fetch(&c, &f, T0 + 2 * MIN, 15 * MIN, 60 * MIN)
+            .unwrap();
+        assert_eq!(db.end_busy_wait(&c, &f, T0 + 3 * MIN).unwrap(), Some(false));
+        db.note_busy_source_wait(&c, &f, T0 + 3 * MIN, T0 + 33 * MIN)
+            .unwrap();
+        assert_eq!(db.end_busy_wait(&c, &f, T0 + 4 * MIN).unwrap(), Some(true));
+        assert_eq!(
+            db.files_waiting(&c, T0 + 16 * MIN).unwrap(),
+            HashSet::from([f])
+        );
+        assert!(db.files_waiting(&c, T0 + 17 * MIN).unwrap().is_empty());
+        // Two more ends, then the day's 4 are spent.
+        for k in 0..2 {
+            let at = T0 + (20 + 10 * k) * MIN;
+            db.note_busy_source_wait(&c, &f, at, at + 30 * MIN).unwrap();
+            assert_eq!(db.end_busy_wait(&c, &f, at + MIN).unwrap(), Some(true));
+        }
+        let at = T0 + 60 * MIN;
+        db.note_busy_source_wait(&c, &f, at, at + 30 * MIN).unwrap();
+        assert_eq!(db.end_busy_wait(&c, &f, at + MIN).unwrap(), None);
+        assert_eq!(
+            db.files_waiting(&c, at + 29 * MIN).unwrap(),
+            HashSet::from([f])
+        );
+        // A day after the first, one more.
+        let day = T0 + crate::db::carriers::DAY_MS + MIN;
+        db.note_busy_source_wait(&c, &f, day, day + 30 * MIN)
+            .unwrap();
+        assert_eq!(db.end_busy_wait(&c, &f, day + MIN).unwrap(), Some(true));
     }
 
     /// A new source's checked piece ends the file's wait at once; the

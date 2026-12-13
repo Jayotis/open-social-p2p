@@ -1,0 +1,506 @@
+//! Holders announce (ADR 0047, amended 2026-12-13).
+//!
+//! When Kim's node comes to hold a new post's file for a community, whole
+//! and checked, it announces it once to up to `FANOUT` of its reachable
+//! peers there, at random, leaving out those it knows hold the file. When
+//! Alice posts, her node announces her post's files once to up to
+//! `AUTHOR_FANOUT`. Files due in the same round go in one message a peer,
+//! from the node's community media endpoint with its binding. Nothing else
+//! makes a node announce: not receiving an announcement, not serving the
+//! file, not a pull. Only new posts' files are announced, which every
+//! subscriber's node fetches on its own, so holding one doesn't tell what
+//! Kim opened; an announcement does say who sent it.
+//!
+//! Kim's node takes announcements only from its established peers in the
+//! community, the reachable peers, partners among them. One from an
+//! endpoint it doesn't know counts as an introduction, within the
+//! introductions' limits, and nothing more. Taking one:
+//!
+//! - the file wanted and not held: the sender becomes an announced source
+//!   of it for 24 hours, or until it says it doesn't hold it;
+//! - the file held: the sender is kept as a source the same way, and
+//!   nothing else happens;
+//! - the post not seen: the announcement waits for the record, an hour at
+//!   most, and the sender's records are pulled in the next round;
+//! - not a new post's file, or the subscription paused or ended: dropped.
+//!
+//! A new source (not one known before, nor one waiting out a no for the
+//! file) ends the file's wait for a busy source, at most 4 times a day for
+//! a file (item 8). Past any limit, an announcement is dropped and counted;
+//! nothing kept is pushed out. None of it runs while copies are counted, or
+//! with `SimSettings::community_announce` off.
+
+use std::{collections::HashMap, sync::Mutex};
+
+use anyhow::Result;
+use iroh::EndpointId;
+use n0_future::{BufferedStreamExt, StreamExt, stream};
+use osp_proto::{
+    BlobHash, EndpointBinding,
+    community::{CommunityId, CommunityRequest, CommunityResponse, MAX_ANNOUNCED},
+};
+use tracing::debug;
+
+use crate::{
+    community::shuffled,
+    community_copies::known_holder,
+    community_diag::{AnnounceCount as A, ConnKind},
+    community_hosting::bound_media,
+    db::{
+        community_announce::{Taken, Unseen},
+        now_ms,
+    },
+    node::Core,
+};
+
+/// Peers a holder announces a file to; the author's node, for her own
+/// post's files.
+pub(crate) const FANOUT: usize = 8;
+pub(crate) const AUTHOR_FANOUT: usize = 64;
+/// Files taken an hour: from one sender in one community, in one
+/// community, on the node.
+pub(crate) const FILES_A_SENDER: u32 = 32;
+pub(crate) const FILES_A_COMMUNITY: u32 = 512;
+pub(crate) const FILES_ON_NODE: u32 = 2_048;
+/// Pulls brought forward an hour, for unseen posts: of one sender in one
+/// community, in one community, on the node.
+pub(crate) const PULLS_A_SENDER: u32 = 1;
+pub(crate) const PULLS_A_COMMUNITY: u32 = 4;
+pub(crate) const PULLS_ON_NODE: u32 = 16;
+/// Announcements sent at once.
+const SENDS_AT_ONCE: usize = 8;
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// What one hour took: by sender in a community, by community, and on the
+/// node. It starts again each hour.
+#[derive(Debug, Default)]
+struct Hourly {
+    hour: i64,
+    senders: HashMap<(CommunityId, EndpointId), u32>,
+    communities: HashMap<CommunityId, u32>,
+    node: u32,
+}
+
+/// Which of the three limits refused one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    Sender,
+    Community,
+    Node,
+}
+
+impl Hourly {
+    /// Takes one at `now` within `limits` (a sender's, a community's, the
+    /// node's), or says which refused it.
+    fn take(
+        &mut self,
+        now: i64,
+        community: &CommunityId,
+        sender: &EndpointId,
+        limits: (u32, u32, u32),
+    ) -> Result<(), Limit> {
+        let hour = now.div_euclid(HOUR_MS);
+        if self.hour != hour {
+            *self = Hourly {
+                hour,
+                ..Hourly::default()
+            };
+        }
+        let key = (*community, *sender);
+        let by_sender = self.senders.get(&key).copied().unwrap_or(0);
+        let by_community = self.communities.get(community).copied().unwrap_or(0);
+        if by_sender >= limits.0 {
+            return Err(Limit::Sender);
+        }
+        if by_community >= limits.1 {
+            return Err(Limit::Community);
+        }
+        if self.node >= limits.2 {
+            return Err(Limit::Node);
+        }
+        *self.senders.entry(key).or_default() += 1;
+        *self.communities.entry(*community).or_default() += 1;
+        self.node += 1;
+        Ok(())
+    }
+}
+
+/// What a node keeps in memory of the announcements it takes.
+#[derive(Debug, Default)]
+pub(crate) struct AnnounceState {
+    files: Mutex<Hourly>,
+    pulls: Mutex<Hourly>,
+    /// Senders of announcements of unseen posts, whose records are pulled
+    /// in the community's next round. At most `PULLS_ON_NODE` an hour come
+    /// in, and each round takes its community's.
+    pull_soon: Mutex<HashMap<CommunityId, Vec<EndpointId>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl AnnounceState {
+    /// Senders whose records `community`'s round pulls first, taken.
+    pub(crate) fn pulls_due(&self, community: &CommunityId) -> Vec<EndpointId> {
+        lock(&self.pull_soon).remove(community).unwrap_or_default()
+    }
+}
+
+impl Core {
+    /// Whether holders announce, and announced sources are taken.
+    pub(crate) fn announcing(&self) -> bool {
+        self.sim.community_announce && !self.sim.community_counting
+    }
+
+    /// How long a post's files count as new, in ms.
+    fn new_for_ms(&self) -> i64 {
+        self.sim.community_new_for.as_millis() as i64
+    }
+
+    /// `blob` of `community` came to be held here for the community, whole
+    /// and checked: queued to be announced once, if it's a new post's file.
+    pub(crate) fn queue_announce(&self, community: &CommunityId, blob: &BlobHash) -> Result<()> {
+        self.queue_announce_as(community, blob, false)
+    }
+
+    /// The owner posted `blob` in `community`: queued for the author's
+    /// announcements.
+    pub(crate) fn queue_own_announce(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+    ) -> Result<()> {
+        self.queue_announce_as(community, blob, true)
+    }
+
+    fn queue_announce_as(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        author: bool,
+    ) -> Result<()> {
+        if !self.announcing() {
+            return Ok(());
+        }
+        let now = now_ms();
+        if !self
+            .db
+            .file_is_new(community, blob, now - self.new_for_ms())?
+        {
+            return Ok(());
+        }
+        let diag = &self.community_diag;
+        match self.db.queue_announce(community, blob, author, now)? {
+            Some(true) if author => diag.announce(A::QueuedAuthor, 1),
+            Some(true) => diag.announce(A::Queued, 1),
+            Some(false) => {}
+            None => diag.announce(A::QueueFull, 1),
+        }
+        Ok(())
+    }
+
+    /// Announces `community`'s files due, each once: to up to `FANOUT` of
+    /// the reachable peers not known to hold it, `AUTHOR_FANOUT` for the
+    /// owner's own posts' files, at random, one message a peer.
+    pub(crate) async fn announce_round(&self, community: &CommunityId) -> Result<()> {
+        if !self.announcing() {
+            return Ok(());
+        }
+        let due = self.db.announce_due(community)?;
+        if due.is_empty() {
+            return Ok(());
+        }
+        let Some(binding) = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .map(|m| m.binding.clone())
+        else {
+            return Ok(());
+        };
+        let diag = &self.community_diag;
+        let now = now_ms();
+        let mut peers = self.db.reachable_peers(community)?;
+        peers.retain(|p| *p != binding.endpoint && !self.busy.waiting(p, now));
+        let mut plan: HashMap<EndpointId, Vec<BlobHash>> = HashMap::new();
+        let mut done = Vec::with_capacity(due.len());
+        for (blob, author) in due {
+            done.push(blob);
+            // A holder's copy may have gone meanwhile; the author's is her
+            // own.
+            if !author && self.db.holds_for_community(community, &[blob])?.is_empty() {
+                continue;
+            }
+            let evidence = self.db.source_evidence(community, &blob, now)?;
+            let mut to = shuffled(
+                peers
+                    .iter()
+                    .filter(|p| !evidence.get(*p).is_some_and(|e| known_holder(e, now)))
+                    .copied()
+                    .collect(),
+            );
+            to.truncate(if author { AUTHOR_FANOUT } else { FANOUT });
+            if to.is_empty() {
+                diag.announce(A::NoPeer, 1);
+                continue;
+            }
+            diag.announce(A::FilesAnnounced, 1);
+            for p in to {
+                plan.entry(p).or_default().push(blob);
+            }
+        }
+        // Never again while new, whatever becomes of the sends.
+        self.db.announce_sent(community, &done, now)?;
+        let sends: Vec<(EndpointId, Vec<BlobHash>)> = plan
+            .into_iter()
+            .flat_map(|(peer, blobs)| {
+                blobs
+                    .chunks(MAX_ANNOUNCED)
+                    .map(|c| (peer, c.to_vec()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        stream::iter(sends)
+            .map(|(peer, blobs)| self.send_announcement(community, peer, blobs, &binding))
+            .buffered_unordered(SENDS_AT_ONCE)
+            .collect::<Vec<()>>()
+            .await;
+        Ok(())
+    }
+
+    /// One announcement of `blobs` to `peer`.
+    async fn send_announcement(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        blobs: Vec<BlobHash>,
+        from: &EndpointBinding,
+    ) {
+        let diag = &self.community_diag;
+        diag.announce(A::Messages, 1);
+        diag.announce(A::FilesNamed, blobs.len() as u64);
+        let req = CommunityRequest::Announce {
+            community: *community,
+            blobs,
+            from: from.clone(),
+        };
+        match self.ask_from_media_as(ConnKind::Announce, peer, &req).await {
+            Ok(CommunityResponse::Announced) => self.note_not_busy(&peer),
+            answer => {
+                diag.announce(A::MessagesFailed, 1);
+                if let Err(e) = answer {
+                    debug!(to = %peer.fmt_short(), "an announcement: {e:#}");
+                }
+            }
+        }
+    }
+
+    /// The answer to `announce` from `asker`, the same whatever became of
+    /// it.
+    pub(crate) fn answer_announce(
+        &self,
+        community: &CommunityId,
+        blobs: &[BlobHash],
+        from: &EndpointBinding,
+        asker: &EndpointId,
+    ) -> Result<CommunityResponse> {
+        let diag = &self.community_diag;
+        diag.announce(A::Received, 1);
+        diag.announce(A::FilesReceived, blobs.len() as u64);
+        if !bound_media(from, asker) {
+            diag.announce(A::Unbound, 1);
+            return Ok(CommunityResponse::Announced);
+        }
+        if !self.announcing() || !self.db.subscription_active(community)? {
+            diag.announce(A::NotSubscribed, 1);
+            return Ok(CommunityResponse::Announced);
+        }
+        let now = now_ms();
+        // Only an established peer's: anyone else's is an introduction,
+        // within the introductions' limits, and nothing more.
+        if !self.db.reachable_peers(community)?.contains(asker) {
+            diag.announce(A::UnknownSender, 1);
+            let taken = self.db.add_introduction(community, asker, now)?;
+            diag.introduction(asker, taken);
+            return Ok(CommunityResponse::Announced);
+        }
+        let mut unseen = false;
+        let mut taken = Vec::new();
+        for blob in blobs.iter().take(MAX_ANNOUNCED) {
+            if taken.contains(blob) {
+                continue;
+            }
+            taken.push(*blob);
+            let limit = lock(&self.announce.files).take(
+                now,
+                community,
+                asker,
+                (FILES_A_SENDER, FILES_A_COMMUNITY, FILES_ON_NODE),
+            );
+            if let Err(l) = limit {
+                diag.announce(
+                    match l {
+                        Limit::Sender => A::SenderLimit,
+                        Limit::Community => A::CommunityLimit,
+                        Limit::Node => A::NodeLimit,
+                    },
+                    1,
+                );
+                continue;
+            }
+            if !self.db.file_seen(community, blob)? {
+                match self.db.keep_unseen(community, blob, asker, now)? {
+                    Unseen::Kept => {
+                        diag.announce(A::Unseen, 1);
+                        unseen = true;
+                    }
+                    Unseen::Again => {}
+                    Unseen::Full => diag.announce(A::UnseenFull, 1),
+                }
+                continue;
+            }
+            self.take_announced(community, blob, asker, now)?;
+        }
+        if unseen {
+            self.pull_forward(community, asker, now);
+        }
+        Ok(CommunityResponse::Announced)
+    }
+
+    /// `peer`'s records of `community` pulled in the next round, within the
+    /// hour's limits.
+    fn pull_forward(&self, community: &CommunityId, peer: &EndpointId, now: i64) {
+        let diag = &self.community_diag;
+        let taken = lock(&self.announce.pulls).take(
+            now,
+            community,
+            peer,
+            (PULLS_A_SENDER, PULLS_A_COMMUNITY, PULLS_ON_NODE),
+        );
+        if taken.is_err() {
+            diag.announce(A::PullsForwardRefused, 1);
+            return;
+        }
+        diag.announce(A::PullsForward, 1);
+        let mut soon = lock(&self.announce.pull_soon);
+        let peers = soon.entry(*community).or_default();
+        if !peers.contains(peer) {
+            peers.push(*peer);
+        }
+    }
+
+    /// `peer` announced `blob` of `community`, whose post this node has
+    /// seen.
+    fn take_announced(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        peer: &EndpointId,
+        now: i64,
+    ) -> Result<()> {
+        let diag = &self.community_diag;
+        let held = !self.db.holds_for_community(community, &[*blob])?.is_empty();
+        if !held
+            && !self
+                .db
+                .file_is_new(community, blob, now - self.new_for_ms())?
+        {
+            diag.announce(A::NotWanted, 1);
+            return Ok(());
+        }
+        let known = self
+            .db
+            .source_evidence(community, blob, now)?
+            .get(peer)
+            .copied()
+            .unwrap_or_default();
+        match self.db.take_announced(community, blob, peer, now)? {
+            Taken::Full => {
+                diag.announce(A::SourcesFull, 1);
+                return Ok(());
+            }
+            Taken::Renewed => diag.announce(A::Renewed, 1),
+            Taken::New if held => diag.announce(A::AlreadyHeld, 1),
+            Taken::New => diag.announce(A::Taken, 1),
+        }
+        if held {
+            return Ok(());
+        }
+        // It says it holds the file now: a wait after its no ends, so it's
+        // asked, but its strikes stay. It isn't a new source.
+        if known.unheld {
+            if self.db.end_unheld_on_announce(community, blob, peer, now)? {
+                diag.announce(A::UnheldEnded, 1);
+            }
+            return Ok(());
+        }
+        if !known_holder(&known, now) {
+            self.new_source(community, blob, now)?;
+        }
+        Ok(())
+    }
+
+    /// A new source of `blob` of `community` became known at `now`: the
+    /// file's wait for a busy source ends, within the day's 4 (item 8).
+    pub(crate) fn new_source(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<()> {
+        if !self.announcing() {
+            return Ok(());
+        }
+        match self.db.end_busy_wait(community, blob, now)? {
+            Some(true) => self.community_diag.announce(A::BusyWaitsEnded, 1),
+            Some(false) => {}
+            None => self.community_diag.announce(A::BusyWaitEndsSpent, 1),
+        }
+        Ok(())
+    }
+
+    /// The announcements of `community` that waited for their posts:
+    /// taken now the records have come, or counted as expired.
+    pub(crate) fn take_unseen_now_seen(&self, community: &CommunityId) -> Result<()> {
+        if !self.announcing() {
+            return Ok(());
+        }
+        let now = now_ms();
+        let (seen, expired) = self.db.unseen_now_seen(community, now)?;
+        let diag = &self.community_diag;
+        diag.announce(A::UnseenExpired, expired as u64);
+        diag.announce(A::UnseenMatched, seen.len() as u64);
+        for (blob, peer) in seen {
+            self.take_announced(community, &blob, &peer, now)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ep(n: u8) -> EndpointId {
+        iroh::SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    /// Each sender, each community and the node have their own hourly
+    /// limit, and the next hour starts again.
+    #[test]
+    fn hourly_limits_hold_for_each_sender_community_and_the_node() {
+        let c1 = CommunityId::from_bytes([1; 32]);
+        let c2 = CommunityId::from_bytes([2; 32]);
+        let mut h = Hourly::default();
+        let limits = (2, 3, 4);
+        assert_eq!(h.take(0, &c1, &ep(1), limits), Ok(()));
+        assert_eq!(h.take(1, &c1, &ep(1), limits), Ok(()));
+        assert_eq!(h.take(2, &c1, &ep(1), limits), Err(Limit::Sender));
+        assert_eq!(h.take(3, &c1, &ep(2), limits), Ok(()));
+        assert_eq!(h.take(4, &c1, &ep(3), limits), Err(Limit::Community));
+        assert_eq!(h.take(5, &c2, &ep(3), limits), Ok(()));
+        assert_eq!(h.take(6, &c2, &ep(4), limits), Err(Limit::Node));
+        assert_eq!(h.take(HOUR_MS, &c1, &ep(1), limits), Ok(()));
+    }
+}

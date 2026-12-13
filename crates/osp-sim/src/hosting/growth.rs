@@ -2605,7 +2605,7 @@ fn asks_section(out: &mut String, saved: &Saved, hours: &[Hour], trial: bool) {
     let _ = writeln!(out, "\n## Asks that fail, and what asking costs\n");
     let _ = writeln!(
         out,
-        "A failed ask: a source asked for a file that didn't send it, for whatever reason the file was wanted. Everything below is a day's, a subscriber online (subscriber-days online: their hours online over 24). Connections: those the downloads opened (a kept one isn't counted again), and attempts that couldn't connect; and the community protocol's (pulls, `have`, introductions, profiles, hosting). Connections, packets and bytes are every node's, Alice's and the sampling nodes' included; packets to a node away are what asking a node that isn't there costs. CPU is the harness process's, every node's together.\n"
+        "A failed ask: a source asked for a file that didn't send it, for whatever reason the file was wanted. Everything below is a day's, a subscriber online (subscriber-days online: their hours online over 24). Connections: those the downloads opened (a kept one isn't counted again), and attempts that couldn't connect; and the community protocol's (pulls, `have`, introductions, profiles, hosting, announcements). Connections, packets and bytes are every node's, Alice's and the sampling nodes' included; packets to a node away are what asking a node that isn't there costs. CPU is the harness process's, every node's together.\n"
     );
     let _ = writeln!(
         out,
@@ -2726,10 +2726,12 @@ pub fn day_costs(saved: &Saved, hours: &[Hour]) -> Vec<DayCost> {
                 sources_asked: d.decisions.attempts as u64,
                 connects: sent.connects,
                 connects_failed: sent.connects_failed,
-                community_connections: [c.pull, c.have, c.referral, c.profile, c.hosting]
-                    .iter()
-                    .map(|k| k.attempts)
-                    .sum(),
+                community_connections: [
+                    c.pull, c.have, c.referral, c.profile, c.hosting, c.announce,
+                ]
+                .iter()
+                .map(|k| k.attempts)
+                .sum(),
                 packets: n.packets.saturating_sub(net_before.packets),
                 to_away: n.to_away.saturating_sub(net_before.to_away),
                 bytes: n.bytes.saturating_sub(net_before.bytes),

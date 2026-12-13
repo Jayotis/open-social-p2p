@@ -953,6 +953,14 @@ fn message_samples() -> Vec<Sample> {
             &Cq::WhoHosts {
                 community: c,
                 blob: blob(2),
+                from: from.clone(),
+            },
+        ),
+        sent(
+            "Community Announce",
+            &Cq::Announce {
+                community: c,
+                blobs: vec![blob(2), blob(3)],
                 from,
             },
         ),
@@ -1023,6 +1031,7 @@ fn message_samples() -> Vec<Sample> {
                 hosts: vec![endpoint(11)],
             },
         ),
+        sent("Community answer Announced", &Cr::Announced),
         sent(
             "Community answer Error",
             &Cr::Error {

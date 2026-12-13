@@ -20,9 +20,10 @@ use std::{
 
 pub use crate::community_copies::{CommunityDecision, FileEstimate, PassedWhy, SourceTier};
 pub use crate::community_diag::{
-    AskOutcomes, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources, CommunityDiag,
-    Distribution, Exclusion, Failures, FetchAttempts, FetchFailures, FetchSources, Fills, Hosting,
-    Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
+    Announcements, AskOutcomes, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources,
+    CommunityDiag, Distribution, Exclusion, Failures, FetchAttempts, FetchFailures, FetchSources,
+    Fills, Hosting, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch,
+    TryFailure,
 };
 pub use crate::community_traffic::CommunityTraffic;
 pub use crate::db::community_distribution::RoomSplit;
@@ -57,8 +58,8 @@ use crate::{
     busy::{PeerBusy, closed_busy, is_busy},
     community_copies::{known_holder, rank_sources},
     community_diag::{
-        Ask, BusyPath, ConnKind, Connected, FailureCount, Fetch, Heard, PhaseKind, PlaceKind,
-        PlaceOutcome, SourceKnown, Try,
+        AnnounceCount, Ask, BusyPath, ConnKind, Connected, FailureCount, Fetch, Heard, PhaseKind,
+        PlaceKind, PlaceOutcome, SourceKnown, Try,
     },
     db::{
         BlobHold,
@@ -432,6 +433,9 @@ impl Core {
                     at_ms: now,
                 })
             });
+            // Announced once to the author's peers (ADR 0047, amended
+            // 2026-12-13).
+            self.queue_own_announce(&community, &blob)?;
         }
         Ok(())
     }
@@ -515,6 +519,11 @@ impl Core {
                 blob,
                 from,
             } => self.answer_who_hosts(community, blob, from, asker),
+            CommunityRequest::Announce {
+                community,
+                blobs,
+                from,
+            } => self.answer_announce(community, blobs, from, asker),
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
                 self.community_diag.introduction(asker, taken);
@@ -711,7 +720,17 @@ impl Core {
         }
         timer.lap(PhaseKind::Owner);
         for community in &active {
+            // Announcements that waited for their posts, now seen (ADR
+            // 0047, amended 2026-12-13).
+            if let Err(e) = self.take_unseen_now_seen(community) {
+                debug!("taking announcements of posts now seen: {e:#}");
+            }
             self.fetch_community_files(community, &mut budget).await?;
+            // The files that came, and the owner's new posts' files,
+            // announced once.
+            if let Err(e) = self.announce_round(community).await {
+                debug!("announcing: {e:#}");
+            }
         }
         timer.lap(PhaseKind::FetchFiles);
         if self.sim.community_counting {
@@ -753,6 +772,36 @@ impl Core {
         let mut answered = false;
         let diag = &self.community_diag;
         let result = async {
+            // First, the peers that announced a post not seen yet, within
+            // the hour's limits (ADR 0047, amended 2026-12-13): an extra
+            // pull each, not a place.
+            for peer in self.announce.pulls_due(community) {
+                if !reachable.contains(&peer) || !used.insert(peer) {
+                    continue;
+                }
+                if !self.db.subscription_active(community)? {
+                    return Ok(());
+                }
+                match self.pull_community(community, peer, pulled).await {
+                    Ok(_) => {
+                        answered = true;
+                        self.note_not_busy(&peer);
+                        self.note_reach(community, &peer, true);
+                        diag.announce(AnnounceCount::PullsForwardAnswered, 1);
+                    }
+                    Err(e) => {
+                        pulled.failed += 1;
+                        let busy = is_busy(&e);
+                        self.note_reach(community, &peer, busy);
+                        if busy {
+                            self.note_busy(peer, BusyPath::Pull);
+                        } else {
+                            self.db.note_unanswered(community, &peer, now_ms())?;
+                        }
+                        diag.announce(AnnounceCount::PullsForwardFailed, 1);
+                    }
+                }
+            }
             for (kind, place) in [
                 (partners, PlaceKind::Partner),
                 (unworked, PlaceKind::Unworked),
@@ -902,6 +951,7 @@ impl Core {
                 self.db.note_community_fetched(community, &blob, now_ms())?;
                 self.note_came(community, &blob)?;
                 self.queue_hosting(community, &blob)?;
+                self.queue_announce(community, &blob)?;
                 diag.fetch(Fetch::AlreadyHeld);
                 log.push(|| crate::standing_events::StandingEvent::FileAsked {
                     community: *community,
@@ -938,6 +988,20 @@ impl Core {
                 (ready, 0)
             } else {
                 (ready, crate::community_copies::EXPLORE_A_FETCH)
+            };
+            // A new post's file comes only from sources known to hold it,
+            // never from peers asked at random (ADR 0047, amended
+            // 2026-12-13).
+            let explore = if explore > 0
+                && self.announcing()
+                && self.db.file_is_new(
+                    community,
+                    &blob,
+                    now - self.sim.community_new_for.as_millis() as i64,
+                )? {
+                0
+            } else {
+                explore
             };
             let (waited, ready): (Vec<EndpointId>, Vec<EndpointId>) =
                 ready.into_iter().partition(|p| self.busy.waiting(p, now));
@@ -1071,6 +1135,11 @@ impl Core {
                             // (ADR 0047, part E).
                             if let Err(e) = self.queue_hosting(community, &blob) {
                                 debug!("queueing a hosting notification: {e:#}");
+                            }
+                            // Announced once to some of its peers (ADR
+                            // 0047, amended 2026-12-13).
+                            if let Err(e) = self.queue_announce(community, &blob) {
+                                debug!("queueing an announcement: {e:#}");
                             }
                             diag.fetch(Fetch::Done(seen.attempts));
                             debug!(blob = %blob.fmt_short(), "fetched a community's file")
@@ -1930,6 +1999,7 @@ impl Core {
             self.db.forget_file_waits(community)?;
             self.db.forget_fill(community)?;
             self.db.forget_hosting(community)?;
+            self.db.forget_announcements(community)?;
             // A declaration removed for room has nothing to withdraw.
             let declaration = match ended.declaration {
                 Some(d) if self.db.community_stored(&d)? => Some(d),

@@ -1,4 +1,8 @@
+index community_announce_out_by_time on community_announce_out: CREATE INDEX community_announce_out_by_time ON community_announce_out(queued_ms)
+index community_announce_unseen_by_time on community_announce_unseen: CREATE INDEX community_announce_unseen_by_time ON community_announce_unseen(at_ms)
+index community_announced_by_time on community_announced: CREATE INDEX community_announced_by_time ON community_announced(at_ms)
 index community_announcers_by_time on community_announcers: CREATE INDEX community_announcers_by_time ON community_announcers(announced_ms)
+index community_busy_wait_ends_by_file on community_busy_wait_ends: CREATE INDEX community_busy_wait_ends_by_file ON community_busy_wait_ends(community, blob)
 index community_check_times_by_time on community_check_times: CREATE INDEX community_check_times_by_time ON community_check_times(at_ms)
 index community_deps_by_record on community_deps: CREATE INDEX community_deps_by_record ON community_deps(record)
 index community_failed_by_time on community_failed: CREATE INDEX community_failed_by_time ON community_failed(last_ms)
@@ -91,12 +95,19 @@ table carrier_tips on carrier_tips: CREATE TABLE carrier_tips ( machine TEXT PRI
   index sqlite_autoindex_carrier_tips_1 unique=1 origin=pk partial=0: machine asc BINARY
 table carriers_worked on carriers_worked: CREATE TABLE carriers_worked ( machine TEXT PRIMARY KEY, first_ms INTEGER NOT NULL )
   index sqlite_autoindex_carriers_worked_1 unique=1 origin=pk partial=0: machine asc BINARY
+table community_announce_out on community_announce_out: CREATE TABLE community_announce_out ( community TEXT NOT NULL, blob TEXT NOT NULL, author INTEGER NOT NULL, queued_ms INTEGER NOT NULL, sent_ms INTEGER, PRIMARY KEY (community, blob) )
+  index sqlite_autoindex_community_announce_out_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
+table community_announce_unseen on community_announce_unseen: CREATE TABLE community_announce_unseen ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
+  index sqlite_autoindex_community_announce_unseen_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
+table community_announced on community_announced: CREATE TABLE community_announced ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
+  index sqlite_autoindex_community_announced_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
 table community_announcers on community_announcers: CREATE TABLE community_announcers ( community TEXT NOT NULL, blob TEXT NOT NULL, endpoint TEXT NOT NULL, announced_ms INTEGER NOT NULL, checked_ms INTEGER, tried_ms INTEGER, PRIMARY KEY (community, blob, endpoint) )
   index sqlite_autoindex_community_announcers_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, endpoint asc BINARY
 table community_author_asks on community_author_asks: CREATE TABLE community_author_asks ( actor TEXT PRIMARY KEY, due_ms INTEGER NOT NULL, tries INTEGER NOT NULL, stale INTEGER NOT NULL )
   index sqlite_autoindex_community_author_asks_1 unique=1 origin=pk partial=0: actor asc BINARY
 table community_authors on community_authors: CREATE TABLE community_authors ( actor TEXT PRIMARY KEY, published_ms INTEGER NOT NULL, signed TEXT NOT NULL, at_ms INTEGER NOT NULL )
   index sqlite_autoindex_community_authors_1 unique=1 origin=pk partial=0: actor asc BINARY
+table community_busy_wait_ends on community_busy_wait_ends: CREATE TABLE community_busy_wait_ends ( community TEXT NOT NULL, blob TEXT NOT NULL, at_ms INTEGER NOT NULL )
 table community_catch_up on community_catch_up: CREATE TABLE community_catch_up ( community TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (community, scope) )
   index sqlite_autoindex_community_catch_up_1 unique=1 origin=pk partial=0: community asc BINARY, scope asc BINARY
 table community_check_times on community_check_times: CREATE TABLE community_check_times ( at_ms INTEGER NOT NULL, blob TEXT NOT NULL )
@@ -120,7 +131,7 @@ table community_failed on community_failed: CREATE TABLE community_failed ( comm
   index sqlite_autoindex_community_failed_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
 table community_file_evidence on community_file_evidence: CREATE TABLE community_file_evidence ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
   index sqlite_autoindex_community_file_evidence_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
-table community_file_waits on community_file_waits: CREATE TABLE community_file_waits ( community TEXT NOT NULL, blob TEXT NOT NULL, empty INTEGER NOT NULL, at_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL, PRIMARY KEY (community, blob) )
+table community_file_waits on community_file_waits: CREATE TABLE community_file_waits ( community TEXT NOT NULL, blob TEXT NOT NULL, empty INTEGER NOT NULL, at_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL, own_until_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (community, blob) )
   index sqlite_autoindex_community_file_waits_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
 table community_fill on community_fill: CREATE TABLE community_fill ( community TEXT PRIMARY KEY, began_ms INTEGER NOT NULL, online_ms INTEGER NOT NULL, listed_ms INTEGER, ended_ms INTEGER, ended TEXT )
   index sqlite_autoindex_community_fill_1 unique=1 origin=pk partial=0: community asc BINARY
