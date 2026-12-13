@@ -4,7 +4,7 @@
 
 ## Amendment (2026-12-12): a bound on the files the owner opened
 
-**Decided by the maintainer on 2026-12-12** ([the decisions](#the-maintainers-decisions-2026-12-12)), from [part 8's measured run](../testing/p12-hosting.md#part-8s-results-2026-12-12) on main at 2500b8e. Not built yet.
+**Decided by the maintainer on 2026-12-12** ([the decisions](#the-maintainers-decisions-2026-12-12)), from [part 8's measured run](../testing/p12-hosting.md#part-8s-results-2026-12-12) on main at 2500b8e. Built in #467 ([as built](#as-built-the-bound)).
 
 ### Why
 
@@ -60,6 +60,17 @@ This is separate from the rule, and [investigated](../testing/p12-hosting.md#mem
 2. **The bound alone, with no time limit.** It solves the problem shown without another timer, setting or mechanism to maintain.
 3. **The vouchers' storage is investigated from existing measurements before part 1 runs again.** Part 1 stays paused until the maintainer has reviewed this amendment and that investigation.
 4. **Approved with it:** node tests over long horizons, and the runs' hourly room split by subscriber ([Testing](#testing)).
+
+### As built: the bound
+
+Built as decided, in #467. Kim's node works out which opened files keep their place each time it chooses copies to let go: the most lately opened first, until the next would take their bytes past half the room for media.
+
+- **One file larger than half the room has no place.** By the rule, nothing fits, so a single opened file over half the room is an ordinary copy.
+- **Two defects the bound brought out, both fixed.** A node test found them: 10 simulated days in which Kim opens 2 of each day's 3 new files.
+  - **A fetch kept every opened copy.** As a fetch's bytes come, it lets go of the copies chosen for it. It kept any opened copy unless it was itself fetching an opened file. So an opened copy past the half, chosen to go, stayed, and the fetch stopped for lack of room. Now a copy stays only if Kim opened it after the copies were chosen.
+  - **A file opened while held came back.** Once its copy went, Kim's node wanted it again, as if she had opened a file it lacked. So a copy the bound let go came straight back and pushed out a new post. Now a file opened while held counts as had then, and is wanted again only if she opens it again.
+- **The node test fails without the bound,** with the half set to 100%: on the fourth day, opened files take 6 MB of Kim's 7 MB room for media, and the day's posts find none.
+- **The exploratory run** of part 8's world as is ([results](../testing/p12-hosting.md#the-bound-in-part-8s-world-2026-12-12)): new posts' 6-hour mark held for 141 of 141 files from day 3, against 84 of 141 before; the files Kim opened took about half the room; owners' opened files came as before.
 
 ## Amendment (2026-12-12): authors in turn, and a busy source left out
 

@@ -1145,3 +1145,38 @@ The budget counts the 3.85 MB; the disk holds about five times as much.
 - How many basis vouchers should a voucher name?
 - Should every record carry its key certificate?
 - What should vouchers cost a subscriber at 1,000 members after a month?
+
+### The bound in part 8's world (2026-12-12)
+
+The [bound on the files the owner opened](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), in part 8's world as is: 50 subscribers for 7 days, seed 108, on the same clock, with the bound and its two fixes (#467). It's the exploratory control agreed before part 1, not a measured run: it ran for 65 minutes in the evening, alongside the desktop's ordinary use. The kernel log showed no crashes. Part 8's troll and outage cases weren't run again: nothing here suggests the bound changes what they measure.
+
+**New posts stay with the subscribers now.** Before the bound, on days 5 and 6 a new post reached nearly every subscriber within its first hours, then went to make room for the next. With it, the posts stay:
+
+| Day posted | Held by 95% at 6 hours, before | With the bound | Held at 6 hours by the median post, before | With the bound |
+| --- | --- | --- | --- | --- |
+| 3 | 36 of 36 | 36 of 36 | 100.0% | 100.0% |
+| 4 | 36 of 36 | 36 of 36 | 97.8% | 97.8% |
+| 5 | 12 of 36 | 36 of 36 | 87.0% | 98.0% |
+| 6 | 0 of 33 | 33 of 33 | 29.8% | 100.0% |
+
+Part 1's new-posts mark, as it reads in this world: 141 of 141 files from day 3 (**met**), against 84 of 141 before. New files had more reachable copies 6 hours after posting: in the 10th percentile 41 subscribers, against 12. Wanted files found no room 0 times, against 6,581 on day 6 before.
+
+**The files Kim opened take about half of her room.** Each day's end, the median subscriber, in MB:
+
+| Day | Room | Records (vouchers) | Opened: keeping their place / past it | Automatic copies |
+| --- | --- | --- | --- | --- |
+| 2 | 10.9 | 0.2 (0.1) | 2.2 / 0.0 | 8.5 |
+| 4 | 10.8 | 2.0 (1.8) | 4.2 / 0.2 | 4.2 |
+| 6 | 11.0 | 3.7 (3.4) | 3.5 / 0.0 | 3.8 |
+
+**Unchanged:**
+- **The files owners open.** Each day the owners opened as many files as before, their nodes fetched them as often, and as many whole files were sent for them: 158 on day 6, against 165.
+- **The other authors' files.** Each reached 95% of the subscribers online in a median 12 minutes, 90th percentile 18, as before. None failed to get there, against 1.
+- **The whole catalogue.** At the end, 34 of 252 files had no reachable copy, as before. Keeping every file of the catalogue is [preservation's](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later) work, not this stage's.
+
+Part 1's other marks, as they read in this world:
+- **Alice's share** from day 3 is within 10% (**met**), where it wasn't before.
+- **Her upload** on day 5 was 2.67 times day 1's, against 2.85 (still **missed**).
+- **Newcomers:** 45 of 47 had 3 peers within their first day, as before.
+
+Next: part 1 on seeds 101 and 201, overnight, on main at 441f0d3.
