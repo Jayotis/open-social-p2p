@@ -60,11 +60,16 @@ pub(crate) struct Admission {
     pub removals: Vec<(CommunityId, u64)>,
     /// Former subscriptions whose remains go first, the same way.
     pub former: Vec<CommunityId>,
-    /// Bytes of copies to let go, by community, the same way: records
-    /// come before copies (ADR 0047, amended 2026-12-11, room in order).
-    /// The automatic copies go before the files the owner opened, the
-    /// least lately used first.
+    /// Bytes of copies to let go, the same way: records come before copies
+    /// (ADR 0047, amended 2026-12-11, room in order). Only the record's
+    /// own community's: the automatic copies, and the files the owner
+    /// opened past their share, go before those within it, the least
+    /// lately used first.
     pub copies: Vec<(CommunityId, u64)>,
+    /// The record's community's room for media, its share less its
+    /// records: the opened files within their share of it go last
+    /// (amended 2026-12-12).
+    pub media_room: u64,
     /// The owner's identity: her records are the last ordinary records
     /// removed for room.
     pub owner: Option<String>,
@@ -654,14 +659,17 @@ pub(super) fn remove_ordinary_in(
     Ok(freed)
 }
 
-/// Lets go of `community`'s copies, the automatic ones before the files
-/// the owner opened, the least lately used first, until at least `need`
-/// bytes went or none is left (ADR 0047, amended 2026-12-11: records come
-/// before copies). The owner's own files stay, as ever. Returns what went.
+/// Lets go of `community`'s copies, the least lately used first, until at
+/// least `need` bytes went or none is left (ADR 0047, amended 2026-12-11:
+/// records come before copies). The files the owner opened within their
+/// share of `media_room`, the community's room less its records, go last;
+/// those past it go with the automatic copies (amended 2026-12-12). The
+/// owner's own files stay, as ever. Returns what went.
 pub(super) fn release_copies_in(
     tx: &Transaction,
     community: &CommunityId,
     need: u64,
+    media_room: u64,
 ) -> Result<LetGo> {
     let mut gone = LetGo {
         community: *community,
@@ -674,16 +682,18 @@ pub(super) fn release_copies_in(
         return Ok(gone);
     }
     let c = community.to_string();
-    let rows: Vec<(String, i64, Option<i64>)> = tx
+    let in_place = super::community_distribution::opened_in_place(tx, &c, media_room)?;
+    let mut rows: Vec<(String, i64, Option<i64>)> = tx
         .prepare(&format!(
             "SELECT h.hash, b.size, u.used_ms FROM holds h JOIN blobs b ON b.hash = h.hash
              LEFT JOIN community_use u ON u.community = h.post AND u.blob = h.hash
              WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}
-             ORDER BY COALESCE(u.why = 'opened', 0), COALESCE(u.used_ms, 0),
-                      COALESCE(u.fetched_ms, 0), h.hash"
+             ORDER BY COALESCE(u.used_ms, 0), COALESCE(u.fetched_ms, 0), h.hash"
         ))?
         .query_map(params![c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    // Stable: each group keeps the least lately used first.
+    rows.sort_by_key(|(hash, _, _)| in_place.contains(hash));
     for (hash, size, used_ms) in rows {
         if gone.bytes >= need {
             break;

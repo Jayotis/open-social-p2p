@@ -584,6 +584,15 @@ impl Budget {
             .map_or(0, |s| s.share.saturating_sub(s.held).min(self.left))
     }
 
+    /// `community`'s room for media: its share less its records. The files
+    /// the owner opened keep their place within their share of it (ADR
+    /// 0047, amended 2026-12-12).
+    pub(crate) fn media_room(&self, community: &CommunityId) -> u64 {
+        self.shares
+            .get(community)
+            .map_or(0, |s| s.share.saturating_sub(s.records.all))
+    }
+
     /// Bytes `community` holds past its share, as others grew.
     fn over(&self, community: &CommunityId) -> u64 {
         self.shares
@@ -741,6 +750,27 @@ impl Core {
                 .push(d),
             Err(e) => debug!("recording a community decision: {e:#}"),
         }
+    }
+
+    /// How `community`'s room is taken at `now`: its share, records and
+    /// vouchers, the files its owner opened in and past their share, the
+    /// automatic copies and the parts. Read only; for `osp-sim`.
+    pub(crate) fn room_split(
+        &self,
+        community: &CommunityId,
+        now: i64,
+    ) -> Result<crate::db::community_distribution::RoomSplit> {
+        let budget = self.community_budget(now)?;
+        let Some(s) = budget.shares.get(community) else {
+            return Ok(Default::default());
+        };
+        let mut split = self
+            .db
+            .room_split(community, budget.media_room(community))?;
+        split.share = s.share;
+        split.records = s.records.all;
+        split.parts = s.parts;
+        Ok(split)
     }
 
     /// The budget at `now` (ADR 0047 §4.5): every subscription's share,

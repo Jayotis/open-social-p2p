@@ -12,6 +12,7 @@ use anyhow::Result;
 use iroh::PublicKey;
 use osp_proto::{BlobHash, community::CommunityId};
 use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use super::{
     Db,
@@ -58,11 +59,14 @@ pub(crate) struct Kept {
     /// It orders turnover, the least lately used first, and protects
     /// nothing by itself.
     pub used_ms: Option<i64>,
-    /// The owner opened it: an automatic copy never takes its room (ADR
-    /// 0047, amended 2026-12-11, room in order).
+    /// The owner opened it, and it keeps its place within the opened
+    /// files' share of the room: an automatic copy never takes its room
+    /// (ADR 0047, amended 2026-12-11, room in order; and 2026-12-12, the
+    /// bound). An opened file past that share is an ordinary copy here.
     pub opened: bool,
-    /// When the owner last opened it. Only that protects a copy from a file
-    /// wanted before it (amended 2026-12-11: what counts as use).
+    /// When the owner last opened it, if it keeps its place. Only that
+    /// protects a copy from a file wanted before it (amended 2026-12-11:
+    /// what counts as use).
     pub opened_ms: Option<i64>,
     /// A part a stopped fetch left, not a whole copy: `size` is what came
     /// of it, and `used_ms` when bytes were last added (amended
@@ -70,10 +74,69 @@ pub(crate) struct Kept {
     pub part: bool,
 }
 
+/// How a community's room is taken now, in bytes: for `osp-sim`'s hourly
+/// room split (ADR 0047, amended 2026-12-12). Records and copies only; the
+/// owner's own files sit outside the budget.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSplit {
+    /// The community's share of the budget.
+    pub share: u64,
+    /// Its records, of every kind.
+    pub records: u64,
+    /// Of `records`, membership vouchers.
+    pub vouchers: u64,
+    /// Files the owner opened that keep their place.
+    pub opened: u64,
+    /// Files the owner opened past the opened files' share: ordinary copies.
+    pub opened_past: u64,
+    /// Copies the node fetched on its own: new posts', the first fill's.
+    pub automatic: u64,
+    /// What stopped transfers left, kept for the next try.
+    pub parts: u64,
+}
+
 /// A `holds` row `h`'s file is held for the community of `u`.
 const HELD: &str = "EXISTS (SELECT 1 FROM holds h
                             WHERE h.hash = u.blob AND h.kind = 'community'
                               AND h.post = u.community)";
+
+/// The files the owner opened keep their place within this share of a
+/// community's room for media, in percent of its bytes (ADR 0047, amended
+/// 2026-12-12: a bound on the files the owner opened).
+pub(crate) const OPENED_SHARE_PERCENT: u64 = 50;
+
+/// Of `community`'s copies the owner opened, those that keep their place:
+/// the most lately opened first, while their bytes fit in
+/// [`OPENED_SHARE_PERCENT`] of `media_room`, the community's room less its
+/// records. The first that doesn't fit, and every one opened before it,
+/// are ordinary copies, ranked by when they were last used. Nothing goes
+/// for it here: a copy goes only when room is needed.
+pub(super) fn opened_in_place(
+    conn: &rusqlite::Connection,
+    community: &str,
+    media_room: u64,
+) -> Result<std::collections::HashSet<String>> {
+    let room = media_room.saturating_mul(OPENED_SHARE_PERCENT) / 100;
+    let rows: Vec<(String, i64)> = conn
+        .prepare(&format!(
+            "SELECT h.hash, b.size FROM holds h JOIN blobs b ON b.hash = h.hash
+             JOIN community_use u ON u.community = h.post AND u.blob = h.hash
+             WHERE h.kind = 'community' AND h.post = ?1 AND u.why = 'opened' AND {NOT_OWN}
+             ORDER BY u.wanted_ms DESC, h.hash"
+        ))?
+        .query_map(params![community], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut kept = std::collections::HashSet::new();
+    let mut bytes = 0u64;
+    for (hash, size) in rows {
+        bytes = bytes.saturating_add(size.max(0) as u64);
+        if bytes > room {
+            break;
+        }
+        kept.insert(hash);
+    }
+    Ok(kept)
+}
 
 impl Db {
     /// The files `community` wants: those its owner opened since the node
@@ -194,41 +257,91 @@ impl Db {
         Ok(out)
     }
 
-    /// The files held for `community` that turnover may let go: the
-    /// automatic copies before the files the owner opened (ADR 0047,
-    /// amended 2026-12-11), each the least lately used first, then the
-    /// oldest to come, at random among equals.
-    /// None of the author's own.
-    pub(crate) fn turnover_order(&self, community: &CommunityId) -> Result<Vec<Kept>> {
+    /// `community`'s copies by kind, with `media_room` its room less its
+    /// records, and its vouchers' bytes: the parts of a [`RoomSplit`] the
+    /// database knows. Read only.
+    pub(crate) fn room_split(&self, community: &CommunityId, media_room: u64) -> Result<RoomSplit> {
         let conn = self.conn();
+        let c = community.to_string();
+        let in_place = opened_in_place(&conn, &c, media_room)?;
+        let rows: Vec<(String, i64, bool)> = conn
+            .prepare(&format!(
+                "SELECT h.hash, b.size, COALESCE(u.why = 'opened', 0)
+                 FROM holds h JOIN blobs b ON b.hash = h.hash
+                 LEFT JOIN community_use u ON u.community = h.post AND u.blob = h.hash
+                 WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}"
+            ))?
+            .query_map(params![c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut split = RoomSplit::default();
+        for (hash, size, opened) in rows {
+            let size = size.max(0) as u64;
+            if in_place.contains(&hash) {
+                split.opened += size;
+            } else if opened {
+                split.opened_past += size;
+            } else {
+                split.automatic += size;
+            }
+        }
+        split.vouchers = conn
+            .query_row(
+                "SELECT COALESCE(SUM(bytes), 0) FROM community_records
+             WHERE community = ?1 AND kind = 'membership_voucher'",
+                params![c],
+                |r| r.get::<_, i64>(0),
+            )?
+            .max(0) as u64;
+        Ok(split)
+    }
+
+    /// The files held for `community` that turnover may let go: the
+    /// automatic copies before the files the owner opened that keep their
+    /// place (ADR 0047, amended 2026-12-11), each the least lately used
+    /// first, then the oldest to come, at random among equals. None of the
+    /// author's own. Only the opened files within their share of
+    /// `media_room`, the community's room less its records, keep their
+    /// place; the rest rank with the automatic copies (amended 2026-12-12,
+    /// [`opened_in_place`]).
+    pub(crate) fn turnover_order(
+        &self,
+        community: &CommunityId,
+        media_room: u64,
+    ) -> Result<Vec<Kept>> {
+        let conn = self.conn();
+        let c = community.to_string();
+        let in_place = opened_in_place(&conn, &c, media_room)?;
         let sql = format!(
-            "SELECT b.hash, b.size, u.used_ms, COALESCE(u.why = 'opened', 0),
-                    CASE WHEN u.why = 'opened' THEN u.wanted_ms END
+            "SELECT b.hash, b.size, u.used_ms, u.wanted_ms
              FROM holds h JOIN blobs b ON b.hash = h.hash
              LEFT JOIN community_use u ON u.community = h.post AND u.blob = h.hash
              WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}
-             ORDER BY COALESCE(u.why = 'opened', 0), COALESCE(u.used_ms, 0),
-                      COALESCE(u.fetched_ms, 0), random()"
+             ORDER BY COALESCE(u.used_ms, 0), COALESCE(u.fetched_ms, 0), random()"
         );
-        type Row = (String, i64, Option<i64>, bool, Option<i64>);
+        type Row = (String, i64, Option<i64>, Option<i64>);
         let rows: Vec<Row> = conn
             .prepare(&sql)?
-            .query_map(params![community.to_string()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            .query_map(params![c], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        rows.into_iter()
-            .map(|(blob, size, used_ms, opened, opened_ms)| {
+        let mut kept = rows
+            .into_iter()
+            .map(|(blob, size, used_ms, wanted_ms)| {
+                let opened = in_place.contains(&blob);
                 Ok(Kept {
                     blob: blob.parse()?,
                     size: size.max(0) as u64,
                     used_ms,
                     opened,
-                    opened_ms,
+                    opened_ms: wanted_ms.filter(|_| opened),
                     part: false,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        // Stable: each group keeps the least lately used first.
+        kept.sort_by_key(|k| k.opened);
+        Ok(kept)
     }
 
     /// Notes that this node holds `blob` for `community` at `now`, fetched or
@@ -293,8 +406,10 @@ impl Db {
     }
 
     /// Notes that the owner opened `blob` of `community` at `now`: wanted
-    /// until it's here, and used now if it is. Only tests and `osp-sim`
-    /// open files until the app reads communities (stage 6, 6.4 and 6.6).
+    /// until it's here, and used now if it is. Opened here, it counts as
+    /// had now, so once it goes it's wanted again only if she opens it
+    /// again. Only tests and `osp-sim` open files until the app reads
+    /// communities (stage 6, 6.4 and 6.6).
     #[cfg(any(test, feature = "community-fixtures"))]
     pub(crate) fn note_community_opened(
         &self,
@@ -304,9 +419,15 @@ impl Db {
     ) -> Result<()> {
         self.conn().execute(
             "INSERT INTO community_use (community, blob, why, wanted_ms, fetched_ms, used_ms)
-             VALUES (?1, ?2, 'opened', ?3, NULL, ?3)
+             VALUES (?1, ?2, 'opened', ?3,
+                     CASE WHEN EXISTS (SELECT 1 FROM holds h
+                                       WHERE h.hash = ?2 AND h.kind = 'community'
+                                         AND h.post = ?1)
+                          THEN ?3 END,
+                     ?3)
              ON CONFLICT (community, blob)
              DO UPDATE SET why = 'opened', wanted_ms = excluded.wanted_ms,
+                           fetched_ms = COALESCE(excluded.fetched_ms, fetched_ms),
                            used_ms = excluded.used_ms",
             params![community.to_string(), blob.to_string(), now],
         )?;
@@ -455,6 +576,23 @@ mod tests {
             blobs(&db.distribution_wanted(&c, since, 1, None).unwrap()),
             vec![(blob(3), Why::Opened)]
         );
+
+        // Opened while it's here, then let go: not wanted until she opens
+        // it again.
+        db.put_blob(&blob(1), BlobHold::community(&c), 1000)
+            .unwrap();
+        db.note_community_fetched(&c, &blob(1), now + 4).unwrap();
+        db.note_community_opened(&c, &blob(1), now + 5).unwrap();
+        db.release_community_file(&c, &blob(1)).unwrap();
+        assert_eq!(
+            blobs(&db.distribution_wanted(&c, since, 64, None).unwrap()),
+            vec![(blob(3), Why::Opened), (blob(2), Why::New)]
+        );
+        db.note_community_opened(&c, &blob(1), now + 6).unwrap();
+        assert_eq!(
+            blobs(&db.distribution_wanted(&c, since, 64, None).unwrap())[..2],
+            [(blob(3), Why::Opened), (blob(1), Why::Opened)]
+        );
     }
 
     /// `author`'s live note in `c` naming file `n`, published at
@@ -544,7 +682,7 @@ mod tests {
         let post = osp_proto::ObjectId::from_bytes([9; 32]);
         db.hold_own_post_files(&post, &[blob(4)]).unwrap();
         let order: Vec<BlobHash> = db
-            .turnover_order(&c)
+            .turnover_order(&c, u64::MAX)
             .unwrap()
             .iter()
             .map(|k| k.blob)
@@ -581,7 +719,7 @@ mod tests {
         let post = osp_proto::ObjectId::from_bytes([9; 32]);
         db.hold_own_post_files(&post, &[blob(4)]).unwrap();
         let order: Vec<(BlobHash, bool)> = db
-            .turnover_order(&c)
+            .turnover_order(&c, u64::MAX)
             .unwrap()
             .iter()
             .map(|k| (k.blob, k.opened))
@@ -594,7 +732,8 @@ mod tests {
         let release = |need| {
             let conn = db.conn();
             let tx = conn.unchecked_transaction().unwrap();
-            let gone = crate::db::community_budget::release_copies_in(&tx, &c, need).unwrap();
+            let gone =
+                crate::db::community_budget::release_copies_in(&tx, &c, need, u64::MAX).unwrap();
             tx.commit().unwrap();
             gone
         };
@@ -610,6 +749,90 @@ mod tests {
         assert_eq!((gone.bytes, gone.released.len()), (1000, 1));
         assert_eq!(gone.released[0].0, blob(1));
         assert_eq!(db.community_held_bytes(&c).unwrap(), 0);
-        assert!(db.turnover_order(&c).unwrap().is_empty());
+        assert!(db.turnover_order(&c, u64::MAX).unwrap().is_empty());
+    }
+
+    /// The bound on the files the owner opened (ADR 0047, amended
+    /// 2026-12-12): the most lately opened keep their place while their
+    /// bytes fit in half the room for media; the rest rank with the
+    /// automatic copies, by when they were last used. Counted in bytes, not
+    /// files; opening again gives a place back; the half shrinks with the
+    /// room; losing a place deletes nothing.
+    #[test]
+    fn opened_files_keep_their_place_only_within_half_the_room() {
+        let (_dir, db) = temp_db();
+        let now = now_ms();
+        // File n is n KB.
+        let c = gardeners(&db, now, &[(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (6, 1)]);
+        for n in 1..=6u8 {
+            db.put_blob(&blob(n), BlobHold::community(&c), u64::from(n) * 1000)
+                .unwrap();
+            db.note_community_fetched(&c, &blob(n), now + i64::from(n))
+                .unwrap();
+        }
+        // Kim opens files 1, 2 and 3, in that order.
+        for (n, at) in [(1, 10), (2, 20), (3, 30)] {
+            db.note_community_opened(&c, &blob(n), now + at).unwrap();
+        }
+        let order = |room: u64| -> Vec<(u8, bool, bool)> {
+            db.turnover_order(&c, room)
+                .unwrap()
+                .iter()
+                .map(|k| (k.blob.as_bytes()[0], k.opened, k.opened_ms.is_some()))
+                .collect()
+        };
+        // Half of 10 KB: files 3 and 2, the most lately opened, are 5 KB;
+        // file 1, opened first, is past it and goes with the automatic
+        // copies, by its last use.
+        assert_eq!(
+            order(10_000),
+            vec![
+                (4, false, false),
+                (5, false, false),
+                (6, false, false),
+                (1, false, false),
+                (2, true, true),
+                (3, true, true),
+            ]
+        );
+        // Bytes, not files: in 4 KB, file 3 (3 KB) keeps its place, and
+        // file 2 (2 KB) doesn't fit beside it.
+        assert_eq!(
+            order(8_000).iter().filter(|(_, opened, _)| *opened).count(),
+            1
+        );
+        // Opened again, file 1 keeps its place, and file 2 loses its.
+        db.note_community_opened(&c, &blob(1), now + 40).unwrap();
+        assert_eq!(
+            order(10_000),
+            vec![
+                (4, false, false),
+                (5, false, false),
+                (6, false, false),
+                (2, false, false),
+                (3, true, true),
+                (1, true, true),
+            ]
+        );
+        // As the records grow, the half shrinks: with 6 KB of room, only
+        // file 1, the most lately opened, fits in its 3 KB.
+        let in_place: Vec<u8> = order(6_000)
+            .iter()
+            .filter(|(_, opened, _)| *opened)
+            .map(|(n, _, _)| *n)
+            .collect();
+        assert_eq!(in_place, vec![1]);
+        // Losing a place deletes nothing.
+        assert_eq!(db.community_held_bytes(&c).unwrap(), 21_000);
+
+        // A record's copies go in the same order.
+        let conn = db.conn();
+        let tx = conn.unchecked_transaction().unwrap();
+        let gone = crate::db::community_budget::release_copies_in(&tx, &c, 16_000, 10_000).unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+        let released: Vec<u8> = gone.released.iter().map(|(b, _)| b.as_bytes()[0]).collect();
+        assert_eq!(released, vec![4, 5, 6, 2]);
+        assert_eq!(db.community_held_bytes(&c).unwrap(), 4_000);
     }
 }

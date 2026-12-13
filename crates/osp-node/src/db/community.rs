@@ -311,7 +311,7 @@ impl Db {
                 }
             }
             for (c, need) in &a.copies {
-                let gone = release_copies_in(&tx, c, *need)?;
+                let gone = release_copies_in(&tx, c, *need, a.media_room)?;
                 if gone.bytes < *need {
                     // Dropping `tx` undoes what went.
                     return Ok((no_room, Freed::default()));
