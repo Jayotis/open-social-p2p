@@ -15,6 +15,7 @@ use std::{
     fmt,
     ops::Range,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -449,7 +450,7 @@ impl ContentStore {
     ) -> Result<u64> {
         let route = Route {
             pool: via,
-            room: None,
+            ..Route::default()
         };
         self.download_tallied(hash, sources, hold, declared, route, &mut Tally::default())
             .await
@@ -460,13 +461,18 @@ impl ContentStore {
     /// `room`, if given, hears each run of new bytes as they're checked,
     /// and stops the download when it says there's no room for them (ADR
     /// 0047, amended 2026-12-11: copies go as checked bytes come).
-    pub(crate) async fn download_observed(
+    /// `lessor`, if given, leases each attempt a viewing endpoint for its
+    /// source, which it connects from rather than the node's own endpoints
+    /// (ADR 0047, the route's correction). Either way, what comes is the
+    /// node's own work, noted as through its own endpoints.
+    pub(crate) async fn download_observed<'r>(
         &self,
         hash: &BlobHash,
         sources: Sources,
         hold: impl Into<BlobHold>,
         declared: u64,
-        room: Option<RoomWatch<'_>>,
+        room: Option<RoomWatch<'r>>,
+        lessor: Option<Lessor<'r>>,
     ) -> Observed {
         let mut tally = Tally::default();
         let result = self
@@ -475,7 +481,11 @@ impl ContentStore {
                 sources,
                 hold,
                 declared,
-                Route { pool: None, room },
+                Route {
+                    pool: None,
+                    lessor,
+                    room,
+                },
                 &mut tally,
             )
             .await;
@@ -1241,9 +1251,43 @@ impl ContentStore {
         // Whether it ended lacking a chunk, past the blob's header.
         let mut lacked_a_chunk = false;
         let left = || deadline.left();
-        let pool = route.pool.unwrap_or_else(|| self.pool_for(&source));
         let blob = request.hash.fmt_short();
-        debug!(node = %node.fmt_short(), %blob, carriers = route.pool.is_some(), "download attempt starts");
+        // A viewing endpoint for this source, if the route leases them,
+        // waited for within the deadline as a connection is. With none in
+        // time, or none made, the source isn't tried, as when our own pool
+        // is at one of its limits.
+        let lease = match (route.pool, route.lessor) {
+            (None, Some(lessor)) => {
+                match tokio::time::timeout(left(), lessor(source.endpoint)).await {
+                    Ok(Ok(lease)) => Some(lease),
+                    Ok(Err(e)) => {
+                        debug!(node = %node.fmt_short(), %blob, "no viewing endpoint for it: {e:#}");
+                        attempt.outcome = Outcome::NotTried;
+                        attempt.took = started.elapsed();
+                        return attempt;
+                    }
+                    Err(_) => {
+                        debug!(node = %node.fmt_short(), %blob, "no viewing endpoint free in time");
+                        attempt.outcome = Outcome::NotTried;
+                        attempt.took = started.elapsed();
+                        return attempt;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let pool = match (route.pool, &lease) {
+            (Some(pool), _) => pool,
+            (None, Some(lease)) => &lease.inner.pool,
+            (None, None) => self.pool_for(&source),
+        };
+        debug!(
+            node = %node.fmt_short(),
+            %blob,
+            carriers = route.pool.is_some(),
+            leased = lease.is_some(),
+            "download attempt starts"
+        );
         let connecting = pool.get_or_connect(source.endpoint);
         attempt.outcome = match tokio::time::timeout(left(), connecting).await {
             Err(_) => {
@@ -1619,12 +1663,28 @@ pub(crate) struct KeptPartial(#[allow(dead_code)] TempTag);
 /// there's room for them; false stops it (`Outcome::NoRoom`).
 pub(crate) type RoomWatch<'a> = &'a (dyn Fn(u64) -> bool + Sync);
 
-/// How a download runs: only through a viewing endpoint's pool, if it's
-/// given (ADR 0024), and with its bytes taking room as they come, if
-/// `room` is given (ADR 0047, amended 2026-12-11).
+/// A viewing endpoint for a download's attempt from one source, by the
+/// source's endpoint (`Route::lessor`). It's held while the attempt lasts.
+pub(crate) type Lessor<'a> = &'a (dyn Fn(EndpointId) -> LeaseFuture<'a> + Sync);
+
+/// A `Lessor`'s lease, once a viewing endpoint is free.
+pub(crate) type LeaseFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<crate::viewing::Lease<'a>>> + Send + 'a>>;
+
+/// How a download runs, and whether what comes is the node's own work.
 #[derive(Clone, Copy, Default)]
 struct Route<'a> {
+    /// Only through this pool, if it's given: a viewing endpoint's (ADR
+    /// 0024) or a circuit's (ADR 0043). What comes isn't the node's own
+    /// work, and isn't noted.
     pool: Option<&'a ConnectionPool>,
+    /// Else, through a viewing endpoint leased for each source, if it's
+    /// given, as a community's fetches go (ADR 0047, the route's
+    /// correction), rather than through the node's own endpoints. What
+    /// comes is the node's own work either way.
+    lessor: Option<Lessor<'a>>,
+    /// Hears each run of new checked bytes, and stops the download if
+    /// there's no room for them (ADR 0047, amended 2026-12-11).
     room: Option<RoomWatch<'a>>,
 }
 
@@ -2389,9 +2449,10 @@ fn pool_options() -> connection_pool::Options {
     options
 }
 
-/// The store's own pool: each connection it opens is counted in
-/// `traffic`, as what the node's downloads cost (P12 4.6).
-fn counted_pool(
+/// A pool each connection of which is counted in `traffic`, as what the
+/// node's downloads cost (P12 4.6): the store's own, and viewing
+/// endpoints'.
+pub(crate) fn counted_pool(
     endpoint: &Endpoint,
     traffic: &Arc<crate::community_traffic::Counters>,
 ) -> ConnectionPool {
@@ -4249,6 +4310,107 @@ mod tests {
         );
     }
 
+    /// A community's fetches connect from a viewing endpoint leased for
+    /// each source (ADR 0047, the route's correction): the node sending
+    /// sees that endpoint, never ours, and the files the owner opened come
+    /// through another one than automatic distribution's. With none to be
+    /// had, the source isn't tried.
+    #[tokio::test]
+    async fn a_leased_route_connects_from_a_viewing_endpoint_of_its_kind() {
+        use crate::viewing::{MAX_LIFE, REUSE_FOR, Viewing, ViewingFor};
+        let f = Fixture::new().await;
+        let store = f.open().await;
+        // A node that notes the endpoint each connection comes from.
+        let media = MemStore::new();
+        let automatic = media.add_bytes(vec![1; KB as usize]).await.unwrap().hash;
+        let opened = media.add_bytes(vec![2; KB as usize]).await.unwrap().hash;
+        let mask = EventMask {
+            connected: ConnectMode::Intercept,
+            ..EventMask::DEFAULT
+        };
+        let (events, mut rx) = EventSender::channel(8, mask);
+        let from = Arc::new(Mutex::new(Vec::new()));
+        let noted = from.clone();
+        tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if let ProviderMessage::ClientConnected(msg) = msg {
+                    lock(&noted).push(msg.inner.endpoint_id);
+                    msg.tx.send(Ok(())).await.ok();
+                }
+            }
+        });
+        let provider = f.serve(BlobsProtocol::new(&media, Some(events))).await;
+        let in_turn = || plain_sources(Vec::new(), vec![provider.id()]);
+
+        let viewing = Viewing::new(REUSE_FOR, MAX_LIFE);
+        let lookup = &f.lookup;
+        let make = move || async move { Ok(local_endpoint(Some(lookup)).await) };
+        let v = &viewing;
+        let peer = move |source: EndpointId| -> LeaseFuture<'_> {
+            Box::pin(v.lease(ViewingFor::Peer(source), make))
+        };
+        let own = move |source: EndpointId| -> LeaseFuture<'_> {
+            Box::pin(v.lease(ViewingFor::Opened(source), make))
+        };
+        let seen = store
+            .download_observed(
+                &to_blob_hash(automatic),
+                in_turn(),
+                BlobClass::Cache,
+                KB,
+                None,
+                Some(&peer),
+            )
+            .await;
+        assert_eq!(seen.result.unwrap(), KB);
+        let seen = store
+            .download_observed(
+                &to_blob_hash(opened),
+                in_turn(),
+                BlobClass::Cache,
+                KB,
+                None,
+                Some(&own),
+            )
+            .await;
+        assert_eq!(seen.result.unwrap(), KB);
+        assert_eq!(seen.per_source, vec![(provider.id(), Outcome::Completed)]);
+        // The two leases are still taking requests: the same keys again.
+        let keys = [
+            viewing
+                .lease(ViewingFor::Peer(provider.id()), make)
+                .await
+                .unwrap()
+                .inner
+                .endpoint
+                .id(),
+            viewing
+                .lease(ViewingFor::Opened(provider.id()), make)
+                .await
+                .unwrap()
+                .inner
+                .endpoint
+                .id(),
+        ];
+        assert_ne!(keys[0], keys[1]);
+        assert_eq!(*lock(&from), keys.map(Some).to_vec());
+        assert!(!lock(&from).contains(&Some(f.endpoint.id())));
+        assert_eq!(viewing.made(), 2);
+
+        // No viewing endpoint to be had: not tried, and nothing connects.
+        let none = |_: EndpointId| -> LeaseFuture<'_> {
+            Box::pin(async { Err(anyhow::anyhow!("no viewing endpoint")) })
+        };
+        let other = to_blob_hash(media.add_bytes(vec![3; KB as usize]).await.unwrap().hash);
+        let seen = store
+            .download_observed(&other, in_turn(), BlobClass::Cache, KB, None, Some(&none))
+            .await;
+        assert!(seen.result.is_err());
+        assert_eq!(seen.per_source, vec![(provider.id(), Outcome::NotTried)]);
+        assert_eq!(lock(&from).len(), 2);
+        viewing.close_all().await;
+    }
+
     #[tokio::test]
     async fn a_download_moves_on_from_nodes_that_cant_send_it() {
         let f = Fixture::new().await;
@@ -4263,7 +4425,7 @@ mod tests {
         let in_turn = |nodes| plain_sources(Vec::new(), nodes);
         let providers = vec![busy.id(), liar.id(), nowhere, honest.id()];
         let seen = store
-            .download_observed(&blob, in_turn(providers), BlobClass::Cache, KB, None)
+            .download_observed(&blob, in_turn(providers), BlobClass::Cache, KB, None, None)
             .await;
         assert_eq!(seen.result.unwrap(), KB);
         // Each endpoint asked is one attempt, by how it ended.
@@ -4312,6 +4474,7 @@ mod tests {
                 BlobClass::Cache,
                 KB,
                 None,
+                None,
             )
             .await;
         assert_eq!(seen.failure, Some(DownloadFailure::Busy));
@@ -4322,6 +4485,7 @@ mod tests {
                 BlobClass::Cache,
                 KB,
                 None,
+                None,
             )
             .await;
         let err = seen.result.unwrap_err();
@@ -4330,7 +4494,14 @@ mod tests {
         assert_eq!(seen.attempts.0[Outcome::Unreachable as usize], 1);
         // No sources: nothing asked.
         let seen = store
-            .download_observed(&other_blob, in_turn(Vec::new()), BlobClass::Cache, KB, None)
+            .download_observed(
+                &other_blob,
+                in_turn(Vec::new()),
+                BlobClass::Cache,
+                KB,
+                None,
+                None,
+            )
             .await;
         assert_eq!(seen.failure, Some(DownloadFailure::NoSources));
         assert_eq!(seen.attempts, AttemptCounts::default());

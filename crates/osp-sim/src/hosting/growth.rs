@@ -263,6 +263,17 @@ pub struct Spread {
     /// before it was built.
     #[serde(default)]
     pub author_assist: bool,
+    /// Community files fetched from each node's media endpoint, as before
+    /// the route's correction (ADR 0047, 2026-12-14): the control of its
+    /// cost. Runs saved before it was built fetched so.
+    #[serde(default = "fetched_from_media")]
+    pub from_media: bool,
+}
+
+/// Runs saved before the route's correction fetched community files from
+/// the media endpoint.
+fn fetched_from_media() -> bool {
+    true
 }
 
 impl Default for Spread {
@@ -274,12 +285,14 @@ impl Default for Spread {
             holder_spread: s.community_holder_first_spread,
             recover_early: s.community_recover_early,
             author_assist: s.community_author_assist,
+            from_media: s.community_fetch_from_media,
         }
     }
 }
 
 impl Spread {
-    /// As every run before the amendment was: none of it.
+    /// As every run before the amendment was: none of it, on the route
+    /// files are fetched by as corrected.
     pub fn before() -> Self {
         Spread {
             announce: false,
@@ -287,6 +300,7 @@ impl Spread {
             holder_spread: false,
             recover_early: false,
             author_assist: false,
+            from_media: SimSettings::default().community_fetch_from_media,
         }
     }
 
@@ -298,6 +312,7 @@ impl Spread {
             community_holder_first_spread: self.holder_spread,
             community_recover_early: self.recover_early,
             community_author_assist: self.author_assist,
+            community_fetch_from_media: self.from_media,
             ..settings
         }
     }
@@ -306,12 +321,17 @@ impl Spread {
     pub fn describe(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "holders announce {}, the author's first spread {}, a holder's own {}, peer recovery {}, the author's help {}",
+            "holders announce {}, the author's first spread {}, a holder's own {}, peer recovery {}, the author's help {}; community files fetched from {}",
             on(self.announce),
             on(self.first_spread),
             on(self.holder_spread),
             on(self.recover_early),
-            on(self.author_assist)
+            on(self.author_assist),
+            if self.from_media {
+                "each node's media endpoint"
+            } else {
+                "viewing endpoints"
+            }
         )
     }
 }
@@ -3377,6 +3397,27 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
             .fold(CommunityTraffic::default(), |a, h| a.plus(t(h)))
     };
     let (every, alice) = (sent(|h| &h.sent), sent(|h| &h.alice_sent));
+    let r = all.route;
+    let _ = writeln!(
+        out,
+        "- The route community files are fetched by (ADR 0047, 2026-12-14): {}. Viewing endpoints leased for automatic distribution's fetches {}, for files opened {}; {} waited for one of a node's 4 to be free, {:.1} s in all, the longest {:.1} s; {} couldn't be made, {} gave up waiting at the download's deadline. Viewing endpoints made, for pulls and `have` too: {}. Connections the downloads opened {}, and couldn't make {}.",
+        if saved.spread.from_media {
+            "from each node's media endpoint, as before the correction"
+        } else {
+            "from viewing endpoints, automatic distribution's apart from opened files'"
+        },
+        r.leased_automatic,
+        r.leased_opened,
+        r.waited,
+        r.wait_ms as f64 / 1000.0,
+        r.most_wait_ms as f64 / 1000.0,
+        r.failed,
+        r.asked
+            .saturating_sub(r.leased_automatic + r.leased_opened + r.failed),
+        r.endpoints_made,
+        every.connects,
+        every.connects_failed
+    );
     let _ = writeln!(
         out,
         "- First spreads. Alice's node: {} strangers' requests taken in her files' first spreads, {} refused as past the hour's copies, {} as past the file's share of the places. Every node's: {} taken in a holder's own first spread, {} refused as past its copies.",

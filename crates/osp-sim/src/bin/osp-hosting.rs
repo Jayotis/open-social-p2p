@@ -79,6 +79,10 @@ struct SpreadArgs {
     /// to a node about to ask it for the file, which asks it first.
     #[arg(long)]
     author_assist: bool,
+    /// Community files are fetched from each node's media endpoint, as
+    /// before the route's correction: the control of its cost.
+    #[arg(long)]
+    fetch_from_media: bool,
 }
 
 impl SpreadArgs {
@@ -90,6 +94,7 @@ impl SpreadArgs {
             holder_spread: d.holder_spread || self.holder_spread,
             recover_early: d.recover_early || self.recover_early,
             author_assist: d.author_assist || self.author_assist,
+            from_media: d.from_media || self.fetch_from_media,
         }
     }
 }

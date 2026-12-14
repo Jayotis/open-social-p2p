@@ -888,6 +888,45 @@ pub(crate) enum AssistCount {
 
 const ASSIST_COUNTS: usize = AssistCount::PromptNotes as usize + 1;
 
+/// The route community files are fetched by (ADR 0047, the route's
+/// correction): viewing endpoints leased for them, what that cost, and the
+/// viewing endpoints made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FetchRoute {
+    /// Attempts that asked for a viewing endpoint for their source; of
+    /// them, leased one for automatic distribution's fetches, leased one
+    /// for files the owner opened, and couldn't have one made. The rest
+    /// gave up waiting at the download's deadline.
+    pub asked: u64,
+    pub leased_automatic: u64,
+    pub leased_opened: u64,
+    pub failed: u64,
+    /// Leases that waited for one of the node's viewing endpoints to be
+    /// free (`viewing::MAX_VIEWING`): how many, how long in all, and the
+    /// longest.
+    pub waited: u64,
+    pub wait_ms: u64,
+    pub most_wait_ms: u64,
+    /// Viewing endpoints the node made, whatever for: its community pulls
+    /// and fetches, and its private viewing.
+    pub endpoints_made: u64,
+}
+
+/// Each count of `FetchRoute` but its longest wait and endpoints made, in
+/// its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RouteCount {
+    Asked,
+    LeasedAutomatic,
+    LeasedOpened,
+    Failed,
+    Waited,
+    WaitMs,
+}
+
+const ROUTE_COUNTS: usize = RouteCount::WaitMs as usize + 1;
+
 /// Asks of one cause that didn't get the file, by how each ended (ADR 0047,
 /// part F).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1239,6 +1278,8 @@ pub struct CommunityDiag {
     pub announcements: Announcements,
     #[serde(default)]
     pub assist: Assist,
+    #[serde(default)]
+    pub route: FetchRoute,
 }
 
 /// Why one try of a potential peer failed.
@@ -1343,6 +1384,9 @@ pub(crate) struct Diag {
     announce: Counters<ANNOUNCE_COUNTS>,
     /// `Assist`'s counts, in `AssistCount`'s order.
     assist: Counters<ASSIST_COUNTS>,
+    /// `FetchRoute`'s counts, in `RouteCount`'s order, and its longest wait.
+    route: Counters<ROUTE_COUNTS>,
+    most_lease_wait_ms: AtomicU64,
     /// `Failures`' counts: its asks by cause and outcome, then in
     /// `FailureCount`'s order.
     part_f: Counters<FAILURE_COUNTS>,
@@ -2112,6 +2156,22 @@ impl Diag {
         }
     }
 
+    /// `n` more of `what` (the route community files are fetched by).
+    pub(crate) fn route(&self, what: RouteCount, n: u64) {
+        if n > 0 {
+            self.route[what as usize].fetch_add(n, Relaxed);
+        }
+    }
+
+    /// A lease for a community fetch that waited `waited` for a viewing
+    /// endpoint to be free.
+    pub(crate) fn lease_waited(&self, waited: Duration) {
+        let ms = waited.as_millis() as u64;
+        self.route(RouteCount::Waited, 1);
+        self.route(RouteCount::WaitMs, ms);
+        self.most_lease_wait_ms.fetch_max(ms, Relaxed);
+    }
+
     /// `n` more of `what` (part F's failures).
     pub(crate) fn failures(&self, what: FailureCount, n: u64) {
         if n > 0 {
@@ -2846,6 +2906,22 @@ impl Diag {
                     prompt_notes: n(C::PromptNotes),
                 }
             },
+            route: {
+                let a = load(&self.route);
+                let n = |c: RouteCount| a[c as usize];
+                use RouteCount as C;
+                FetchRoute {
+                    asked: n(C::Asked),
+                    leased_automatic: n(C::LeasedAutomatic),
+                    leased_opened: n(C::LeasedOpened),
+                    failed: n(C::Failed),
+                    waited: n(C::Waited),
+                    wait_ms: n(C::WaitMs),
+                    most_wait_ms: self.most_lease_wait_ms.load(Relaxed),
+                    // The node fills it in (`Node::community_diag`).
+                    endpoints_made: 0,
+                }
+            },
         }
     }
 }
@@ -2940,6 +3016,7 @@ tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_n
 tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
 tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, notes_kept, notes_dropped, noted_first } max {});
+tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
 tally!(Assist { checks_first, checks_more, checks_rest, served, none_checked, named, named_another, none_left, record_full, asked, answered, answered_empty, names_received, failed, day_used, same_round, round_full, waits_recovery, prompt_notes } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
@@ -3099,7 +3176,8 @@ tally_of!(CommunityDiag {
     hosting,
     failures,
     announcements,
-    assist
+    assist,
+    route
 });
 
 impl CommunityDiag {
