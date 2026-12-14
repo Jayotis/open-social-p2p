@@ -1,7 +1,8 @@
 //! Who may announce, and what's taken (ADR 0047, amended 2026-12-13, items
 //! 6 and 7). Kim's node takes announcements only from its established
 //! peers in the community, from a bound community media endpoint. One
-//! from an endpoint it doesn't know is an introduction and nothing more;
+//! from an endpoint it doesn't know is dropped, and spends none of the
+//! introductions a newcomer needs (amended 2026-12-13, second, part 1);
 //! one without a binding of the endpoint it came from, or for a community
 //! Kim doesn't subscribe to, is dropped; and one of a post that isn't new
 //! any more is dropped. Each is answered the same.
@@ -17,7 +18,10 @@ use osp_node::{
 };
 use osp_proto::{
     BlobHash, EndpointBinding, EndpointKind, SecretKey,
-    community::{COMMUNITY_ALPN, CommunityId, CommunityMedia, CommunityRequest, CommunityResponse},
+    community::{
+        COMMUNITY_ALPN, CommunityId, CommunityMedia, CommunityRequest, CommunityResponse,
+        IntroductionOutcome,
+    },
     framing::{read_frame, write_frame},
     rpc::{ClientRequest, ClientResponse},
 };
@@ -87,8 +91,10 @@ async fn ask(
 
 /// Alice's node founds Gardeners; Kim's subscribes through it, and a post
 /// counts as new for Kim's node for a second only. They become each
-/// other's peers. A stranger's bound announcement is an introduction: the
-/// stranger is a potential peer of Kim's node, no source. An unbound one,
+/// other's peers. Eight strangers' bound announcements, as many as the
+/// introductions a node takes a day, are dropped: none is a potential peer
+/// or a source, and a newcomer's introduction after them is still taken.
+/// An unbound one,
 /// and one for a community Kim doesn't subscribe to, are dropped. Alice
 /// posts a and announces it; by the time Kim's node has the record, the
 /// post isn't new to it, so the announcement is dropped as not wanted.
@@ -121,31 +127,62 @@ async fn only_established_peers_announcements_are_taken() {
     }
     assert!(alice.community_peers(&id).unwrap().0.contains(&kims));
 
-    // A stranger's bound announcement: an introduction, no source.
+    // Strangers' bound announcements, as many as the introductions a node
+    // takes a day: dropped, no potential peers, no sources.
     let x = BlobHash::from_bytes([9; 32]);
-    let stranger = SecretKey::generate();
-    let (node, other) = (SecretKey::generate(), SecretKey::generate());
     let now = osp_proto::clock::now_ms() as u64;
-    let bound = EndpointBinding::new(&node, &stranger, EndpointKind::Media, now);
-    let unbound = EndpointBinding::new(&node, &other, EndpointKind::Media, now);
     let announce = |community: CommunityId, from: EndpointBinding| CommunityRequest::Announce {
         community,
         blobs: vec![x],
         from,
     };
-    let answer = ask(&net, &stranger, kims, &announce(id, bound.clone())).await;
-    assert!(matches!(answer, CommunityResponse::Announced));
+    let strangers: Vec<(SecretKey, EndpointBinding)> = (0..8)
+        .map(|_| {
+            let (node, endpoint) = (SecretKey::generate(), SecretKey::generate());
+            let bound = EndpointBinding::new(&node, &endpoint, EndpointKind::Media, now);
+            (endpoint, bound)
+        })
+        .collect();
+    for (key, bound) in &strangers {
+        let answer = ask(&net, key, kims, &announce(id, bound.clone())).await;
+        assert!(matches!(answer, CommunityResponse::Announced));
+    }
     let n = kim.community_diag().announcements;
     assert_eq!(
         (n.received, n.unknown_sender, n.taken, n.unseen),
-        (1, 1, 0, 0)
+        (8, 8, 0, 0)
+    );
+    let (reachable, potential) = kim.community_peers(&id).unwrap();
+    for (key, _) in &strangers {
+        assert!(!reachable.contains(&key.public()) && !potential.contains(&key.public()));
+    }
+    // A newcomer's introduction after them is taken.
+    let newcomer = SecretKey::generate();
+    let answer = ask(
+        &net,
+        &newcomer,
+        kims,
+        &CommunityRequest::Introduce { community: id },
+    )
+    .await;
+    assert!(
+        matches!(
+            answer,
+            CommunityResponse::Introduced {
+                outcome: Some(IntroductionOutcome::Accepted)
+            }
+        ),
+        "{answer:?}"
     );
     assert!(
         kim.community_peers(&id)
             .unwrap()
             .1
-            .contains(&stranger.public())
+            .contains(&newcomer.public())
     );
+    let (stranger, bound) = strangers[0].clone();
+    let other = SecretKey::generate();
+    let unbound = EndpointBinding::new(&SecretKey::generate(), &other, EndpointKind::Media, now);
 
     // Unbound, or for a community Kim doesn't subscribe to: dropped.
     let answer = ask(&net, &stranger, kims, &announce(id, unbound)).await;
@@ -154,15 +191,15 @@ async fn only_established_peers_announcements_are_taken() {
     let answer = ask(&net, &stranger, kims, &announce(elsewhere, bound)).await;
     assert!(matches!(answer, CommunityResponse::Announced));
     let n = kim.community_diag().announcements;
-    assert_eq!((n.received, n.unbound, n.not_subscribed), (3, 1, 1));
-    assert_eq!(n.unknown_sender, 1);
+    assert_eq!((n.received, n.unbound, n.not_subscribed), (10, 1, 1));
+    assert_eq!(n.unknown_sender, 8);
 
     // Alice's announcement of a post that's old to Kim's node by the time
     // its record comes: not wanted.
     let a = post(&alice, &id, root, "a").await;
     alice.pull_communities().await.unwrap();
     let n = kim.community_diag().announcements;
-    assert_eq!((n.received, n.unseen), (4, 1), "{n:?}");
+    assert_eq!((n.received, n.unseen), (11, 1), "{n:?}");
     osp_proto::clock::advance(Duration::from_secs(2));
     kim.pull_communities().await.unwrap();
     let n = kim.community_diag().announcements;

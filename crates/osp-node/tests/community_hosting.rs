@@ -151,8 +151,10 @@ async fn a_busy_author_names_a_subscriber_that_announced_its_copy() {
         !held(&kim, &a.blob).await,
         "Alice's node sent a second copy"
     );
+    // Her node, Kim's only peer, is asked as the file's author's, whatever
+    // is known of it (amended 2026-12-13, second, part 2).
     let d = kim.community_diag();
-    assert_eq!(d.selection.explored.busy, 1);
+    assert_eq!((d.selection.explored.busy, d.selection.author.busy), (0, 1));
     assert_eq!((d.hosting.who_hosts_due, d.hosting.who_hosts_asked), (1, 0));
 
     // Once its wait ends, it asks who hosts the file, and gets it from Bob's.

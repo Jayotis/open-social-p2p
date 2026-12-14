@@ -16,9 +16,12 @@
 //! through her node. 6 newcomers join, one each on days 10, 25, 40, 55, 70
 //! and 85, at a random time of the day, through a member online picked at
 //! random. Each member's community budget holds about 30 days of its
-//! community's files. Each day, 10% of each community's members picked at
-//! random go away for 6 to 48 hours. Every node online runs a round each 3
-//! minutes of test clock, each in its own task.
+//! community's files. Every member stays online from the time it joins
+//! (ADR 0047, amended 2026-12-13, second, answer 5): online, dedicated
+//! nodes are the baseline, and outages are faults, tested apart. Runs
+//! before that sent 10% of each community's members away each day for 6
+//! to 48 hours. Every node runs a round each 3 minutes of test clock, each
+//! in its own task.
 //!
 //! The harness posts on its schedule and does nothing else to make work:
 //! what's credited comes of members' nodes fetching what they lack.
@@ -53,8 +56,6 @@ use crate::month::rng::Rng;
 
 const ROUNDS_A_DAY: i64 = DAY_MS / ROUND_MS;
 const ROUNDS_AN_HOUR: i64 = HOUR_MS / ROUND_MS;
-/// Each day, this share of each community's members goes away.
-const AWAY_SHARE: f64 = 0.10;
 /// Text of a post: 200 bytes to 4 KiB.
 const TEXT_BYTES: (usize, usize) = (200, 4096);
 /// Days of files a member's community budget holds.
@@ -146,8 +147,6 @@ struct Member {
     info: NodeInfo,
     events: Lines,
     days: Lines,
-    /// Back at this test time, while away.
-    away_until: Option<i64>,
     today: DayLine,
     diag_at: CommunityDiag,
 }
@@ -215,7 +214,6 @@ impl World {
             info,
             events: Lines::create(&nodes.join("events.jsonl"))?,
             days: Lines::create(&nodes.join("days.jsonl"))?,
-            away_until: None,
             today: DayLine::default(),
             diag_at: CommunityDiag::default(),
         });
@@ -347,49 +345,6 @@ impl World {
             at_ms: now,
         };
         self.log(what)
-    }
-
-    /// The day's absences: 10% of each community's members, picked at
-    /// random among those online, go away for 6 to 48 hours.
-    fn churn(&mut self, rng: &mut Rng) -> Result<()> {
-        let now = osp_proto::clock::now_ms();
-        for c in 0..self.communities.len() {
-            let all = &self.communities[c].members;
-            let going = (all.len() as f64 * AWAY_SHARE).round() as usize;
-            let mut free: Vec<usize> = all
-                .iter()
-                .copied()
-                .filter(|&m| self.members[m].peer.online())
-                .collect();
-            rng.shuffle(&mut free);
-            for m in free.into_iter().take(going) {
-                let until_ms = now + (6 + rng.below(43) as i64) * HOUR_MS;
-                self.members[m].peer.set_online(false);
-                self.members[m].away_until = Some(until_ms);
-                let node = self.members[m].info.name.clone();
-                debug!(node, until_ms, "goes away");
-                self.log(Happened::Away {
-                    node,
-                    until_ms,
-                    at_ms: now,
-                })?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Those due back come back.
-    fn returns(&mut self) -> Result<()> {
-        let now = osp_proto::clock::now_ms();
-        for m in 0..self.members.len() {
-            if self.members[m].away_until.is_some_and(|t| t <= now) {
-                self.members[m].away_until = None;
-                self.members[m].peer.set_online(true);
-                let node = self.members[m].info.name.clone();
-                self.log(Happened::Back { node, at_ms: now })?;
-            }
-        }
-        Ok(())
     }
 
     /// One round on every node online, each in its own task.
@@ -588,16 +543,11 @@ pub async fn run(s: &Settings) -> Result<String> {
         let cpu_began = cpu_secs();
         let day_start = t0 + day * DAY_MS;
         clock_to(day_start);
-        w.returns()?;
-        w.churn(&mut rng)?;
         let acts = schedule(&mut rng, day, &w, s);
         let mut next = 0;
         for r in 0..ROUNDS_A_DAY {
             let at = day_start + r * ROUND_MS;
             clock_to(at);
-            if r % ROUNDS_AN_HOUR == 0 && r > 0 {
-                w.returns()?;
-            }
             while let Some(&(due, act)) = acts.get(next) {
                 if due > r {
                     break;

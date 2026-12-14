@@ -115,10 +115,11 @@ fn announced(d: &CommunityDiag) -> Announcements {
 /// Kim's nodes subscribe and become each other's peers. Alice posts file
 /// a: her node announces it to all three, which haven't seen the post, so
 /// each keeps the announcement and pulls her records first in its next
-/// round. Bob's node fetches a from hers, an announced source, and tells
-/// Dan's and Kim's, not hers. Dan's node finds hers busy and gets a from
-/// Bob's, and tells only Kim's. Kim's node gets a from one of the three it
-/// heard from, and tells nobody: it knows them all to hold it. No peer is
+/// round. Bob's node fetches a from hers, the author's and its only
+/// source, and tells Dan's and Kim's, not hers. Dan's node asks Bob's
+/// before hers, the author's, gets a from it, and tells only Kim's. Kim's
+/// node gets a from Bob's or Dan's, and tells nobody: it knows all three
+/// to hold it. No peer is
 /// asked at random for a, and nobody announces a again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_posts_file_spreads_by_announcements() {
@@ -181,17 +182,20 @@ async fn a_new_posts_file_spreads_by_announcements() {
         (1, 1, 2),
         "{n:?}"
     );
+    // Her node is a's author's: offered as that, whatever it announced
+    // (amended 2026-12-13, second, part 2).
     assert_eq!(
         (
             d.selection.offered_announced,
-            d.selection.announced.completed,
+            d.selection.offered_author,
+            d.selection.author.completed,
             d.selection.offered_explored
         ),
-        (1, 1, 0)
+        (0, 1, 1, 0)
     );
 
-    // Dan's node has two announced sources; Alice's is busy, Bob's sends a.
-    // It tells only Kim's.
+    // Dan's node has two announcements of a: it asks Bob's, which sends
+    // it, before Alice's, the author's. It tells only Kim's.
     dan.pull_communities().await.unwrap();
     assert!(held(&dan, &a.blob).await, "a didn't come to Dan's node");
     let d = since(&dan, &d0);

@@ -945,8 +945,10 @@ impl Core {
     /// another reason is only held for the community too. Each comes from
     /// the community's reachable peers, one at a time, known holders first
     /// and a few peers nothing current is known of after them
-    /// (`rank_sources`, ADR 0047 §4.4, amended 2026-12-07), and is checked
-    /// against its hash; if the subscription is paused or ended meanwhile,
+    /// (`rank_sources`, ADR 0047 §4.4, amended 2026-12-07), then named
+    /// hosts, then the nodes of its authors, whatever is known of them
+    /// (amended 2026-12-13, second, part 2), and is checked against its
+    /// hash; if the subscription is paused or ended meanwhile,
     /// the fetch is cancelled.
     async fn fetch_community_files(
         &self,
@@ -1004,6 +1006,14 @@ impl Core {
             // lately, till its delay ends (§4.2, busy peers).
             let now = now_ms();
             let evidence = self.db.source_evidence(community, &blob, now)?;
+            // The nodes of its authors are its fallback, offered after every
+            // other source whatever was heard of them for it, even when one
+            // is a peer (ADR 0047, amended 2026-12-13, second, part 2).
+            let authors_of = self.blob_author_endpoints(community, &blob)?;
+            let ready: Vec<EndpointId> = ready
+                .into_iter()
+                .filter(|p| !authors_of.contains(p))
+                .collect();
             // ADR 0051's variants B to E: known holders only, none out of
             // reach lately.
             let (ready, explore) = if self.sim.scarcity.states() {

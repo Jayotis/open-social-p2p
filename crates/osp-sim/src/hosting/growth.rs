@@ -7,10 +7,12 @@
 //! them through Alice at the start, then each through an earlier subscriber
 //! picked at random, never Alice. A tenth have joined by day 1, three
 //! tenths by day 2 and all by day 3, each day's newcomers spread over its
-//! hours. Each subscriber's budget holds about 40 files. Each day, 5% of
-//! the subscribers go away for 6 to 48 hours. A node is started when it
-//! joins, and every node online runs a round each 3 minutes of test clock,
-//! each in its own task.
+//! hours. Each subscriber's budget holds about 40 files. Every node stays
+//! online from the time it joins (ADR 0047, amended 2026-12-13, second,
+//! part 3): nodes are always on, and outages are faults, which only part
+//! 8's cases bring. Runs before that sent 5% of the subscribers away each
+//! day for 6 to 48 hours. A node is started when it joins, and every node
+//! online runs a round each 3 minutes of test clock, each in its own task.
 //!
 //! The harness keeps, each hour, who's online and who holds each file
 //! (a node away keeps what it held), and each day what every node sent, by
@@ -74,7 +76,6 @@ const FILE_BYTES: usize = 256 * 1024;
 pub const DAILY_FILES: i64 = 20;
 /// About 40 files, and room for the records.
 const QUOTA_MB: u64 = 11;
-const AWAY_SHARE: f64 = 0.05;
 const ROUNDS_AN_HOUR: i64 = HOUR_MS / ROUND_MS;
 /// Files Alice has posted before a trial: three days' worth.
 const TRIAL_FILES: i64 = 3 * DAILY_FILES;
@@ -1307,21 +1308,6 @@ pub async fn run(s: &Settings) -> Result<String> {
                     subscribers = peers.len() - 1,
                     "newcomers"
                 );
-            }
-            // The day's absences, after the round's newcomers.
-            if hh == 0 && r == 0 {
-                // Part 8's authors and Tom never go away.
-                let mut free: Vec<usize> = (1..peers.len())
-                    .filter(|&n| peers[n].online() && !(s.fails.is_some() && n <= fails::TOM))
-                    .collect();
-                rng.shuffle(&mut free);
-                let going = ((peers.len() - 1) as f64 * AWAY_SHARE).round() as usize;
-                for n in free.into_iter().take(going) {
-                    let back = hour + 6 + rng.below(43) as i64;
-                    peers[n].set_online(false);
-                    away_until.insert(n, back);
-                    debug!(node = name(n), back, "goes away");
-                }
             }
             // Owners open files, before the round.
             for (n, pick, recent) in opens_due
