@@ -104,10 +104,24 @@ impl Peer {
         quota_mb: u64,
         settings: SimSettings,
     ) -> Result<Self> {
+        Self::start_with(root, net, name, quota_mb, 0, settings).await
+    }
+
+    /// The same, sending files at most `upload_mbps` (its
+    /// `serving.max_upload_mbps`; 0 for no cap).
+    pub async fn start_with(
+        root: &Path,
+        net: &SimNet,
+        name: &str,
+        quota_mb: u64,
+        upload_mbps: u64,
+        settings: SimSettings,
+    ) -> Result<Self> {
         let home = root.join(name.to_lowercase());
         let mut config = Config::local_test(name);
         config.endpoints.enabled = true;
         config.storage.community_quota_mb = quota_mb;
+        config.serving.max_upload_mbps = upload_mbps;
         Node::init(&home, &config)?;
         let settings = SimSettings {
             network: Some(net.link(Link::default())),
