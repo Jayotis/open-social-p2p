@@ -148,6 +148,27 @@ The other cost is the one the maintainer named on 2026-12-13 ([answer 2](#the-ma
 
 The corrections first: parts 1 to 3, with their node tests, in one change, then the small world at 50 on it. Then part 4, then part 5, each behind its switch. Then part 6, its timeouts checked and a run sized; then the comparison, overnight; then the 32 MiB trial. Each comes in its own PR.
 
+### As built: the corrections (2026-12-13, second)
+
+**Part 1.** Kim's node drops an announcement from an endpoint that isn't one of its reachable peers in the community and counts it as from an unknown sender. It no longer takes it as an introduction, so it spends none of the 8 a day.
+
+**Part 2.** A file's authors' nodes are the media endpoints their newest profiles held name (`Core::blob_author_endpoints`).
+
+- **The fetch** takes them out of the peers ready before it ranks them. So they come only as the authors' tier, after every peer and every named host, whatever was heard of them for the file. That tier is as built before.
+- **Recovery** counts none of them a known holder. Found in building: its one question a round could also go to the author's node, if that was the first peer pulled, and her yes would find nobody new. So it isn't put to an author's node about her own files.
+- **Her announcement** of her own file is still taken, and still brings her post forward, but it's no new source: it doesn't end the file's wait for a busy source.
+- **Unchanged:** whether a file may be fetched now still counts her node, as a source that can send it.
+
+**Part 3.** Part 1's world and part 8's small worlds (`osp-sim`'s `growth`, which `fails` runs) no longer send 5% of the subscribers away a day, and the standing simulator's part 1 no longer sends 10% of each community away. Alice's outage, seeding then leaving, the troll, and the fault worlds of `faults` and `grid` are as they were. Without the absences' draws, a seed's later draws differ from before, so a world before and after isn't the same workload: each comparison has its own control.
+
+**Node tests.**
+
+- `community_announce_admission`: 8 strangers' announcements, then a newcomer's introduction, which is taken.
+- `community_author_last`: Kim's node fetches 8 files Bob's and Alice's nodes both announced. It asks Bob's node first for each, with Alice's offered after it as the author's and never asked. Then a file only Alice's announcement reached Kim's node about, with her node busy: 30 minutes on, recovery asks Bob's node, not hers, and the file comes from Bob's.
+- `community_announce`: changed where Alice's node is now offered as the author's.
+
+Both new tests fail without the change.
+
 ## Amendment (2026-12-13): holders announce, inside the community
 
 **Decided by the maintainer on 2026-12-13.** Not built yet. It comes from part 1's two runs on 441f0d3, after the bound, read with the maintainer, who added an outside review's suggestions. The maintainer's [decisions](#the-maintainers-decisions-2026-12-13), [review](#the-maintainers-review-2026-12-13), [answers](#the-maintainers-answers-2026-12-13) and [clarifications](#the-maintainers-clarifications-2026-12-13) of the same day are all in this version. Part 1 is the principle; part 2 is the change it brings to stage 4. The numbers in part 2 are starting values for the small worlds to choose, as before.

@@ -287,6 +287,28 @@ impl Core {
         Ok(sources)
     }
 
+    /// The media endpoints of the nodes of the authors of `community`'s
+    /// posts that use `blob`, as their newest profiles held name them,
+    /// whatever is known of them: the file's fallback. A fetch offers them
+    /// after every other source, and recovery counts none of them a known
+    /// holder, whether it announced, claimed or had its copy confirmed
+    /// (ADR 0047, amended 2026-12-13, second, part 2).
+    pub(crate) fn blob_author_endpoints(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+    ) -> Result<Vec<EndpointId>> {
+        let mut out = Vec::new();
+        for author in self.db.blob_authors(community, blob)? {
+            for e in self.author_endpoints(&author)? {
+                if !out.contains(&e) {
+                    out.push(e);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// What a fetch showed of the authors' nodes it offered, `authors`: one
     /// that couldn't be reached, or whose attempt failed otherwise (a
     /// connection kept from before that no longer answers, say), makes its

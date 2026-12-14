@@ -13,8 +13,9 @@
 //!
 //! Kim's node takes announcements only from its established peers in the
 //! community, the reachable peers, partners among them. One from an
-//! endpoint it doesn't know counts as an introduction, within the
-//! introductions' limits, and nothing more. Taking one:
+//! endpoint it doesn't know is dropped: it spends none of the
+//! introductions newcomers need (amended 2026-12-13, second, part 1).
+//! Taking one:
 //!
 //! - the file wanted and not held: the sender becomes an announced source
 //!   of it for 24 hours, or until it says it doesn't hold it;
@@ -25,7 +26,8 @@
 //! - not a new post's file, or the subscription paused or ended: dropped.
 //!
 //! A new source (not one known before, nor one waiting out a no for the
-//! file) ends the file's wait for a busy source, at most 4 times a day for
+//! file, nor one of its authors' nodes) ends the file's wait for a busy
+//! source, at most 4 times a day for
 //! a file (item 8). Past any limit, an announcement is dropped and counted;
 //! nothing kept is pushed out.
 //!
@@ -36,7 +38,9 @@
 //! media endpoint, one question a community a round. A peer that holds
 //! one becomes an announced source of it. A peer is asked about a file
 //! again only 2 hours later, 3 times at most. The authors' nodes don't
-//! count as sources here: the community carries the file. The peer asked,
+//! count as sources here, whatever they announced, and aren't asked: the
+//! community carries the file (amended 2026-12-13, second, part 2). The
+//! peer asked,
 //! if it lacks a file, notes the question for 2 hours when it comes from
 //! an established peer; if it comes to hold the file meanwhile, by its
 //! ordinary distribution, the asker is among the 8 it announces to, ahead
@@ -349,12 +353,12 @@ impl Core {
             return Ok(CommunityResponse::Announced);
         }
         let now = now_ms();
-        // Only an established peer's: anyone else's is an introduction,
-        // within the introductions' limits, and nothing more.
+        // Only an established peer's. Anyone else's is dropped, and spends
+        // none of the introductions' 8 a day, which newcomers need (ADR
+        // 0047, amended 2026-12-13, second, part 1): a node that wants to
+        // be a peer introduces itself.
         if !self.db.reachable_peers(community)?.contains(asker) {
             diag.announce(A::UnknownSender, 1);
-            let taken = self.db.add_introduction(community, asker, now)?;
-            diag.introduction(asker, taken);
             return Ok(CommunityResponse::Announced);
         }
         let mut unseen = false;
@@ -467,7 +471,11 @@ impl Core {
             }
             return Ok(());
         }
-        if !known_holder(&known, now) {
+        // An author's node is no new source: it's the file's fallback
+        // (amended 2026-12-13, second, part 2).
+        if !known_holder(&known, now)
+            && !self.blob_author_endpoints(community, blob)?.contains(peer)
+        {
             self.new_source(community, blob, now)?;
         }
         Ok(())
@@ -494,8 +502,8 @@ impl Core {
 
     /// `community`'s files due a recovery question at `now` (item 9):
     /// wanted new posts' files whose records came 30 minutes ago or more,
-    /// with no peer known to hold them and no host named. The newest
-    /// first.
+    /// with no peer but their authors' nodes known to hold them and no host
+    /// named. The newest first.
     fn recovery_due(&self, community: &CommunityId, now: i64) -> Result<Vec<BlobHash>> {
         let candidates = self.db.recovery_candidates(
             community,
@@ -506,7 +514,12 @@ impl Core {
         let mut due = Vec::new();
         for blob in candidates {
             let evidence = self.db.source_evidence(community, &blob, now)?;
-            if evidence.values().any(|e| known_holder(e, now))
+            // No author's node counts, whatever it announced (ADR 0047,
+            // amended 2026-12-13, second, part 2).
+            let authors_of = self.blob_author_endpoints(community, &blob)?;
+            if evidence
+                .iter()
+                .any(|(p, e)| !authors_of.contains(p) && known_holder(e, now))
                 || !self.named_sources(community, &blob, &[], now)?.is_empty()
             {
                 continue;
@@ -518,7 +531,8 @@ impl Core {
 
     /// After `community`'s pulls: one recovery question, to the first of
     /// `pulled`, the reachable peers that answered a pull this round in
-    /// turn, that may be asked about a file due, naming up to 8 of them.
+    /// turn, that may be asked about a file due and isn't its author's
+    /// node, naming up to 8 of them.
     pub(crate) async fn recovery_round(
         &self,
         community: &CommunityId,
@@ -532,8 +546,16 @@ impl Core {
         if due.is_empty() {
             return Ok(());
         }
+        // An author's node isn't asked about its own files: it's their
+        // fallback, not a holder to find (amended 2026-12-13, second, part
+        // 2).
+        let mut authors_of = HashMap::new();
+        for blob in &due {
+            authors_of.insert(*blob, self.blob_author_endpoints(community, blob)?);
+        }
         for peer in pulled {
             let mut files = self.db.recovery_askable(community, peer, &due, now)?;
+            files.retain(|b| !authors_of.get(b).is_some_and(|a| a.contains(peer)));
             if files.is_empty() {
                 continue;
             }
