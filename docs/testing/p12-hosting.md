@@ -1253,3 +1253,35 @@ The runs as is; the newcomers' counts with the troll or the outage were 36 to 42
 7. **Going away after seeding.** Alice's 30 minutes online got her 5 files to 42 or 43 of the 45 subscribers online within an hour, with hosting notifications and without. The ones missing were newcomers cut off as in 2. This world shows no difference that part E makes.
 
 No mark changes; the misses stay missed. The maintainer's decisions on these runs, and the changes proposed from them, are in [ADR 0047's second amendment of 2026-12-13](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner). From now on, ordinary worlds keep every node online; outages are tested only as faults, in scenarios of their own.
+
+### The small world, every node online, after the corrections (2026-12-14)
+
+Parts 1 to 3 of [ADR 0047's second amendment of 2026-12-13](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner) (#478): announcements from senders a node doesn't know dropped, the author's node asked last, no routine absences. Part 8's world as before: 50 subscribers, 5 days, seed 7, run E's clock, no per-file limit, one binary from main at 642ad75. Every node stays online from the time it joins; only the fault scenarios take one away. Three worlds: holders announcing with the author's first spread, as built; neither, the world before the amendments, as reference; and announcing without the first spread, for the maintainer's question whether a first spread's fair share of places is still needed. The first two ran as is, with the troll and with Alice's outage, and announcing also with Alice going away after seeding; the third ran as is. That's 8 runs, in 3 lanes of 4 cores, from 00:11 to 01:46, about a quarter of the wall time the same runs took with nodes going away. Every run exited cleanly, the kernel log showed no crash, and no connection failed before hour 50, when the fault scenarios take nodes away.
+
+| World | Alice's part of the file bytes, days 1–4 | Other authors' posts to 95%: median / 90th (minutes) | Failed asks a subscriber a day, days 1–4 | Newcomers with 3 peers in their first day (of 50) |
+| --- | --- | --- | --- | --- |
+| Announcing, with the first spread | 27–29% | 6 / 9 | 1–3 | 50 |
+| Neither | 24–30% | 6 / 6 | 69–82 | 50 |
+| Announcing, without the first spread | 27–28% | 6 / 6 | 1–2 | 50 |
+
+The runs as is; the newcomers' counts were 50 in every case.
+
+**Part 8's marks.**
+
+- **The troll costs little:** met in both worlds that ran it. On the troll's worst day, failed asks were 78 a subscriber announcing and 562 not.
+- **Failures don't delay other authors:** met with the troll in both. With Alice's outage, **missed** announcing (90th percentile 75 minutes, 24 allowed) and met not announcing (9). With Alice going away after seeding, announcing: 156 minutes at the 90th percentile.
+- **An honest author's files come back** and **no failed file is starved:** met in both.
+- **Part 1's newcomers' mark,** read from the same runs and not judged here: met in every world and case, after 2 hours at the median and 4 at the most.
+
+**What the runs show.**
+
+1. **Alice is asked when nobody near has the file.** On days 2 to 4, 2 to 7 of her copies a day went to fetches that knew her node from her own announcement, against 97 to 130 in the same world with nodes going away (no per-file limit, announcing, 2026-12-13). The fetching node's peers holding the file numbered 0.2 to 0.7 on average, against 2.6 to 2.8.
+2. **Newcomers find their peers.** With no node going away, no newcomer was left with a single peer, so the newcomers' misses of 2026-12-13 came from the absences.
+3. **Her share didn't fall, and at 50 can't.** In every world a post's author sends about 24 whole copies in its first half hour, about half the subscribers, while its node is the only holder. Then announcing, about 2 more a post in the next 5½ hours, not yet explained; not announcing, none. Alice sends about 600 whole copies a day in every world, about 30 for each of her 20 posts. Her share is to be judged in the comparison at 100 and 250 subscribers.
+4. **The first spread makes no difference at 50.** Without it: the same share, the same speed and the same newcomers. Whether its fair share of places is needed is for the larger worlds.
+5. **Going away after seeding.** Alice's 30 minutes online got her 5 files to all 50 subscribers within an hour.
+6. **The whole catalogue at the end:** 26 of 181 files were held by no subscriber announcing, 29 not announcing and 25 without the first spread. Keeping them is [preservation's](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later) work.
+
+**A fault scenario's finding, not a gate.** Announcing, other authors' posts were slow only while Alice was away or just back. 6 to 9 subscribers, mostly the same in both scenarios, saw a post's record within the hour and didn't start to fetch it for 1 to 5 hours, in hours 66 to 81. In the outage they also fetched her 5 files 1 to 3 hours after her return, where not announcing they fetched them as she came back. The explanation of 2026-12-13, newcomers cut off by absences, doesn't cover it: no node was cut off. It stays missed and open. As the maintainer decided on 2026-12-14, a miss that shows only in a fault scenario doesn't steer or hold up ordinary distribution; it waits for the work on faults.
+
+No mark changes; the misses stay missed.
