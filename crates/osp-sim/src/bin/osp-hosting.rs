@@ -94,6 +94,29 @@ impl SpreadArgs {
     }
 }
 
+/// The files' size and every node's upload (ADR 0047, amended 2026-12-13,
+/// second, part 6): 256 KiB and no cap unless set.
+#[derive(clap::Args)]
+struct MediaArgs {
+    /// Every node's upload cap in Mbit/s, Alice's included (its
+    /// `serving.max_upload_mbps`).
+    #[arg(long, default_value_t = 0)]
+    upload_mbps: u64,
+    /// Each file's size in MiB.
+    #[arg(long)]
+    file_mib: Option<usize>,
+}
+
+impl MediaArgs {
+    fn media(&self) -> growth::Media {
+        let d = growth::Media::default();
+        growth::Media {
+            file_bytes: self.file_mib.map_or(d.file_bytes, |m| m << 20),
+            upload_mbps: self.upload_mbps,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Part {
     /// Part 1a, one cell: a target and a delay.
@@ -207,6 +230,8 @@ enum Part {
         no_opens: bool,
         #[command(flatten)]
         spread: SpreadArgs,
+        #[command(flatten)]
+        media: MediaArgs,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -260,6 +285,8 @@ enum Part {
         waits: WaitArgs,
         #[command(flatten)]
         spread: SpreadArgs,
+        #[command(flatten)]
+        media: MediaArgs,
     },
     /// Part 8's report again, from the runs under `--dir`.
     FailsTable {
@@ -462,6 +489,7 @@ async fn main() -> Result<()> {
             no_notifications,
             no_opens,
             spread,
+            media,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -485,6 +513,7 @@ async fn main() -> Result<()> {
                 trace: false,
                 waits: growth::Waits::default(),
                 spread: spread.spread(),
+                media: media.media(),
             };
             println!("{}", growth::run(&s).await?);
         }
@@ -505,10 +534,12 @@ async fn main() -> Result<()> {
             no_notifications,
             waits,
             spread,
+            media,
         } => {
             std::fs::create_dir_all(&dir)?;
             let waits = waits.waits();
             let spread = spread.spread();
+            let media = media.media();
             for case in case.map_or(fails::Case::RUN.to_vec(), |c| vec![c]) {
                 let d = dir.join(case.to_string());
                 empty(&d)?;
@@ -533,6 +564,7 @@ async fn main() -> Result<()> {
                     trace,
                     waits,
                     spread,
+                    media,
                 };
                 growth::run(&s).await?;
             }

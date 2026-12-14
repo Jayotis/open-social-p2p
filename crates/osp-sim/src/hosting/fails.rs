@@ -503,7 +503,7 @@ fn report(runs: &BTreeMap<Case, Run>) -> String {
     let s = &any.saved;
     let _ = writeln!(
         out,
-        "Seed {}, {} subscribers all joined during day 0, {} days, test clock from {}. Alice posts {} files a day, one an hour; subscribers 1 to {AUTHORS} post {AUTHOR_FILES} a day each at random hours; Tom (subscriber {TOM}) posts one file at hour {TOM_FIRST_HOUR}. Most whole copies of one file a node sends an hour: {}. Hosting notifications: {}. ADR 0047's amendment of 2026-12-13: {}. Runs here: {}. Each run's own report (`<case>/report.md`) has the whole catalogue, transfers by cause and what asking costs; part 1's marks in it aren't this part's.\n",
+        "Seed {}, {} subscribers all joined during day 0, {} days, test clock from {}. Alice posts {} files a day, one an hour; subscribers 1 to {AUTHORS} post {AUTHOR_FILES} a day each at random hours; Tom (subscriber {TOM}) posts one file at hour {TOM_FIRST_HOUR}. Most whole copies of one file a node sends an hour: {}. Hosting notifications: {}. ADR 0047's amendment of 2026-12-13: {}. Media: {}. Runs here: {}. Each run's own report (`<case>/report.md`) has the whole catalogue, transfers by cause and what asking costs; part 1's marks in it aren't this part's.\n",
         s.seed,
         s.subscribers,
         s.days,
@@ -515,6 +515,7 @@ fn report(runs: &BTreeMap<Case, Run>) -> String {
         },
         if s.notifications { "sent" } else { "none" },
         s.spread.describe(),
+        s.media.describe(),
         runs.keys()
             .map(ToString::to_string)
             .collect::<Vec<_>>()

@@ -2,7 +2,9 @@
 //! measured run: marks"): one community growing from 20 to 1,000
 //! subscribers, with the settings as built.
 //!
-//! Alice founds Gardeners and posts 20 files of 256 KiB a day, one an hour.
+//! Alice founds Gardeners and posts 20 files of 256 KiB a day, one an hour
+//! (another size with `Media`, ADR 0047, amended 2026-12-13, second, part
+//! 6, which can cap every node's upload too).
 //! Subscribers join in waves, each through a contact: the first 50th of
 //! them through Alice at the start, then each through an earlier subscriber
 //! picked at random, never Alice. A tenth have joined by day 1, three
@@ -76,6 +78,10 @@ const FILE_BYTES: usize = 256 * 1024;
 pub const DAILY_FILES: i64 = 20;
 /// About 40 files, and room for the records.
 const QUOTA_MB: u64 = 11;
+/// About how many files of 256 KiB `QUOTA_MB` holds with the records.
+const ROOM_FILES: usize = 40;
+/// Alice's community budget for files of 256 KiB, in MB.
+const ALICE_QUOTA_MB: u64 = 1024;
 const ROUNDS_AN_HOUR: i64 = HOUR_MS / ROUND_MS;
 /// Files Alice has posted before a trial: three days' worth.
 const TRIAL_FILES: i64 = 3 * DAILY_FILES;
@@ -169,6 +175,70 @@ pub struct Settings {
     /// Holders announce and the first spreads (ADR 0047, amended
     /// 2026-12-13).
     pub spread: Spread,
+    /// The files' size and every node's upload (amended 2026-12-13,
+    /// second, part 6).
+    pub media: Media,
+}
+
+/// The files' size and every node's upload (ADR 0047, amended 2026-12-13,
+/// second, part 6): 256 KiB and no cap unless set. A capped run and its
+/// control keep the same size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Media {
+    /// Each file's size in bytes.
+    pub file_bytes: usize,
+    /// Every node's `serving.max_upload_mbps`, Alice's included: 0 for no
+    /// cap, as every run before part 6.
+    pub upload_mbps: u64,
+}
+
+impl Default for Media {
+    fn default() -> Self {
+        Media {
+            file_bytes: FILE_BYTES,
+            upload_mbps: 0,
+        }
+    }
+}
+
+impl Media {
+    /// A subscriber's community budget, in MB: `QUOTA_MB`, which holds
+    /// about `ROOM_FILES` files of 256 KiB with the records, and room for
+    /// as many of this size.
+    pub fn quota_mb(&self) -> u64 {
+        let extra = ROOM_FILES * self.file_bytes.saturating_sub(FILE_BYTES);
+        QUOTA_MB + (extra as u64).div_ceil(1 << 20)
+    }
+
+    /// Alice's community budget, in MB: 1,024 for files of 256 KiB, as
+    /// much more as the files are larger.
+    pub fn alice_quota_mb(&self) -> u64 {
+        (ALICE_QUOTA_MB * self.file_bytes as u64).div_ceil(FILE_BYTES as u64)
+    }
+
+    /// How long the harness's sampling node waits for a copy: 10 seconds,
+    /// or with a cap, 4 times a copy's time at it if that's longer.
+    fn try_wait(&self) -> Duration {
+        match self.upload_mbps {
+            0 => TRY_WAIT,
+            mbps => TRY_WAIT.max(Duration::from_secs_f64(
+                4.0 * self.file_bytes as f64 * 8.0 / (mbps as f64 * 1e6),
+            )),
+        }
+    }
+
+    /// How a report names them.
+    pub fn describe(&self) -> String {
+        let size = if self.file_bytes.is_multiple_of(1 << 20) {
+            format!("{} MiB", self.file_bytes >> 20)
+        } else {
+            format!("{} KiB", self.file_bytes >> 10)
+        };
+        match self.upload_mbps {
+            0 => format!("files of {size}, no upload cap"),
+            mbps => format!("files of {size}, every node's upload capped at {mbps} Mbit/s"),
+        }
+    }
 }
 
 /// Holders announce and the first spreads (ADR 0047, amended 2026-12-13):
@@ -979,6 +1049,10 @@ pub struct Saved {
     /// Holders announce and the first spreads: none in runs before them.
     #[serde(default = "Spread::before")]
     pub spread: Spread,
+    /// The files' size and every node's upload (part 6): 256 KiB and no
+    /// cap in runs before it.
+    #[serde(default)]
+    pub media: Media,
     /// For each file, by its index, the whole copies its author's node
     /// sent subscribers in each half hour since it was posted, for
     /// `SPREAD_HALF_HOURS` (ADR 0047, amended 2026-12-13): none in runs
@@ -1033,14 +1107,25 @@ pub async fn run(s: &Settings) -> Result<String> {
         ..s.spread.apply(s.waits.apply(SimSettings::default()))
     };
     let homes = s.dir.join("homes");
-    let mut peers: Vec<Peer> =
-        vec![Peer::start(&homes, &net, &name(ALICE), 1024, settings.clone()).await?];
+    let (quota_mb, upload) = (s.media.quota_mb(), s.media.upload_mbps);
+    let mut peers: Vec<Peer> = vec![
+        Peer::start_with(
+            &homes,
+            &net,
+            &name(ALICE),
+            s.media.alice_quota_mb(),
+            upload,
+            settings.clone(),
+        )
+        .await?,
+    ];
     // Part 8's authors and Tom start first, to be members, so their owners
     // can post; each subscribes when its turn to join comes.
     let mut ready: BTreeMap<usize, Peer> = BTreeMap::new();
     if s.fails.is_some() {
         for n in 1..=fails::TOM {
-            let peer = Peer::start(&homes, &net, &name(n), QUOTA_MB, settings.clone()).await?;
+            let peer = Peer::start_with(&homes, &net, &name(n), quota_mb, upload, settings.clone())
+                .await?;
             ready.insert(n, peer);
         }
     }
@@ -1064,9 +1149,10 @@ pub async fn run(s: &Settings) -> Result<String> {
         notifications: s.notifications && !s.counts(),
         opens: s.opens(),
         fails: s.fails.map(Seen::new),
-        author_quota_mb: if s.fails.is_some() { QUOTA_MB } else { 0 },
+        author_quota_mb: if s.fails.is_some() { quota_mb } else { 0 },
         waits: Some(s.waits),
         spread: s.spread,
+        media: s.media,
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -1301,9 +1387,11 @@ pub async fn run(s: &Settings) -> Result<String> {
                 };
                 let peer = match ready.remove(&n) {
                     Some(peer) => peer,
-                    None => Peer::start(&homes, &net, &name(n), QUOTA_MB, settings.clone())
-                        .await
-                        .with_context(|| format!("starting {}", name(n)))?,
+                    None => {
+                        Peer::start_with(&homes, &net, &name(n), quota_mb, upload, settings.clone())
+                            .await
+                            .with_context(|| format!("starting {}", name(n)))?
+                    }
                 };
                 index.insert(peer.media, n);
                 if let Err(e) = peer
@@ -1575,6 +1663,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             &homes,
             &net,
             &settings,
+            &s.media,
             &saved.files,
             &holders,
             &peers,
@@ -1864,6 +1953,7 @@ async fn sample_fetches(
     homes: &Path,
     net: &SimNet,
     settings: &SimSettings,
+    media: &Media,
     files: &[File],
     holders: &[Bits],
     peers: &[Peer],
@@ -1905,13 +1995,11 @@ async fn sample_fetches(
         }
         let node = probe.node.clone();
         let blob = files[f].blob;
+        let (wait, size) = (media.try_wait(), media.file_bytes as u64);
         tasks.push(tokio::spawn(async move {
             for (n, addr) in addrs {
-                let got = tokio::time::timeout(
-                    TRY_WAIT,
-                    node.download_blob_from(&blob, FILE_BYTES as u64, &[addr]),
-                )
-                .await;
+                let got =
+                    tokio::time::timeout(wait, node.download_blob_from(&blob, size, &[addr])).await;
                 match got {
                     Ok(Ok(_)) => return Some(n),
                     Ok(Err(e)) => debug!(file = f, from = n, "sampled fetch: {e:#}"),
@@ -1980,7 +2068,7 @@ async fn post_one(
     by_blob: &mut HashMap<BlobHash, usize>,
 ) -> Result<ObjectId> {
     let i = saved.files.len();
-    let bytes = file_bytes(seed, post.key, FILE_BYTES);
+    let bytes = file_bytes(seed, post.key, saved.media.file_bytes);
     let media = import(&author.node, community, scratch, &format!("f{i}"), &bytes).await?;
     let id = author
         .node
@@ -2238,8 +2326,9 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         );
         let _ = writeln!(
             out,
-            "ADR 0047's amendment of 2026-12-13: {}.\n",
-            saved.spread.describe()
+            "ADR 0047's amendment of 2026-12-13: {}. Media: {}.\n",
+            saved.spread.describe(),
+            saved.media.describe()
         );
     }
     if trial {
@@ -3900,6 +3989,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         trace: false,
         waits: saved.waits.unwrap_or_default(),
         spread: saved.spread,
+        media: saved.media,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -3937,6 +4027,7 @@ mod tests {
             trace: false,
             waits: Waits::default(),
             spread: Spread::default(),
+            media: Media::default(),
         }
     }
 
