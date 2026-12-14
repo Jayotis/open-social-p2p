@@ -1,6 +1,126 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building.
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, proposed for review:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing, with the maintainer's decisions on them.
+
+## Amendment (2026-12-13, second): the author last, and holders found sooner
+
+**Proposed 2026-12-13, for the maintainer's review.** It comes from the [small worlds](../testing/p12-hosting.md#the-small-worlds-with-holders-announcing-2026-12-13) that tested [holders announce](#amendment-2026-12-13-holders-announce-inside-the-community): 23 runs at 50 subscribers, from main at 6eaf39b. The maintainer's [decisions](#the-maintainers-decisions-2026-12-13-second) on them are below. Parts 1 to 3 change stage 4 and are built first. Parts 4 to 6 are experiments for the runs to choose between: nothing in them is kept until the runs and the maintainer say so. Nothing is built until this amendment is reviewed.
+
+### Why
+
+What the small worlds showed, each world against the one without announcements. Every world then still sent 5% of the subscribers away each day.
+
+- **Announcing works for asking.** Failed asks fell from 120 to 187 a subscriber a day to 30 to 50, and to 1 to 3 with the author's first spread as well. The other authors' posts reached 95% of the subscribers sooner: 9 minutes at the median, against 12.
+- **But newcomers were turned away.** An announcement from an endpoint the receiving node doesn't know counts as an introduction (item 6), and a node takes 8 introductions a community a UTC day, from everyone together. Established subscribers announcing to nodes that didn't know them used those 8 up. Bob's were gone by hour 16; without announcements he took 6 all day. Kim joined through Bob at hour 21, and her introductions were refused as "too many" 14 times. Bob refers only to nodes he knows, so she got no referrals and had one peer: Bob. Every world with announcements missed the newcomers' mark (36 to 42 of 47 with 3 peers in their first day); every world without them met it (47). When two such contacts went away at hour 24, 4 newcomers whose only peer led through them got no records for 36 to 44 hours while online. That caused every slow post of the other authors, and every outage case missed.
+- **Alice's node wasn't last.** Her own announcement makes her node an announced source at every node she tells, as taking an announcement doesn't check whether the sender is the file's author. A fetch then asks her among the holders, at random, not after them (item 8): 15 to 17% of her copies went that way. Recovery asks nothing about a file while a source of it is known, and her announcement counts as one. So for 24 hours, recovery never asks about her files at the nodes she told, though [as built](#as-built-recovery-and-notes-2026-12-13) says the authors' nodes don't count.
+- **Most of her copies went to fetches that knew no other holder.** Of the copies Alice's node sent subscribers, 80 to 90% went to fetches offered no other known holder, and she was asked first for 85 to 98% of them (15% without announcements). Meanwhile 8 to 10 of the fetching node's peers held the file. No peer is asked at random for a new post's file, so a node knows a holder only if one of its peers picked it among 8, and recovery waits 30 minutes.
+- **Her share didn't fall.** Her part of the file bytes rose from about 6% to 8% with the per-file limit, and from about 26% to 29% with none. In a world of 50, her first group is most of the world. With no limit and no announcements she already sent about 21 copies a post in its first half hour: every subscriber has the record within minutes, and only she holds the file.
+- **The simulated world wasn't the one decided.** Each day 5% of the subscribers went away for 6 to 48 hours, though nodes are always on and a node offline is a fault (the maintainer, 2026-12-09). And no simulated node has an upload cap, so nothing but its places limits how fast it sends.
+
+### The maintainer's decisions (2026-12-13, second)
+
+1. **Ordinary distribution worlds keep every node online** from the time it joins, unless the scenario removes it on purpose. Outages, seeding then leaving, and the troll are tested as deliberate faults, in scenarios of their own. Every result and missed mark so far stays as it is, as run with the 5% a day away.
+2. **Announcements mustn't keep newcomers from making peers,** whatever the uptime.
+3. **The author's node is the fallback:** asked last, whatever it announced, claimed or had confirmed of its own file.
+4. **Recovery sooner when only the author's node is known:** investigated, with recovery's own bounded `have` question to established peers, never random download attempts.
+5. **Part E's changes as an experiment, not made permanent.** Approved for it: one named holder a file for the automatic distribution of new posts, keeping the 16 named a file a day and bounded rates of asking and retrying; download endpoints for automatic distribution apart from deliberate viewing, with what that does to privacy written down; prompt hosting notifications for automatic distribution; checks in order of need; and asking the author's node who holds a file before asking it for the file. The author's node stays the fallback, and no referral may make anyone wait indefinitely.
+6. **Peer recovery and the author's help are compared,** apart and together, before part E's future is decided.
+7. **Finite upload in the simulator:** investigated, with unlimited upload kept as a control. Physical upload capacity is one thing; an artificial per-file copy limit is another.
+8. **The aim:** to show that the author's part falls as the community gets copies and learns where they are, with no artificial copy limits and no permanent coordination by the author.
+
+### Part 1: unknown senders' announcements are dropped
+
+Item 6 changes. An announcement from an endpoint that isn't one of Kim's node's established peers in the community is dropped and counted, as an unbound one is. It's no longer an introduction and spends none of the introductions' 8 a day. A subscriber that wants to be Kim's peer introduces itself as any does (§4.2); announcing gives it nothing. The rest of item 6 stands.
+
+*Not chosen:* an allowance of their own for announcements from unknown senders. It would keep a way in that nobody needs, as every subscriber already introduces itself, and add a number to tune.
+
+### Part 2: the authors' nodes last
+
+Item 8 changes. A fetch offers the nodes of the file's authors after every other source, whatever it has heard of them for that file: an announcement, a claim or a copy it confirmed doesn't put an author's node among the peers. Alice's announcement still brings her post forward at the nodes she tells, but they ask her node for the file only after every other source they know. For other authors' files her node is a peer like any. Recovery counts no author's node as a known source, as built was meant to.
+
+### Part 3: worlds without routine outages
+
+Every ordinary world (part 1's, part 8's small worlds and any new one) keeps every node online from the time it joins. The marks keep their clauses for nodes away, which only the fault scenarios use now. The earlier worlds' results stay as they ran.
+
+### Part 4: recovery sooner, a variant (peer recovery)
+
+When a wanted new post's file has no known source but its authors' nodes, Kim's node asks a peer before it asks the author's node.
+
+- **Due at once.** A file is due recovery's question as soon as the node wants it and knows no source of it but its authors' nodes, rather than 30 minutes after its record came. This happens once a file; if it's still due later, the 30 minutes apply as now.
+- **Asked as recovery asks.** After the round's pulls, one question a round, to a reachable peer that answered a pull that round, from the community media endpoint, naming up to 8 files due. A peer is asked about a file at most 3 times, 2 hours apart. A peer that holds a file becomes an announced source. One that doesn't notes the question and, if it comes to hold the file, tells Kim first (item 9).
+- **No wait.** Recovery's question goes before the round's fetches. In the same round, a peer that said yes is asked for the file, and the author's node after it. With no yes, the author's node is asked, as now. The question waits only for its answer, as any community question does.
+- **Cost:** at most one question a round, which recovery already allows.
+- **What it reveals:** what recovery reveals now. Kim's node subscribes and lacks a new post's file.
+- **A switch,** off by default: `SimSettings::community_recover_early`.
+
+### Part 5: the author's help, a variant (part E as an experiment)
+
+Alice's node names a checked holder to a node that would otherwise ask her for the file, so that node asks the holder first and Alice after. This uses part E's messages and checks, with the changes below, and only for the automatic distribution of new posts' files.
+
+- **Download endpoints of its own.** A node's automatic distribution (its pulls of records and its fetches of new posts' files for a community) leases viewing endpoints for that alone. A file its owner opened, an older file she asked for, and her private viewing go through others.
+- **Prompt notifications.** A hosting notification for a new post's file that came by automatic distribution goes at once, not after a random wait of up to an hour. Every other notification keeps its wait.
+- **Checks in order of need.** Alice's node spends its 60 checks an hour first on announcers of her new posts' files that have fewer checked announcers than the 16 it may name a file a day, the newest posts first. Then it checks as now.
+- **Asking before the author.** When a fetch of a new post's file would go to its authors' nodes alone, Kim's node first asks the author's node `who_hosts`, from its media endpoint. With part 4 on too, it asks only once recovery's question has found no holder. After a busy answer for the file it asks again at once, rather than after the busy delay. It asks at most 2 questions about a file a day, a round apart at least, and at most 4 a round, as now.
+- **One name.** For a new post's file, the answer names one holder whose check passed, from that file's set of at most 16 for the day; the draw for that file and asker holds for the day. Names for new posts' files don't count against the 8 a day to one asker. The 16 a file a day stay the limit on what any number of askers can learn.
+- **No wait.** The named holder goes before the author's node in the same fetch. If it can't send the file, the author's node is asked next. A name never makes a file wait, and a named holder that fails is held to the evidence against sources, as any is.
+- **A switch,** off by default: `SimSettings::community_author_assist`. Part E's other settings are as built.
+
+**What it does to privacy.** The random wait before a hosting notification blurs a link. Right after Kim's node fetches a file from Alice's through a viewing endpoint, a notification from Kim's media endpoint, which her public ID bound, lets Alice's node guess which viewing endpoint was Kim's. Through it, Alice's node can see what else that endpoint fetched from her in its life, up to an hour. A prompt notification makes that guess easy.
+
+With automatic distribution on endpoints of its own, the viewing endpoint it points to fetched only records and new posts' files. Every subscriber's node fetches those on its own, and Kim's node announces each new file at once to 8 of its peers anyway. So Alice's node learns that Kim's node subscribes, and when it took her new post's file. It doesn't learn which files Kim opened, the older files she asked for, or her private viewing, which go through other endpoints. The relay, which sees one address behind all of a node's endpoints, could link them before and still can ([ADR 0024](0024-watching-found-posts-without-your-identity.md)).
+
+The other cost is the one the maintainer named on 2026-12-13 ([answer 2](#the-maintainers-answers-2026-12-13)): Alice's node keeps a checked list of who holds her new posts, which moves distribution back towards its author. That's why it's an experiment, kept only if the runs show it's worth it beyond part 4 alone.
+
+### Part 6: finite upload in the simulator
+
+**What there is.** A node with `serving.max_upload_mbps` set paces what it sends to that rate and sizes its places for large transfers from it, 2 to 8. With none set, it sizes them from the speed it measures. The simulated nodes run with none, and on one machine's loopback they measure the most, so each has 8 places and nothing paced. The test clock is the system clock plus an offset moved at each round's start, so within a round a paced transfer takes as long on the test clock as it does in real time.
+
+**Upload alone wouldn't show.** The simulated files are 256 KiB. At 20 Mbit/s a copy takes about 0.1 seconds, so a node could send about 1,700 in a round. A cap matters only with files of a realistic size too.
+
+**Proposed for the runs:**
+
+- **Switches.** `--upload-mbps N` sets every node's `serving.max_upload_mbps` (Alice's apart with `--author-upload-mbps`), and `--file-mib M` sets the size of the files posted. Each node's budget grows with the file size, so it holds as many files as now. Unlimited upload, as now, is the control.
+- **Starting values:** 20 Mbit/s up, a home connection's, and files of 4 MiB, a photo's size. A copy then takes about 1.7 seconds, and a node sends about 35 a minute through all its places together.
+- **Checked before it's trusted.** The simulator caps every node's wait for a peer at 1 second, piece checks included, and a holder busy pacing other transfers could miss it. The reports already count checks timed out against a peer online: they must stay near zero, or that cap is raised for checks. Bytes on disk and the run's real time grow with the file size, so a trial sizes a run first.
+- **Not modelled:** latency, loss and download limits.
+
+### Testing (the second amendment of 2026-12-13)
+
+**Node tests,** each failing without its change:
+
+- A newcomer's introduction is taken while announcements from endpoints the node doesn't know are dropped (part 1).
+- Alice's node is asked after a holder, though she announced the file and Kim's node confirmed her copy. Recovery asks about a file whose only known source is Alice's node (part 2).
+- Part 4: a file whose only source is Alice's node is asked about in the round it's wanted. The peer that said yes sends it and Alice's node isn't asked. With no yes, Alice's node sends it in that round. The question is brought forward once.
+- Part 5: a notification for an automatic fetch goes at once and one for an opened file waits, and the two fetches used different viewing endpoints. Alice's node checks the newest post's announcer first. Kim's node asks `who_hosts` before the author's node and gets one name. A name that fails falls to Alice's node in the same fetch.
+- Part 6: a node with a cap sends at its rate.
+
+**Runs.** Every node online, no per-file limit (real nodes' default), the author's first spread as built, and parts 1 and 2 in all:
+
+1. **The small world at 50,** once each: to check that parts 1 to 3 fix what they should (the newcomers' mark, the slow posts) and that the variants run.
+2. **The comparison at 100 to 250 subscribers** (the scaling tier), on one seed with the same workload: announcing alone, with peer recovery (part 4), with the author's help (part 5), and with both. Each with unlimited upload and, once part 6 is built and trialled, with the cap. A world without announcements runs beside them, for reference.
+3. **The fault scenarios** (Alice's outage, seeding then leaving, the troll) on the one or two the comparison picks.
+
+**What decides,** read against the aim (decision 8):
+
+- for each post, Alice's copies by half hour since posting, and her part of the file bytes;
+- of her copies, how many went to fetches that knew another holder, through recovery or a name;
+- recovery's questions brought forward, and their answers;
+- `who_hosts` asked before the author's node, the names given, and what came of them;
+- the time to 95% of the subscribers, the newcomers' mark, and what asking costs a subscriber a day.
+
+Her part falls as the aim wants if her copies of a post come mostly in its first minutes, go to fetches that knew no holder, and grow fewer as the community grows. Neither variant is kept unless it does that better than announcing alone.
+
+### Choices for the maintainer
+
+1. **Unknown senders' announcements:** dropped (part 1), or an allowance of their own.
+2. **Recovery's question brought forward** once a file (part 4), or more often.
+3. **The author's help:** 2 `who_hosts` a file a day, a round apart; one name a file; names for new posts' files outside the 8 a day (part 5).
+4. **Finite upload's starting values:** 20 Mbit/s and 4 MiB, Alice the same as everyone or her own (part 6).
+5. **Outside this amendment:** the standing simulator still sends 10% of its nodes away each day. Whether that goes too is asked apart.
+
+### Order of work
+
+Parts 1 to 3, with their node tests, in one change, then the small world at 50 on it. Then part 4, then part 5, each behind its switch. Then part 6 and its trial, then the comparison, overnight. Each comes in its own PR, after this one is reviewed.
 
 ## Amendment (2026-12-13): holders announce, inside the community
 

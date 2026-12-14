@@ -778,6 +778,7 @@ Stage 4 is now ordinary distribution ([ADR 0047, amended 2026-12-10](../decision
 - **Time online counts.** A mark with a deadline applies to the nodes online for enough of it: at least the deadline's length in all, from its start. The others are reported apart, with their hours online, never left out.
 - **Unavailable isn't lost.** Wherever files without a copy are counted, the report gives two numbers: files with no reachable copy, and files with no copy held anywhere. Every part counts both across the whole catalogue, not only the files a mark covers, for the preservation stage (9b) to start from.
 - **Real nodes on simnet,** a round every 3 minutes of test clock, with the 1 s wait cap.
+- **Amended 2026-12-13** (the maintainer): ordinary worlds keep every node online from the time it joins, as nodes are always on and a node offline is a fault. Outages, seeding then leaving, and the troll are tested only as faults, in scenarios of their own. The worlds below that send 5% of the subscribers away each day ran that way, and their results and missed marks stay as they are.
 - **Seeds:** each part on one seed, given in its report. A part that misses a mark runs once more on a second seed, and both results are reported. Parts 1 and 8 run again on a second seed when they meet their marks too, where the time allows (the maintainer, 2026-12-10).
 - **Every part reports:**
   - availability: each hour, files with a reachable copy;
@@ -1217,3 +1218,38 @@ Alice's records were at most 1.0% of what subscribers received from day 3, on bo
 7. **Cost.** Peak memory 11.7 GiB for the 1,001 nodes, against 11.3 to 12.0 before. CPU: 45 ms a node's round, against 39 to 46.
 
 No mark changes; the misses stay missed. Next: the [holders announce](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-holders-announce-inside-the-community) amendment in the small worlds, then part 1 again.
+
+### The small worlds with holders announcing (2026-12-13)
+
+[ADR 0047's amendment of 2026-12-13](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-holders-announce-inside-the-community), tried in part 8's world: 50 subscribers, 5 days, seed 7, run E's clock, one binary from main at 6eaf39b. Each change ran against the world without it, then with the others: announcing; the author's first spread; both; both with a holder's own first spread; and no per-file limit, with and without announcing. Every world but the last two had the limit of 3 copies a file an hour. Each ran as is, with the troll and with Alice's outage. The world with both also ran with Alice going away after seeding, with and without hosting notifications. That's 23 runs, in 3 lanes of 4 cores, from 12:27 to 21:41, with the desktop in use playing video. Every run exited cleanly, the kernel log showed no crash, and no fetch or piece check timed out against a peer online. As in every world before these, each day 5% of the subscribers went away for 6 to 48 hours.
+
+| World | Alice's part of the file bytes, days 2–4 | Other authors' posts to 95%: median / 90th (minutes) | Failed asks a subscriber a day | Newcomers with 3 peers in their first day (of 47) |
+| --- | --- | --- | --- | --- |
+| Without announcing | about 6% | 12 / 18 | 120–187 | 47 |
+| Announcing | about 8% | 9 / 12 | 30–50 | 41 |
+| The author's first spread | about 25% | 6 / 6 | 47–72 | 47 |
+| Both | about 30% | 6 / 378 | 1–3 | 39 |
+| Both, and a holder's own first spread | about 29% | 6 / 375 | 0–2 | 40 |
+| No per-file limit, without announcing | about 26% | 6 / 6 | 46–71 | 47 |
+| No per-file limit, announcing | about 29% | 6 / 6 | 0–2 | 39 |
+
+The runs as is; the newcomers' counts with the troll or the outage were 36 to 42 where announcing, 47 elsewhere.
+
+**Part 8's marks.**
+
+- **The troll costs little:** met in every world. On the troll's worst day, failed asks were 655 a subscriber without announcing, 110 announcing, 83 with the first spread too.
+- **Failures don't delay other authors:** met with the troll in every world. With Alice's outage, **missed** in every world announcing (announcing; both; both and a holder's spread; no limit, announcing), met in the other three.
+- **An honest author's files come back** and **no failed file is starved:** met in every world.
+- **Part 1's newcomers' mark,** read from the same runs and not judged here: missed in every world announcing, met in every other.
+
+**What the runs show.**
+
+1. **Announcing does what it was for, in asking.** Failed asks fell by three quarters, and to almost none with the first spread too. Nodes first tried a holder other than the author 5 minutes after a post at the median, against hardly ever without announcing.
+2. **Announcing turned newcomers away.** An announcement from an endpoint the receiving node doesn't know counts as an introduction, and a node takes 8 introductions a community a UTC day from everyone together. Established subscribers announcing to nodes that didn't know them used them up. Sub-0020's 8 were gone by hour 16; without announcing it took 6 all day. Sub-0036 and Sub-0045, which joined through it at hours 17 and 21, were refused as "too many" 21 and 14 times. It refers only to nodes it knows, so they got no referrals, and each had one peer. When Sub-0012 and Sub-0020 went away at hour 24, 4 newcomers whose only peer led through them got no records for 36 to 44 hours while online. Those 4 account for every slow post of the other authors and every outage case missed.
+3. **Alice's node wasn't last.** Her own announcement made her node an announced source, asked among the holders: 15 to 17% of her copies. Of all her copies to subscribers, 80 to 90% went to fetches offered no other known holder, while 8 to 10 of the fetching node's peers held the file. She was asked first for 85 to 98% of her copies, against 15% without announcing.
+4. **Her share didn't fall.** In a world of 50, her first group is most of the world. With no limit and no announcing she already sent about 21 copies a post in its first half hour.
+5. **At 50, the first spread alone is no per-file limit:** the same share and the same speed.
+6. **A holder's own first spread changed little.** A day after a post, the median file had 11 reachable copies other than Alice's, against 8.
+7. **Going away after seeding.** Alice's 30 minutes online got her 5 files to 42 or 43 of the 45 subscribers online within an hour, with hosting notifications and without. The ones missing were newcomers cut off as in 2. This world shows no difference that part E makes.
+
+No mark changes; the misses stay missed. The maintainer's decisions on these runs, and the changes proposed from them, are in [ADR 0047's second amendment of 2026-12-13](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner). From now on, ordinary worlds keep every node online; outages are tested only as faults, in scenarios of their own.
