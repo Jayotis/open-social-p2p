@@ -1329,6 +1329,8 @@ Each of those files, read from the nodes' databases at the end of the runs:
 - **Why every subscriber picked the same files.** Turnover lets go the least lately used automatic copy first, then the oldest to come, at random only among equals, and every subscriber fetched a new post within minutes of the others. Files opened somewhere may be used again when they're served; these never were. That would put the same files first at every node, but no node's choices were traced.
 - **Whether it matters beyond this world.** It comes from a room of a day and a quarter of posts; real nodes hold far more. While Alice is online her files can be fetched from her node; if she went away, these would have no reachable copy until she came back.
 
-Whether ordinary turnover should keep a subscriber's copy of a file that would otherwise be left only at its author's node is a question for the maintainer. It isn't decided here, and it isn't assigned to the preservation stage.
+**The maintainer's answer (2026-12-14).** Ordinary turnover isn't required to keep a subscriber's copy of a file that would otherwise be left only at its author's node. Ordinary distribution gets no copy counting, coordinated releases or mandatory retention back. Guaranteed preservation belongs to the separate preservation stage, with voluntary hosting commitments and storage allowances of their own.
+
+**The synchronized turnover, recorded.** In this world every subscriber let the same never-opened files go within hours of each other, so turnover kept no variety among what subscribers held. Whether diversity in subscribers' storage capacities and viewing habits naturally keeps more varied content is to be measured later. The turnover mechanism doesn't change for it, and current work doesn't wait for it.
 
 No mark changes; the misses stay missed.
