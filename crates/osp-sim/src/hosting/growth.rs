@@ -53,7 +53,7 @@ use osp_node::{
     SimSettings,
     community::{
         AskOutcomes, ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, FetchWhy,
-        LackedSeen, Received, RoomSplit, Scarcity, SourceTier,
+        LackedSeen, Received, Refusals, RoomSplit, Scarcity, SourceTier,
     },
     simnet::SimNet,
 };
@@ -3567,6 +3567,13 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         every.connects,
         every.connects_failed
     );
+    refusals_line(
+        out,
+        "Every node's server",
+        &every.refusals,
+        Some(all.busy.refused_connections),
+    );
+    refusals_line(out, "Alice's node's", &alice.refusals, None);
     let _ = writeln!(
         out,
         "- First spreads. Alice's node: {} strangers' requests taken in her files' first spreads, {} refused as past the hour's copies, {} as past the file's share of the places. Every node's: {} taken in a holder's own first spread, {} refused as past its copies.",
@@ -3587,6 +3594,54 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
     first_known(out, saved);
     spread_table(out, saved, hours);
     post_life_section(out, saved, hours);
+}
+
+/// Why a server refused files as busy, and what it had free then (ADR
+/// 0047, 2026-12-14: the capped route's cost, a diagnostic); with the
+/// connections strangers were refused at once, if given.
+fn refusals_line(out: &mut String, whose: &str, r: &Refusals, connections: Option<u64>) {
+    let waits = r.after_wait();
+    let mean = |sum: u64, n: u64| {
+        if n == 0 {
+            "–".to_string()
+        } else {
+            format!("{:.1}", sum as f64 / n as f64)
+        }
+    };
+    let upload = if r.wait_cap_bytes == 0 {
+        String::new()
+    } else {
+        format!(
+            " The upload cap let out {} of what it could during those waits, at least 90% of it in {} of them; {:.0} MiB in all.",
+            pct(r.wait_sent_bytes as usize, r.wait_cap_bytes as usize),
+            r.upload_full,
+            r.paced_bytes as f64 / (1024.0 * 1024.0)
+        )
+    };
+    let connections = connections.map_or(String::new(), |c| {
+        format!(" Strangers' connections refused at once: {c}.")
+    });
+    let _ = writeln!(
+        out,
+        "- Busy refusals by cause, a diagnostic (2026-12-14). {whose}: {} at once as past the file's copies for the hour, {} as past its share of the first spreads' places; {waits} after waiting for places, by the limit still full: the asker's own {}, small files' {}, the first spreads' {}, the strangers' half {}, all the places {}. At those, on average {} places free of all, {} of the strangers', {} kept for a part's next request.{upload} Places kept for a part's next request: {} taken by it, {} given back unused. Requests that waited and got places: {}, {} s each on average. The peers table written for serving: {} times, {} for an endpoint it had no row for, {:.1} s in all.{connections}",
+        r.file_copies,
+        r.first_spread_share,
+        r.per_asker,
+        r.small,
+        r.first_spread_places,
+        r.strangers,
+        r.all,
+        mean(r.free_all, waits),
+        mean(r.free_strangers, waits),
+        mean(r.kept, waits),
+        r.kept_taken,
+        r.kept_unused,
+        r.waited,
+        mean(r.waited_ms, r.waited * 1000),
+        r.peer_writes,
+        r.peer_writes_new,
+        r.peer_write_us as f64 / 1e6
+    );
 }
 
 /// Each post over its life (ADR 0047, the second amendment of 2026-12-13,

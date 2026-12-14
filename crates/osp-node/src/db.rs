@@ -5776,14 +5776,15 @@ impl Db {
     /// devices are the owner's own, not peers, and aren't recorded. A new
     /// row, or one joining the group of nodes this node contacted, makes
     /// room by dropping the row in its group with the oldest contact; rows
-    /// with no contact for `peers::FORGET_AFTER` go too.
+    /// with no contact for `peers::FORGET_AFTER` go too. Whether the row
+    /// is new.
     pub fn update_peer(
         &self,
         node: &EndpointId,
         ours: bool,
         now: i64,
         update: impl FnOnce(&mut PeerCounts),
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let id = node.to_string();
@@ -5795,7 +5796,7 @@ impl Db {
             )
             .optional()?;
         if device.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let known: Option<(bool, i64, String)> = tx
             .query_row(
@@ -5839,7 +5840,7 @@ impl Db {
             params![id, ours, now, serde_json::to_string(&counts)?],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(was_ours.is_none())
     }
 
     /// What this node measured about each peer node, faded to `now`, most

@@ -53,13 +53,15 @@ impl Event {
     }
 }
 
-/// Adds `event` to what this node knows of `node`. A failure is only
-/// logged: measuring must never get in the way of what it measures.
-pub(crate) fn record(db: &Db, node: &EndpointId, event: Event) {
+/// Adds `event` to what this node knows of `node`, and says whether it
+/// knew nothing of it before. A failure is only logged: measuring must
+/// never get in the way of what it measures.
+pub(crate) fn record(db: &Db, node: &EndpointId, event: Event) -> bool {
     let result = db.update_peer(node, event.ours(), now_ms(), |counts| add(counts, event));
-    if let Err(e) = result {
+    result.unwrap_or_else(|e| {
         warn!(node = %node.fmt_short(), "recording a peer measurement failed: {e:#}");
-    }
+        false
+    })
 }
 
 /// Counts as they are `elapsed_ms` after they were last updated.

@@ -131,5 +131,11 @@ async fn a_new_file_goes_to_all_who_ask_at_first_then_to_the_ordinary_limit() {
         (3, 2),
         "{sent:?}"
     );
+    // The diagnostic counts Eve's refusal by its cause, and the peers
+    // table written for each copy and each refusal.
+    let r = sent.refusals;
+    assert!(r.file_copies >= 1, "{r:?}");
+    assert_eq!(r.after_wait(), 0, "{r:?}");
+    assert!(r.peer_writes >= 3 + r.file_copies, "{r:?}");
     osp_proto::clock::reset();
 }

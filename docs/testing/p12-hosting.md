@@ -1334,3 +1334,24 @@ Each of those files, read from the nodes' databases at the end of the runs:
 **The synchronized turnover, recorded.** In this world every subscriber let the same never-opened files go within hours of each other, so turnover kept no variety among what subscribers held. Whether diversity in subscribers' storage capacities and viewing habits naturally keeps more varied content is to be measured later. The turnover mechanism doesn't change for it, and current work doesn't wait for it.
 
 No mark changes; the misses stay missed.
+
+### What the route correction costs, at 50 (2026-12-14)
+
+The correction of 2026-12-14 (#485) fetches community files through viewing endpoints, as ADR 0047 requires: automatic distribution's apart from files the owner opened. This run measured its cost against the old route (`--fetch-from-media`, each node's media endpoint) as a control. It used part 8's world with every node online, no per-file limit, holders announcing as built, and the case as is. Settings: 50 subscribers, 5 days, seed 7, run E's clock, one binary from main at 6c1e130. Each route ran with no cap and files of 256 KiB, and again with every node's upload capped at 20 Mbit/s and files of 4 MiB. All four runs exited cleanly; the kernel log showed no crash.
+
+**Delivery is the same on both routes.** With no cap, other authors' posts reached 95% of the subscribers in 6 minutes at the median and the 90th percentile on both. Capped, all 69 new posts reached 95% within 6 hours on both.
+
+| Run | Alice's part of the file bytes, days 1–4 | Alice's upload a day (MiB) | Failed asks a subscriber a day | Connections the downloads opened |
+| --- | --- | --- | --- | --- |
+| No cap, viewing endpoints | 26.4–29.8% | – | – | 16,346 |
+| No cap, media endpoint | 26.1–30.7% | – | – | 15,930 |
+| Capped, viewing endpoints | 9.5, 10.4, 9.9, 8.1% | 827, 912, 879, 710 | 31–33 | – |
+| Capped, media endpoint | 8.3, 9.1, 8.1, 6.8% | 723, 792, 716, 598 | 27–30 | – |
+
+- **No cap: no cost shown.** Alice's part is the same and connections are 2.6% more. Nodes leased 9,244 viewing endpoints for automatic fetches and 257 for opened files, and no lease waited.
+- **Capped: a cost, cause not known.** On viewing endpoints Alice's node sent about 1 point more of the file bytes, about 100 to 120 MiB more a day. Subscribers failed about 4 more asks a day each and asked about 4 more sources. Busy attempts in failed fetches came to about 1,450–1,600 a day, against 1,250–1,500. No lease waited and none failed (15,861 automatic, 764 opened).
+- **Viewing endpoints made:** about 298,000 in each run, about 1,170 a node a day, mostly for pulls. This was so before the correction.
+
+**What happens next.** The capped cost is recorded in `backlog.md` and doesn't block the comparisons. It isn't accepted as a cost of privacy until its cause is known. A diagnostic counts each busy refusal by cause and repeats the capped pair on a second seed. It counts which limit was full, the places and upload left free, the places kept for a part's next request, and the peers-table writes for new endpoints. Nothing in the node's behaviour changes until the cause is known, and nothing may give the asking node a lasting identity.
+
+**A correction to the sizing.** A 20 Mbit/s cap gives 8 transfer places, not 13: `MAX_TRANSFERS` clamps them. Half, 4, go to strangers. On viewing endpoints every subscriber is a stranger to the serving node, as no follower or device is known by its endpoint.
