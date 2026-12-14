@@ -1269,19 +1269,66 @@ The runs as is; the newcomers' counts were 50 in every case.
 **Part 8's marks.**
 
 - **The troll costs little:** met in both worlds that ran it. On the troll's worst day, failed asks were 78 a subscriber announcing and 562 not.
-- **Failures don't delay other authors:** met with the troll in both. With Alice's outage, **missed** announcing (90th percentile 75 minutes, 24 allowed) and met not announcing (9). With Alice going away after seeding, announcing: 156 minutes at the 90th percentile.
+- **Failures don't delay other authors:** met with the troll in both. With Alice's outage, **missed** announcing (90th percentile 75 minutes, 24 allowed) and met not announcing (9). With Alice going away after seeding, announcing, **missed** too (156 minutes).
 - **An honest author's files come back** and **no failed file is starved:** met in both.
-- **Part 1's newcomers' mark,** read from the same runs and not judged here: met in every world and case, after 2 hours at the median and 4 at the most.
 
-**What the runs show.**
+**Part 1's marks,** read from the same runs and not judged here:
+
+- **The founder's share** (from day 3, at most 10% of the file bytes from Alice's node): **missed** in every world and case, at 27 to 30%.
+- **New posts reach subscribers** (from day 3, each held within 6 hours by 95% of the subscribers online): met in every run but one. Announcing, with Alice going away after seeding, **missed**: 54 of 55 files, the lowest file 96, posted at hour 73, at 94%.
+- **Newcomers find peers** and **newcomers get work:** met in every world and case, all 50 with 3 peers after 2 hours at the median and 4 at the most.
+
+**Confirmed by the runs.**
 
 1. **Alice is asked when nobody near has the file.** On days 2 to 4, 2 to 7 of her copies a day went to fetches that knew her node from her own announcement, against 97 to 130 in the same world with nodes going away (no per-file limit, announcing, 2026-12-13). The fetching node's peers holding the file numbered 0.2 to 0.7 on average, against 2.6 to 2.8.
-2. **Newcomers find their peers.** With no node going away, no newcomer was left with a single peer, so the newcomers' misses of 2026-12-13 came from the absences.
-3. **Her share didn't fall, and at 50 can't.** In every world a post's author sends about 24 whole copies in its first half hour, about half the subscribers, while its node is the only holder. Then announcing, about 2 more a post in the next 5½ hours, not yet explained; not announcing, none. Alice sends about 600 whole copies a day in every world, about 30 for each of her 20 posts. Her share is to be judged in the comparison at 100 and 250 subscribers.
-4. **The first spread makes no difference at 50.** Without it: the same share, the same speed and the same newcomers. Whether its fair share of places is needed is for the larger worlds.
+2. **Newcomers find their peers** in every world, announcing or not, now that no node goes away.
+3. **Her share didn't fall at 50.** In every world a post's author sends about 24 whole copies in its first half hour, about half the subscribers, while its node is the only holder. Then announcing, about 2 more a post in the next 5½ hours; not announcing, none. Alice sends about 600 whole copies a day in every world, about 30 for each of her 20 posts.
+4. **The first spread made no difference at 50.** Without it: the same share, the same speed and the same newcomers.
 5. **Going away after seeding.** Alice's 30 minutes online got her 5 files to all 50 subscribers within an hour.
-6. **The whole catalogue at the end:** 26 of 181 files were held by no subscriber announcing, 29 not announcing and 25 without the first spread. Keeping them is [preservation's](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-10-ordinary-distribution-now-preservation-later) work.
+6. **Every timeout was against a node away on purpose.** No connection failed before hour 50.
 
-**A fault scenario's finding, not a gate.** Announcing, other authors' posts were slow only while Alice was away or just back. 6 to 9 subscribers, mostly the same in both scenarios, saw a post's record within the hour and didn't start to fetch it for 1 to 5 hours, in hours 66 to 81. In the outage they also fetched her 5 files 1 to 3 hours after her return, where not announcing they fetched them as she came back. The explanation of 2026-12-13, newcomers cut off by absences, doesn't cover it: no node was cut off. It stays missed and open. As the maintainer decided on 2026-12-14, a miss that shows only in a fault scenario doesn't steer or hold up ordinary distribution; it waits for the work on faults.
+**Not explained or not verified.**
+
+- **That the absences caused the newcomers' misses of 2026-12-13.** It's what the runs suggest, as nothing else changed for newcomers but the dropped announcements of unknown senders; no run separates the two.
+- **Why announcing makes authors send about 2 more copies a post after the first half hour.** Not traced.
+- **Whether her share falls in larger worlds.** At 50 her first half hour reaches half the world, so it can't; that's for the comparison at 100 and 250.
+- **The other authors' slow posts while Alice is away or just back** (a fault scenario's finding, not a gate). Announcing, 6 to 9 subscribers, mostly the same in the outage and the seeding, saw a post's record within the hour and didn't start to fetch it for 1 to 5 hours, in hours 66 to 81. In the outage they also fetched her 5 files 1 to 3 hours after her return, where not announcing they fetched them as she came back. The explanation of 2026-12-13, newcomers cut off by absences, doesn't cover it: no node was cut off. The cause isn't known. As the maintainer decided on 2026-12-14, a miss that shows only in a fault scenario doesn't steer or hold up ordinary distribution; it waits for the work on faults.
+
+**The first spread (the maintainer, 2026-12-14).** No benefit from it has been shown. It stays in the comparisons at 100 and 250, and if they confirm it isn't needed, removing it is favoured.
+
+#### The files no subscriber held at the end
+
+The report counted 26 of 181 files, announcing, as having "no copy anywhere". That label was wrong. The count is of the subscribers' copies: the harness reads each node's copies held for the community and leaves out every file a node holds as its own post's. So an author's node never counts as a holder of its own post, and the count is of files **held by no subscriber**. The analysis now says so, and from the next run on it also counts those still whole at their author's node.
+
+Each of those files, read from the nodes' databases at the end of the runs:
+
+| Run | Held by no subscriber | Whose | Ever held by subscribers | Its author at the end | At the author's node | Deleted |
+| --- | --- | --- | --- | --- | --- | --- |
+| Announcing, as is | 26 | Alice's | each by 45 to 50 | online, subscribed | all 26, whole | none |
+| Announcing, troll | 45 | 25 Alice's, 20 Tom's | Alice's by 45 to 50; Tom's by none | Alice online; Tom away since he pulled his cable, still subscribed | all 45, whole | none |
+| Announcing, outage | 4 | Alice's | each by 45 to 50 | online, subscribed | all 4, whole | none |
+| Announcing, seeding | 2 | Alice's | each by 45 to 50 | online, subscribed | both, whole | none |
+| Neither, as is | 29 | Alice's | each by 45 to 50 | online, subscribed | all 29, whole | none |
+| Neither, troll | 50 | 30 Alice's, 20 Tom's | Alice's by 45 to 50; Tom's by none | as with announcing | all 50, whole | none |
+| Neither, outage | 4 | Alice's | each by 45 to 50 | online, subscribed | all 4, whole | none |
+| Without the first spread, as is | 25 | Alice's | each by 45 to 50 | online, subscribed | all 25, whole | none |
+
+"At the author's node": the bytes on its disk, held as its own post's file, the post's record live and no tombstone for it.
+
+**Confirmed.**
+
+- **No author's original disappeared** in any run. Every file no subscriber held was still whole at its author's node, held as its own post's, its record live; none was deleted. None of the other 4 authors' files is among them.
+- **Ordinary turnover can't take an author's own copy.** It lets go only copies held for the community, and never a file the node holds as its own post's (`turnover_order`). The hold on an author's own post's file goes when the author deletes the post (`release_own_post_files`). The other ways a node forgets a file are its owner's acts, blocking or hiding, or a file nothing names any more; none of them is turnover.
+- **Every subscriber let the same files go.** Announcing, as is, each of the 26 was held by 45 or more subscribers until 14 to 21 hours after it was posted, then by none 5 to 39 hours later (12 at the median). They're her posts of hours 50 to 83, which only the run as is posts: of the 30 posted then, 26 ended with no subscriber copy and 4 with one. In every run, the files of Alice's counted were among those only some cases post.
+- **No owner opened any of them.** Owners open only files every case posts, so these were automatic copies at every subscriber.
+- **Each subscriber's room is at most about 44 files** (11 MiB of 256 KiB files, less its records: announcing, as is, every subscriber held 42 or 43 files at the ends of days 1 to 3, and 36 at day 4's, with 350 copies let go for records over the run), and the community posts 36 a day, so the room holds about a day and a quarter of posts.
+- **Tom's 20 files** never left his node: he pulled his cable before anyone fetched one, as the scenario has it.
+
+**Not verified.**
+
+- **Why every subscriber picked the same files.** Turnover lets go the least lately used automatic copy first, then the oldest to come, at random only among equals, and every subscriber fetched a new post within minutes of the others. Files opened somewhere may be used again when they're served; these never were. That would put the same files first at every node, but no node's choices were traced.
+- **Whether it matters beyond this world.** It comes from a room of a day and a quarter of posts; real nodes hold far more. While Alice is online her files can be fetched from her node; if she went away, these would have no reachable copy until she came back.
+
+Whether ordinary turnover should keep a subscriber's copy of a file that would otherwise be left only at its author's node is a question for the maintainer. It isn't decided here, and it isn't assigned to the preservation stage.
 
 No mark changes; the misses stay missed.

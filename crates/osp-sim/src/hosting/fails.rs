@@ -983,9 +983,6 @@ fn not_starved(out: &mut String, r: &Run) {
     );
 }
 
-/// The whole catalogue (for 9b): the most files with no reachable copy at
-/// any hour's end, and at the run's end, files with no reachable copy and
-/// with no copy held anywhere.
 /// Room, records and waits over the whole run, by case (ADR 0047, amended
 /// 2026-12-11); each run's own report has them by day.
 fn room(out: &mut String, runs: &BTreeMap<Case, Run>) {
@@ -1038,13 +1035,21 @@ fn room(out: &mut String, runs: &BTreeMap<Case, Run>) {
     }
 }
 
+/// The whole catalogue: the subscribers' copies, never an author's of its
+/// own post. The most files with no reachable copy at any hour's end; at
+/// the run's end, files with no reachable copy and files held by no
+/// subscriber, and of those, the ones still whole at their author's node.
 fn catalogue(out: &mut String, runs: &BTreeMap<Case, Run>) {
     let _ = writeln!(out, "\n## The whole catalogue\n");
     let _ = writeln!(
         out,
-        "| Run | Files | Most with no reachable copy at an hour's end | At the end: no reachable copy / no copy anywhere |"
+        "The subscribers' copies: an author's copy of its own post isn't one of them. Of the files held by no subscriber at the end, those still whole at their author's node, online or away.\n"
     );
-    let _ = writeln!(out, "| --- | --- | --- | --- |");
+    let _ = writeln!(
+        out,
+        "| Run | Files | Most with no reachable copy at an hour's end | At the end: no reachable copy / held by no subscriber | Of those, at the author's node |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
     for (case, r) in runs {
         let unreachable = |h: &Hour| {
             h.holders
@@ -1053,16 +1058,24 @@ fn catalogue(out: &mut String, runs: &BTreeMap<Case, Run>) {
                 .count()
         };
         let most = r.hours.iter().map(unreachable).max().unwrap_or(0);
-        let (end_u, end_l) = r.hours.last().map_or((0, 0), |h| {
-            (
-                unreachable(h),
-                h.holders.iter().filter(|b| b.is_empty()).count(),
-            )
+        let (end_u, end_l, at_author) = r.hours.last().map_or((0, 0, None), |h| {
+            let unheld: Vec<usize> = (0..h.holders.len())
+                .filter(|&f| h.holders[f].is_empty())
+                .collect();
+            let kept = &r.saved.author_holds_at_end;
+            let at_author = (!kept.is_empty()).then(|| {
+                unheld
+                    .iter()
+                    .filter(|&&f| kept.get(f) == Some(&true))
+                    .count()
+            });
+            (unreachable(h), unheld.len(), at_author)
         });
         let _ = writeln!(
             out,
-            "| {case} | {} | {most} | {end_u} / {end_l} |",
-            r.saved.files.len()
+            "| {case} | {} | {most} | {end_u} / {end_l} | {} |",
+            r.saved.files.len(),
+            at_author.map_or_else(|| "–".to_owned(), |n| n.to_string())
         );
     }
 }

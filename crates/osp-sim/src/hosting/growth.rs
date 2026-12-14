@@ -932,6 +932,12 @@ pub struct Saved {
     /// as their use (part F).
     #[serde(default)]
     pub kept_at_end: ByUse,
+    /// For each file, whether its author's node still had it whole at the
+    /// run's end. An author's copy of its own post is never among an hour's
+    /// `holders`, which are the subscribers' copies; empty in runs before
+    /// it was kept.
+    #[serde(default)]
+    pub author_holds_at_end: Vec<bool>,
     /// Whether owners opened files (4.6 as amended): none did before.
     #[serde(default)]
     pub opens: bool,
@@ -1780,6 +1786,11 @@ pub async fn run(s: &Settings) -> Result<String> {
             saved.kept_at_end.note(uses.last.get(&(n, blob)).copied());
         }
     }
+    // Whether each file's author's node still holds it, away or not.
+    for f in &saved.files {
+        let (whole, _) = peers[f.author].node.community_file(&f.blob).await?;
+        saved.author_holds_at_end.push(whole);
+    }
     saved.let_go_waiting = uses.making_room.values().sum();
     saved.late.pairs = follow.pairs();
     saved.late.let_go = follow.let_go();
@@ -2403,11 +2414,11 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     }
     let _ = writeln!(
         out,
-        "\nThe whole catalogue, subscribers' copies: at each day's end, and the most files with no reachable copy at any hour's end in the day.\n"
+        "\nThe whole catalogue, subscribers' copies: at each day's end, and the most files with no reachable copy at any hour's end in the day. An author's copy of its own post isn't one of them.\n"
     );
     let _ = writeln!(
         out,
-        "| Day's end | Online | Files | With {TARGET} reachable | With none reachable | None held anywhere | Most with none reachable in an hour | Copies held (median) |"
+        "| Day's end | Online | Files | With {TARGET} reachable | With none reachable | Held by no subscriber | Most with none reachable in an hour | Copies held (median) |"
     );
     let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
     let mut most_none: BTreeMap<i64, usize> = BTreeMap::new();
