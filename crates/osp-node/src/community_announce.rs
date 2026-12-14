@@ -46,6 +46,15 @@
 //! ordinary distribution, the asker is among the 8 it announces to, ahead
 //! of those picked at random. A note never makes it fetch.
 //!
+//! **Peer recovery** (amended 2026-12-13, second, part 4), a variant behind
+//! `SimSettings::community_recover_early`. A file is due recovery's
+//! question as soon as it's wanted with no source but its authors' nodes,
+//! the first time: once no peer has been asked about it, its 30 minutes
+//! don't apply. Asked after the round's pulls and before its fetches, so
+//! a peer that says yes is asked for the file in the same round, the
+//! author's node after it. Once a peer was asked about it, the 30 minutes
+//! apply as before.
+//!
 //! None of it runs while copies are counted, or with
 //! `SimSettings::community_announce` off.
 
@@ -503,16 +512,20 @@ impl Core {
     /// `community`'s files due a recovery question at `now` (item 9):
     /// wanted new posts' files whose records came 30 minutes ago or more,
     /// with no peer but their authors' nodes known to hold them and no host
-    /// named. The newest first.
-    fn recovery_due(&self, community: &CommunityId, now: i64) -> Result<Vec<BlobHash>> {
+    /// named. With peer recovery on (amended 2026-12-13, second, part 4),
+    /// also such a file whose record came since, the first time: brought
+    /// forward once. The newest first, each with whether it's brought
+    /// forward.
+    fn recovery_due(&self, community: &CommunityId, now: i64) -> Result<Vec<(BlobHash, bool)>> {
         let candidates = self.db.recovery_candidates(
             community,
             now,
             now - self.new_for_ms(),
+            self.sim.community_recover_early,
             RECOVERY_LOOKAHEAD,
         )?;
         let mut due = Vec::new();
-        for blob in candidates {
+        for (blob, early) in candidates {
             let evidence = self.db.source_evidence(community, &blob, now)?;
             // No author's node counts, whatever it announced (ADR 0047,
             // amended 2026-12-13, second, part 2).
@@ -524,7 +537,7 @@ impl Core {
             {
                 continue;
             }
-            due.push(blob);
+            due.push((blob, early));
         }
         Ok(due)
     }
@@ -550,9 +563,11 @@ impl Core {
         // fallback, not a holder to find (amended 2026-12-13, second, part
         // 2).
         let mut authors_of = HashMap::new();
-        for blob in &due {
+        for (blob, _) in &due {
             authors_of.insert(*blob, self.blob_author_endpoints(community, blob)?);
         }
+        let early: Vec<BlobHash> = due.iter().filter(|(_, e)| *e).map(|(b, _)| *b).collect();
+        let due: Vec<BlobHash> = due.into_iter().map(|(b, _)| b).collect();
         for peer in pulled {
             let mut files = self.db.recovery_askable(community, peer, &due, now)?;
             files.retain(|b| !authors_of.get(b).is_some_and(|a| a.contains(peer)));
@@ -560,24 +575,33 @@ impl Core {
                 continue;
             }
             files.truncate(RECOVERY_FILES);
-            return self.ask_recovery(community, *peer, files, now).await;
+            return self
+                .ask_recovery(community, *peer, files, &early, now)
+                .await;
         }
         self.community_diag.announce(A::RecoveryUnasked, 1);
         Ok(())
     }
 
     /// Asks `peer`, from the media endpoint, which of `files` it holds for
-    /// `community`: those it does become announced sources of theirs.
+    /// `community`: those it does become announced sources of theirs. Those
+    /// in `early` are brought forward (part 4), counted apart.
     async fn ask_recovery(
         &self,
         community: &CommunityId,
         peer: EndpointId,
         files: Vec<BlobHash>,
+        early: &[BlobHash],
         now: i64,
     ) -> Result<()> {
         let diag = &self.community_diag;
         diag.announce(A::RecoveryQuestions, 1);
         diag.announce(A::RecoveryFilesAsked, files.len() as u64);
+        let brought = files.iter().filter(|b| early.contains(b)).count() as u64;
+        if brought > 0 {
+            diag.announce(A::RecoveryEarly, 1);
+            diag.announce(A::RecoveryEarlyFiles, brought);
+        }
         self.db.note_recovery_asked(community, &peer, &files, now)?;
         let req = CommunityRequest::Have {
             community: *community,
@@ -598,6 +622,9 @@ impl Core {
         for blob in &files {
             if held.contains(blob) {
                 diag.announce(A::RecoveryHeld, 1);
+                if early.contains(blob) {
+                    diag.announce(A::RecoveryEarlyHeld, 1);
+                }
                 self.take_announced(community, blob, &peer, now)?;
             } else {
                 diag.announce(A::RecoveryNotHeld, 1);

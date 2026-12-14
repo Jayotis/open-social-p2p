@@ -182,6 +182,11 @@ pub struct Spread {
     pub first_spread: bool,
     /// A holder's own first spread, a variant.
     pub holder_spread: bool,
+    /// Peer recovery, a variant (amended 2026-12-13, second, part 4):
+    /// recovery's question brought forward once a file. Off in runs before
+    /// it was built.
+    #[serde(default)]
+    pub recover_early: bool,
 }
 
 impl Default for Spread {
@@ -191,6 +196,7 @@ impl Default for Spread {
             announce: s.community_announce,
             first_spread: s.community_first_spread,
             holder_spread: s.community_holder_first_spread,
+            recover_early: s.community_recover_early,
         }
     }
 }
@@ -202,6 +208,7 @@ impl Spread {
             announce: false,
             first_spread: false,
             holder_spread: false,
+            recover_early: false,
         }
     }
 
@@ -211,6 +218,7 @@ impl Spread {
             community_announce: self.announce,
             community_first_spread: self.first_spread,
             community_holder_first_spread: self.holder_spread,
+            community_recover_early: self.recover_early,
             ..settings
         }
     }
@@ -219,10 +227,11 @@ impl Spread {
     pub fn describe(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "holders announce {}, the author's first spread {}, a holder's own {}",
+            "holders announce {}, the author's first spread {}, a holder's own {}, peer recovery {}",
             on(self.announce),
             on(self.first_spread),
-            on(self.holder_spread)
+            on(self.holder_spread),
+            on(self.recover_early)
         )
     }
 }
@@ -3223,6 +3232,13 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         a.notes_kept,
         a.notes_dropped
     );
+    if saved.spread.recover_early {
+        let _ = writeln!(
+            out,
+            "- Peer recovery (amended 2026-12-13, second, part 4): {} of the questions named a file brought forward, {} such files in all; {} of them said held.",
+            a.recovery_early, a.recovery_early_files, a.recovery_early_held
+        );
+    }
     let sent = |t: fn(&Hour) -> &CommunityTraffic| {
         hours
             .iter()

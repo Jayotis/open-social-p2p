@@ -70,6 +70,10 @@ struct SpreadArgs {
     /// variant.
     #[arg(long)]
     holder_spread: bool,
+    /// Peer recovery, a variant: a new post's file only its author's node
+    /// is known to hold is asked about at once, the first time.
+    #[arg(long)]
+    recover_early: bool,
 }
 
 impl SpreadArgs {
@@ -79,6 +83,7 @@ impl SpreadArgs {
             announce: d.announce && !self.no_announce,
             first_spread: d.first_spread && !self.no_first_spread,
             holder_spread: d.holder_spread || self.holder_spread,
+            recover_early: d.recover_early || self.recover_early,
         }
     }
 }

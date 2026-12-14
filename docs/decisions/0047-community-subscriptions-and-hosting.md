@@ -169,6 +169,16 @@ The corrections first: parts 1 to 3, with their node tests, in one change, then 
 
 Both new tests fail without the change.
 
+### As built: peer recovery, part 4 (2026-12-14)
+
+Behind `SimSettings::community_recover_early`, off by default; `osp-hosting`'s `--recover-early` turns it on for a run.
+
+- **Due at once, the first time.** A wanted new post's file with no known source but its authors' nodes and no named host is due recovery's question in the round its record came, as long as no peer has been asked about it yet (`community_recovery_asks` has no row for it). Once one has, the file is due only 30 minutes after its record came, as before. The rows last as long as a post is new, so the once holds for the file's whole time as a new post.
+- **Asked as recovery asks.** The same question, after the round's pulls and before its fetches, to the first peer pulled that may be asked about the file and isn't its author's node, naming up to 8 files due, the newest first. A yes makes the peer an announced source, so the round's fetch asks it before the author's node.
+- **Counted apart:** questions that named a file brought forward, those files, and those the peer said it holds (`recovery_early`, `recovery_early_files`, `recovery_early_held`). `osp-hosting`'s report gives them when the switch is on.
+
+**Node test.** `community_recover_early`: Alice's, Bob's, Dan's and Kim's nodes, only Kim's with the switch on. Kim's node misses Bob's and Dan's announcements of a; back, its first round asks Bob or Dan, and a comes from the one that said yes, with Alice's node, online, not asked. b, held by nobody else, is asked about and comes from Alice's node in the same round. c, which Bob's and Dan's nodes let go, with Alice's node away: asked about at once, not again 10 minutes later, and again once 30 minutes have passed since its record came. It fails with the switch off, and with the question brought forward every round instead of once.
+
 ## Amendment (2026-12-13): holders announce, inside the community
 
 **Decided by the maintainer on 2026-12-13.** Not built yet. It comes from part 1's two runs on 441f0d3, after the bound, read with the maintainer, who added an outside review's suggestions. The maintainer's [decisions](#the-maintainers-decisions-2026-12-13), [review](#the-maintainers-review-2026-12-13), [answers](#the-maintainers-answers-2026-12-13) and [clarifications](#the-maintainers-clarifications-2026-12-13) of the same day are all in this version. Part 1 is the principle; part 2 is the change it brings to stage 4. The numbers in part 2 are starting values for the small worlds to choose, as before.

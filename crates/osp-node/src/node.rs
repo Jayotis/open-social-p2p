@@ -276,6 +276,12 @@ pub struct SimSettings {
     /// 2026-12-13). On, as built; off, the node does as before the
     /// amendment: the comparison.
     pub community_announce: bool,
+    /// Peer recovery, a variant (ADR 0047, amended 2026-12-13, second, part
+    /// 4): a wanted new post's file with no known source but its authors'
+    /// nodes is due recovery's question at once, the first time, rather
+    /// than 30 minutes after its record came. Off, as built; the
+    /// comparison's runs turn it on.
+    pub community_recover_early: bool,
     /// The longest random wait before a hosting notification goes, after
     /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
     /// Tests set none.
@@ -401,6 +407,7 @@ impl Default for SimSettings {
             community_fill_for: crate::community_fill::FILL_FOR,
             community_hosting_notes: true,
             community_announce: true,
+            community_recover_early: false,
             community_hosting_delay: Duration::from_secs(60 * 60),
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
