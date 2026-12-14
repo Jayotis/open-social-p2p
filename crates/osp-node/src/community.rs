@@ -28,7 +28,7 @@ pub use crate::community_diag::{
     Fills, Hosting, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch,
     TryFailure,
 };
-pub use crate::community_traffic::CommunityTraffic;
+pub use crate::community_traffic::{CommunityTraffic, Refusals};
 pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};

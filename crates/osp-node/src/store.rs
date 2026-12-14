@@ -64,7 +64,7 @@ use tracing::{debug, info, warn};
 use crate::{
     busy::{CloseWatch, PeerBusy},
     community_first_spread::{self as first_spread, FIRST_SPREAD_MS, HOLDER_FIRST_MS, Spread},
-    community_traffic::FirstSpread,
+    community_traffic::{FirstSpread, Refused},
     config::{ServingConfig, StorageConfig, SwarmConfig},
     db::{BlobClass, BlobHold, Db, ServingList, day_of, now_ms, partners::Way},
     health,
@@ -2597,6 +2597,8 @@ async fn enforce_serving_rules(
     traffic: Arc<crate::community_traffic::Counters>,
 ) {
     let mut peers: HashMap<u64, Option<EndpointId>> = HashMap::new();
+    // The upload cap in bytes a second, for the refusals' diagnostic.
+    let cap_bytes_per_sec = pacer.as_ref().map(|p| p.bytes_per_sec);
     // Transfers to stop, by connection and request: the next go-ahead each
     // asks for is refused, which ends it.
     let stopping: Arc<Mutex<HashSet<(u64, u64)>>> = Arc::default();
@@ -2684,6 +2686,9 @@ async fn enforce_serving_rules(
                     msg.tx.send(Err(AbortReason::Permission)).await.ok();
                     continue;
                 }
+                if pacer.is_some() {
+                    traffic.refused(Refused::PacedBytes, msg.inner.size);
+                }
                 match pacer.as_mut().map(|p| p.wait_for(msg.inner.size)) {
                     // Waiting here would hold up every other request.
                     Some(wait) if !wait.is_zero() => {
@@ -2750,9 +2755,10 @@ async fn enforce_serving_rules(
                 Spread::Holder { .. } => traffic.first_spread(FirstSpread::HolderOverCopies),
                 Spread::Ordinary => {}
             }
+            traffic.refused(Refused::FileCopies, 1);
             answer.send(Err(AbortReason::RateLimited)).await.ok();
             if let Some(peer) = peer {
-                peers::record(&db, &public_of(&db, peer), Event::RefusedBusy);
+                note_peer(&db, &traffic, peer, Event::RefusedBusy);
             }
             continue;
         }
@@ -2771,9 +2777,10 @@ async fn enforce_serving_rules(
                 None => {
                     debug!(?peer, hash = %hash.fmt_short(), "busy: the file's share of the first spreads' places is in use");
                     traffic.first_spread(FirstSpread::OverShare);
+                    traffic.refused(Refused::FirstSpreadShare, 1);
                     answer.send(Err(AbortReason::RateLimited)).await.ok();
                     if let Some(peer) = peer {
-                        peers::record(&db, &public_of(&db, peer), Event::RefusedBusy);
+                        note_peer(&db, &traffic, peer, Event::RefusedBusy);
                     }
                     continue;
                 }
@@ -2785,28 +2792,59 @@ async fn enforce_serving_rules(
             Spread::Ordinary => {}
         }
         let keep = places.kept.clone();
+        let (all_places, strangers_places) = places.large.limits();
         let db = db.clone();
         let stopping = stopping.clone();
         let traffic = traffic.clone();
         tokio::spawn(async move {
+            let asked = Instant::now();
+            let paced_before = traffic.refusal_count(Refused::PacedBytes);
             let held = match key {
                 // Places kept for the node's transfer of another part of
                 // the blob come first, if there are any or once there are:
                 // that transfer may not have ended yet.
                 Some(key) => tokio::select! {
                     biased;
-                    held = keep.taken(key) => Some(held),
+                    held = keep.taken(key) => {
+                        traffic.refused(Refused::KeptTaken, 1);
+                        Ok(held)
+                    }
                     held = take_places(needed) => held,
                 },
                 None => take_places(needed).await,
             };
-            let Some(held) = held else {
-                debug!(?peer, "busy: refused a blob request");
-                answer.send(Err(AbortReason::RateLimited)).await.ok();
-                if let Some(peer) = peer {
-                    peers::record(&db, &public_of(&db, peer), Event::RefusedBusy);
+            let held = match held {
+                Ok(held) => {
+                    let waited = asked.elapsed();
+                    if waited >= Duration::from_millis(100) {
+                        traffic.refused(Refused::Waited, 1);
+                        traffic.refused(Refused::WaitedMs, waited.as_millis() as u64);
+                    }
+                    held
                 }
-                return;
+                Err(full) => {
+                    debug!(?peer, ?full, "busy: refused a blob request");
+                    // A diagnostic: which limit was full, and what was free.
+                    traffic.refused(full.refused(), 1);
+                    let free = |limit: &Semaphore| limit.available_permits() as u64;
+                    traffic.refused(Refused::FreeAll, free(&all_places));
+                    traffic.refused(Refused::FreeStrangers, free(&strangers_places));
+                    traffic.refused(Refused::Kept, keep.len() as u64);
+                    if let Some(per_sec) = cap_bytes_per_sec {
+                        let sent = traffic.refusal_count(Refused::PacedBytes) - paced_before;
+                        let could = (per_sec * asked.elapsed().as_secs_f64()) as u64;
+                        traffic.refused(Refused::WaitSentBytes, sent);
+                        traffic.refused(Refused::WaitCapBytes, could);
+                        if sent as f64 >= 0.9 * could as f64 {
+                            traffic.refused(Refused::UploadFull, 1);
+                        }
+                    }
+                    answer.send(Err(AbortReason::RateLimited)).await.ok();
+                    if let Some(peer) = peer {
+                        note_peer(&db, &traffic, peer, Event::RefusedBusy);
+                    }
+                    return;
+                }
             };
             if answer.send(Ok(())).await.is_ok() {
                 // The channel closes when the transfer ends; the places
@@ -2909,7 +2947,7 @@ async fn enforce_serving_rules(
                     debug!("noting what was served: {e:#}");
                 }
                 if let (Some(peer), Some(bytes)) = (peer, sent) {
-                    peers::record(&db, &public_of(&db, peer), Event::Served { bytes });
+                    note_peer(&db, &traffic, peer, Event::Served { bytes });
                 }
                 if let (true, Some(hash), Some(peer), Some(bytes)) = (completed, served, peer, sent)
                     && let Err(e) = note_served_partner(&db, &to_blob_hash(hash), peer, bytes)
@@ -2918,7 +2956,7 @@ async fn enforce_serving_rules(
                 }
                 // The node may ask for another part of the blob now.
                 if part && let Some(key) = key {
-                    keep.keep(key, held);
+                    keep.keep(key, held, traffic);
                 }
             }
         });
@@ -2992,8 +3030,14 @@ struct Kept {
 }
 
 impl KeptPlaces {
-    /// Keeps `held` for `key` for `KEEP_PLACES`, then gives them back.
-    fn keep(&self, key: (EndpointId, Hash), held: Vec<OwnedSemaphorePermit>) {
+    /// Keeps `held` for `key` for `KEEP_PLACES`, then gives them back,
+    /// counting those given back unused in `traffic`.
+    fn keep(
+        &self,
+        key: (EndpointId, Hash),
+        held: Vec<OwnedSemaphorePermit>,
+        traffic: Arc<crate::community_traffic::Counters>,
+    ) {
         static KEPT: AtomicU64 = AtomicU64::new(0);
         let number = KEPT.fetch_add(1, Ordering::Relaxed);
         self.lock().insert(key, (number, held));
@@ -3005,8 +3049,14 @@ impl KeptPlaces {
             // Unless they were taken, and maybe kept again since.
             if kept.get(&key).is_some_and(|(n, _)| *n == number) {
                 kept.remove(&key);
+                traffic.refused(Refused::KeptUnused, 1);
             }
         });
+    }
+
+    /// How many transfers' places are kept now.
+    fn len(&self) -> usize {
+        self.lock().len()
     }
 
     fn take(&self, key: &(EndpointId, Hash)) -> Option<Vec<OwnedSemaphorePermit>> {
@@ -3069,7 +3119,7 @@ impl Places {
     /// transfers, and the one the first spreads share. `None` if as many of
     /// its transfers are in progress as its even share of those places
     /// allows.
-    fn first_spread(&mut self, hash: Hash) -> Option<Vec<Arc<Semaphore>>> {
+    fn first_spread(&mut self, hash: Hash) -> Option<Vec<(Limit, Arc<Semaphore>)>> {
         // Forget files with nothing in progress or waiting.
         self.spreading
             .retain(|_, transfers| Arc::strong_count(transfers) > 1);
@@ -3080,13 +3130,22 @@ impl Places {
             .entry(hash)
             .or_insert_with(|| Arc::new(Semaphore::new(Semaphore::MAX_PERMITS)));
         let in_progress = Semaphore::MAX_PERMITS - transfers.available_permits();
-        (in_progress < first_spread::share(places, files))
-            .then(|| vec![transfers.clone(), together])
+        (in_progress < first_spread::share(places, files)).then(|| {
+            vec![
+                (Limit::FirstSpread, transfers.clone()),
+                (Limit::FirstSpread, together),
+            ]
+        })
     }
 
     /// The limits a request from `peer` needs a place in, in the order to
     /// take them. A `small` one needs only a small place, besides its node's.
-    fn needed(&mut self, peer: Option<EndpointId>, small: bool, db: &Db) -> Vec<Arc<Semaphore>> {
+    fn needed(
+        &mut self,
+        peer: Option<EndpointId>,
+        small: bool,
+        db: &Db,
+    ) -> Vec<(Limit, Arc<Semaphore>)> {
         // Forget nodes with nothing in progress or waiting.
         self.per_node
             .retain(|_, limit| Arc::strong_count(limit) > 1);
@@ -3094,17 +3153,44 @@ impl Places {
             .per_node
             .entry(peer)
             .or_insert_with(|| Arc::new(Semaphore::new(MAX_TRANSFERS_PER_NODE)));
-        let mut needed = vec![own.clone()];
+        let mut needed = vec![(Limit::PerAsker, own.clone())];
         if small {
-            needed.push(self.small.clone());
+            needed.push((Limit::Small, self.small.clone()));
             return needed;
         }
         let (all, strangers) = self.large.limits();
         if !is_follower_or_device(db, peer) {
-            needed.push(strangers);
+            needed.push((Limit::Strangers, strangers));
         }
-        needed.push(all);
+        needed.push((Limit::All, all));
         needed
+    }
+}
+
+/// Which of the transfer limits a place is taken in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    /// The asking endpoint's own (`MAX_TRANSFERS_PER_NODE`).
+    PerAsker,
+    Small,
+    /// A file's in its first spread, or theirs together.
+    FirstSpread,
+    /// The strangers' half of the large places.
+    Strangers,
+    /// All the large places.
+    All,
+}
+
+impl Limit {
+    /// The refusals' count for a request refused as this limit stayed full.
+    fn refused(self) -> Refused {
+        match self {
+            Self::PerAsker => Refused::PerAsker,
+            Self::Small => Refused::Small,
+            Self::FirstSpread => Refused::FirstSpreadPlaces,
+            Self::Strangers => Refused::Strangers,
+            Self::All => Refused::All,
+        }
     }
 }
 
@@ -3299,17 +3385,38 @@ fn transfer_places(mbps: f64) -> usize {
     places.clamp(MIN_TRANSFERS, MAX_TRANSFERS)
 }
 
-/// Waits up to `BUSY_WAIT` for a place in each limit. `None` if one stayed
-/// full. The places are given back when the permits are dropped.
-async fn take_places(needed: Vec<Arc<Semaphore>>) -> Option<Vec<OwnedSemaphorePermit>> {
+/// Waits up to `BUSY_WAIT` for a place in each limit. If one stayed full,
+/// which. The places are given back when the permits are dropped.
+async fn take_places(
+    needed: Vec<(Limit, Arc<Semaphore>)>,
+) -> Result<Vec<OwnedSemaphorePermit>, Limit> {
+    // The limit being waited on, for a refusal.
+    let mut waiting = needed.first().map_or(Limit::All, |(limit, _)| *limit);
     let all = async {
         let mut held = Vec::new();
-        for limit in needed {
-            held.push(limit.acquire_owned().await.ok()?);
+        for (limit, places) in needed {
+            waiting = limit;
+            held.push(places.acquire_owned().await.map_err(|_| limit)?);
         }
-        Some(held)
+        Ok(held)
     };
-    tokio::time::timeout(BUSY_WAIT, all).await.ok().flatten()
+    let held = tokio::time::timeout(BUSY_WAIT, all).await;
+    held.unwrap_or(Err(waiting))
+}
+
+/// Notes `event` in the peers table for the node `peer` serves for,
+/// counting the write and its time in `traffic` (a diagnostic).
+fn note_peer(
+    db: &Db,
+    traffic: &crate::community_traffic::Counters,
+    peer: EndpointId,
+    event: Event,
+) {
+    let started = Instant::now();
+    let new = peers::record(db, &public_of(db, peer), event);
+    traffic.refused(Refused::PeerWrites, 1);
+    traffic.refused(Refused::PeerWritesNew, u64::from(new));
+    traffic.refused(Refused::PeerWriteUs, started.elapsed().as_micros() as u64);
 }
 
 pub(crate) fn is_follower_or_device(db: &Db, peer: Option<EndpointId>) -> bool {
@@ -3734,6 +3841,34 @@ mod tests {
         assert!(places.first_spread(b).is_none(), "b has its share of 1");
         drop(a2);
         let _a3 = take_places(places.first_spread(a).unwrap()).await.unwrap();
+    }
+
+    /// A request refused after its wait says which limit stayed full, and
+    /// gives back the places it had taken; places kept for a part's next
+    /// request and never asked for are counted as given back unused.
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_names_the_limit_that_stayed_full() {
+        let own = Arc::new(Semaphore::new(2));
+        let strangers = Arc::new(Semaphore::new(0));
+        let all = Arc::new(Semaphore::new(8));
+        let needed = vec![
+            (Limit::PerAsker, own.clone()),
+            (Limit::Strangers, strangers),
+            (Limit::All, all.clone()),
+        ];
+        assert_eq!(take_places(needed).await.unwrap_err(), Limit::Strangers);
+        assert_eq!(own.available_permits(), 2, "its own place is given back");
+        assert_eq!(Limit::Strangers.refused(), Refused::Strangers);
+
+        let traffic = Arc::new(crate::community_traffic::Counters::default());
+        let held = take_places(vec![(Limit::All, all)]).await.unwrap();
+        let kept = KeptPlaces::default();
+        let key = (SecretKey::generate().public(), Hash::new(b"a"));
+        kept.keep(key, held, traffic.clone());
+        assert_eq!(kept.len(), 1);
+        tokio::time::sleep(KEEP_PLACES + Duration::from_millis(10)).await;
+        assert_eq!(kept.len(), 0);
+        assert_eq!(traffic.now().refusals.kept_unused, 1);
     }
 
     #[test]

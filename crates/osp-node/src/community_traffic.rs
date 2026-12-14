@@ -5,7 +5,9 @@
 //! it (`Node::community_traffic`) to tell whose upload a community leans on.
 //! Answers and notifications are counted at their encoded size, files at
 //! the payload sent. With them, what the node's fetches cost in
-//! connections: those opened, and those it couldn't make.
+//! connections: those opened, and those it couldn't make. And, a
+//! diagnostic, why the node's server refused files as busy and what it had
+//! free then (`Refusals`).
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -61,6 +63,177 @@ pub struct CommunityTraffic {
     pub holder_spread_taken: u64,
     #[serde(default)]
     pub holder_spread_over_copies: u64,
+    /// Why file requests were refused as busy (a diagnostic).
+    #[serde(default)]
+    pub refusals: Refusals,
+}
+
+/// Why the node's server refused requests for files as busy, and what it
+/// had free then: a diagnostic of what serving costs when the nodes asking
+/// come from viewing endpoints (ADR 0047, 2026-12-14). It changes nothing
+/// the server does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusals {
+    /// Refused at once: the file's copies for the hour were sent, or its
+    /// share of the first spreads' places was in use.
+    pub file_copies: u64,
+    pub first_spread_share: u64,
+    /// Refused after waiting `BUSY_WAIT` for places, by the limit still full
+    /// then: the asking endpoint's own, a small request's, the first
+    /// spreads', the strangers' half of the large places, or all of them.
+    pub per_asker: u64,
+    pub small: u64,
+    pub first_spread_places: u64,
+    pub strangers: u64,
+    pub all: u64,
+    /// At those refusals after a wait, summed: the large places free then,
+    /// all and the strangers', and those kept for a part's next request
+    /// (`KEEP_PLACES`).
+    pub free_all: u64,
+    pub free_strangers: u64,
+    pub kept: u64,
+    /// With an upload cap, at those refusals after a wait: the bytes the
+    /// cap let out during the wait and the bytes it would have, summed, and
+    /// the refusals during which it let out at least 90% of them.
+    pub wait_sent_bytes: u64,
+    pub wait_cap_bytes: u64,
+    pub upload_full: u64,
+    /// With an upload cap, every byte it let out.
+    pub paced_bytes: u64,
+    /// Places kept for a part's next request: taken by it, and given back
+    /// unused.
+    pub kept_taken: u64,
+    pub kept_unused: u64,
+    /// Requests that waited for places and got them, and their waits, ms.
+    pub waited: u64,
+    pub waited_ms: u64,
+    /// The peers table written for serving: writes, those for an endpoint
+    /// it had no row for, and the time they took, µs.
+    pub peer_writes: u64,
+    pub peer_writes_new: u64,
+    pub peer_write_us: u64,
+}
+
+/// One of `Refusals`' counts, by its place in them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refused {
+    FileCopies,
+    FirstSpreadShare,
+    PerAsker,
+    Small,
+    FirstSpreadPlaces,
+    Strangers,
+    All,
+    FreeAll,
+    FreeStrangers,
+    Kept,
+    WaitSentBytes,
+    WaitCapBytes,
+    UploadFull,
+    PacedBytes,
+    KeptTaken,
+    KeptUnused,
+    Waited,
+    WaitedMs,
+    PeerWrites,
+    PeerWritesNew,
+    PeerWriteUs,
+}
+
+const REFUSALS: usize = Refused::PeerWriteUs as usize + 1;
+
+impl Refusals {
+    fn from_counts(c: [u64; REFUSALS]) -> Self {
+        let [
+            file_copies,
+            first_spread_share,
+            per_asker,
+            small,
+            first_spread_places,
+            strangers,
+            all,
+            free_all,
+            free_strangers,
+            kept,
+            wait_sent_bytes,
+            wait_cap_bytes,
+            upload_full,
+            paced_bytes,
+            kept_taken,
+            kept_unused,
+            waited,
+            waited_ms,
+            peer_writes,
+            peer_writes_new,
+            peer_write_us,
+        ] = c;
+        Self {
+            file_copies,
+            first_spread_share,
+            per_asker,
+            small,
+            first_spread_places,
+            strangers,
+            all,
+            free_all,
+            free_strangers,
+            kept,
+            wait_sent_bytes,
+            wait_cap_bytes,
+            upload_full,
+            paced_bytes,
+            kept_taken,
+            kept_unused,
+            waited,
+            waited_ms,
+            peer_writes,
+            peer_writes_new,
+            peer_write_us,
+        }
+    }
+
+    fn counts(&self) -> [u64; REFUSALS] {
+        [
+            self.file_copies,
+            self.first_spread_share,
+            self.per_asker,
+            self.small,
+            self.first_spread_places,
+            self.strangers,
+            self.all,
+            self.free_all,
+            self.free_strangers,
+            self.kept,
+            self.wait_sent_bytes,
+            self.wait_cap_bytes,
+            self.upload_full,
+            self.paced_bytes,
+            self.kept_taken,
+            self.kept_unused,
+            self.waited,
+            self.waited_ms,
+            self.peer_writes,
+            self.peer_writes_new,
+            self.peer_write_us,
+        ]
+    }
+
+    /// What was counted between `earlier` and this.
+    pub fn since(&self, earlier: &Self) -> Self {
+        let (now, then) = (self.counts(), earlier.counts());
+        Self::from_counts(std::array::from_fn(|i| now[i].saturating_sub(then[i])))
+    }
+
+    /// This and `other` together.
+    pub fn plus(&self, other: &Self) -> Self {
+        let (a, b) = (self.counts(), other.counts());
+        Self::from_counts(std::array::from_fn(|i| a[i] + b[i]))
+    }
+
+    /// Refused after a wait for places, whatever the limit.
+    pub fn after_wait(&self) -> u64 {
+        self.per_asker + self.small + self.first_spread_places + self.strangers + self.all
+    }
 }
 
 impl CommunityTraffic {
@@ -97,6 +270,7 @@ impl CommunityTraffic {
             holder_spread_over_copies: self
                 .holder_spread_over_copies
                 .saturating_sub(earlier.holder_spread_over_copies),
+            refusals: self.refusals.since(&earlier.refusals),
         }
     }
 
@@ -123,6 +297,7 @@ impl CommunityTraffic {
             holder_spread_taken: self.holder_spread_taken + other.holder_spread_taken,
             holder_spread_over_copies: self.holder_spread_over_copies
                 + other.holder_spread_over_copies,
+            refusals: self.refusals.plus(&other.refusals),
         }
     }
 }
@@ -144,6 +319,7 @@ pub(crate) struct Counters {
     connects: AtomicU64,
     connects_failed: AtomicU64,
     first_spread: [AtomicU64; 5],
+    refusals: [AtomicU64; REFUSALS],
 }
 
 /// What became of a stranger's request for a file in its first spread.
@@ -201,6 +377,16 @@ impl Counters {
         self.first_spread[what as usize].fetch_add(1, Relaxed);
     }
 
+    /// Adds `n` to one of the refusals' counts.
+    pub(crate) fn refused(&self, what: Refused, n: u64) {
+        self.refusals[what as usize].fetch_add(n, Relaxed);
+    }
+
+    /// One of the refusals' counts as it is now.
+    pub(crate) fn refusal_count(&self, what: Refused) -> u64 {
+        self.refusals[what as usize].load(Relaxed)
+    }
+
     pub(crate) fn blob(&self, sent: Sent, bytes: u64) {
         match sent {
             Sent::Check => {
@@ -242,6 +428,9 @@ impl Counters {
             holder_spread_taken: self.first_spread[FirstSpread::HolderTaken as usize].load(Relaxed),
             holder_spread_over_copies: self.first_spread[FirstSpread::HolderOverCopies as usize]
                 .load(Relaxed),
+            refusals: Refusals::from_counts(std::array::from_fn(|i| {
+                self.refusals[i].load(Relaxed)
+            })),
         }
     }
 }
@@ -287,10 +476,22 @@ mod tests {
                 first_spread_over_share: 1,
                 holder_spread_taken: 0,
                 holder_spread_over_copies: 0,
+                refusals: Refusals::default(),
             }
         );
         c.have(10);
+        c.refused(Refused::Strangers, 1);
+        c.refused(Refused::PeerWriteUs, 250);
         let d = c.now().since(&first);
         assert_eq!((d.have_bytes, d.haves, d.media_bytes), (10, 1, 0));
+        assert_eq!(
+            (
+                d.refusals.strangers,
+                d.refusals.peer_write_us,
+                d.refusals.all
+            ),
+            (1, 250, 0)
+        );
+        assert_eq!(d.refusals.plus(&d.refusals).after_wait(), 2);
     }
 }
