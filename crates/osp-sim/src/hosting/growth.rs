@@ -1085,6 +1085,73 @@ pub struct Saved {
     /// (ADR 0047, amended 2026-12-13): none in runs before it was kept.
     #[serde(default)]
     pub first_known: Vec<(u32, String)>,
+    /// Each post over its life, by its index (the second amendment of
+    /// 2026-12-13, what's measured): none in runs before it was kept.
+    #[serde(default)]
+    pub post_life: BTreeMap<usize, PostLife>,
+}
+
+/// The stages of a post's life its copies are counted in: the first half
+/// hour, to 3 hours (the first spread), to a day, and after.
+const LIFE_STAGES: usize = 4;
+
+/// The stage of a post's life a copy `age_ms` after it came in.
+fn life_stage(age_ms: i64) -> usize {
+    if age_ms < HOUR_MS / 2 {
+        0
+    } else if age_ms < 3 * HOUR_MS {
+        1
+    } else if age_ms < 24 * HOUR_MS {
+        2
+    } else {
+        3
+    }
+}
+
+/// Checked holders at the author's node, as counted: fewer than 3, then
+/// fewer than 16 (the author's help's `FIRST_CHECKED` and the 16 it may
+/// name a file a day), then 16 or more.
+fn checked_class(checked: usize) -> usize {
+    match checked {
+        0..3 => 0,
+        3..16 => 1,
+        _ => 2,
+    }
+}
+
+/// One post over its life (ADR 0047, the second amendment of 2026-12-13,
+/// what's measured), as the harness saw it. Copies are whole copies to
+/// the run's nodes, the sampling nodes' apart, counted at the end of the
+/// round they came in.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PostLife {
+    /// Its author's node's copies, and every node's, by stage of its life
+    /// (`life_stage`).
+    pub author: [u32; LIFE_STAGES],
+    pub all: [u32; LIFE_STAGES],
+    /// Of its author's node's, those to fetches that knew another holder.
+    pub author_known_other: u32,
+    /// Its author's node's copies, and every node's, by the checked holders
+    /// the author's node had then (`checked_class`).
+    pub author_by_checked: [u32; 3],
+    pub all_by_checked: [u32; 3],
+    /// Minutes from the post until its author's node had checked 3 holders'
+    /// copies, and 16, if it did.
+    pub checked_3_min: Option<u32>,
+    pub checked_16_min: Option<u32>,
+    /// Minutes from the post to the first round's end at which half, and
+    /// 95%, of the subscribers online that had joined before it held it
+    /// (its author apart), if one did: part 8's worlds only.
+    pub half_min: Option<u32>,
+    pub most_min: Option<u32>,
+    /// Whether any subscriber online at a round's end had joined before it:
+    /// a post none had is left out of its times.
+    pub had_subscribers: bool,
+}
+
+/// Minutes from `from_ms` to `to_ms`.
+fn minutes_between(from_ms: i64, to_ms: i64) -> u32 {
+    u32::try_from((to_ms - from_ms).max(0) / (HOUR_MS / 60)).unwrap_or(u32::MAX)
 }
 
 /// How long after a post a first known source counts.
@@ -1224,6 +1291,9 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut last_reachable: Vec<Vec<usize>> = Vec::new();
     let mut follow = Follow::new(s.scarcity != Scarcity::A);
     let mut first_known_seen: HashSet<(usize, usize)> = HashSet::new();
+    // Each file's holders whose copies its author's node checked and
+    // passed, as its decisions tell (`PostLife`).
+    let mut checked: HashMap<usize, HashSet<EndpointId>> = HashMap::new();
     let mut uses = Uses::default();
     let mut open_rng = Rng::new(s.seed ^ OPEN_SEED);
     // The day's opens, by the round of the day they're due in: who opens,
@@ -1504,6 +1574,35 @@ pub async fn run(s: &Settings) -> Result<String> {
             }
             for (by, p) in peers.iter().enumerate() {
                 for d in p.node.take_community_decisions() {
+                    // A holder's copy checked by the file's author's node.
+                    if let CommunityDecision::AnnouncerChecked {
+                        blob,
+                        announcer,
+                        passed: Some(passed),
+                        at_ms,
+                        ..
+                    } = &d
+                        && let Some(&f) = by_blob.get(blob)
+                        && by == saved.files[f].author
+                    {
+                        let set = checked.entry(f).or_default();
+                        if *passed {
+                            set.insert(*announcer);
+                        } else {
+                            set.remove(announcer);
+                        }
+                        let n = set.len();
+                        let posted = saved.files[f].posted_ms;
+                        let life = saved.post_life.entry(f).or_default();
+                        if n >= 3 {
+                            life.checked_3_min
+                                .get_or_insert(minutes_between(posted, *at_ms));
+                        }
+                        if n >= 16 {
+                            life.checked_16_min
+                                .get_or_insert(minutes_between(posted, *at_ms));
+                        }
+                    }
                     if let CommunityDecision::Fetch { blob, copies, .. } = &d
                         && let Some(&f) = by_blob.get(blob)
                     {
@@ -1573,7 +1672,22 @@ pub async fn run(s: &Settings) -> Result<String> {
                     };
                     // Its author's copies, by half hour since posting.
                     let file = &saved.files[f];
-                    let half = (osp_proto::clock::now_ms() - file.posted_ms) / (HOUR_MS / 2);
+                    let age_ms = osp_proto::clock::now_ms() - file.posted_ms;
+                    {
+                        let by_author = n == file.author;
+                        let class = checked_class(checked.get(&f).map_or(0, HashSet::len));
+                        let stage = life_stage(age_ms);
+                        let life = saved.post_life.entry(f).or_default();
+                        life.all[stage] += 1;
+                        life.all_by_checked[class] += 1;
+                        if by_author {
+                            life.author[stage] += 1;
+                            life.author_by_checked[class] += 1;
+                            life.author_known_other += u32::from(s.known_others > 0);
+                        }
+                    }
+                    let file = &saved.files[f];
+                    let half = age_ms / (HOUR_MS / 2);
                     if n == file.author
                         && let Ok(half) = usize::try_from(half)
                         && half < SPREAD_HALF_HOURS
@@ -1630,6 +1744,41 @@ pub async fn run(s: &Settings) -> Result<String> {
                 seen.round_end(now + ROUND_MS, &held_now, &saved.files, |n| {
                     newcomers.get(&n).map(|c| c.joined_ms)
                 });
+                // Each post's time to half, and to 95%, of the subscribers.
+                let end = now + ROUND_MS;
+                for (f, file) in saved.files.iter().enumerate() {
+                    if file.posted_ms > end {
+                        continue;
+                    }
+                    let life = saved.post_life.entry(f).or_default();
+                    if life.most_min.is_some() {
+                        continue;
+                    }
+                    let (mut eligible, mut holding) = (0usize, 0usize);
+                    for (&n, has) in &held_now {
+                        if n == file.author
+                            || newcomers
+                                .get(&n)
+                                .is_none_or(|c| c.joined_ms >= file.posted_ms)
+                        {
+                            continue;
+                        }
+                        eligible += 1;
+                        holding += usize::from(has.contains(&f));
+                    }
+                    if eligible == 0 {
+                        continue;
+                    }
+                    life.had_subscribers = true;
+                    let share = holding as f64 / eligible as f64;
+                    if share >= 0.5 {
+                        life.half_min
+                            .get_or_insert(minutes_between(file.posted_ms, end));
+                    }
+                    if share >= 0.95 {
+                        life.most_min = Some(minutes_between(file.posted_ms, end));
+                    }
+                }
             }
         }
 
@@ -3437,6 +3586,155 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
     );
     first_known(out, saved);
     spread_table(out, saved, hours);
+    post_life_section(out, saved, hours);
+}
+
+/// Each post over its life (ADR 0047, the second amendment of 2026-12-13,
+/// what's measured): its author's node's part of its copies at each stage
+/// of its life, and with the author's help by the holders it had checked;
+/// the copies to fetches that knew another holder; and how soon it reached
+/// half, and 95%, of the subscribers. Over the posts with a day left in
+/// the run, Alice's apart from the other authors'.
+fn post_life_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
+    if saved.post_life.is_empty() {
+        return;
+    }
+    let last = hours.iter().map(|h| h.hour).max().unwrap_or(0);
+    let groups: [(&str, Vec<usize>); 2] = [true, false].map(|alices| {
+        let posts = saved
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                (f.author == ALICE) == alices
+                    && !f.case_only
+                    && f.posted_hour >= 0
+                    && f.posted_hour + 24 <= last
+            })
+            .map(|(i, _)| i)
+            .collect();
+        (if alices { "Alice's" } else { "Other authors'" }, posts)
+    });
+    let lives = |posts: &[usize]| -> Vec<PostLife> {
+        posts
+            .iter()
+            .map(|f| saved.post_life.get(f).cloned().unwrap_or_default())
+            .collect()
+    };
+    let part = |author: u32, all: u32| {
+        format!("{author} of {all} ({})", pct(author as usize, all as usize))
+    };
+    let _ = writeln!(
+        out,
+        "\nEach post over its life, the posts with a day left in the run: its author's node's whole copies of it to subscribers, of all the copies of it, by its age when they came in.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Posts | First half hour | To 3 hours | To a day | After | Copies to fetches that knew another holder |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+    for (name, posts) in &groups {
+        let lives = lives(posts);
+        let mut author = [0u32; LIFE_STAGES];
+        let mut all = [0u32; LIFE_STAGES];
+        let mut known = 0;
+        for l in &lives {
+            for i in 0..LIFE_STAGES {
+                author[i] += l.author[i];
+                all[i] += l.all[i];
+            }
+            known += l.author_known_other;
+        }
+        let total: u32 = author.iter().sum();
+        let _ = writeln!(
+            out,
+            "| {name}, {} | {} | {} | {} | {} | {} |",
+            posts.len(),
+            part(author[0], all[0]),
+            part(author[1], all[1]),
+            part(author[2], all[2]),
+            part(author[3], all[3]),
+            part(known, total)
+        );
+    }
+    // With the author's help: by the holders its node had checked then.
+    if saved
+        .post_life
+        .values()
+        .any(|l| l.checked_3_min.is_some() || l.all_by_checked[1..].iter().any(|&c| c > 0))
+    {
+        let _ = writeln!(
+            out,
+            "\nWith the author's help, the same copies by the holders' copies its author's node had checked and passed when they came in; and the minutes from the post until it had 3, and 16, median and 90th percentile, with the posts that never had them.\n"
+        );
+        let _ = writeln!(
+            out,
+            "| Posts | Fewer than 3 checked | 3 to 15 | 16 or more | To 3 checked | To 16 checked |"
+        );
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+        for (name, posts) in &groups {
+            let lives = lives(posts);
+            let mut author = [0u32; 3];
+            let mut all = [0u32; 3];
+            for l in &lives {
+                for i in 0..3 {
+                    author[i] += l.author_by_checked[i];
+                    all[i] += l.all_by_checked[i];
+                }
+            }
+            let _ = writeln!(
+                out,
+                "| {name}, {} | {} | {} | {} | {} | {} |",
+                posts.len(),
+                part(author[0], all[0]),
+                part(author[1], all[1]),
+                part(author[2], all[2]),
+                minutes_quantiles(lives.iter().map(|l| l.checked_3_min)),
+                minutes_quantiles(lives.iter().map(|l| l.checked_16_min))
+            );
+        }
+    }
+    // Part 8's worlds: how soon each post reached the subscribers.
+    if saved.fails.is_some() {
+        let _ = writeln!(
+            out,
+            "\nMinutes from each post until half, and 95%, of the subscribers online that had joined before it held it (its author apart), at a round's end: median and 90th percentile, with the posts that never got there. A post no subscriber had joined before is left out.\n"
+        );
+        let _ = writeln!(out, "| Posts | To half | To 95% |");
+        let _ = writeln!(out, "| --- | --- | --- |");
+        for (name, posts) in &groups {
+            let lives: Vec<PostLife> = lives(posts)
+                .into_iter()
+                .filter(|l| l.had_subscribers)
+                .collect();
+            let _ = writeln!(
+                out,
+                "| {name}, {} | {} | {} |",
+                lives.len(),
+                minutes_quantiles(lives.iter().map(|l| l.half_min)),
+                minutes_quantiles(lives.iter().map(|l| l.most_min))
+            );
+        }
+    }
+}
+
+/// The median and 90th percentile of the minutes some posts took, and how
+/// many never got there: "–" of none.
+fn minutes_quantiles(minutes: impl Iterator<Item = Option<u32>>) -> String {
+    let (mut got, mut never) = (Vec::new(), 0usize);
+    for m in minutes {
+        match m {
+            Some(m) => got.push(f64::from(m)),
+            None => never += 1,
+        }
+    }
+    got.sort_by(f64::total_cmp);
+    let q = |p: f64| quantile(&got, p).map_or("–".to_string(), |v| format!("{v:.0}"));
+    let mut text = format!("{} and {}", q(0.5), q(0.9));
+    if never > 0 {
+        let _ = write!(text, "; {never} never");
+    }
+    text
 }
 
 /// How soon a subscriber first tried a known source for a new post, other
