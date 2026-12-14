@@ -37,10 +37,10 @@ pub struct CommunityTraffic {
     /// (part E): bytes.
     #[serde(default)]
     pub hosting_bytes: u64,
-    /// Connections the node's downloads opened, whatever for (a pool's
-    /// connection kept from before isn't counted again), and attempts that
-    /// couldn't connect: out of reach, out of time connecting, or turned
-    /// away at once as busy.
+    /// Connections the node's downloads opened, whatever for, from its own
+    /// endpoints or its viewing endpoints (a pool's connection kept from
+    /// before isn't counted again), and attempts that couldn't connect: out
+    /// of reach, out of time connecting, or turned away at once as busy.
     #[serde(default)]
     pub connects: u64,
     #[serde(default)]

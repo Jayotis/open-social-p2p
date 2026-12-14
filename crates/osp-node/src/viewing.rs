@@ -99,16 +99,22 @@ impl Slot {
     }
 }
 
-/// What a viewing endpoint is for. A private viewing of an author's posts
-/// and a community's fetches from a peer never share one, even for the
-/// same key, so what one does can't be tied to the other through the
-/// endpoint (ADR 0047, part E). Timing and the relay's view still can.
+/// What a viewing endpoint is for. A private viewing of an author's posts,
+/// a community's automatic distribution from a peer, and the community
+/// files its owner opened never share one, even for the same key, so what
+/// one does can't be tied to another through the endpoint (ADR 0047, part
+/// E and the route's correction). Timing and the relay's view still can.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ViewingFor {
     /// Watching an author's posts privately (ADR 0024).
     Author(PublicKey),
-    /// A community's records and files from one peer's media endpoint.
+    /// A community's automatic distribution from one node's media
+    /// endpoint: its records, `have` questions, and the files the node
+    /// fetches on its own, new posts' and a newcomer's fill.
     Peer(iroh::EndpointId),
+    /// The community files the owner opened, or asked for, from one node's
+    /// media endpoint.
+    Opened(iroh::EndpointId),
 }
 
 /// The node's viewing endpoints.
@@ -120,6 +126,9 @@ pub(crate) struct Viewing {
     max_life: Duration,
     /// When each stranger's picture fetched in the last hour was asked for.
     icons_fetched: std::sync::Mutex<VecDeque<Instant>>,
+    /// Where each connection their downloads open is counted, if anywhere
+    /// (`community_traffic`).
+    traffic: Option<Arc<crate::community_traffic::Counters>>,
 }
 
 /// A fetch's hold on a viewing endpoint. Dropping it lets the endpoint go
@@ -128,6 +137,9 @@ pub(crate) struct Lease<'a> {
     viewing: &'a Viewing,
     users: Arc<AtomicUsize>,
     pub inner: Arc<ViewingEndpoint>,
+    /// How long it waited for one of the `MAX_VIEWING` to be free: zero if
+    /// one was.
+    pub waited: Duration,
 }
 
 impl Drop for Lease<'_> {
@@ -146,7 +158,15 @@ impl Viewing {
             reuse_for,
             max_life,
             icons_fetched: std::sync::Mutex::new(VecDeque::new()),
+            traffic: None,
         }
+    }
+
+    /// Counts each connection the viewing endpoints' downloads open in
+    /// `traffic`, as the store's own are.
+    pub fn counting(mut self, traffic: Arc<crate::community_traffic::Counters>) -> Self {
+        self.traffic = Some(traffic);
+        self
     }
 
     /// Whether another stranger's picture may be fetched now, and if so,
@@ -169,6 +189,8 @@ impl Viewing {
     where
         F: Future<Output = Result<Endpoint>>,
     {
+        let asked = Instant::now();
+        let mut waited = false;
         loop {
             // Registered before looking, so a lease dropped meanwhile wakes it.
             let mut freed = pin!(self.freed.notified());
@@ -185,7 +207,7 @@ impl Viewing {
                 .iter()
                 .find(|s| s.of == of && s.takes_new_requests(self.reuse_for))
             {
-                return Ok(self.hold(slot));
+                return Ok(self.hold(slot, waited.then(|| asked.elapsed())));
             }
             if slots.len() >= MAX_VIEWING
                 && let Some(idle) = slots.iter().position(|slot| !slot.in_use())
@@ -197,10 +219,11 @@ impl Viewing {
             if slots.len() < MAX_VIEWING {
                 let endpoint = make().await?;
                 self.made.fetch_add(1, Ordering::Relaxed);
-                let inner = Arc::new(ViewingEndpoint {
-                    pool: store::new_pool(&endpoint),
-                    endpoint,
-                });
+                let pool = match &self.traffic {
+                    Some(traffic) => store::counted_pool(&endpoint, traffic),
+                    None => store::new_pool(&endpoint),
+                };
+                let inner = Arc::new(ViewingEndpoint { pool, endpoint });
                 self.end_at_life(&inner);
                 slots.push(Slot {
                     of,
@@ -209,20 +232,22 @@ impl Viewing {
                     inner,
                 });
                 let slot = slots.last().expect("just pushed");
-                return Ok(self.hold(slot));
+                return Ok(self.hold(slot, waited.then(|| asked.elapsed())));
             }
             drop(slots);
             debug!("all viewing endpoints are in use; waiting for one");
+            waited = true;
             freed.await;
         }
     }
 
-    fn hold(&self, slot: &Slot) -> Lease<'_> {
+    fn hold(&self, slot: &Slot, waited: Option<Duration>) -> Lease<'_> {
         slot.users.fetch_add(1, Ordering::AcqRel);
         Lease {
             viewing: self,
             users: slot.users.clone(),
             inner: slot.inner.clone(),
+            waited: waited.unwrap_or_default(),
         }
     }
 

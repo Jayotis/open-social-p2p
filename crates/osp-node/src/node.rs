@@ -290,6 +290,12 @@ pub struct SimSettings {
     /// copy at once. It needs `community_hosting_notes`. Off, as built;
     /// the comparison's runs turn it on.
     pub community_author_assist: bool,
+    /// Fetches community files from the node's own media endpoint, as
+    /// before the route's correction (ADR 0047, 2026-12-14), rather than
+    /// from viewing endpoints: automatic distribution's apart from the
+    /// files the owner opened. Only the control of the correction's cost
+    /// turns it on.
+    pub community_fetch_from_media: bool,
     /// The longest random wait before a hosting notification goes, after
     /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
     /// Tests set none.
@@ -417,6 +423,7 @@ impl Default for SimSettings {
             community_announce: true,
             community_recover_early: false,
             community_author_assist: false,
+            community_fetch_from_media: false,
             community_hosting_delay: Duration::from_secs(60 * 60),
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
@@ -1009,6 +1016,7 @@ impl Node {
             home.seed_descriptors(),
             config.carrier.known.iter().map(|s| s.machine).collect(),
         );
+        let viewing_traffic = store.traffic.clone();
         let core = Arc::new(Core {
             home,
             config,
@@ -1075,7 +1083,7 @@ impl Node {
             busy: Default::default(),
             introductions: Default::default(),
             hops: tokio::sync::watch::Sender::new(hops),
-            viewing: Viewing::new(sim.viewing_reuse, sim.viewing_life),
+            viewing: Viewing::new(sim.viewing_reuse, sim.viewing_life).counting(viewing_traffic),
             gathering: tokio::sync::Mutex::new(()),
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),

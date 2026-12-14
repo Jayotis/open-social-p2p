@@ -10,7 +10,10 @@
 //! records by ID. Kim's node asks from a viewing endpoint, so Bob's node
 //! doesn't see her address, for each community she subscribes to and each peer
 //! she pulls it from: scope by scope, governance first, only what she lacks,
-//! deletes first. Bob never sends what wasn't asked for.
+//! deletes first. Bob never sends what wasn't asked for. Her node fetches
+//! the community's files from viewing endpoints too: those it fetches on its
+//! own from the one its pulls from that node use, and those she opened from
+//! another (ADR 0047, the route's correction of 2026-12-14).
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -1122,12 +1125,13 @@ impl Core {
             } else {
                 Vec::new()
             };
-            // Why it's wanted, for the failed asks (part F).
-            let why = if self.sim.community_counting {
-                None
-            } else {
-                Some(self.db.wanted_why(community, &blob)?)
-            };
+            // Why it's wanted, for the failed asks (part F), and for the
+            // viewing endpoints it's fetched through: automatic
+            // distribution's, or those for the files the owner opened
+            // (ADR 0047, the route's correction).
+            let wanted = self.db.wanted_why(community, &blob)?;
+            let why = (!self.sim.community_counting).then_some(wanted);
+            let opened = wanted == crate::db::community_distribution::Why::Opened;
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
             // Copies go for it only as its checked bytes come (ADR 0047,
             // amended 2026-12-11: when copies go).
@@ -1141,8 +1145,15 @@ impl Core {
                 };
                 let room: Option<crate::store::RoomWatch<'_>> =
                     making.as_ref().map(|_| &watch as crate::store::RoomWatch<'_>);
+                let lease_for = |source: EndpointId| -> crate::store::LeaseFuture<'_> {
+                    Box::pin(self.lease_for_files(source, opened))
+                };
+                let lessor: Option<crate::store::Lessor<'_>> = (!self.sim.community_fetch_from_media)
+                    .then_some(&lease_for as crate::store::Lessor<'_>);
                 let _fetching = Fetching::start(&self.community_room);
-                let fetched = self.store.download_observed(&blob, sources, hold, size, room);
+                let fetched = self
+                    .store
+                    .download_observed(&blob, sources, hold, size, room, lessor);
                 tokio::select! {
                     seen = fetched => {
                     if !known.is_empty() {
@@ -1815,6 +1826,46 @@ impl Core {
             )
             .await?;
         Ok((lease, conn))
+    }
+
+    /// A viewing endpoint to fetch a community file from `source` through
+    /// (ADR 0047, the route's correction): automatic distribution's, which
+    /// its pulls and `have` questions to that node share, or, for a file
+    /// the owner opened, one for those alone. Counted, with how long it
+    /// waited for one to be free.
+    async fn lease_for_files(
+        &self,
+        source: EndpointId,
+        opened: bool,
+    ) -> Result<crate::viewing::Lease<'_>> {
+        use crate::community_diag::RouteCount;
+        let of = if opened {
+            crate::viewing::ViewingFor::Opened(source)
+        } else {
+            crate::viewing::ViewingFor::Peer(source)
+        };
+        let diag = &self.community_diag;
+        diag.route(RouteCount::Asked, 1);
+        match self.viewing.lease(of, || self.viewing_endpoint()).await {
+            Ok(lease) => {
+                diag.route(
+                    if opened {
+                        RouteCount::LeasedOpened
+                    } else {
+                        RouteCount::LeasedAutomatic
+                    },
+                    1,
+                );
+                if !lease.waited.is_zero() {
+                    diag.lease_waited(lease.waited);
+                }
+                Ok(lease)
+            }
+            Err(e) => {
+                diag.route(RouteCount::Failed, 1);
+                Err(e)
+            }
+        }
     }
 
     /// `connect` within the pull wait, counted by `kind`. A failure says
@@ -2816,7 +2867,9 @@ impl Node {
     /// What the node's community rounds did since it started, counted
     /// (P12 4.6's diagnostic). For `osp-sim`.
     pub fn community_diag(&self) -> CommunityDiag {
-        self.core.community_diag.now()
+        let mut diag = self.core.community_diag.now();
+        diag.route.endpoints_made = self.core.viewing.made() as u64;
+        diag
     }
 
     /// The potential peers excluded since the last call, with the causes
