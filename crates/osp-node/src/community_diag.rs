@@ -689,6 +689,7 @@ pub struct Hosting {
 /// Holders announce (ADR 0047, amended 2026-12-13): what a node announced,
 /// and what it made of the announcements it received.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Announcements {
     /// As a holder: files queued to announce, as an author's or as any
     /// holder's, and dropped as the queue was full; files announced, each
@@ -752,6 +753,12 @@ pub struct Announcements {
     pub recovery_held: u64,
     pub recovery_not_held: u64,
     pub recovery_unasked: u64,
+    /// Peer recovery (amended 2026-12-13, second, part 4): questions that
+    /// named a file brought forward, the files brought forward named in
+    /// them, and those of them the peer said it holds.
+    pub recovery_early: u64,
+    pub recovery_early_files: u64,
+    pub recovery_early_held: u64,
     /// As the peer asked: files noted for an established peer that asked
     /// about them, notes pushed out by the bounds, and peers told first
     /// in an announcement because of a note.
@@ -801,6 +808,9 @@ pub(crate) enum AnnounceCount {
     RecoveryHeld,
     RecoveryNotHeld,
     RecoveryUnasked,
+    RecoveryEarly,
+    RecoveryEarlyFiles,
+    RecoveryEarlyHeld,
     NotesKept,
     NotesDropped,
     NotedFirst,
@@ -2721,6 +2731,9 @@ impl Diag {
                     recovery_held: n(C::RecoveryHeld),
                     recovery_not_held: n(C::RecoveryNotHeld),
                     recovery_unasked: n(C::RecoveryUnasked),
+                    recovery_early: n(C::RecoveryEarly),
+                    recovery_early_files: n(C::RecoveryEarlyFiles),
+                    recovery_early_held: n(C::RecoveryEarlyHeld),
                     notes_kept: n(C::NotesKept),
                     notes_dropped: n(C::NotesDropped),
                     noted_first: n(C::NotedFirst),
@@ -2819,7 +2832,7 @@ tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ende
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
-tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, notes_kept, notes_dropped, noted_first } max {});
+tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, notes_kept, notes_dropped, noted_first } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
