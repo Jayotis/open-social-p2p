@@ -216,6 +216,15 @@ impl Core {
             // waits (ADR 0047 §4.4, amended 2026-12-07), unless it's here.
             if !ready.is_empty() {
                 let sourcing = self.sourcing(community, &w.blob, &free, &waited, now)?;
+                // With the author's help, a new post's file is picked to
+                // ask its authors' node who holds it, whatever their busy
+                // delays (ADR 0047, amended 2026-12-13, second, part 5).
+                let sourcing =
+                    if sourcing != Sourcing::Now && self.assist_picks(community, &w.blob, now)? {
+                        Sourcing::Now
+                    } else {
+                        sourcing
+                    };
                 if sourcing != Sourcing::Now && self.store.stored_size(&w.blob).await?.is_none() {
                     match sourcing {
                         Sourcing::Waiting => {

@@ -3,6 +3,7 @@ index community_announce_out_by_time on community_announce_out: CREATE INDEX com
 index community_announce_unseen_by_time on community_announce_unseen: CREATE INDEX community_announce_unseen_by_time ON community_announce_unseen(at_ms)
 index community_announced_by_time on community_announced: CREATE INDEX community_announced_by_time ON community_announced(at_ms)
 index community_announcers_by_time on community_announcers: CREATE INDEX community_announcers_by_time ON community_announcers(announced_ms)
+index community_assist_asks_by_time on community_assist_asks: CREATE INDEX community_assist_asks_by_time ON community_assist_asks(last_ms)
 index community_busy_wait_ends_by_file on community_busy_wait_ends: CREATE INDEX community_busy_wait_ends_by_file ON community_busy_wait_ends(community, blob)
 index community_check_times_by_time on community_check_times: CREATE INDEX community_check_times_by_time ON community_check_times(at_ms)
 index community_deps_by_record on community_deps: CREATE INDEX community_deps_by_record ON community_deps(record)
@@ -107,6 +108,8 @@ table community_announced on community_announced: CREATE TABLE community_announc
   index sqlite_autoindex_community_announced_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
 table community_announcers on community_announcers: CREATE TABLE community_announcers ( community TEXT NOT NULL, blob TEXT NOT NULL, endpoint TEXT NOT NULL, announced_ms INTEGER NOT NULL, checked_ms INTEGER, tried_ms INTEGER, PRIMARY KEY (community, blob, endpoint) )
   index sqlite_autoindex_community_announcers_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, endpoint asc BINARY
+table community_assist_asks on community_assist_asks: CREATE TABLE community_assist_asks ( community TEXT NOT NULL, blob TEXT NOT NULL, asks INTEGER NOT NULL, first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL, PRIMARY KEY (community, blob) )
+  index sqlite_autoindex_community_assist_asks_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
 table community_author_asks on community_author_asks: CREATE TABLE community_author_asks ( actor TEXT PRIMARY KEY, due_ms INTEGER NOT NULL, tries INTEGER NOT NULL, stale INTEGER NOT NULL )
   index sqlite_autoindex_community_author_asks_1 unique=1 origin=pk partial=0: actor asc BINARY
 table community_authors on community_authors: CREATE TABLE community_authors ( actor TEXT PRIMARY KEY, published_ms INTEGER NOT NULL, signed TEXT NOT NULL, at_ms INTEGER NOT NULL )

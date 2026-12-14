@@ -454,6 +454,19 @@ impl Db {
         Ok(())
     }
 
+    /// Whether recovery's question has asked a peer about `blob` of
+    /// `community`, as it's kept: the author's help asks the author's node
+    /// who holds a file only then, with peer recovery on (amended
+    /// 2026-12-13, second, part 5).
+    pub(crate) fn recovery_asked(&self, community: &CommunityId, blob: &BlobHash) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM community_recovery_asks
+                            WHERE community = ?1 AND blob = ?2)",
+            params![community.to_string(), blob.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
     /// `peer` asked at `now` about `files`, which this node lacks: noted,
     /// at most `RECOVERY_FILES`, the oldest notes going first past the
     /// bounds. Returns how many old ones went.

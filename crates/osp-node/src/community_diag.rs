@@ -818,6 +818,76 @@ pub(crate) enum AnnounceCount {
 
 const ANNOUNCE_COUNTS: usize = AnnounceCount::NotedFirst as usize + 1;
 
+/// The author's help, a variant (ADR 0047, amended 2026-12-13, second, part
+/// 5): what authors' nodes did for their new posts' files, and what the
+/// nodes about to ask them for one did first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Assist {
+    /// As an author: piece checks of announced copies of new posts' files
+    /// with fewer than 3 checked holders, with fewer than 16, and of any
+    /// other file.
+    pub checks_first: u64,
+    pub checks_more: u64,
+    pub checks_rest: u64,
+    /// As an author: `who_hosts` about new posts' files answered; of them,
+    /// those with no checked holder to name, those that named one, and of
+    /// those, the ones naming another than the asker was named before for
+    /// the file that day; those that named nobody as the asker had been
+    /// named every one of the day's set, and as the day's record of names
+    /// given was full.
+    pub served: u64,
+    pub none_checked: u64,
+    pub named: u64,
+    pub named_another: u64,
+    pub none_left: u64,
+    pub record_full: u64,
+    /// As the node about to ask an author's node for a new post's file:
+    /// `who_hosts` asked first, answered, answered with nobody, names
+    /// received, and failed (no answer, or busy). Not asked: the file's 2
+    /// a day were used, one went less than a round ago, the round's 4
+    /// were used, or recovery hadn't asked about the file yet (peer
+    /// recovery on).
+    pub asked: u64,
+    pub answered: u64,
+    pub answered_empty: u64,
+    pub names_received: u64,
+    pub failed: u64,
+    pub day_used: u64,
+    pub same_round: u64,
+    pub round_full: u64,
+    pub waits_recovery: u64,
+    /// As a holder: hosting notifications queued to go at once, for new
+    /// posts' files that came by automatic distribution.
+    pub prompt_notes: u64,
+}
+
+/// Each count of `Assist`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AssistCount {
+    ChecksFirst,
+    ChecksMore,
+    ChecksRest,
+    Served,
+    NoneChecked,
+    Named,
+    NamedAnother,
+    NoneLeft,
+    RecordFull,
+    Asked,
+    Answered,
+    AnsweredEmpty,
+    NamesReceived,
+    Failed,
+    DayUsed,
+    SameRound,
+    RoundFull,
+    WaitsRecovery,
+    PromptNotes,
+}
+
+const ASSIST_COUNTS: usize = AssistCount::PromptNotes as usize + 1;
+
 /// Asks of one cause that didn't get the file, by how each ended (ADR 0047,
 /// part F).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1167,6 +1237,8 @@ pub struct CommunityDiag {
     pub failures: Failures,
     #[serde(default)]
     pub announcements: Announcements,
+    #[serde(default)]
+    pub assist: Assist,
 }
 
 /// Why one try of a potential peer failed.
@@ -1269,6 +1341,8 @@ pub(crate) struct Diag {
     hosting: [AtomicU64; HOSTING_COUNTS],
     /// `Announcements`' counts, in `AnnounceCount`'s order.
     announce: Counters<ANNOUNCE_COUNTS>,
+    /// `Assist`'s counts, in `AssistCount`'s order.
+    assist: Counters<ASSIST_COUNTS>,
     /// `Failures`' counts: its asks by cause and outcome, then in
     /// `FailureCount`'s order.
     part_f: Counters<FAILURE_COUNTS>,
@@ -2031,6 +2105,13 @@ impl Diag {
         }
     }
 
+    /// `n` more of `what` (the author's help, part 5).
+    pub(crate) fn assist(&self, what: AssistCount, n: u64) {
+        if n > 0 {
+            self.assist[what as usize].fetch_add(n, Relaxed);
+        }
+    }
+
     /// `n` more of `what` (part F's failures).
     pub(crate) fn failures(&self, what: FailureCount, n: u64) {
         if n > 0 {
@@ -2739,6 +2820,32 @@ impl Diag {
                     noted_first: n(C::NotedFirst),
                 }
             },
+            assist: {
+                let a = load(&self.assist);
+                let n = |c: AssistCount| a[c as usize];
+                use AssistCount as C;
+                Assist {
+                    checks_first: n(C::ChecksFirst),
+                    checks_more: n(C::ChecksMore),
+                    checks_rest: n(C::ChecksRest),
+                    served: n(C::Served),
+                    none_checked: n(C::NoneChecked),
+                    named: n(C::Named),
+                    named_another: n(C::NamedAnother),
+                    none_left: n(C::NoneLeft),
+                    record_full: n(C::RecordFull),
+                    asked: n(C::Asked),
+                    answered: n(C::Answered),
+                    answered_empty: n(C::AnsweredEmpty),
+                    names_received: n(C::NamesReceived),
+                    failed: n(C::Failed),
+                    day_used: n(C::DayUsed),
+                    same_round: n(C::SameRound),
+                    round_full: n(C::RoundFull),
+                    waits_recovery: n(C::WaitsRecovery),
+                    prompt_notes: n(C::PromptNotes),
+                }
+            },
         }
     }
 }
@@ -2833,6 +2940,7 @@ tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_n
 tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
 tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, notes_kept, notes_dropped, noted_first } max {});
+tally!(Assist { checks_first, checks_more, checks_rest, served, none_checked, named, named_another, none_left, record_full, asked, answered, answered_empty, names_received, failed, day_used, same_round, round_full, waits_recovery, prompt_notes } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
@@ -2990,7 +3098,8 @@ tally_of!(CommunityDiag {
     profiles,
     hosting,
     failures,
-    announcements
+    announcements,
+    assist
 });
 
 impl CommunityDiag {

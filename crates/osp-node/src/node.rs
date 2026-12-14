@@ -282,6 +282,14 @@ pub struct SimSettings {
     /// than 30 minutes after its record came. Off, as built; the
     /// comparison's runs turn it on.
     pub community_recover_early: bool,
+    /// The author's help, a variant (ADR 0047, amended 2026-12-13, second,
+    /// part 5): for new posts' files, an author's node checks announced
+    /// copies in order of need and names one checked holder to a node
+    /// about to ask it for the file, never the same name twice to one
+    /// asker in a day; that node asks `who_hosts` first and tells it of its
+    /// copy at once. It needs `community_hosting_notes`. Off, as built;
+    /// the comparison's runs turn it on.
+    pub community_author_assist: bool,
     /// The longest random wait before a hosting notification goes, after
     /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
     /// Tests set none.
@@ -408,6 +416,7 @@ impl Default for SimSettings {
             community_hosting_notes: true,
             community_announce: true,
             community_recover_early: false,
+            community_author_assist: false,
             community_hosting_delay: Duration::from_secs(60 * 60),
             scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,

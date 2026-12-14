@@ -1855,6 +1855,19 @@ const MIGRATIONS: &[&str] = &[
         blob     TEXT PRIMARY KEY,
         first_ms INTEGER NOT NULL
     );",
+    // ADR 0047, amended 2026-12-13, second, part 5: the author's help. The
+    // `who_hosts` a node asked an author's node about a new post's file
+    // before asking it for the file: how many in the day from the first,
+    // and when the last.
+    "CREATE TABLE community_assist_asks (
+        community TEXT NOT NULL,
+        blob      TEXT NOT NULL,
+        asks      INTEGER NOT NULL,
+        first_ms  INTEGER NOT NULL,
+        last_ms   INTEGER NOT NULL,
+        PRIMARY KEY (community, blob)
+    );
+    CREATE INDEX community_assist_asks_by_time ON community_assist_asks(last_ms);",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9409,7 +9422,7 @@ pub(crate) mod tests {
                      DROP TABLE community_announce_unseen;
                      DROP TABLE community_busy_wait_ends;
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
-                     DROP TABLE community_first_posted;
+                     DROP TABLE community_first_posted; DROP TABLE community_assist_asks;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
