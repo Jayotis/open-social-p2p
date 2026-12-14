@@ -187,6 +187,12 @@ pub struct Spread {
     /// it was built.
     #[serde(default)]
     pub recover_early: bool,
+    /// The author's help, a variant (amended 2026-12-13, second, part 5):
+    /// for new posts' files, checks in order of need, `who_hosts` before
+    /// the author's node, one name, and prompt notifications. Off in runs
+    /// before it was built.
+    #[serde(default)]
+    pub author_assist: bool,
 }
 
 impl Default for Spread {
@@ -197,6 +203,7 @@ impl Default for Spread {
             first_spread: s.community_first_spread,
             holder_spread: s.community_holder_first_spread,
             recover_early: s.community_recover_early,
+            author_assist: s.community_author_assist,
         }
     }
 }
@@ -209,6 +216,7 @@ impl Spread {
             first_spread: false,
             holder_spread: false,
             recover_early: false,
+            author_assist: false,
         }
     }
 
@@ -219,6 +227,7 @@ impl Spread {
             community_first_spread: self.first_spread,
             community_holder_first_spread: self.holder_spread,
             community_recover_early: self.recover_early,
+            community_author_assist: self.author_assist,
             ..settings
         }
     }
@@ -227,11 +236,12 @@ impl Spread {
     pub fn describe(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "holders announce {}, the author's first spread {}, a holder's own {}, peer recovery {}",
+            "holders announce {}, the author's first spread {}, a holder's own {}, peer recovery {}, the author's help {}",
             on(self.announce),
             on(self.first_spread),
             on(self.holder_spread),
-            on(self.recover_early)
+            on(self.recover_early),
+            on(self.author_assist)
         )
     }
 }
@@ -3237,6 +3247,39 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
             out,
             "- Peer recovery (amended 2026-12-13, second, part 4): {} of the questions named a file brought forward, {} such files in all; {} of them said held.",
             a.recovery_early, a.recovery_early_files, a.recovery_early_held
+        );
+    }
+    if saved.spread.author_assist {
+        let x = all.assist;
+        let n = all.selection.named;
+        let _ = writeln!(
+            out,
+            "- The author's help (amended 2026-12-13, second, part 5). At authors' nodes: piece checks of new posts' files' copies {} with fewer than 3 checked holders, {} with fewer than 16, {} of others; `who_hosts` about new posts' files answered {}: {} with no checked holder, {} naming one ({} another than the asker had been named that day), {} naming nobody as every one of the day's set had been named to the asker, {} as the day's record was full. At the nodes about to ask an author's node for a file: {} asked first, {} answered ({} naming nobody) with {} names, {} failed; not asked: {} as the file's 2 a day were used, {} as one went less than a round ago, {} past the round's 4, {} as recovery hadn't asked about the file yet. Named hosts offered as sources {} times (part E's names too); {} attempts sent {} files, {} no longer held it, {} couldn't be reached, {} busy. Notifications queued to go at once: {}.",
+            x.checks_first,
+            x.checks_more,
+            x.checks_rest,
+            x.served,
+            x.none_checked,
+            x.named,
+            x.named_another,
+            x.none_left,
+            x.record_full,
+            x.asked,
+            x.answered,
+            x.answered_empty,
+            x.names_received,
+            x.failed,
+            x.day_used,
+            x.same_round,
+            x.round_full,
+            x.waits_recovery,
+            all.selection.offered_named,
+            super::selection::attempts(&n),
+            n.completed,
+            n.not_hosting,
+            n.unreachable,
+            n.busy,
+            x.prompt_notes
         );
     }
     let sent = |t: fn(&Hour) -> &CommunityTraffic| {

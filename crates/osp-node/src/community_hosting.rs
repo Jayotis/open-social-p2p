@@ -1,9 +1,8 @@
 //! Hosting notifications and the holders a busy author names (ADR 0047,
 //! as amended 2026-12-10, stage 4 part E).
 //!
-//! Kim's node downloads through throwaway viewing endpoints, so Alice's
-//! node can't tell who took a copy, and doesn't need to. Once Kim's node
-//! holds a complete, checked copy of one of Alice's files for the community,
+//! Once Kim's node holds a complete, checked copy of one of Alice's files
+//! for the community,
 //! it queues a hosting notification to her node, sent after a random wait
 //! of up to an hour (`SimSettings::community_hosting_delay`) from its
 //! community media endpoint with that endpoint's binding. Before each try
@@ -28,6 +27,22 @@
 //! earns standing, and nothing in it is periodic. None of it runs while
 //! copies are counted, and Kim's side doesn't with
 //! `SimSettings::community_hosting_notes` off: the control.
+//!
+//! **The author's help** (amended 2026-12-13, second, part 5), a variant
+//! for new posts' files only, with `SimSettings::community_author_assist`.
+//! Alice's node checks announced copies in order of need: first those of
+//! new posts' files with fewer than `FIRST_CHECKED` checked holders, then
+//! those with fewer than `NAMED_A_FILE_A_DAY`, the newest post first in
+//! each. Before Kim's node asks Alice's for a new post's file it knows no
+//! other source of, it asks it `who_hosts`, at most `ASSIST_ASKS_A_DAY` a
+//! file, a round apart, whether or not her node is waited for as busy; with
+//! peer recovery on, only once recovery asked a peer about the file. Her
+//! node names one checked holder from the file's set for the day, outside
+//! the asker's `NAMES_A_DAY`, and never the same one twice to one asker
+//! about one file in a day. Kim's node asks the named holder first and
+//! Alice's after it in the same fetch; a name that fails is held to the
+//! evidence against sources, as any source is. Its notification of a new
+//! post's file that came by automatic distribution goes at once.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -43,11 +58,12 @@ use osp_proto::{
 use tracing::debug;
 
 use crate::{
-    community_copies::CommunityDecision,
-    community_diag::{BusyPath, ConnKind, FailureCount as F, HostingCount as C},
+    community_copies::{CommunityDecision, known_holder},
+    community_diag::{AssistCount as A, BusyPath, ConnKind, FailureCount as F, HostingCount as C},
     db::{
         carriers::DAY_MS,
-        community_hosting::{MAX_RETRIES, PROFILE_WAIT_MS, RETRY_AFTER_MS},
+        community_distribution::Why,
+        community_hosting::{AssistAsk, MAX_RETRIES, Need, PROFILE_WAIT_MS, RETRY_AFTER_MS},
         now_ms,
     },
     node::Core,
@@ -65,16 +81,38 @@ pub(crate) const NAMED_A_FILE_A_DAY: usize = 16;
 const MAX_ASKERS_A_DAY: usize = 4096;
 /// Most notifications sent, and `who_hosts` asked, a community a round.
 const SENDS_A_ROUND: usize = 8;
-const WHO_HOSTS_A_ROUND: usize = 4;
+pub(crate) const WHO_HOSTS_A_ROUND: usize = 4;
 /// Most piece checks of announced copies a round.
 const CHECKS_A_ROUND: usize = 4;
+/// With the author's help (part 5): most askers and files whose names given
+/// are kept in a day; past them, a new pair gets none that day.
+const MAX_NAMED_PAIRS_A_DAY: usize = 16_384;
 
 /// What an author's node keeps in memory: its piece checks in the last
-/// hour, and the names given each asker today.
+/// hour, the names given each asker today, and with the author's help
+/// (part 5), whom it named to each asker for each new post's file today.
 #[derive(Debug, Default)]
 pub(crate) struct HostingState {
     checks: Mutex<VecDeque<i64>>,
     given: Mutex<(i64, HashMap<EndpointId, u32>)>,
+    named_to: Mutex<(i64, NamedTo)>,
+}
+
+/// Whom an author's node named to each asker about each new post's file,
+/// in the order named (part 5).
+type NamedTo = HashMap<(EndpointId, BlobHash), Vec<EndpointId>>;
+
+/// The one name an author's node gives an asker about a new post's file
+/// (part 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OneName {
+    /// This holder; `again` if the asker was named another for the file
+    /// that day.
+    Named { host: EndpointId, again: bool },
+    /// Every holder of the day's set was named to the asker already.
+    NoneLeft,
+    /// The day's record of names given is full.
+    RecordFull,
 }
 
 impl HostingState {
@@ -109,6 +147,34 @@ impl HostingState {
         *given += n as u32;
         n
     }
+
+    /// With the author's help (part 5): the first of `order` not named to
+    /// `asker` about `blob` on `day`, kept as named. `order` isn't empty.
+    fn one_name(
+        &self,
+        asker: &EndpointId,
+        blob: &BlobHash,
+        day: i64,
+        order: &[EndpointId],
+    ) -> OneName {
+        let mut g = self.named_to.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0 != day {
+            *g = (day, HashMap::new());
+        }
+        let key = (*asker, *blob);
+        if !g.1.contains_key(&key) && g.1.len() >= MAX_NAMED_PAIRS_A_DAY {
+            return OneName::RecordFull;
+        }
+        let named = g.1.entry(key).or_default();
+        match order.iter().find(|h| !named.contains(h)) {
+            Some(host) => {
+                let again = !named.is_empty();
+                named.push(*host);
+                OneName::Named { host: *host, again }
+            }
+            None => OneName::NoneLeft,
+        }
+    }
 }
 
 /// Whether `from` binds `asker` as some node's media endpoint: endpoint
@@ -138,6 +204,21 @@ fn day_draw(
     blob: &BlobHash,
     asker: &EndpointId,
     day: i64,
+    announcers: Vec<EndpointId>,
+) -> (Vec<EndpointId>, usize) {
+    let (mut order, left_out) = day_order(own, blob, asker, day, announcers);
+    order.truncate(MAX_NAMED);
+    (order, left_out)
+}
+
+/// The file's set for `day` from `announcers`, at most
+/// `NAMED_A_FILE_A_DAY` and the same for every asker, in `asker`'s order
+/// for the day, never the asker itself; with how many the set left out.
+fn day_order(
+    own: &PublicKey,
+    blob: &BlobHash,
+    asker: &EndpointId,
+    day: i64,
     mut announcers: Vec<EndpointId>,
 ) -> (Vec<EndpointId>, usize) {
     announcers.sort_by_key(|e| draw(day, &[own.as_bytes(), blob.as_bytes(), e.as_bytes()]));
@@ -155,7 +236,6 @@ fn day_draw(
             ],
         )
     });
-    announcers.truncate(MAX_NAMED);
     (announcers, left_out)
 }
 
@@ -227,6 +307,9 @@ impl Core {
         let now = now_ms();
         let day = now.div_euclid(DAY_MS);
         let announcers = self.db.checked_announcers(community, blob, now)?;
+        if self.sim.community_author_assist && self.file_new(community, blob, now)? {
+            return Ok(self.one_name_answer(blob, asker, day, announcers));
+        }
         let (mut hosts, held_back) =
             day_draw(&self.signer.identity(), blob, asker, day, announcers);
         let want = hosts.len();
@@ -238,10 +321,69 @@ impl Core {
         Ok(CommunityResponse::WhoHosts { hosts })
     }
 
+    /// Whether `blob` is a new post's file of `community` at `now`.
+    pub(crate) fn file_new(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<bool> {
+        self.db.file_is_new(
+            community,
+            blob,
+            now - self.sim.community_new_for.as_millis() as i64,
+        )
+    }
+
+    /// The author's help's answer (part 5) to `asker` about new post's file
+    /// `blob` on `day`: one checked holder from the file's set for the day,
+    /// outside the asker's `NAMES_A_DAY`, never one named to it about the
+    /// file that day.
+    fn one_name_answer(
+        &self,
+        blob: &BlobHash,
+        asker: &EndpointId,
+        day: i64,
+        announcers: Vec<EndpointId>,
+    ) -> CommunityResponse {
+        let diag = &self.community_diag;
+        let (order, held_back) = day_order(&self.signer.identity(), blob, asker, day, announcers);
+        diag.hosting(C::WhoHostsServed, 1);
+        diag.hosting(C::NamesHeldBack, held_back as u64);
+        diag.assist(A::Served, 1);
+        if order.is_empty() {
+            diag.assist(A::NoneChecked, 1);
+            return CommunityResponse::WhoHosts { hosts: Vec::new() };
+        }
+        let hosts = match self.hosting.one_name(asker, blob, day, &order) {
+            OneName::Named { host, again } => {
+                diag.assist(A::Named, 1);
+                diag.assist(A::NamedAnother, u64::from(again));
+                vec![host]
+            }
+            OneName::NoneLeft => {
+                diag.assist(A::NoneLeft, 1);
+                Vec::new()
+            }
+            OneName::RecordFull => {
+                diag.assist(A::RecordFull, 1);
+                Vec::new()
+            }
+        };
+        diag.hosting(C::NamesGiven, hosts.len() as u64);
+        CommunityResponse::WhoHosts { hosts }
+    }
+
     /// `blob` of `community` came to be held here for the community: queues
     /// a notification to the node of each other author of a post using it,
-    /// due after a random wait.
-    pub(crate) fn queue_hosting(&self, community: &CommunityId, blob: &BlobHash) -> Result<()> {
+    /// due after a random wait, or at once if `prompt` (the author's help,
+    /// part 5: a new post's file that came by automatic distribution).
+    pub(crate) fn queue_hosting(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        prompt: bool,
+    ) -> Result<()> {
         if self.sim.community_counting || !self.sim.community_hosting_notes {
             return Ok(());
         }
@@ -252,13 +394,158 @@ impl Core {
             return Ok(());
         }
         let now = now_ms();
-        let wait =
-            crate::sync::random_fraction() * self.sim.community_hosting_delay.as_millis() as f64;
+        let wait = if prompt {
+            0.0
+        } else {
+            crate::sync::random_fraction() * self.sim.community_hosting_delay.as_millis() as f64
+        };
         let (queued, dropped) =
             self.db
                 .queue_hosting(community, blob, &authors, now, now + wait as i64)?;
         self.community_diag.hosting(C::Queued, queued as u64);
         self.community_diag.hosting(C::QueueFull, dropped as u64);
+        if prompt {
+            self.community_diag.assist(A::PromptNotes, queued as u64);
+        }
+        Ok(())
+    }
+
+    /// Whether the author's help (part 5) is on for this node's fetches and
+    /// answers.
+    pub(crate) fn assisting(&self) -> bool {
+        self.sim.community_author_assist
+            && self.sim.community_hosting_notes
+            && !self.sim.community_counting
+    }
+
+    /// Whether `blob` is a file the author's help (part 5) covers at
+    /// `now`: a new post's, wanted by automatic distribution, not because
+    /// the owner opened it or a first fill picked it.
+    pub(crate) fn assisted_file(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<bool> {
+        Ok(self.assisting()
+            && self.db.wanted_why(community, blob)? == Why::New
+            && self.file_new(community, blob, now)?)
+    }
+
+    /// Whether `blob`, which no free peer may send now, is picked for a
+    /// fetch anyway, so its authors' node is asked who holds it at once
+    /// rather than after its busy delay (part 5): an assisted file whose
+    /// authors' nodes are known and no other peer is known to hold, busy
+    /// or not, a `who_hosts` about which may go now.
+    pub(crate) fn assist_picks(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<bool> {
+        if !self.assisted_file(community, blob, now)? {
+            return Ok(false);
+        }
+        let authors = self.blob_author_endpoints(community, blob)?;
+        if authors.is_empty() {
+            return Ok(false);
+        }
+        let others_known = self
+            .db
+            .source_evidence(community, blob, now)?
+            .iter()
+            .any(|(p, e)| !authors.contains(p) && known_holder(e, now));
+        Ok(!others_known
+            && self.recovery_let_assist(community, blob)?
+            && self.db.assist_ask_open(community, blob, now)?)
+    }
+
+    /// With peer recovery on, the author's help asks the authors' nodes
+    /// who holds `blob` only once recovery asked a peer about it.
+    fn recovery_let_assist(&self, community: &CommunityId, blob: &BlobHash) -> Result<bool> {
+        Ok(!(self.sim.community_recover_early && self.announcing())
+            || self.db.recovery_asked(community, blob)?)
+    }
+
+    /// The author's help (part 5): before Kim's node asks the nodes of new
+    /// post's file `blob`'s authors for it, as it knows no other source, it
+    /// asks the first of them, `authors_of`, who holds it, whether or not
+    /// that node is waited for as busy. At most `ASSIST_ASKS_A_DAY` about a
+    /// file in a day, a round apart, and `left` more this round; with peer
+    /// recovery on, only once recovery asked a peer about the file. A name
+    /// given is kept as a source of the file for a day, as part E's are.
+    pub(crate) async fn ask_before_author(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        authors_of: &[EndpointId],
+        left: &mut usize,
+        now: i64,
+    ) -> Result<()> {
+        let diag = &self.community_diag;
+        let Some(binding) = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .map(|m| m.binding.clone())
+        else {
+            return Ok(());
+        };
+        let Some(to) = authors_of.iter().copied().find(|e| *e != binding.endpoint) else {
+            return Ok(());
+        };
+        if !self.recovery_let_assist(community, blob)? {
+            diag.assist(A::WaitsRecovery, 1);
+            return Ok(());
+        }
+        if *left == 0 {
+            diag.assist(A::RoundFull, 1);
+            return Ok(());
+        }
+        match self.db.take_assist_ask(community, blob, now)? {
+            AssistAsk::Ask => {}
+            AssistAsk::DayUsed => {
+                diag.assist(A::DayUsed, 1);
+                return Ok(());
+            }
+            AssistAsk::SameRound => {
+                diag.assist(A::SameRound, 1);
+                return Ok(());
+            }
+        }
+        *left -= 1;
+        diag.assist(A::Asked, 1);
+        let req = CommunityRequest::WhoHosts {
+            community: *community,
+            blob: *blob,
+            from: binding.clone(),
+        };
+        match self.ask_from_media(to, &req).await {
+            Ok(CommunityResponse::WhoHosts { mut hosts }) => {
+                self.note_not_busy(&to);
+                hosts.retain(|h| *h != binding.endpoint);
+                hosts.truncate(MAX_NAMED);
+                diag.assist(A::Answered, 1);
+                diag.assist(A::AnsweredEmpty, u64::from(hosts.is_empty()));
+                diag.assist(A::NamesReceived, hosts.len() as u64);
+                self.db.take_named(community, blob, &hosts, now)?;
+                self.record(|| {
+                    Ok(CommunityDecision::Named {
+                        community: *community,
+                        blob: *blob,
+                        author: to,
+                        hosts: hosts.clone(),
+                        at_ms: now,
+                    })
+                });
+            }
+            answer => {
+                if let Err(e) = &answer {
+                    debug!(to = %to.fmt_short(), "who_hosts before the author: {e:#}");
+                }
+                diag.assist(A::Failed, 1);
+            }
+        }
         Ok(())
     }
 
@@ -476,8 +763,25 @@ impl Core {
         if n == 0 {
             return Ok(());
         }
-        for a in self.db.announcers_to_check(now, n)? {
+        let new_since = self
+            .sim
+            .community_author_assist
+            .then(|| now - self.sim.community_new_for.as_millis() as i64);
+        for a in self
+            .db
+            .announcers_to_check(now, n, new_since, NAMED_A_FILE_A_DAY)?
+        {
             self.hosting.checked(now);
+            if new_since.is_some() {
+                diag.assist(
+                    match a.need {
+                        Need::First => A::ChecksFirst,
+                        Need::More => A::ChecksMore,
+                        Need::Rest => A::ChecksRest,
+                    },
+                    1,
+                );
+            }
             let checked = self
                 .store
                 .check_hosting(&a.blob, Source::from(a.endpoint))
