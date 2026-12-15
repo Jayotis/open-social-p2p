@@ -144,8 +144,6 @@ table community_fill on community_fill: CREATE TABLE community_fill ( community 
   index sqlite_autoindex_community_fill_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_fill_answers on community_fill_answers: CREATE TABLE community_fill_answers ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, held INTEGER NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
   index sqlite_autoindex_community_fill_answers_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
-table community_first_posted on community_first_posted: CREATE TABLE community_first_posted ( blob TEXT PRIMARY KEY, first_ms INTEGER NOT NULL )
-  index sqlite_autoindex_community_first_posted_1 unique=1 origin=pk partial=0: blob asc BINARY
 table community_former on community_former: CREATE TABLE community_former ( community TEXT PRIMARY KEY, ended_ms INTEGER NOT NULL )
   index sqlite_autoindex_community_former_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_founding on community_founding: CREATE TABLE community_founding ( community TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, published_ms INTEGER NOT NULL )

@@ -32,10 +32,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
         network: Some(net.link(Link::default())),
         community_hosting_delay: Duration::ZERO,
         community_announce: true,
-        // Alice's node busy at its per-file limit for a file she has just
-        // posted is what this file tests: her first spread off (ADR 0047,
-        // amended 2026-12-13, item 4).
-        community_first_spread: false,
         ..SimSettings::default()
     };
     tweak(&mut sim);

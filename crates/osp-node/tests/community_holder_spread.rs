@@ -20,9 +20,9 @@ use osp_proto::{
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
-/// Each node sends one whole copy of a file an hour, ordinarily; Alice's
-/// has no first spread, so she's busy after one; the holders have one of
-/// their own if `holders` says so.
+/// Each node sends one whole copy of a file an hour, ordinarily, so
+/// Alice's is busy after one; the holders have a first spread of their own
+/// if `holders` says so.
 async fn start(root: &Path, net: &SimNet, name: &str, holders: bool) -> Node {
     let mut config = Config::local_test(name);
     config.endpoints.enabled = true;
@@ -32,7 +32,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, holders: bool) -> Node {
         network: Some(net.link(Link::default())),
         community_hosting_delay: Duration::ZERO,
         community_file_copies_an_hour: 1,
-        community_first_spread: false,
         community_holder_first_spread: holders,
         ..SimSettings::default()
     };

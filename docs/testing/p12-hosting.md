@@ -1355,3 +1355,65 @@ The correction of 2026-12-14 (#485) fetches community files through viewing endp
 **What happens next.** The capped cost is recorded in `backlog.md` and doesn't block the comparisons. It isn't accepted as a cost of privacy until its cause is known. A diagnostic counts each busy refusal by cause and repeats the capped pair on a second seed. It counts which limit was full, the places and upload left free, the places kept for a part's next request, and the peers-table writes for new endpoints. Nothing in the node's behaviour changes until the cause is known, and nothing may give the asking node a lasting identity.
 
 **A correction to the sizing.** A 20 Mbit/s cap gives 8 transfer places, not 13: `MAX_TRANSFERS` clamps them. Half, 4, go to strangers. On viewing endpoints every subscriber is a stranger to the serving node, as no follower or device is known by its endpoint.
+
+### The comparison at 100 subscribers (2026-12-14 and 15)
+
+Part 8's world with every node online, no per-file limit, holders announcing, the case as is: 100 subscribers, 5 days, seed 7, run E's clock, community files through viewing endpoints, one binary from main at ca11451 (#486). Six worlds, each with no cap and files of 256 KiB, and again with every node's upload capped at 20 Mbit/s and files of 4 MiB: holders announcing, as built then (with the author's first spread); the world before the amendments, as reference; announcing with peer recovery; with the author's help; with both; and announcing without the author's first spread. That's 12 runs, from 16:04 to 01:10: about 50 minutes each uncapped and 3 hours capped. Every run exited cleanly and the kernel log showed no crash. The disk peaked at 221 of 240 GB used.
+
+**Distribution works in every world.** From day 3, every new post reached 95% of the subscribers within 6 hours (69 of 69 in each run). No file was lost: the 23 to 30 files no subscriber held at the end were all whole at their author's node.
+
+| World | Alice's part of a post's first-half-hour copies: no cap / capped | Minutes to 95%, Alice's posts' median (other authors' 90th): no cap / capped | Failed asks a subscriber a day, days 1–4: no cap / capped | Alice's part of the file bytes, days 1–4: no cap / capped |
+| --- | --- | --- | --- | --- |
+| Announcing, with the first spread | 50% / 20% | 9 (9) / 21 (32) | 7 / 42–47 | 23–25% / 11–13% |
+| Before the amendments | 37% / 25% | 8 (26) / 12 (53) | 88–92 / 187–199 | 18–19% / 12–14% |
+| + peer recovery | 42% / 17% | 9 (9) / 15 (27) | 5–6 / 41–48 | 21–23% / 8–13% |
+| + the author's help | 44% / 18% | 9 (12) / 15 (32) | 4–6 / 43–49 | 21–23% / 10–13% |
+| + both | 41% / 16% | 8 (9) / 15 (24) | 4–6 / 42–47 | 20–23% / 8–13% |
+| Announcing, without the first spread | 49% / 31% | 9 (11) / 12 (15) | 5–7 / 23–27 | 24–26% / 16–18% |
+
+Alice's part of a post's copies is her node's whole copies of her posts to subscribers, of all their copies, for the posts with a day left in the run; the other authors' posts give about the same parts. Capped, her part is lower in every world because the cap limits her upload, so compare within a column.
+
+**Confirmed by the runs.**
+
+1. **Announcing pays for asking.** Failed asks fell about twelvefold uncapped and fourfold capped. Before the amendments, Alice's part was lower, but the other authors' posts were slow to reach the last subscribers.
+2. **Peer recovery and the author's help each lower Alice's part** without costing delivery or asks: by 6 to 9 points uncapped, 2 to 4 capped, and capped her posts reached 95% sooner (15 minutes at the median, against 21). With peer recovery, Alice's part of the copies from 30 minutes to a day fell from about 50% to 0%; the other authors', from 91% to 17%.
+3. **After a day, copies still come mostly from the author** (84 to 93% in every world with announcing): the older posts nobody near holds any more.
+4. **The author's first spread: no effect uncapped, a trade capped.** Uncapped, without it Alice's part, speed and asks were the same. Capped, it lowered her part of the first half hour from 31% to 20% and of the file bytes from 16–18% to 11–13%, about 800 MiB a day, but posts took 21 minutes to reach 95% instead of 12, and failed asks went from 23–27 to 42–47 a day.
+5. **No fetch waited for a viewing endpoint** in any run; the downloads couldn't make 3 to 32 of their 30,000 to 113,000 connections in each.
+
+**Part 1's marks,** read from the same runs and not judged here:
+
+- **The founder's share** (from day 3, at most 10% of file bytes from Alice's node): **missed** in every run, at 18 to 26% uncapped and 11 to 18% capped.
+- **New posts reach subscribers:** met in every run.
+- **Newcomers find peers:** met in 10 runs; **missed** before the amendments uncapped and with peer recovery capped, 99 of 100 in each. In both, one newcomer had at most 1 peer by the end of its first day. Not traced.
+
+**Not explained or not verified.**
+
+- **Why the first spread slows delivery under a cap.** Its share of Alice's places turns strangers away as busy, and they wait or ask elsewhere; no run separated that from the rest.
+- **Whether Alice's part keeps falling with more subscribers.** It's lower at 100 than at 50 only capped; that's for the comparison at 250.
+
+### What the route correction costs, on a second seed (2026-12-14)
+
+The capped pair of [the route's cost at 50](#what-the-route-correction-costs-at-50-2026-12-14) again, on seed 11, with every server's busy refusals counted by cause (#487, a diagnostic that changes nothing a node does): 50 subscribers, 5 days, holders announcing with the author's first spread, the case as is, every node's upload capped at 20 Mbit/s and files of 4 MiB, one binary from main at f3aed2e. Both runs exited cleanly; the kernel log showed no crash.
+
+| Route | Minutes to 95%, Alice's posts: median / 90th | Failed asks a subscriber a day, days 1–4 | Alice's upload a day (MiB), days 1–4 | Refused at the first spread's share: every node / Alice | Refused after waiting for places | Strangers' connections refused at once | Peers-table rows written for new endpoints |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Viewing endpoints | 12 / 14 | 31–34 | 667–804 | 6,298 / 3,715 | 114 | 1,536 | 15,453 |
+| Media endpoint | 12 / 14 | 28–31 | 611–876 | 5,662 / 3,119 | 64 | 2,373 | 2,257 |
+
+- **Seed 11 shows the same small cost as seed 7:** 3 to 4 more failed asks a subscriber a day on viewing endpoints, with delivery the same. No lease waited.
+- **Where the extra refusals land:** almost all at Alice's node, at her first spread's share of her places (596 of the 636 more).
+- **The refusals together are about the same** on both routes, about 7,950 against 8,100. On the media endpoint more of them came at connecting, as strangers' connections refused at once; on viewing endpoints they got through and were refused at the first spread's share.
+- **Writing the peers table isn't the cost.** Viewing endpoints write 7 times as many new rows, but all the writes took 36 seconds in the whole run, against 30.
+- **At the refusals after a wait, the strangers' half was the limit full:** on average 4 of all the places were free and none of the strangers', and the cap let out 99.7% of what it could during the waits.
+
+**Not established.** Why a fetch through a viewing endpoint is more often refused at the first spread's share than turned away at connecting. With the first spread removed (the maintainer, 2026-12-15) that refusal goes too; whether the cost goes with it is for the next capped pair.
+
+### The maintainer's decisions (2026-12-15)
+
+On the comparison at 100 and the second seed:
+
+1. **The author's first spread is removed.** Her node serves her new posts' files as it serves any.
+2. **Holders announcing and peer recovery stay;** peer recovery is on by default.
+3. **The author's help stays an experiment,** off by default, until the comparison at 250 is complete.
+4. **An external USB drive** may hold the runs if the comparison at 250 needs more disk.

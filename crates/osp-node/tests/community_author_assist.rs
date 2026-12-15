@@ -38,9 +38,10 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
         network: Some(net.link(Link::default())),
         community_announce: true,
         community_author_assist: true,
-        // No first spread to lift Alice's limit of copies (ADR 0047,
-        // amended 2026-12-13, item 4).
-        community_first_spread: false,
+        // Only Bob's node has peer recovery (on by default since
+        // 2026-12-15), so the others ask the author's node who holds a
+        // file without asking a peer first.
+        community_recover_early: false,
         ..SimSettings::default()
     };
     tweak(&mut sim);
