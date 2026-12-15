@@ -607,10 +607,6 @@ async fn a_file_past_its_copies_for_the_hour_comes_from_another_holder() {
     let net = SimNet::new(82);
     let gardeners = Gardeners::found_with(dir.path(), &net, 2, |s| {
         s.community_file_copies_an_hour = 1;
-        // Alice's node busy at its per-file limit for files she has just
-        // posted is what this tests: her first spread off (ADR 0047,
-        // amended 2026-12-13, item 4).
-        s.community_first_spread = false;
     })
     .await;
     let mut files = Vec::new();

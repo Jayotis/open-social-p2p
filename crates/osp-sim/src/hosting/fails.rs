@@ -18,9 +18,9 @@
 //! A fourth run, **Alice goes away after seeding** (ADR 0047, amended
 //! 2026-12-13), is made only when asked for (`--case seeding`): at hour 50
 //! Alice posts the same 5 files, nobody is handed them, and her node stays
-//! online `SEED_MINUTES` for her first spread before going away as in the
-//! outage. Her files can then spread only from the copies she sent in those
-//! minutes. It has no marks; its table shows how far they spread.
+//! online `SEED_MINUTES` before going away as in the outage. Her files can
+//! then spread only from the copies she sent in those minutes. It has no
+//! marks; its table shows how far they spread.
 //!
 //! The posts get out, the files don't: before the cable is pulled the
 //! harness writes the signed records into 3 subscribers' nodes, as received
@@ -73,8 +73,8 @@ pub const TOM_FIRST_HOUR: i64 = 30;
 pub const EVENT_HOUR: i64 = 50;
 pub const TROLL_FILES: usize = 20;
 pub const OUTAGE_FILES: usize = 5;
-/// After seeding, how long Alice's node stays online: her first spread's
-/// half hour with no copy counted.
+/// After seeding, how long Alice's node stays online: half an hour, the
+/// author's first spread's time with no copy counted while it was built.
 pub const SEED_MINUTES: i64 = 30;
 /// Alice is away this long, then posts nothing for `QUIET_HOURS`.
 pub const AWAY_HOURS: i64 = 24;

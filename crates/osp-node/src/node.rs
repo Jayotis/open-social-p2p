@@ -216,13 +216,6 @@ pub struct SimSettings {
     /// built, for no such limit. A sim setting until the maintainer
     /// chooses (ADR 0047 §4.4, 2026-12-09).
     pub community_file_copies_an_hour: usize,
-    /// Whether the owner's new files have a first spread (ADR 0047, amended
-    /// 2026-12-13, item 4): for 3 hours after she first posts one, more
-    /// copies than `community_file_copies_an_hour` at first, and a fair
-    /// share of her upload, with or without that limit. On, as built; off
-    /// for the small worlds' comparisons, and for tests of an author's node
-    /// busy at its upload limit.
-    pub community_first_spread: bool,
     /// Whether a holder's new posts' files have a first spread of their
     /// own (ADR 0047, amended 2026-12-13, item 5): with a per-file limit,
     /// up to 8 copies of one an hour in the node's first hour holding it.
@@ -276,11 +269,12 @@ pub struct SimSettings {
     /// 2026-12-13). On, as built; off, the node does as before the
     /// amendment: the comparison.
     pub community_announce: bool,
-    /// Peer recovery, a variant (ADR 0047, amended 2026-12-13, second, part
-    /// 4): a wanted new post's file with no known source but its authors'
-    /// nodes is due recovery's question at once, the first time, rather
-    /// than 30 minutes after its record came. Off, as built; the
-    /// comparison's runs turn it on.
+    /// Peer recovery (ADR 0047, amended 2026-12-13, second, part 4): a
+    /// wanted new post's file with no known source but its authors' nodes
+    /// is due recovery's question at once, the first time, rather than 30
+    /// minutes after its record came. On since the maintainer kept it,
+    /// 2026-12-15; off for the comparison's controls and for tests of what
+    /// the fetch does without it.
     pub community_recover_early: bool,
     /// The author's help, a variant (ADR 0047, amended 2026-12-13, second,
     /// part 5): for new posts' files, an author's node checks announced
@@ -407,7 +401,6 @@ impl Default for SimSettings {
             community_disk_floor: health::LOW_DISK_BYTES,
             community_claim_hold: Duration::ZERO,
             community_file_copies_an_hour: 0,
-            community_first_spread: true,
             community_holder_first_spread: false,
             community_counting: false,
             community_new_for: crate::community_distribution::NEW_FOR,
@@ -421,7 +414,7 @@ impl Default for SimSettings {
             community_fill_for: crate::community_fill::FILL_FOR,
             community_hosting_notes: true,
             community_announce: true,
-            community_recover_early: false,
+            community_recover_early: true,
             community_author_assist: false,
             community_fetch_from_media: false,
             community_hosting_delay: Duration::from_secs(60 * 60),
@@ -1115,9 +1108,6 @@ impl Node {
         if core.sim.community_file_copies_an_hour > 0 {
             core.store
                 .limit_file_copies(core.sim.community_file_copies_an_hour);
-        }
-        if !core.sim.community_first_spread {
-            core.store.no_first_spread();
         }
         if core.sim.community_holder_first_spread {
             core.store.holder_first_spread();

@@ -172,8 +172,7 @@ pub struct Settings {
     pub trace: bool,
     /// The file's own wait, the source waits and the stalled part.
     pub waits: Waits,
-    /// Holders announce and the first spreads (ADR 0047, amended
-    /// 2026-12-13).
+    /// Holders announce, and its variants (ADR 0047, amended 2026-12-13).
     pub spread: Spread,
     /// The files' size and every node's upload (amended 2026-12-13,
     /// second, part 6).
@@ -241,20 +240,20 @@ impl Media {
     }
 }
 
-/// Holders announce and the first spreads (ADR 0047, amended 2026-12-13):
-/// the node's own unless set, for the small worlds' comparisons.
+/// Holders announce, and its variants (ADR 0047, amended 2026-12-13): the
+/// node's own unless set, for the comparisons. The author's first spread
+/// was one until the maintainer removed it (2026-12-15); runs saved before
+/// say whether they had it, and it's left unread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spread {
     /// Holders announce new posts' files, and nodes recover missed
     /// announcements.
     pub announce: bool,
-    /// The author's first spread.
-    pub first_spread: bool,
     /// A holder's own first spread, a variant.
     pub holder_spread: bool,
-    /// Peer recovery, a variant (amended 2026-12-13, second, part 4):
-    /// recovery's question brought forward once a file. Off in runs before
-    /// it was built.
+    /// Peer recovery (amended 2026-12-13, second, part 4): recovery's
+    /// question brought forward once a file. On since the maintainer kept
+    /// it (2026-12-15); off in runs before it was built.
     #[serde(default)]
     pub recover_early: bool,
     /// The author's help, a variant (amended 2026-12-13, second, part 5):
@@ -281,7 +280,6 @@ impl Default for Spread {
         let s = SimSettings::default();
         Spread {
             announce: s.community_announce,
-            first_spread: s.community_first_spread,
             holder_spread: s.community_holder_first_spread,
             recover_early: s.community_recover_early,
             author_assist: s.community_author_assist,
@@ -296,7 +294,6 @@ impl Spread {
     pub fn before() -> Self {
         Spread {
             announce: false,
-            first_spread: false,
             holder_spread: false,
             recover_early: false,
             author_assist: false,
@@ -308,7 +305,6 @@ impl Spread {
     pub fn apply(&self, settings: SimSettings) -> SimSettings {
         SimSettings {
             community_announce: self.announce,
-            community_first_spread: self.first_spread,
             community_holder_first_spread: self.holder_spread,
             community_recover_early: self.recover_early,
             community_author_assist: self.author_assist,
@@ -321,9 +317,8 @@ impl Spread {
     pub fn describe(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "holders announce {}, the author's first spread {}, a holder's own {}, peer recovery {}, the author's help {}; community files fetched from {}",
+            "holders announce {}, a holder's own first spread {}, peer recovery {}, the author's help {}; community files fetched from {}",
             on(self.announce),
-            on(self.first_spread),
             on(self.holder_spread),
             on(self.recover_early),
             on(self.author_assist),
@@ -1066,7 +1061,7 @@ pub struct Saved {
     /// Copies let go for wanted files that hadn't come by the run's end.
     #[serde(default)]
     pub let_go_waiting: usize,
-    /// Holders announce and the first spreads: none in runs before them.
+    /// Holders announce and its variants: none in runs before them.
     #[serde(default = "Spread::before")]
     pub spread: Spread,
     /// The files' size and every node's upload (part 6): 256 KiB and no
@@ -1092,7 +1087,7 @@ pub struct Saved {
 }
 
 /// The stages of a post's life its copies are counted in: the first half
-/// hour, to 3 hours (the first spread), to a day, and after.
+/// hour, to 3 hours, to a day, and after.
 const LIFE_STAGES: usize = 4;
 
 /// The stage of a post's life a copy `age_ms` after it came in.
@@ -3443,8 +3438,8 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
     );
 }
 
-/// Holders announce and the first spreads (ADR 0047, amended 2026-12-13):
-/// what every node counted, over the run.
+/// Holders announce and its variants (ADR 0047, amended 2026-12-13): what
+/// every node counted, over the run.
 fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
     let all = hours
         .iter()
@@ -3576,12 +3571,8 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
     refusals_line(out, "Alice's node's", &alice.refusals, None);
     let _ = writeln!(
         out,
-        "- First spreads. Alice's node: {} strangers' requests taken in her files' first spreads, {} refused as past the hour's copies, {} as past the file's share of the places. Every node's: {} taken in a holder's own first spread, {} refused as past its copies.",
-        alice.first_spread_taken,
-        alice.first_spread_over_copies,
-        alice.first_spread_over_share,
-        every.holder_spread_taken,
-        every.holder_spread_over_copies
+        "- A holder's own first spread, every node's: {} strangers' requests taken in it, {} refused as past its copies.",
+        every.holder_spread_taken, every.holder_spread_over_copies
     );
     let s = all.selection;
     let _ = writeln!(
@@ -3623,12 +3614,10 @@ fn refusals_line(out: &mut String, whose: &str, r: &Refusals, connections: Optio
     });
     let _ = writeln!(
         out,
-        "- Busy refusals by cause, a diagnostic (2026-12-14). {whose}: {} at once as past the file's copies for the hour, {} as past its share of the first spreads' places; {waits} after waiting for places, by the limit still full: the asker's own {}, small files' {}, the first spreads' {}, the strangers' half {}, all the places {}. At those, on average {} places free of all, {} of the strangers', {} kept for a part's next request.{upload} Places kept for a part's next request: {} taken by it, {} given back unused. Requests that waited and got places: {}, {} s each on average. The peers table written for serving: {} times, {} for an endpoint it had no row for, {:.1} s in all.{connections}",
+        "- Busy refusals by cause, a diagnostic (2026-12-14). {whose}: {} at once as past the file's copies for the hour; {waits} after waiting for places, by the limit still full: the asker's own {}, small files' {}, the strangers' half {}, all the places {}. At those, on average {} places free of all, {} of the strangers', {} kept for a part's next request.{upload} Places kept for a part's next request: {} taken by it, {} given back unused. Requests that waited and got places: {}, {} s each on average. The peers table written for serving: {} times, {} for an endpoint it had no row for, {:.1} s in all.{connections}",
         r.file_copies,
-        r.first_spread_share,
         r.per_asker,
         r.small,
-        r.first_spread_places,
         r.strangers,
         r.all,
         mean(r.free_all, waits),
@@ -4168,9 +4157,6 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
         let s = saved.spread;
         if s.announce {
             label.push_str(", announcing");
-        }
-        if s.first_spread {
-            label.push_str(", author's first spread");
         }
         if s.holder_spread {
             label.push_str(", holders' first spread");

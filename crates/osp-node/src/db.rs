@@ -1868,6 +1868,9 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, blob)
     );
     CREATE INDEX community_assist_asks_by_time ON community_assist_asks(last_ms);",
+    // The author's first spread went (the maintainer, 2026-12-15), and with
+    // it the times her files were first posted.
+    "DROP TABLE IF EXISTS community_first_posted;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9423,7 +9426,7 @@ pub(crate) mod tests {
                      DROP TABLE community_announce_unseen;
                      DROP TABLE community_busy_wait_ends;
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
-                     DROP TABLE community_first_posted; DROP TABLE community_assist_asks;
+                     DROP TABLE community_assist_asks;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

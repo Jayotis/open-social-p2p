@@ -37,10 +37,10 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
         // No hosts named by a busy author's node (part E): what's tested
         // is what the fetch and recovery do on their own.
         community_hosting_notes: false,
-        // Alice's node busy at its per-file limit once it has sent a file
-        // once: her first spread off (ADR 0047, amended 2026-12-13, item
-        // 4).
-        community_first_spread: false,
+        // Recovery at 30 minutes, as part 2 has it: peer recovery, on by
+        // default since 2026-12-15, has its own test
+        // (`community_recover_early`).
+        community_recover_early: false,
         ..SimSettings::default()
     };
     tweak(&mut sim);

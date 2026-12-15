@@ -55,25 +55,23 @@ impl WaitArgs {
     }
 }
 
-/// Holders announce and the first spreads (ADR 0047, amended 2026-12-13):
-/// the node's own unless set, for the small worlds' comparisons.
+/// Holders announce and its variants (ADR 0047, amended 2026-12-13): the
+/// node's own unless set, for the comparisons.
 #[derive(clap::Args)]
 struct SpreadArgs {
     /// Holders don't announce, nobody recovers missed announcements, and
     /// new posts' files are asked of peers at random, as before.
     #[arg(long)]
     no_announce: bool,
-    /// Alice's new files have no first spread.
-    #[arg(long)]
-    no_first_spread: bool,
     /// A holder's new posts' files have a first spread of their own, a
     /// variant.
     #[arg(long)]
     holder_spread: bool,
-    /// Peer recovery, a variant: a new post's file only its author's node
-    /// is known to hold is asked about at once, the first time.
+    /// No peer recovery, as before the maintainer kept it (2026-12-15): a
+    /// new post's file only its author's node is known to hold is asked
+    /// about 30 minutes after its record came, not at once.
     #[arg(long)]
-    recover_early: bool,
+    no_recover_early: bool,
     /// The author's help, a variant: for new posts' files, the author's
     /// node checks copies in order of need and names one checked holder
     /// to a node about to ask it for the file, which asks it first.
@@ -90,9 +88,8 @@ impl SpreadArgs {
         let d = growth::Spread::default();
         growth::Spread {
             announce: d.announce && !self.no_announce,
-            first_spread: d.first_spread && !self.no_first_spread,
             holder_spread: d.holder_spread || self.holder_spread,
-            recover_early: d.recover_early || self.recover_early,
+            recover_early: d.recover_early && !self.no_recover_early,
             author_assist: d.author_assist || self.author_assist,
             from_media: d.from_media || self.fetch_from_media,
         }
