@@ -47,6 +47,10 @@ pub(crate) const MAX_TRIES: i64 = 3;
 pub(crate) const TRY_EVERY_MS: i64 = DAY_MS;
 /// Tries on the node a UTC day, every community together.
 pub(crate) const MAX_TRIES_A_DAY: i64 = 256;
+/// Of the day's tries, the last ones kept for peers that introduced
+/// themselves or the owner added as contacts (ADR 0047 §4.2, amended
+/// 2026-12-16): referrals stop this many short of `MAX_TRIES_A_DAY`.
+pub(crate) const TRIES_KEPT_FOR_FIRST: i64 = 8;
 /// How long a peer whose tries ran out isn't taken from a referral.
 pub(crate) const EXCLUDED_FOR_MS: i64 = 30 * DAY_MS;
 /// Referrals taken from one referrer a day, for one community.
@@ -70,27 +74,27 @@ pub(crate) const MAX_REFERRALS: usize = osp_proto::community::MAX_REFERRALS;
 /// while nothing new comes.
 pub(crate) const REFRESH_EVERY_MS: i64 = DAY_MS;
 /// Retries of an unsuccessful ask for referrals, one reachable peer and
-/// community in a rolling day, after the first ask (ADR 0047 §4.2,
-/// amended 2026-12-07).
+/// community in a UTC day, after the first ask (ADR 0047 §4.2, amended
+/// 2026-12-07; by the UTC day since 2026-12-16).
 pub(crate) const MAX_REFERRAL_RETRIES: i64 = 6;
 /// Least time between two asks of one peer for referrals.
 pub(crate) const REFERRAL_RETRY_AFTER_MS: i64 = 60 * 60 * 1000;
-/// Retries on the node in a rolling day, every community together.
+/// Retries on the node in a UTC day, every community together.
 pub(crate) const MAX_REFERRAL_RETRIES_ON_NODE: i64 = 64;
 
 /// Whether to ask a reachable peer for referrals now (`take_referral_turn`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReferralTurn {
-    /// Ask now: the first ask in a rolling day (`retry` 0), or retry 1 to
-    /// 6 after as many unsuccessful asks. `id` names it for
+    /// Ask now: the first ask in a UTC day (`retry` 0), or retry 1 to 6
+    /// after as many unsuccessful asks. `id` names it for
     /// `note_referral_answer`.
     Ask { id: i64, retry: u8 },
     /// Not now: answered with a referral in the last day, asked in the
     /// last hour, or not a reachable peer.
     NotDue,
-    /// Its retries for the rolling day are spent.
+    /// Its retries for the UTC day are spent.
     Spent,
-    /// The node's retries for the rolling day are spent.
+    /// The node's retries for the UTC day are spent.
     NoAllowance,
 }
 
@@ -188,6 +192,11 @@ impl Db {
     /// as built): a potential peer, if the subscription is active, it isn't
     /// already a peer or lately excluded, and fewer than 8 came today. A
     /// full table drops it, as it would a referral.
+    ///
+    /// One already waiting as a referral becomes an introduction, counted
+    /// in the day's 8 (amended 2026-12-16): tried first if it hasn't been
+    /// tried yet, with its tries as they were, so introducing itself again
+    /// never gives it more.
     pub(crate) fn add_introduction(
         &self,
         community: &CommunityId,
@@ -198,15 +207,31 @@ impl Db {
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
         let taken = take_potential(&tx, &c, &p, INTRODUCTIONS, MAX_INTRODUCED_A_DAY, now)?;
-        if taken == Referral::Taken {
-            tx.execute(
-                "INSERT INTO community_peers (community, peer, added_ms, kind, source)
-                 VALUES (?1, ?2, ?3, 'potential', 'introduction')",
-                params![c, p, now],
-            )?;
-            tx.commit()?;
+        match taken {
+            Referral::Taken => {
+                tx.execute(
+                    "INSERT INTO community_peers (community, peer, added_ms, kind, source)
+                     VALUES (?1, ?2, ?3, 'potential', 'introduction')",
+                    params![c, p, now],
+                )?;
+                tx.commit()?;
+                Ok(taken)
+            }
+            Referral::Known if waiting_referral(&tx, &c, &p)? => {
+                if !spend_allowance(&tx, &c, INTRODUCTIONS, MAX_INTRODUCED_A_DAY, now)? {
+                    return Ok(Referral::TooMany);
+                }
+                tx.execute(
+                    "UPDATE community_peers SET source = 'introduction', referrer = NULL
+                     WHERE community = ?1 AND peer = ?2 AND kind = 'potential'
+                       AND source = 'referral'",
+                    params![c, p],
+                )?;
+                tx.commit()?;
+                Ok(Referral::Taken)
+            }
+            other => Ok(other),
         }
-        Ok(taken)
     }
 
     /// `community`'s potential peers due a try at `now`, oldest first.
@@ -218,6 +243,18 @@ impl Db {
         self.peers_where(
             "kind = 'potential' AND tries < ?2 AND (tried_ms IS NULL OR tried_ms <= ?3)",
             params![community.to_string(), MAX_TRIES, now - TRY_EVERY_MS],
+        )
+    }
+
+    /// `community`'s potential peers tried first (ADR 0047 §4.2, amended
+    /// 2026-12-16): those that introduced themselves or the owner added as
+    /// contacts, not tried yet, oldest first. A newcomer that asked to be
+    /// known is tried before the leads referrals brought; at most 8 a
+    /// community a day come by introduction.
+    pub(crate) fn potential_first(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
+        self.peers_where(
+            "kind = 'potential' AND tries = 0 AND source IN ('introduction', 'contact')",
+            params![community.to_string()],
         )
     }
 
@@ -274,7 +311,10 @@ impl Db {
     }
 
     /// Spends one of the node's tries for today on `peer`, a potential peer
-    /// of `community`. False, spending nothing, if today's are used up.
+    /// of `community`. False, spending nothing, if today's are used up:
+    /// `TRIES_KEPT_FOR_FIRST` short of them for every try but the first of
+    /// a peer that introduced itself or the owner added, so the last are
+    /// kept for those first tries (`potential_first`).
     pub(crate) fn note_try(
         &self,
         community: &CommunityId,
@@ -292,7 +332,22 @@ impl Db {
             )
             .optional()?
             .unwrap_or(0);
-        if used >= MAX_TRIES_A_DAY {
+        let first = tx
+            .query_row(
+                "SELECT 1 FROM community_peers
+                 WHERE community = ?1 AND peer = ?2 AND kind = 'potential' AND tries = 0
+                   AND source IN ('introduction', 'contact')",
+                params![community.to_string(), peer.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        let most = if first {
+            MAX_TRIES_A_DAY
+        } else {
+            MAX_TRIES_A_DAY - TRIES_KEPT_FOR_FIRST
+        };
+        if used >= most {
             return Ok(false);
         }
         tx.execute(
@@ -466,10 +521,12 @@ impl Db {
     /// `community` now, and if so notes the ask (ADR 0047 §4.2, amended
     /// 2026-12-07). Once it answered with a referral, a day later. After
     /// an unsuccessful ask (an empty answer, a failed connection, out of
-    /// time) it's retried, at least an hour apart, up to 6 times in a
-    /// rolling day: at most 7 unsuccessful asks in any 24 hours. Retries
-    /// draw on the node's 64 a rolling day; first asks don't. Nothing else
-    /// changes: no introduction, potential-peer or exclusion bound.
+    /// time) it's retried, at least an hour apart, up to 6 times in a UTC
+    /// day: at most 7 unsuccessful asks of a peer in a UTC day, the day the
+    /// peer counts the introductions it takes by (amended 2026-12-16; a
+    /// rolling day before). Retries draw on the node's 64 a UTC day; first
+    /// asks don't. Nothing else changes: no introduction, potential-peer or
+    /// exclusion bound.
     pub(crate) fn take_referral_turn(
         &self,
         community: &CommunityId,
@@ -486,11 +543,12 @@ impl Db {
             "DELETE FROM community_referral_asks WHERE at_ms <= ?1",
             params![now - DAY_MS],
         )?;
+        let today = day_of(now) * DAY_MS;
         let (answered, unsuccessful, last): (i64, i64, Option<i64>) = tx.query_row(
-            "SELECT COALESCE(SUM(answered = 1), 0), COALESCE(SUM(answered IS NOT 1), 0),
-                    MAX(at_ms)
+            "SELECT COALESCE(SUM(answered = 1), 0),
+                    COALESCE(SUM(answered IS NOT 1 AND at_ms >= ?3), 0), MAX(at_ms)
              FROM community_referral_asks WHERE community = ?1 AND peer = ?2",
-            params![c, p],
+            params![c, p, today],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         if answered > 0 || last.is_some_and(|t| t > now - REFERRAL_RETRY_AFTER_MS) {
@@ -502,8 +560,8 @@ impl Db {
         let retry = unsuccessful as u8;
         if retry > 0 {
             let retries: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM community_referral_asks WHERE retry = 1",
-                [],
+                "SELECT COUNT(*) FROM community_referral_asks WHERE retry = 1 AND at_ms >= ?1",
+                params![today],
                 |r| r.get(0),
             )?;
             if retries >= MAX_REFERRAL_RETRIES_ON_NODE {
@@ -634,17 +692,7 @@ fn take_potential(
     if excluded.is_some_and(|until| until > now) {
         return Ok(Referral::Excluded);
     }
-    let day = day_of(now);
-    let given: i64 = tx
-        .query_row(
-            "SELECT count FROM community_referred
-             WHERE community = ?1 AND referrer = ?2 AND day = ?3",
-            params![community, from, day],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
-    if given >= a_day {
+    if given_today(tx, community, from, now)? >= a_day {
         return Ok(Referral::TooMany);
     }
     if potential_here(tx, community)? >= MAX_POTENTIAL
@@ -656,6 +704,37 @@ fn take_potential(
         "DELETE FROM community_excluded WHERE community = ?1 AND peer = ?2",
         params![community, peer],
     )?;
+    spend_allowance(tx, community, from, a_day, now)?;
+    Ok(Referral::Taken)
+}
+
+/// How many `from` gave in `community` this UTC day: a referrer's
+/// referrals, or with `INTRODUCTIONS` every introduction.
+fn given_today(tx: &Transaction, community: &str, from: &str, now: i64) -> Result<i64> {
+    Ok(tx
+        .query_row(
+            "SELECT count FROM community_referred
+             WHERE community = ?1 AND referrer = ?2 AND day = ?3",
+            params![community, from, day_of(now)],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// Counts one more from `from` today, if fewer than `a_day` came: false,
+/// counting nothing, if they had.
+fn spend_allowance(
+    tx: &Transaction,
+    community: &str,
+    from: &str,
+    a_day: i64,
+    now: i64,
+) -> Result<bool> {
+    if given_today(tx, community, from, now)? >= a_day {
+        return Ok(false);
+    }
+    let day = day_of(now);
     tx.execute(
         "INSERT INTO community_referred (community, referrer, day, count)
          VALUES (?1, ?2, ?3, 1)
@@ -666,7 +745,20 @@ fn take_potential(
         "DELETE FROM community_referred WHERE day < ?1",
         params![day],
     )?;
-    Ok(Referral::Taken)
+    Ok(true)
+}
+
+/// Whether `peer` waits in `community` as a referral.
+fn waiting_referral(tx: &Transaction, community: &str, peer: &str) -> Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT 1 FROM community_peers
+             WHERE community = ?1 AND peer = ?2 AND kind = 'potential' AND source = 'referral'",
+            params![community, peer],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
 }
 
 fn kind_of(conn: &rusqlite::Connection, community: &str, peer: &str) -> Result<Option<String>> {
@@ -964,7 +1056,9 @@ mod tests {
                 tried += 1;
             }
         }
-        assert_eq!(tried, MAX_TRIES_A_DAY);
+        // All referrals: they stop short of the tries kept for introductions
+        // (`the_days_last_tries_are_kept_for_introductions`).
+        assert_eq!(tried, MAX_TRIES_A_DAY - TRIES_KEPT_FOR_FIRST);
         // A new day, new tries.
         let c = community(0);
         let peer = db.potential_due(&c, T0 + DAY_MS).unwrap()[0];
@@ -1096,6 +1190,178 @@ mod tests {
         );
     }
 
+    /// A peer that introduced itself, or the owner's contact, not tried
+    /// yet, is tried before the leads referrals brought, oldest first; once
+    /// tried, it's one of the rest (ADR 0047 §4.2, amended 2026-12-16).
+    #[test]
+    fn introduced_peers_and_contacts_are_tried_first() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let bob = node(1);
+        let (carol, dave, kim, erin) = (node(2), node(3), node(4), node(5));
+        db.add_referral(&gardeners, &carol, &bob, T0).unwrap();
+        db.add_introduction(&gardeners, &kim, T0 + 1).unwrap();
+        db.add_referral(&gardeners, &dave, &bob, T0 + 2).unwrap();
+        db.add_contact(&gardeners, &erin, T0 + 3).unwrap();
+        assert_eq!(db.potential_first(&gardeners).unwrap(), [kim, erin]);
+        assert_eq!(db.potential_due(&gardeners, T0 + 4).unwrap().len(), 4);
+        assert!(db.note_try(&gardeners, &kim, T0 + 4).unwrap());
+        db.note_try_failed(&gardeners, &kim, false, T0 + 4).unwrap();
+        assert_eq!(db.potential_first(&gardeners).unwrap(), [erin]);
+        // Another community's are its own.
+        assert!(db.potential_first(&community(2)).unwrap().is_empty());
+    }
+
+    /// Referrals stop 8 short of the day's 256 tries, so the last are kept
+    /// for peers that introduced themselves or the owner added; none goes
+    /// past 256 (amended 2026-12-16).
+    #[test]
+    fn the_days_last_tries_are_kept_for_introductions() {
+        let (_dir, db) = open();
+        let mut referred = Vec::new();
+        let mut n = 0;
+        'fill: for c in 0..40 {
+            let community = subscribed(&db, c);
+            for r in 0..4 {
+                let referrer = node(1_000_000 + c * 10 + r);
+                for _ in 0..MAX_REFERRED_A_DAY {
+                    n += 1;
+                    if db
+                        .add_referral(&community, &node(n), &referrer, T0)
+                        .unwrap()
+                        == Referral::Taken
+                    {
+                        referred.push((community, node(n)));
+                    }
+                    if referred.len() as i64 > MAX_TRIES_A_DAY {
+                        break 'fill;
+                    }
+                }
+            }
+        }
+        let tried = referred
+            .iter()
+            .take_while(|(c, p)| db.note_try(c, p, T0).unwrap())
+            .count() as i64;
+        assert_eq!(tried, MAX_TRIES_A_DAY - TRIES_KEPT_FOR_FIRST);
+        // The kept tries go to introductions, then none is left.
+        let gardeners = subscribed(&db, 99);
+        let introduced: Vec<EndpointId> = (0..TRIES_KEPT_FOR_FIRST + 1)
+            .map(|i| node(5_000_000 + i as u32))
+            .collect();
+        for (i, p) in introduced.iter().enumerate() {
+            let day = T0 + (i as i64 / MAX_INTRODUCED_A_DAY) * 60_000;
+            let _ = db.add_introduction(&gardeners, p, day);
+        }
+        let firsts = db.potential_first(&gardeners).unwrap();
+        assert_eq!(firsts.len() as i64, MAX_INTRODUCED_A_DAY);
+        for p in &firsts {
+            assert!(db.note_try(&gardeners, p, T0).unwrap());
+        }
+        let (last_c, last_p) = referred[tried as usize];
+        assert!(!db.note_try(&last_c, &last_p, T0).unwrap());
+        db.add_contact(&gardeners, &node(6_000_000), T0).unwrap();
+        assert!(!db.note_try(&gardeners, &node(6_000_000), T0).unwrap());
+    }
+
+    /// Only a first try draws on the kept tries: Kim introduced herself and
+    /// her first try failed; a day later, with the referrals' share spent,
+    /// her second waits like a referral's, while Jimmy's first, new that
+    /// day, still goes (amended 2026-12-16).
+    #[test]
+    fn only_first_tries_draw_on_the_kept_tries() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let (kim, jimmy) = (node(1), node(2));
+        db.add_introduction(&gardeners, &kim, T0).unwrap();
+        assert!(db.note_try(&gardeners, &kim, T0).unwrap());
+        db.note_try_failed(&gardeners, &kim, false, T0).unwrap();
+        let next_day = T0 + DAY_MS;
+        let mut n = 100;
+        let mut spent = 0;
+        'fill: for c in 2..60 {
+            let community = subscribed(&db, c);
+            for r in 0..4 {
+                let referrer = node(1_000_000 + c * 10 + r);
+                for _ in 0..MAX_REFERRED_A_DAY {
+                    n += 1;
+                    if db
+                        .add_referral(&community, &node(n), &referrer, next_day)
+                        .unwrap()
+                        == Referral::Taken
+                    {
+                        if !db.note_try(&community, &node(n), next_day).unwrap() {
+                            break 'fill;
+                        }
+                        spent += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(spent, MAX_TRIES_A_DAY - TRIES_KEPT_FOR_FIRST);
+        assert_eq!(db.potential_due(&gardeners, next_day).unwrap(), [kim]);
+        assert!(!db.note_try(&gardeners, &kim, next_day).unwrap());
+        db.add_introduction(&gardeners, &jimmy, next_day).unwrap();
+        assert_eq!(db.potential_first(&gardeners).unwrap(), [jimmy]);
+        assert!(db.note_try(&gardeners, &jimmy, next_day).unwrap());
+    }
+
+    /// Kim, waiting as one of Bob's referrals, introduces herself: she's an
+    /// introduction now, tried first and counted in the day's 8, with her
+    /// tries as they were. Once the day's 8 came she stays a referral, and
+    /// a reachable peer introducing itself is only known (amended
+    /// 2026-12-16).
+    #[test]
+    fn a_waiting_referral_that_introduces_itself_is_tried_first() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let bob = node(1);
+        let (kim, jimmy, carol) = (node(2), node(3), node(4));
+        for p in [kim, jimmy, carol] {
+            db.add_referral(&gardeners, &p, &bob, T0).unwrap();
+        }
+        assert!(db.potential_first(&gardeners).unwrap().is_empty());
+        assert_eq!(
+            db.add_introduction(&gardeners, &kim, T0 + 1).unwrap(),
+            Referral::Taken
+        );
+        assert_eq!(db.potential_first(&gardeners).unwrap(), [kim]);
+        // Jimmy was tried once already: an introduction now, but not tried
+        // first, and his tries go on from one.
+        assert!(db.note_try(&gardeners, &jimmy, T0 + 2).unwrap());
+        db.note_try_failed(&gardeners, &jimmy, false, T0 + 2)
+            .unwrap();
+        assert_eq!(
+            db.add_introduction(&gardeners, &jimmy, T0 + 3).unwrap(),
+            Referral::Taken
+        );
+        assert_eq!(db.potential_first(&gardeners).unwrap(), [kim]);
+        assert!(
+            !db.potential_due(&gardeners, T0 + 4)
+                .unwrap()
+                .contains(&jimmy)
+        );
+        // Kim and Jimmy took 2 of the day's 8.
+        for i in 0..MAX_INTRODUCED_A_DAY - 2 {
+            assert_eq!(
+                db.add_introduction(&gardeners, &node(100 + i as u32), T0 + 5)
+                    .unwrap(),
+                Referral::Taken
+            );
+        }
+        assert_eq!(
+            db.add_introduction(&gardeners, &carol, T0 + 6).unwrap(),
+            Referral::TooMany
+        );
+        assert!(!db.potential_first(&gardeners).unwrap().contains(&carol));
+        // A reachable peer is known, as before.
+        db.note_served(&gardeners, &kim, T0 + 7).unwrap();
+        assert_eq!(
+            db.add_introduction(&gardeners, &kim, T0 + DAY_MS).unwrap(),
+            Referral::Known
+        );
+    }
+
     /// A reachable peer that didn't answer isn't picked for an hour; serving
     /// again clears it.
     #[test]
@@ -1144,8 +1410,8 @@ mod tests {
     }
 
     /// Asked for referrals once a day once answered with one; after an
-    /// unsuccessful ask, retried at least an hour apart, 6 times in a
-    /// rolling day (ADR 0047 §4.2, amended 2026-12-07).
+    /// unsuccessful ask, retried at least an hour apart, 6 times in a UTC
+    /// day (ADR 0047 §4.2, amended 2026-12-07 and 2026-12-16).
     #[test]
     fn a_reachable_peer_is_asked_again_after_an_unsuccessful_ask() {
         let (_dir, db) = open();
@@ -1177,30 +1443,30 @@ mod tests {
         }
         let after = T0 + 7 * HOUR_MS;
         assert_eq!(ask(&db, &gardeners, &bob, after), ReferralTurn::Spent);
+        // By the UTC day, as Bob counts the introductions he takes: spent
+        // to the day's end, and due again as the next begins, with the
+        // first of that day's asks, not 24 hours after the first.
+        let midnight = (day_of(T0) + 1) * DAY_MS;
+        assert!(midnight < T0 + DAY_MS);
         assert_eq!(
-            ask(&db, &gardeners, &bob, T0 + DAY_MS - 1),
+            ask(&db, &gardeners, &bob, midnight - 1),
             ReferralTurn::Spent
         );
-        // Rolling: once the first ask is a day old, a retry is due again,
-        // so never more than 7 unsuccessful asks in 24 hours.
-        let ReferralTurn::Ask { id, retry: 6 } = ask(&db, &gardeners, &bob, T0 + DAY_MS + 1) else {
-            panic!("a day after the first");
+        let ReferralTurn::Ask { id, retry: 0 } = ask(&db, &gardeners, &bob, midnight) else {
+            panic!("the next UTC day");
         };
         db.note_referral_answer(id, false).unwrap();
         assert_eq!(
-            ask(&db, &gardeners, &bob, T0 + DAY_MS + HOUR_MS),
+            ask(&db, &gardeners, &bob, midnight + HOUR_MS - 1),
             ReferralTurn::NotDue
         );
         // Answered with a referral: then once a day, as before.
-        let at = T0 + DAY_MS + HOUR_MS + 1;
-        let ReferralTurn::Ask { id, .. } = ask(&db, &gardeners, &bob, at) else {
-            panic!("a day after the second");
+        let at = midnight + HOUR_MS;
+        let ReferralTurn::Ask { id, retry: 1 } = ask(&db, &gardeners, &bob, at) else {
+            panic!("an hour later");
         };
-        // From the first unsuccessful ask still kept: retry 2's.
-        assert_eq!(
-            db.note_referral_answer(id, true).unwrap(),
-            Some(at - (T0 + 2 * HOUR_MS))
-        );
+        // From the first unsuccessful ask still kept: the first of all.
+        assert_eq!(db.note_referral_answer(id, true).unwrap(), Some(at - T0));
         assert_eq!(
             ask(&db, &gardeners, &bob, at + 2 * HOUR_MS),
             ReferralTurn::NotDue
@@ -1227,8 +1493,8 @@ mod tests {
         ));
     }
 
-    /// Retries draw on the node's 64 a rolling day, every community
-    /// together; first asks don't. No other bound moves.
+    /// Retries draw on the node's 64 a UTC day, every community together;
+    /// first asks don't. No other bound moves.
     #[test]
     fn referral_retries_are_bounded_on_the_node() {
         let (_dir, db) = open();
@@ -1266,6 +1532,21 @@ mod tests {
         assert!(matches!(
             ask(&db, &gardeners, &dave, T0 + HOUR_MS),
             ReferralTurn::Ask { retry: 0, .. }
+        ));
+        // Spent to the UTC day's end; the next day, retries again. The
+        // day's first ask of a peer is a first ask, then a retry.
+        let midnight = (day_of(T0) + 1) * DAY_MS;
+        assert_eq!(
+            ask(&db, &birds, &peers[38], midnight - HOUR_MS),
+            ReferralTurn::NoAllowance
+        );
+        let ReferralTurn::Ask { id, retry: 0 } = ask(&db, &birds, &peers[38], midnight) else {
+            panic!("the day's first ask");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        assert!(matches!(
+            ask(&db, &birds, &peers[38], midnight + HOUR_MS),
+            ReferralTurn::Ask { retry: 1, .. }
         ));
         // A day after the retries, the allowance is back: a first ask
         // (the earlier ones aged out), then a retry.

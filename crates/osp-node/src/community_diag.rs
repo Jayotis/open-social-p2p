@@ -436,7 +436,7 @@ pub struct IntroductionsSent {
     pub unsaid: u64,
     /// Not sent: the node had its peers; the peer took it or knew it in
     /// the last 24 hours; or it was sent to the peer in the last hour, or
-    /// 7 times in 24.
+    /// 7 times in its UTC day.
     pub not_needed: u64,
     pub acknowledged: u64,
     pub not_yet: u64,

@@ -757,7 +757,9 @@ impl Core {
 
     /// One round of `community` (ADR 0047 §4.2): 3 places, one for a
     /// partner, one for a reachable peer not worked with, one for a
-    /// potential peer due a try, each at random among its kind. A place
+    /// potential peer due a try, each at random among its kind, but a
+    /// potential peer that introduced itself or the owner added, not tried
+    /// yet, ahead of those referrals brought (amended 2026-12-16). A place
     /// with no one of its kind goes to a reachable peer, and a busy or
     /// absent node gives its place to the next of its kind at once, up to
     /// `MAX_ATTEMPTS` a place. Returns the reachable peers that answered,
@@ -788,6 +790,22 @@ impl Core {
             .collect();
         let mut potential = self.db.potential_due(community, now)?;
         potential.retain(|p| !self.waiting_for(p, BusyPath::Try));
+        // Those that introduced themselves or the owner added, not tried
+        // yet, go first, oldest first; the rest at random (ADR 0047 §4.2,
+        // amended 2026-12-16).
+        let mut potential_order: Vec<EndpointId> = self
+            .db
+            .potential_first(community)?
+            .into_iter()
+            .filter(|p| potential.contains(p))
+            .collect();
+        potential_order.extend(shuffled(
+            potential
+                .iter()
+                .filter(|p| !potential_order.contains(p))
+                .copied()
+                .collect(),
+        ));
         let mut used = HashSet::new();
         let mut answered = false;
         let mut answered_by = Vec::new();
@@ -824,13 +842,13 @@ impl Core {
                     }
                 }
             }
-            for (kind, place) in [
-                (partners, PlaceKind::Partner),
-                (unworked, PlaceKind::Unworked),
-                (potential.clone(), PlaceKind::Potential),
+            for (ordered, place) in [
+                (shuffled(partners), PlaceKind::Partner),
+                (shuffled(unworked), PlaceKind::Unworked),
+                (potential_order, PlaceKind::Potential),
             ] {
                 let mut place = place;
-                let mut candidates = shuffled(kind);
+                let mut candidates = ordered;
                 candidates.retain(|p| !used.contains(p));
                 if candidates.is_empty() {
                     place = PlaceKind::Fallback;
@@ -1438,7 +1456,7 @@ impl Core {
     /// this node, and once this node has served it checked records it
     /// refers this node, and others to it. An ask for referrals is due
     /// once a day once it answered with one; after an unsuccessful ask,
-    /// again at least an hour apart, up to 6 times in a rolling day,
+    /// again at least an hour apart, up to 6 times in a UTC day,
     /// within the node's allowance (`take_referral_turn`).
     async fn ask_referrals(&self, community: &CommunityId, peer: EndpointId) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {

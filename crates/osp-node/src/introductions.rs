@@ -9,7 +9,9 @@
 //! - **Repeats:** an introduction accepted or already known isn't sent to
 //!   that peer again for 24 hours. One deferred, unanswered, or answered by
 //!   a node that doesn't say what became of it may be sent again an hour
-//!   later, at most 7 to one peer in a rolling 24 hours.
+//!   later, at most 7 to one peer in a UTC day: the day the peer counts the
+//!   8 it takes by, so one deferred late in a day can go again once the
+//!   peer's day turns (amended 2026-12-16; a rolling 24 hours before).
 //!
 //! Kept in memory only, on the test clock's time: a restart forgets it, at
 //! the cost of an introduction each. Nothing here makes a peer reachable,
@@ -23,7 +25,7 @@ use std::{
 use iroh::EndpointId;
 use osp_proto::community::{CommunityId, IntroductionOutcome};
 
-use crate::db::carriers::DAY_MS;
+use crate::db::{carriers::DAY_MS, day_of};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// Usable reachable peers at which a node stops introducing itself.
@@ -35,7 +37,7 @@ pub(crate) const RESUME_AFTER_MS: i64 = HOUR_MS;
 pub(crate) const ACKNOWLEDGED_FOR_MS: i64 = DAY_MS;
 /// Least time between two introductions to one peer.
 pub(crate) const AGAIN_AFTER_MS: i64 = HOUR_MS;
-/// Most introductions to one peer in a rolling 24 hours.
+/// Most introductions to one peer in a UTC day.
 pub(crate) const MOST_A_DAY: usize = 7;
 /// Past this many peers remembered, the old ones are let go.
 const PRUNE_PAST: usize = 4096;
@@ -78,7 +80,7 @@ pub(crate) enum Due {
     NotNeeded,
     /// The peer accepted it or knew it already in the last 24 hours.
     Acknowledged,
-    /// Sent to the peer in the last hour, or 7 times in the last 24.
+    /// Sent to the peer in the last hour, or 7 times this UTC day.
     NotYet,
 }
 
@@ -160,10 +162,11 @@ impl Introductions {
         {
             return Due::Acknowledged;
         }
+        let today = day_of(now);
         if list
             .last()
             .is_some_and(|(at, _)| *at > now - AGAIN_AFTER_MS)
-            || list.len() >= MOST_A_DAY
+            || list.iter().filter(|(at, _)| day_of(*at) == today).count() >= MOST_A_DAY
         {
             return Due::NotYet;
         }
@@ -234,7 +237,7 @@ mod tests {
     }
 
     /// Accepted and known aren't repeated for 24 hours; deferred,
-    /// unanswered and unsaid are, an hour apart, at most 7 a rolling day.
+    /// unanswered and unsaid are, an hour apart, at most 7 a UTC day.
     #[test]
     fn an_introduction_is_repeated_only_when_it_wasnt_taken() {
         let (i, c) = (Introductions::default(), gardeners());
@@ -259,7 +262,13 @@ mod tests {
                 assert_eq!(i.due(&c, &p, at + 59 * MIN), Due::NotYet);
                 at += 60 * MIN;
             }
-            assert_eq!(i.due(&c, &p, at), Due::NotYet, "7 in a rolling day");
+            assert_eq!(i.due(&c, &p, at), Due::NotYet, "7 in a UTC day");
+            // Due again as the next UTC day begins, the day the peer counts
+            // the 8 it takes by, not 24 hours after the first.
+            let midnight = (day_of(T0) + 1) * DAY_MS;
+            assert!(midnight < T0 + DAY_MS);
+            assert_eq!(i.due(&c, &p, midnight - 1), Due::NotYet);
+            assert_eq!(i.due(&c, &p, midnight), Due::Yes);
             assert_eq!(i.due(&c, &p, T0 + DAY_MS + 1), Due::Yes);
         }
         // An acknowledgement after deferrals stops the repeats.
