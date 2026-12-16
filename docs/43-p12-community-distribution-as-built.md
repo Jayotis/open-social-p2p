@@ -334,15 +334,41 @@ Stage 4.6 is to close with a smaller implementation, not another investigation. 
 | The [design tried first](#kept-from-the-design-tried-first): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Stage 4.6's acceptance |
 | The per-file upload limit, and a holder's own first spread | Removed, unless the run at 1,000 shows a need for a per-file limit. The tests that use the limit only to make a node busy keep what they check, by another way. | The review of that run |
 | The [controls for comparisons](#controls-for-comparisons): holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | Removed once the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept. | Those results' acceptance |
-| The author's help | **Open.** Decided from the comparisons on two more seeds at 250. | Those runs |
+| The author's help | **Open.** It stays only for a meaningful operational benefit, one that justifies what it adds in protocol, database, verification and privacy. A marginal improvement isn't enough ([below](#what-settles-each-conditional-removal)). | The two further seeds at 250 |
 | [Hosting notifications](#hosting-notifications) | **Open.** Removed if the author's help isn't needed and nothing else depends on them. They aren't kept for stage 9b's sake. Piece checks stay either way. | The author's help |
 | Short waits | Removed if the last runs confirm none ever begins and nothing's correctness rests on them. The [four waits](#waits-after-a-failed-ask) stay. | The last runs |
 | Counters kept for finished experiments | Removed. Detailed instrumentation for simulations moves behind a test-only feature. A node keeps small, local diagnostics for troubleshooting: connectivity, synchronization, storage pressure, busy conditions, invalid data, transfers and failed background tasks. No telemetry, no public rankings, no reading histories. | Each with the removal it follows |
 | Test settings that nothing sets | Become constants where what they govern stays. One, written for standing's measured run (stage 5.6), stays until that run. | The first removal |
 
+The plan is settled but for the conditional rows, and its scope isn't widened.
+
 **Not in this cleanup:** follower and community distribution stay two paths; the tables of evidence and the four waits aren't merged; and the relation between the budget and standing isn't redesigned ([above](#what-standing-reads-from-it)).
 
-**How it's done.** The code before the cleanup is kept under a tag, with the reports, seeds, settings and protocol samples the results rest on. Each removal is its own reviewable change, with the full tests. A migration from a populated database of before is tested: subscriptions, own-post holds, standing evidence and vouchers. The saved results stay readable. One bounded validation of the consolidated node closes it, not the whole set of simulations again.
+**How it's done.**
+
+- **A tag** keeps the code before the cleanup, with the reports, seeds, settings and protocol samples the results rest on.
+- **Each removal is its own reviewable change,** with the full tests.
+- **Tables go by forward migrations,** each on its own after the code that used it, and never as part of squashing the migration history.
+- **An upgrade from a populated database of before is tested:** subscriptions, own-post holds, standing evidence and vouchers. The database is made at the tag, by the tagged code.
+- **The saved results stay readable.**
+- **The released binary is checked in CI,** built with the simulation features off: it sets up its database, starts its background workers, and answers a basic request from a client.
+- **Sizes are measured the same way at the tag and after the cleanup,** by one script: production code, tests, the simulator, database tables, protocol messages and experimental settings, each reported on its own.
+- **One bounded validation closes it:** a world at 100 subscribers and one at 250, on seeds already run on the tagged code, and the lab's real nodes. The run at 1,000 isn't repeated unless a material regression specifically calls for it.
+
+#### What settles each conditional removal
+
+Set on 2026-12-16, before the results they wait on were read, so that reviewing those results is a reading and not another investigation. The maintainer decides each; these say what the decision is read from.
+
+| What | It goes | It stays |
+| --- | --- | --- |
+| The per-file upload limit, and a holder's own first spread | Unless the next column applies. A mark missed for another cause doesn't keep it. | Only if the run at 1,000 misses a delivery mark and the cause is traced to copies of one file taking a node's places while other new files wait |
+| Holders not announcing; recovery's first question not brought forward | When the run at 1,000's results are accepted. They served comparisons already written up, and nothing awaited argues for a control. A test-only way to lose a node's announcements stays, as a fault: recovery exists for it. | No |
+| Fetching from the media endpoint (the old route) | At acceptance. The cost it was kept to explain is an [investigation put off](#investigations-put-off). | Only if the maintainer wants that cost traced before the cleanup, and then for that alone |
+| The author's help | Unless the next column applies. Counted as marginal, and not enough alone: a few points off the author's part, posts spreading sooner inside a mark already met, or fewer failed asks. | Only if, on both further seeds at 250 with upload capped, it either turns a mark missed as built into one met, or lowers the author's node's upload by at least a quarter. And no mark is worse with it, capped or not. |
+| Hosting notifications | With the author's help. Their other use, naming holders after a busy answer, is what holders announcing replaced. | Only with the author's help, as its input |
+| Short waits | If none began in the run at 1,000 or in part 8's final fault runs, and no other rule reads their count | If one began. The maintainer then decides on what it did. |
+
+What the author's help adds, to be justified: two protocol messages, five tables, a piece check of each announced copy on the author's node, and every subscriber's node telling each author's node, under its public identity, which of her files it holds.
 
 ### Investigations put off
 
