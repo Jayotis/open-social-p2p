@@ -992,3 +992,114 @@ async fn at_a_full_budget_the_oldest_vouchers_go_and_the_owner_is_told() {
         "{told:?}"
     );
 }
+
+/// A limit of 0 on one community means 0 (the measured run's part 6, "a
+/// community's limit"). Kim's node carries Gardeners and Birds, which both
+/// name file F. With Gardeners limited to 0, nothing of it is charged to
+/// her node: no record, not its founding record or a delete's tombstone,
+/// and no file. Only its subscription stays, paused, with the limit. Birds
+/// is untouched and keeps F. A round brings nothing of Gardeners back. Once
+/// she lifts the limit and resumes, Gardeners catches up, and the note
+/// Alice took back doesn't show.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_of_zero_on_one_community_keeps_nothing_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(96);
+    let alice = SecretKey::generate();
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let gardeners = Community::found(alices_node, alice.clone(), "Gardeners").await;
+    let f = gardeners.file(dir.path(), "f", 1).await;
+    let g = gardeners.file(dir.path(), "g", 1).await;
+    write(&gardeners.node, &note(&alice, gardeners.id, "F", &[f]));
+    write(&gardeners.node, &note(&alice, gardeners.id, "G", &[g]));
+    let gone = gardeners.post("Taken back");
+    let taken_back = gardeners.take_back(&gone);
+    let birds = found_on(&gardeners.node, &alice, "Birds").await;
+    write(&gardeners.node, &note(&alice, birds, "F too", &[f]));
+
+    let alices = media(&gardeners.node).await;
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.set_community_quota(16 * MB).await.unwrap();
+    for c in [gardeners.id, birds] {
+        kim.subscribe_community(&c, Some(alices)).await.unwrap();
+    }
+    for _ in 0..3 {
+        kim.pull_communities().await.unwrap();
+    }
+    let mut on = holds(&kim, &f.blob).await;
+    on.sort();
+    let mut both = vec![gardeners.id, birds];
+    both.sort();
+    assert_eq!(on, both, "F isn't held for both");
+    assert_eq!(holds(&kim, &g.blob).await, [gardeners.id]);
+    assert!(
+        kim.community_stored(&taken_back.id()).unwrap(),
+        "the delete didn't come"
+    );
+    let birds_shown = content(&kim, &birds);
+    assert!(!birds_shown.is_empty(), "Birds didn't come");
+
+    kim.set_community_limit(&gardeners.id, Some(0))
+        .await
+        .unwrap();
+    for when in ["at once", "after a round"] {
+        if when == "after a round" {
+            kim.pull_communities().await.unwrap();
+        }
+        // Nothing of Gardeners is charged: no record, no tombstone, no file.
+        assert_eq!(
+            kim.community_record_bytes(&gardeners.id).unwrap(),
+            (0, 0),
+            "{when}"
+        );
+        assert!(
+            kim.community_live(&gardeners.id).unwrap().is_empty(),
+            "{when}"
+        );
+        assert!(!kim.community_stored(&taken_back.id()).unwrap(), "{when}");
+        let tombstones = kim
+            .community_table_rows()
+            .unwrap()
+            .into_iter()
+            .find(|(table, _)| table == "community_tombstones")
+            .map(|(_, rows)| rows);
+        assert_eq!(tombstones, Some(0), "{when}");
+        assert_eq!(holds(&kim, &f.blob).await, [birds], "{when}");
+        assert!(holds(&kim, &g.blob).await.is_empty(), "{when}");
+        // Only its subscription is kept, paused, with the limit.
+        let gs = subscription(&kim, &gardeners.id);
+        assert_eq!(gs.state, SubscriptionState::Paused, "{when}: {gs:?}");
+        assert_eq!(gs.limit_mb, Some(0), "{when}: {gs:?}");
+        assert_eq!(
+            (gs.held_bytes, gs.records_bytes, gs.share_bytes),
+            (0, 0, 0),
+            "{when}: {gs:?}"
+        );
+        // Birds, beside it, is as it was.
+        let b = subscription(&kim, &birds);
+        assert_eq!(b.state, SubscriptionState::Active, "{when}: {b:?}");
+        assert_eq!(b.held_bytes, MB, "{when}: {b:?}");
+        assert_eq!(content(&kim, &birds), birds_shown, "{when}");
+    }
+
+    // She lifts the limit and resumes: Gardeners comes back.
+    kim.set_community_limit(&gardeners.id, None).await.unwrap();
+    ok(
+        &kim,
+        ClientRequest::CommunityResume {
+            community: gardeners.id,
+        },
+    )
+    .await;
+    for _ in 0..3 {
+        kim.pull_communities().await.unwrap();
+    }
+    let gs = subscription(&kim, &gardeners.id);
+    assert_eq!(gs.state, SubscriptionState::Active, "{gs:?}");
+    assert_eq!(gs.limit_mb, None, "{gs:?}");
+    assert_eq!(gs.catch_up, None, "{gs:?}");
+    let shown = content(&kim, &gardeners.id);
+    assert!(!shown.contains(&gone.id()), "a deleted note shows again");
+    assert_eq!(sorted(shown), sorted(gardeners.live()));
+    assert_eq!(content(&kim, &birds), birds_shown);
+}
