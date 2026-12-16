@@ -57,7 +57,7 @@ use osp_node::{
     },
     simnet::SimNet,
 };
-use osp_proto::{BlobHash, CommunityId, ObjectId};
+use osp_proto::{BlobHash, CommunityId, ObjectId, standing::MIN_WORK_DAYS};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
@@ -177,7 +177,18 @@ pub struct Settings {
     /// The files' size and every node's upload (amended 2026-12-13,
     /// second, part 6).
     pub media: Media,
+    /// The community's founding members, Alice and the first subscribers
+    /// to join, `FOUNDING_MEMBERS` (ADR 0050's smallest roster) or 1, as
+    /// before, for Alice alone. Stage 5's vouchers count only from members,
+    /// traced back to the founding ones (ADR 0048 §5.2), and Alice, the
+    /// only author, needs nothing from anyone: alone, no subscriber can
+    /// become a member. Part 8's members are its authors and Tom.
+    pub founding_members: usize,
 }
+
+/// The founding members of a world that measures membership: ADR 0050's
+/// smallest roster.
+pub const FOUNDING_MEMBERS: usize = 4;
 
 /// The files' size and every node's upload (ADR 0047, amended 2026-12-13,
 /// second, part 6): 256 KiB and no cap unless set. A capped run and its
@@ -1084,6 +1095,19 @@ pub struct Saved {
     /// 2026-12-13, what's measured): none in runs before it was kept.
     #[serde(default)]
     pub post_life: BTreeMap<usize, PostLife>,
+    /// Stage 5 at the run's end (ADR 0048), by node index: entry `d` of
+    /// `work_credited[n]` is how many other nodes credit `n` with work on
+    /// `d` UTC days (§5.1), and `members_seen[n]` how many nodes derive `n`
+    /// a recognized member, a Reader or above (§5.2). None in runs before
+    /// they were kept.
+    #[serde(default)]
+    pub work_credited: Vec<Vec<u32>>,
+    #[serde(default)]
+    pub members_seen: Vec<u32>,
+    /// The founding members, Alice included: 1 in runs before the setting,
+    /// and in part 8's, whose other members are its authors and Tom.
+    #[serde(default = "one")]
+    pub founding_members: usize,
 }
 
 /// The stages of a post's life its copies are counted in: the first half
@@ -1204,12 +1228,15 @@ pub async fn run(s: &Settings) -> Result<String> {
     // Part 8's authors and Tom start first, to be members, so their owners
     // can post; each subscribes when its turn to join comes.
     let mut ready: BTreeMap<usize, Peer> = BTreeMap::new();
-    if s.fails.is_some() {
-        for n in 1..=fails::TOM {
-            let peer = Peer::start_with(&homes, &net, &name(n), quota_mb, upload, settings.clone())
-                .await?;
-            ready.insert(n, peer);
-        }
+    let first_members = if s.fails.is_some() {
+        fails::TOM
+    } else {
+        s.founding_members.saturating_sub(1)
+    };
+    for n in 1..=first_members {
+        let peer =
+            Peer::start_with(&homes, &net, &name(n), quota_mb, upload, settings.clone()).await?;
+        ready.insert(n, peer);
     }
     let members: Vec<_> = ready.values().map(|p| p.node.identity()).collect();
     let gardeners = found_with(&peers[ALICE].node, "Gardeners", &members).await?;
@@ -1235,6 +1262,11 @@ pub async fn run(s: &Settings) -> Result<String> {
         waits: Some(s.waits),
         spread: s.spread,
         media: s.media,
+        founding_members: if s.fails.is_some() {
+            1
+        } else {
+            s.founding_members.max(1)
+        },
         ..Saved::default()
     };
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
@@ -2091,6 +2123,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         c.online_h = peers[n].online_between(joined, end) as f64 / 3.6e6;
         c.named_by = named.get(&n).copied().unwrap_or(0);
     }
+    stage5_at_end(&mut saved, &peers, &community)?;
     saved.wall_secs = started.elapsed().as_secs();
     saved.intro_days = intros.days.into_values().collect();
     saved.saturated = intros.saturated;
@@ -2104,6 +2137,46 @@ pub async fn run(s: &Settings) -> Result<String> {
     std::fs::write(s.dir.join("report.md"), &text)?;
     key(&saved, &hours).write(&s.dir)?;
     Ok(text)
+}
+
+/// Stage 5 as every node has it at the run's end (ADR 0048): each node's
+/// credited work at each other node, by its UTC days (§5.1), and the nodes
+/// that derive it a recognized member (§5.2). Reads the nodes' tables and
+/// changes nothing; the sampling nodes aren't among `peers`, so work served
+/// them isn't counted.
+fn stage5_at_end(saved: &mut Saved, peers: &[Peer], community: &CommunityId) -> Result<()> {
+    let keys: Vec<iroh::PublicKey> = peers.iter().map(|p| p.node.identity()).collect();
+    let index: HashMap<String, usize> = keys
+        .iter()
+        .enumerate()
+        .map(|(n, k)| (k.to_string(), n))
+        .collect();
+    saved.work_credited = vec![Vec::new(); peers.len()];
+    saved.members_seen = vec![0; peers.len()];
+    for (i, issuer) in peers.iter().enumerate() {
+        for (n, key) in keys.iter().enumerate() {
+            if n == i {
+                continue;
+            }
+            let days = issuer.node.community_work_rows(community, key)?.len();
+            if days > 0 {
+                let by_days = &mut saved.work_credited[n];
+                if by_days.len() <= days {
+                    by_days.resize(days + 1, 0);
+                }
+                by_days[days] += 1;
+            }
+        }
+        for (id, row) in issuer.node.community_standing_rows(community)? {
+            if let Some(&n) = index.get(&id)
+                && n != i
+                && crate::standing::is_member(&row)
+            {
+                saved.members_seen[n] += 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The hour's sampled fetches. A node outside the community, new each hour
@@ -2641,6 +2714,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
         mark_over(worked == due.len(), due.len()),
         named
     );
+    stage5_section(&mut out, saved, hours);
 
     if !saved.counting && !trial {
         reach_section(&mut out, saved, hours);
@@ -2890,6 +2964,98 @@ fn median_room(splits: &[RoomSplit]) -> RoomSplit {
         automatic: median(|r| r.automatic),
         parts: median(|r| r.parts),
     }
+}
+
+/// The UTC days node `n` was subscribed on, part days counted: from the day
+/// it joined (hour 0's for the first nodes) to the run's last.
+fn utc_days_present(saved: &Saved, hours: &[Hour], n: usize) -> i64 {
+    let end = saved.hour0_ms + hours.len() as i64 * HOUR_MS;
+    let joined = saved
+        .newcomers
+        .get(&n)
+        .map_or(saved.hour0_ms, |c| c.joined_ms);
+    (end - 1).div_euclid(DAY_MS) - joined.div_euclid(DAY_MS) + 1
+}
+
+/// Stage 5's work and membership at the run's end, reported (ADR 0048).
+fn stage5_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
+    let _ = writeln!(out, "\n## Verified work and membership (stage 5)\n");
+    if saved.work_credited.is_empty() || saved.hour0_ms == 0 {
+        let _ = writeln!(out, "Not kept in this run.");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "Each node's own tables at the run's end, reported, not judged. Work one node credits another with is a record or a file it asked for, needed and checked, served by the other's media endpoint and not written by its owner (ADR 0048 §5.1). A membership voucher needs its issuer to credit the member's work on {MIN_WORK_DAYS} UTC days in 30 (§5.2). Alice counts as an issuer; the sampling nodes don't.\n"
+    );
+    let nodes = saved.work_credited.len();
+    let subscribers: Vec<usize> = (1..nodes).collect();
+    let issuers =
+        |n: usize, least: usize| -> u32 { saved.work_credited[n].iter().skip(least).sum() };
+    let days_credited: u64 = saved
+        .work_credited
+        .iter()
+        .map(|by| {
+            by.iter()
+                .enumerate()
+                .map(|(d, &k)| d as u64 * u64::from(k))
+                .sum::<u64>()
+        })
+        .sum();
+    let credited = subscribers.iter().filter(|&&n| issuers(n, 1) > 0).count();
+    let _ = writeln!(
+        out,
+        "- Days of work credited, at all nodes together: {days_credited}. Subscribers credited by at least one other node: {credited} of {} ({})",
+        subscribers.len(),
+        pct(credited, subscribers.len())
+    );
+    let (long, short): (Vec<usize>, Vec<usize>) = subscribers
+        .iter()
+        .partition(|&&n| utc_days_present(saved, hours, n) >= MIN_WORK_DAYS as i64);
+    let mut enough: Vec<f64> = long
+        .iter()
+        .map(|&n| f64::from(issuers(n, MIN_WORK_DAYS)))
+        .collect();
+    enough.sort_by(f64::total_cmp);
+    let with_one = enough.iter().filter(|&&k| k >= 1.0).count();
+    let with_two = enough.iter().filter(|&&k| k >= 2.0).count();
+    let _ = writeln!(
+        out,
+        "- Subscribed on {MIN_WORK_DAYS} UTC days or more: {}. Credited with work on {MIN_WORK_DAYS} days or more by at least one node: {with_one} ({}); by at least two, the issuers a membership needs: {with_two} ({}). Such nodes for each subscriber, 10th percentile and median: {} and {}",
+        long.len(),
+        pct(with_one, long.len()),
+        pct(with_two, long.len()),
+        show(quantile(&enough, 0.1)),
+        show(quantile(&enough, 0.5))
+    );
+    let short_credited = short.iter().filter(|&&n| issuers(n, 1) > 0).count();
+    let _ = writeln!(
+        out,
+        "- Subscribed on fewer UTC days, who can't yet have {MIN_WORK_DAYS}: {}; credited by at least one node: {short_credited}",
+        short.len()
+    );
+    // The nodes from Alice's to the last founding member's.
+    let founders = if saved.fails.is_some() {
+        fails::TOM + 1
+    } else {
+        saved.founding_members.max(1)
+    };
+    let others: Vec<usize> = (founders..nodes).collect();
+    let seen = |n: usize| saved.members_seen.get(n).copied().unwrap_or(0) as usize;
+    let by_all = others.iter().filter(|&&n| seen(n) == nodes - 1).count();
+    let by_half = others.iter().filter(|&&n| 2 * seen(n) >= nodes).count();
+    let by_none = others.iter().filter(|&&n| seen(n) == 0).count();
+    let _ = writeln!(
+        out,
+        "- Founding members, members from the start: {founders}, Alice and the first {} subscribers to join.{} Of the {} other subscribers, recognized members, a Reader or above, as the other nodes derive them: {by_all} by every other node, {by_half} by at least half the nodes, {by_none} by none",
+        founders - 1,
+        if founders == 1 {
+            " Alice, the only author, needs nothing from anyone, so no subscriber can become a member in this run."
+        } else {
+            ""
+        },
+        others.len()
+    );
 }
 
 fn reach_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
@@ -4302,6 +4468,20 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
         ),
     );
     late::key_rows(&mut k, &saved.late, hours, states_kept(saved));
+    if !saved.work_credited.is_empty() && saved.hour0_ms > 0 {
+        let long: Vec<usize> = (1..saved.work_credited.len())
+            .filter(|&n| utc_days_present(saved, hours, n) >= MIN_WORK_DAYS as i64)
+            .collect();
+        let issuers = |n: usize| -> u32 { saved.work_credited[n].iter().skip(MIN_WORK_DAYS).sum() };
+        k.row(
+            &format!("Subscribed {MIN_WORK_DAYS}+ days: credited {MIN_WORK_DAYS} days by 2+ nodes"),
+            format!(
+                "{} of {}",
+                long.iter().filter(|&&n| issuers(n) >= 2).count(),
+                long.len()
+            ),
+        );
+    }
     k
 }
 
@@ -4370,6 +4550,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         waits: saved.waits.unwrap_or_default(),
         spread: saved.spread,
         media: saved.media,
+        founding_members: saved.founding_members,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -4408,6 +4589,7 @@ mod tests {
             waits: Waits::default(),
             spread: Spread::default(),
             media: Media::default(),
+            founding_members: 1,
         }
     }
 

@@ -1479,3 +1479,49 @@ Alice's part of a post's copies counts the posts with a day left in the run. The
 - **One seed** for every comparison here.
 
 No mark changes; the misses stay missed: the founder's share in every run, and the newcomers' mark in three at 250.
+
+### The last run at 1,000 subscribers (the plan, before it runs)
+
+The maintainer, 2026-12-16: one more measured run at 1,000 subscribers before 4.6 closes, on the architecture as selected, not the matrix of variants again. The runs at 1,000 of 2026-12-10 to 13 came before holders announcing, peer recovery, the author asked last and the private download route. The author's upload growing faster than the community's may become a named exception, but only after this run.
+
+**The world.** Part 1's: Alice founds the community and posts 20 files a day, and subscribers join through earlier subscribers, the first 1 in 50 through Alice, until there are 1,000 on day 3. The run goes to day 6, on seed 101 and run E's clock. Owners open 5 files a day each, and every node stays online.
+
+One change to the world is proposed: Alice and the first 3 subscribers to join as founding members (`--founding-members 4`), where part 1 had Alice alone. A membership voucher counts only from a member, traced back to the founding members (ADR 0048 §5.2). Alice, the only author, holds every file and needs nothing from anyone, so her node never credits anyone's work. With Alice alone, no subscriber can become a member and no voucher is ever made. That leaves the run blind to membership and to vouchers' storage at 1,000. 4 is ADR 0050's smallest roster. The 3 others are ordinary subscribers in every other way: they post nothing and fetch as everyone does.
+
+**The architecture.** Every setting is the node's own default:
+- holders announce, with peer recovery;
+- the author's node is asked last, and new posts' authors take turns;
+- community files come through viewing endpoints;
+- there's no per-file limit, and opened files take at most half the room for media;
+- failed asks back off, and busy peers count as busy;
+- a newcomer's way in, as [amended on 2026-12-16](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-16-proposed-a-newcomers-way-in), once the maintainer accepts it.
+
+The author's help is on or off as the maintainer decides after the seeds at 250.
+
+**Upload.** Every node's upload is capped at 20 Mbit/s and files are 4 MiB, with each subscriber's budget scaled to hold the same number of files. In the scaling series, the cap is where nodes run out of upload. At 250, capped, Alice's node turned askers away as busy 13,022 times. With the author's help, a holder her node named was busy for 6,710 of 12,058 tries capped, against 471 of 5,842 uncapped. So an uncapped run alone can't show how the network behaves under realistic upload. The earlier runs at 1,000 were uncapped, with files of 256 KiB.
+
+**Size first.** A trial of 2 hours at 1,000 nodes, all joined at once, says how long the run would take and how much disk it needs. At 250, capped, a node's home peaked at about 170 MB, so 1,000 need about 170 GB. If the trial says much more than a day, the maintainer is asked before the run starts.
+
+**Marks.** Part 1's marks as amended on 2026-12-10, [above](#part-1-one-community-growing-from-20-to-1000-subscribers-aims-1-and-2-1), unchanged. The maintainer asked for particular attention to five things, read from them:
+
+| What | Read from |
+| --- | --- |
+| Newcomers connect | The mark "Newcomers find peers", with the introductions turned away as too many and the newcomers whose contact's day was already full |
+| Subscribers can do verified work | The mark "Newcomers get work", and stage 5's own tables (below) |
+| Fair distribution | The mark "Shared fairly" |
+| Delivery | The mark "New posts reach subscribers", and no file lost |
+| The author's contribution | The marks "The founder isn't the source" and "The founder's upload doesn't grow with the community", with her part of each post's first half hour |
+
+**Verified work, from stage 5's tables.** Nodes in these worlds already note work, ask its endpoint `worker` and credit days (ADR 0048 §5.1). In the scaling series' run at 250 they credited 33,889 days, but only the network's total was kept. This run reads every node's work table and standing at the end and reports:
+- the subscribers credited by at least one other node;
+- of those subscribed on 3 UTC days or more, the ones credited with work on 3 days by at least 1 node, and by at least 2: the issuers a membership needs (§5.2);
+- the subscribers, besides the founding members, that every other node, half of them, or none derive a recognized member.
+
+Checked on a small world, 30 subscribers for 4 days, seed 7. Every subscriber was credited with work by another node. Of the 17 subscribed on 3 UTC days or more, 5 were credited on 3 days by at least 2 nodes with Alice the only founding member, and 8 with 4 founding members. With Alice alone, no subscriber became a member. With 4 founding members, one did by day 4, and every other node recognized it.
+
+Proposed mark, for the maintainer: every subscriber subscribed on 3 UTC days or more is credited with work on 3 days by at least 2 other nodes. Until it's accepted, it's reported, not judged.
+
+**Also reported:**
+- records reaching subscribers, as the hours' count of subscribers behind;
+- records' share of a subscriber's room at the end, where membership vouchers grow with working relationships ([above](#membership-vouchers-storage-2026-12-12));
+- failed asks, pull timeouts and memory.
