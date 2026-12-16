@@ -2345,6 +2345,26 @@ impl Core {
         peer: EndpointId,
         pulled: &mut Pulled,
     ) -> Result<bool> {
+        let before = pulled.stored;
+        let done = self.pull_community_once(community, peer, pulled).await;
+        self.record(|| {
+            Ok(CommunityDecision::Pulled {
+                community: *community,
+                peer,
+                records: pulled.stored.saturating_sub(before),
+                served: done.as_ref().ok().copied(),
+                at_ms: now_ms(),
+            })
+        });
+        done
+    }
+
+    async fn pull_community_once(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        pulled: &mut Pulled,
+    ) -> Result<bool> {
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
         let mut served = false;
         if self.db.needs_check(community, &peer, now_ms())? {
@@ -3314,6 +3334,19 @@ impl Node {
         self.core
             .db
             .note_community_opened(community, blob, now_ms())
+    }
+
+    /// Signs the delete of `object`, a record of `community` its owner
+    /// wrote, as the owner's app will, and stores it through the checking
+    /// path. For tests and `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub fn delete_community_record(
+        &self,
+        community: &CommunityId,
+        object: ObjectId,
+    ) -> Result<ObjectId> {
+        let body = CommunityBody::Delete(osp_proto::community::CommunityDelete { object });
+        self.core.sign_community(community, body)
     }
 
     /// Signs a note in `community` as the node's owner, naming `media`

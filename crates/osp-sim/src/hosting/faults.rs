@@ -813,6 +813,7 @@ fn log(
         // A `have` is counted as it comes; a file with no room is asked
         // about every round, and nothing here uses it.
         CommunityDecision::Have { .. }
+        | CommunityDecision::Pulled { .. }
         | CommunityDecision::NoRoom { .. }
         | CommunityDecision::FillEnded { .. } => return None,
         // Parts E and F run only with counting off, which this world never is.
