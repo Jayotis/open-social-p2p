@@ -1532,3 +1532,67 @@ Vouchers come after the credit: a member's node signs them on its own schedule, 
 - records reaching subscribers, as the hours' count of subscribers behind;
 - records' share of a subscriber's room at the end, where membership vouchers grow with working relationships ([above](#membership-vouchers-storage-2026-12-12));
 - failed asks, pull timeouts and memory.
+
+### Parts 2, 4, 6 and 9: what the node tests show (2026-12-16)
+
+The maintainer decided on 2026-12-16 that parts 2, 4, 6 and 9 are accepted through the node tests, but only where those tests show what a mark asks. Each mark below is set against the tests that bear on it. **Shown** means a test checks what the mark asks, at a smaller size. **Partly** means a test checks the rule but not the mark's numbers or timing. **Not shown** means no test checks it. A mark that is partly shown or not shown isn't counted as passed. It's a gap, named, and the maintainer decides whether it's tested or deferred.
+
+The tests are in `crates/osp-node/tests/` unless a source file is named.
+
+#### Part 2: one node in 20 communities (aim 3)
+
+| Mark | Tests | Shown? |
+| --- | --- | --- |
+| Small communities get what they ask | `community_budget`: `shares_by_need_count_holds_and_a_cap_on_one_community_holds` (Birds wants little and gets everything it wants, next to a Gardeners that wants more than the budget); `twenty_communities_fetch_at_most_two_files_at_once` (all 20 communities' files come within 3 rounds) | **Partly.** The rule is shown with 2 communities, and 20 communities each get their one file. Not shown: 24 hours of 20 communities catching up at once, with one of them holding 2,000 files and 5,000 records |
+| The share holds | the same, and `a_zero_or_full_budget_keeps_nothing_over_it`, `records_filling_a_share_leave_room_only_for_essential_ones` | **Partly.** The budget and a community's limit hold at the points the tests check. "Every round" through a 24-hour catch-up isn't checked |
+| Turns | `community.rs` (`pull_communities`): every active community is pulled every round, a different one first each time; `twenty_communities_…` | **Shown** by how the round is built, and by the 20 files coming within 3 rounds. One thing isn't tested: whether the node's daily tries (256, with 8 kept for first tries) can run out for some communities |
+| Fetch places | `twenty_communities_…`: never more than 2 community files at once on the node, and every file within 3 rounds (9 minutes) | **Partly.** Each community's first file starts within 30 minutes when each has one file. Not shown: the same while a large community also wants files |
+| Ordinary work isn't behind | none | **Not shown.** No test compares how fast a followed author's posts reach Kim with and without 20 communities catching up |
+| Response times | none | **Not shown** |
+| 20 fills at once (reported) | none | **Not reported** |
+
+#### Part 4: turnover under pressure (aim 2)
+
+| Mark | Tests | Shown? |
+| --- | --- | --- |
+| New files come (each of 60 posted at once reaches 95% within 24 hours) | none at this size. Part 1's runs show steady posting reaching subscribers, not 60 posts at once | **Not shown** |
+| New files stay (95% hold all 60 at once after 24 hours) | none | **Not shown** |
+| Turnover keeps its rule | `community_distribution`: `turnover_lets_go_of_the_copy_used_least_lately`, `only_opening_protects_a_copy_from_a_file_wanted_before`, `an_automatic_copy_never_takes_the_room_of_an_opened_file_within_half`, `a_fetch_nobody_sends_lets_nothing_go`, `a_fetch_that_stops_frees_no_more_than_what_came_needed`; `community_opened_bound` (10 days) | **Shown** for the rule as amended on 2026-12-11 and 12: only the owner opening a file protects it, within half the room. Not counted at scale: no run checks every turnover decision against the mark's "zero means zero" |
+| Least wanted first (reported) | part 1's runs report what last kept each copy turnover let go | **Reported** in part 1's runs at 50 to 1,000 subscribers, not under the 60-file burst |
+| Disk pressure | `community_holds`: `the_authors_node_keeps_her_files_until_she_deletes_them` (below the floor, Kim's copies go and Alice's own stay). Under the floor, the node fetches nothing for its communities (`community_distribution.rs`, `files_to_distribute`) | **Shown** for "community copies only, never own posts". "Fetches nothing until back over the floor" is shown only by how the code is built: no test checks it |
+
+#### Part 6: owners' limits (aim 4)
+
+| Mark | Tests | Shown? |
+| --- | --- | --- |
+| A lowered budget | `community_budget`: `a_lowered_budget_removes_records_and_a_raised_one_brings_them_back`; `community_holds`: `the_authors_node_keeps_…` (with a 1 MB budget, Kim's copies go) | **Shown** for records and for copies, each in its own test |
+| A community's limit (1 MiB, and 0 means 0) | `shares_by_need_count_holds_and_a_cap_on_one_community_holds` (a 1 MB limit lets the hold go at once, and the other community keeps the file) | **Partly.** 1 MiB is shown. **A limit of 0 on one community isn't tested:** a budget of 0 for the whole node is (`a_zero_or_full_budget_…`), which is a different setting |
+| Records filling a share | `records_filling_a_share_leave_room_only_for_essential_ones`, `essential_records_that_dont_fit_pause_the_community_until_it_catches_up` | **Shown:** ordinary records stop, deletes still come within the reserve, and a community full of essential records is paused with only its founding record kept, showing nothing until it has caught up. Not at 500 records an hour |
+| Pause | `community_holds`: `a_communitys_files_stop_with_its_subscription_and_go_with_their_records` (A stops at once when paused; B, held for another community, comes whole); `db/community.rs`: `a_community_file_is_served_only_while_its_subscription_is_active`; `community_sync`: `a_subscription_goes_through_every_state` (paused, Kim's node pulls nothing and Jimmy's gets no record from it) | **Shown** for files, for records, and for sending nothing. A first fill's `have` question to a paused node isn't tested on its own |
+| Over and over (200 times) | `a_thousand_subscriptions_leave_bounded_remains`: 1,000 subscriptions leave the remains of at most 100; one community left 50 times leaves no more record bytes | **Partly.** Record bytes are shown. Not shown: records waiting, peer entries, the database file's growth (at most 1 MiB), and other subscribers' peer tables (at most one entry for her node). The test's community has no peers |
+
+#### Part 9: a newcomer to a large catalogue (aim 2)
+
+| Mark | Tests | Shown? |
+| --- | --- | --- |
+| Within the allowance | `community_large_catalogue`: 600 files and 3 peers. Kim asks each peer once, about 256 files, 3 questions in all | **Shown** at 600 files. Kim's 3 peers can't show "at most 3 questions a round" being held to, since 3 is all she could ask |
+| Unknown isn't scarce | the same: every file fetched was asked of 3 peers, and the 344 files never asked about stay unknown and aren't fetched; `community_first_fill` (with 2 answers of 3, nothing is fetched) | **Shown** |
+| It ends | the same (full within 12 rounds, and it asks nobody again); `community_first_fill` (out of time with too few peers) | **Shown** for full and for out of time |
+| Few holders first (reported) | `community_first_fill`: the file 1 peer holds comes first, then the one 2 hold, and the one all 3 hold doesn't fit | **Shown** at 3 files |
+| Scale (reported) | none | **Not shown:** 20,000 files and 40 peers, questions in all against 1,100 a day, how many files stay unknown |
+
+#### What's left
+
+- **Shown by node tests, so accepted under the maintainer's rule:**
+  - part 9: every mark, with the 20,000-file scale named as a deferred report;
+  - part 4's "turnover keeps its rule" and "disk pressure", except "fetches nothing" (built in, not tested);
+  - part 6's "a lowered budget", "records filling a share" and "pause";
+  - part 2's "turns".
+- **Gaps one short node test each would close:**
+  - part 6, a limit of 0 on one community;
+  - part 6, over and over with a peer (waiting records, peer entries, the database file, others' peer tables);
+  - part 4, fetching nothing under the floor.
+- **Gaps only a world shows,** reported as not shown, unless the maintainer asks for a harness:
+  - part 2's "ordinary work isn't behind" and "response times", and 20 fills at once;
+  - part 4's 60 files posted at once (delivery and retention);
+  - part 2's 24 hours with a large community catching up alongside the small ones.
