@@ -522,6 +522,16 @@ pub enum CommunityDecision {
         post: osp_proto::ObjectId,
         at_ms: i64,
     },
+    /// A pull of the community's records from a peer, in a round or as an
+    /// announcement brought it: the records stored from it, and whether it
+    /// served something (None if it failed: out of reach, busy or broken).
+    Pulled {
+        community: CommunityId,
+        peer: EndpointId,
+        records: usize,
+        served: Option<bool>,
+        at_ms: i64,
+    },
     /// A `have` asked of a peer: the files asked about, and those it
     /// claimed. None claimed if it didn't answer.
     Have {
