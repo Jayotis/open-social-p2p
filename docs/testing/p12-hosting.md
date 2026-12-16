@@ -1596,3 +1596,40 @@ The tests are in `crates/osp-node/tests/` unless a source file is named.
   - part 2's "ordinary work isn't behind" and "response times", and 20 fills at once;
   - part 4's 60 files posted at once (delivery and retention);
   - part 2's 24 hours with a large community catching up alongside the small ones.
+
+#### The maintainer's dispositions (2026-12-16)
+
+The maintainer accepted this section the same day, and decided each gap. Nothing here turns a mark into a passed one: a mark is met only where a test or a run shows it, and every other mark keeps the standing written beside it.
+
+**Three short node tests, to be completed before stage 4.6 closes.** Until each is merged and passes, its mark stays as the tables above have it.
+
+| Part | Mark | The test | Standing until it passes |
+| --- | --- | --- | --- |
+| 6 | A community's limit: 0 means 0 | A limit of 0 on one community, with another community beside it | Partly shown (1 MiB only) |
+| 6 | Over and over | Subscribing and unsubscribing again and again, in a community with peers: records waiting, peer entries, the database file, and the other subscribers' peer tables | Partly shown (record bytes only) |
+| 4 | Disk pressure: nothing fetched under the floor | Under the floor the node fetches nothing for its communities, and once back over it, it fetches again as it should | Shown only by how the code is built |
+
+**Deferred from stage 4.6.** None is counted as passed, and none is dropped.
+
+| Part | Mark | Standing | What would show it |
+| --- | --- | --- | --- |
+| 2 | Small communities get what they ask, through 24 hours of 20 communities catching up, one of them with 2,000 files and 5,000 records | **Deferred, partly shown** (2 communities; 20 communities with one file each) | The full multi-community catch-up world |
+| 2 | The share holds, every round of that catch-up | **Deferred, partly shown** (at the points the tests check) | The same world |
+| 2 | Fetch places, while a large community also wants files | **Deferred, partly shown** (each community with one file) | The same world |
+| 2 | Ordinary work isn't behind | **Deferred, not shown** | The same world |
+| 2 | Response times | **Deferred, not shown** | The same world |
+| 2 | 20 fills at once (reported) | **Deferred, not reported** | The same world |
+| 4 | New files come: 60 posted at once | **Deferred, not shown** | The 60-post burst |
+| 4 | New files stay: 60 held at once after 24 hours | **Deferred, not shown** | The 60-post burst |
+| 4 | Least wanted first (reported), under the burst | **Deferred, not reported** under the burst; reported in part 1's runs | The 60-post burst |
+| 9 | Scale (reported): 20,000 files and 40 peers | **Deferred, not reported** | The 20,000-file catalogue |
+
+**Multi-community responsiveness and ordinary feed performance remain requirements before the alpha.** Part 2's "ordinary work isn't behind" and "response times" are deferred from this stage, not given up: they're to be met and measured before the alpha.
+
+**Untested details,** named in the tables above and kept as named. None is counted as shown:
+
+- part 2, turns: whether a node's daily tries (256, with 8 kept for first tries) can run out for some of 20 communities;
+- part 4, turnover keeps its rule: no run counts every turnover decision at scale;
+- part 6, records filling a share: not at 500 records an hour;
+- part 6, pause: a first fill's `have` question to a paused node, on its own;
+- part 9, within the allowance: "at most 3 questions a round" being held to, since Kim's 3 peers are all she could ask.
