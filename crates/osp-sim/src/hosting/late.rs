@@ -634,6 +634,7 @@ mod tests {
             author: ALICE,
             posted_ms: 0,
             case_only: false,
+            record: None,
         }
     }
 

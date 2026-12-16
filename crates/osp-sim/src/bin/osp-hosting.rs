@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use osp_node::{SimSettings, community::Scarcity};
-use osp_sim::hosting::{self, fails, faults, grid, growth, scale};
+use osp_sim::hosting::{self, fails, faults, founders, grid, growth, scale};
 
 #[derive(Parser)]
 #[command(version)]
@@ -306,6 +306,49 @@ enum Part {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Parts 3, 5 and 7 of stage 4 as amended: part 3's world, 50
+    /// subscribers and 5 more on day 5, with the founders leaving for good
+    /// (part 3), unsubscribing and coming back (part 7), and subscribers
+    /// telling lies, with the same world without them (part 5), each in its
+    /// own directory under `--dir`, then the parts' report in `--dir`.
+    Founders {
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 103)]
+        seed: u64,
+        /// Days of each case: `founders::DAYS`, and for leaving and coming
+        /// back `founders::LEAVING_DAYS`, unless set. Fewer, to try the
+        /// harness.
+        #[arg(long)]
+        days: Option<i64>,
+        /// One case only (away, leaving, liars or honest); all four unless
+        /// set.
+        #[arg(long)]
+        case: Option<founders::Case>,
+        /// The cap on every wait for a peer that doesn't answer, in
+        /// seconds.
+        #[arg(long, default_value_t = 1.0)]
+        wait_secs: f64,
+        /// When the test clock starts, as an RFC 3339 UTC time.
+        #[arg(long, value_parser = clock_start)]
+        clock_start: Option<i64>,
+        /// Most whole copies of one file a node sends an hour: no limit
+        /// (0), as the architecture chosen for 4.6 has.
+        #[arg(long, default_value_t = 0)]
+        file_copies: usize,
+        #[command(flatten)]
+        media: MediaArgs,
+    },
+    /// The report of parts 3, 5 and 7 again, from the runs under `--dir`.
+    FoundersTable {
+        #[arg(long)]
+        dir: PathBuf,
+        /// A new or empty directory to write the report in. Without it the
+        /// report is only printed: a finished run's own files are never
+        /// rewritten.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// ADR 0051's fault world: part 1a's world with dishonest claims, busy
     /// holders, files really scarce, departures and tight budgets.
     Faults {
@@ -519,6 +562,7 @@ async fn main() -> Result<()> {
                 notifications: !no_notifications,
                 opens: !no_opens,
                 fails: None,
+                founders: None,
                 trace: false,
                 waits: growth::Waits::default(),
                 spread: spread.spread(),
@@ -571,6 +615,7 @@ async fn main() -> Result<()> {
                     notifications: !no_notifications,
                     opens: true,
                     fails: Some(case),
+                    founders: None,
                     trace,
                     waits,
                     spread,
@@ -585,6 +630,55 @@ async fn main() -> Result<()> {
         }
         Part::FailsTable { dir, out } => {
             regenerated(&dir, out.as_deref(), &fails::report_dir(&dir)?, None)?;
+        }
+        Part::Founders {
+            dir,
+            seed,
+            days,
+            case,
+            wait_secs,
+            clock_start,
+            file_copies,
+            media,
+        } => {
+            std::fs::create_dir_all(&dir)?;
+            let media = media.media();
+            for case in case.map_or(founders::Case::ALL.to_vec(), |c| vec![c]) {
+                let d = dir.join(case.to_string());
+                empty(&d)?;
+                let s = growth::Settings {
+                    dir: d,
+                    seed,
+                    subscribers: founders::SUBSCRIBERS + founders::LATE,
+                    days: days.unwrap_or(case.days()),
+                    trial_hours: None,
+                    wait: std::time::Duration::from_secs_f64(wait_secs),
+                    decision_record: true,
+                    perf_hours: Vec::new(),
+                    clock_start,
+                    scarcity: Scarcity::A,
+                    join_days: founders::JOIN_DAYS,
+                    room_files: SimSettings::default().community_room_files,
+                    file_copies,
+                    counting: false,
+                    notifications: true,
+                    opens: true,
+                    fails: None,
+                    founders: Some(case),
+                    trace: false,
+                    waits: growth::Waits::default(),
+                    spread: growth::Spread::default(),
+                    media,
+                    founding_members: 1,
+                };
+                growth::run(&s).await?;
+            }
+            let text = founders::report_dir(&dir)?;
+            std::fs::write(dir.join("report.md"), &text)?;
+            println!("{text}");
+        }
+        Part::FoundersTable { dir, out } => {
+            regenerated(&dir, out.as_deref(), &founders::report_dir(&dir)?, None)?;
         }
         Part::Faults {
             dir,

@@ -64,6 +64,7 @@ use tracing::{debug, info, warn};
 use super::diagnostic::{self, ExclusionSeen, PeerTables};
 use super::estimates::{self, Allowance, Estimates};
 use super::fails::{self, Case, Seen};
+use super::founders;
 use super::graph::{self, Graph};
 use super::late::{self, Follow, Late};
 use super::selection::{IntroDay, Introducer, Intros, Saturated, ServedSeen};
@@ -166,6 +167,9 @@ pub struct Settings {
     /// Part 8's world and case (`fails`): more authors, and the troll or
     /// Alice's outage.
     pub fails: Option<Case>,
+    /// Part 3's world and the case run in it (`founders`): parts 3, 5 and
+    /// 7. Not with `fails`.
+    pub founders: Option<founders::Case>,
     /// Part 8: write each node's decisions on fetching to
     /// `decisions.jsonl`, with the wanted files it passed over and why
     /// (`SimSettings::record_passed`), to trace a slow post.
@@ -408,7 +412,7 @@ impl Settings {
     /// tenth by day 1, three tenths by day 2, all by day `join_days` (3,
     /// unless set otherwise).
     fn by_day(&self, d: i64) -> usize {
-        let n = self.subscribers;
+        let n = self.early();
         if d >= self.join_days {
             return n;
         }
@@ -445,12 +449,25 @@ impl Settings {
         if self.trial_hours.is_some() {
             return self.subscribers;
         }
+        let late = match self.founders {
+            Some(_) if hour >= founders::LATE_HOUR => self.subscribers - self.early(),
+            _ => 0,
+        };
         let (d, hh) = (hour / 24, hour % 24);
         let (from, to) = (self.by_day(d), self.by_day(d + 1));
         if d >= self.join_days {
-            return self.subscribers;
+            return self.early() + late;
         }
-        from + (to - from) * (hh as usize + 1) / 24
+        from + (to - from) * (hh as usize + 1) / 24 + late
+    }
+
+    /// Subscribers who join from the start: in part 3's world, all but
+    /// day 5's.
+    fn early(&self) -> usize {
+        match self.founders {
+            Some(_) => self.subscribers.saturating_sub(founders::LATE),
+            None => self.subscribers,
+        }
     }
 }
 
@@ -983,6 +1000,9 @@ pub struct File {
     /// Posted in some of part 8's runs only, so owners don't open it.
     #[serde(default)]
     pub case_only: bool,
+    /// Its post's record: none in runs before it was kept.
+    #[serde(default)]
+    pub record: Option<ObjectId>,
 }
 
 /// Everything a run saves, to be analyzed again.
@@ -1103,6 +1123,9 @@ pub struct Saved {
     /// and in part 8's, whose other members are its authors and Tom.
     #[serde(default = "one")]
     pub founding_members: usize,
+    /// Part 3's world's case and what it saw (`founders`).
+    #[serde(default)]
+    pub founders: Option<founders::Seen>,
 }
 
 /// Stage 5 as the nodes had it (ADR 0048), read from their tables, which
@@ -1216,6 +1239,10 @@ fn one() -> usize {
 }
 
 pub async fn run(s: &Settings) -> Result<String> {
+    anyhow::ensure!(
+        s.fails.is_none() || s.founders.is_none(),
+        "part 8's world and part 3's are apart"
+    );
     let started = Instant::now();
     osp_proto::clock::reset();
     if let Some(ms) = s.clock_start {
@@ -1238,6 +1265,16 @@ pub async fn run(s: &Settings) -> Result<String> {
     };
     let homes = s.dir.join("homes");
     let (quota_mb, upload) = (s.media.quota_mb(), s.media.upload_mbps);
+    // Each subscriber's settings and budget: in part 3's world, its case's.
+    let node_settings = |n: usize| match s.founders {
+        Some(case) => founders::settings(case, n, &settings),
+        None => settings.clone(),
+    };
+    let node_quota = |n: usize| match s.founders {
+        Some(case) => founders::quota_mb(case, n, quota_mb, s.media.alice_quota_mb()),
+        None => quota_mb,
+    };
+    let mut world = s.founders.map(|case| founders::World::new(case, s.seed));
     let mut peers: Vec<Peer> = vec![
         Peer::start_with(
             &homes,
@@ -1252,14 +1289,24 @@ pub async fn run(s: &Settings) -> Result<String> {
     // Part 8's authors and Tom start first, to be members, so their owners
     // can post; each subscribes when its turn to join comes.
     let mut ready: BTreeMap<usize, Peer> = BTreeMap::new();
+    // Part 3's founders and authors the same.
     let first_members = if s.fails.is_some() {
         fails::TOM
+    } else if s.founders.is_some() {
+        founders::MEMBERS
     } else {
         s.founding_members.saturating_sub(1)
     };
     for n in 1..=first_members {
-        let peer =
-            Peer::start_with(&homes, &net, &name(n), quota_mb, upload, settings.clone()).await?;
+        let peer = Peer::start_with(
+            &homes,
+            &net,
+            &name(n),
+            node_quota(n),
+            upload,
+            node_settings(n),
+        )
+        .await?;
         ready.insert(n, peer);
     }
     let members: Vec<_> = ready.values().map(|p| p.node.identity()).collect();
@@ -1282,12 +1329,18 @@ pub async fn run(s: &Settings) -> Result<String> {
         notifications: s.notifications && !s.counts(),
         opens: s.opens(),
         fails: s.fails.map(Seen::new),
-        author_quota_mb: if s.fails.is_some() { quota_mb } else { 0 },
+        author_quota_mb: if s.fails.is_some() || s.founders.is_some() {
+            quota_mb
+        } else {
+            0
+        },
         waits: Some(s.waits),
         spread: s.spread,
         media: s.media,
         founding_members: if s.fails.is_some() {
             1
+        } else if s.founders.is_some() {
+            founders::MEMBERS + 1
         } else {
             s.founding_members.max(1)
         },
@@ -1296,8 +1349,14 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut by_blob: HashMap<BlobHash, usize> = HashMap::new();
     let mut index: HashMap<EndpointId, usize> = HashMap::new();
     index.insert(peers[ALICE].media, ALICE);
-    if s.trial_hours.is_some() {
-        for _ in 0..TRIAL_FILES {
+    // Part 3's world: Alice's catalogue, before anyone joins.
+    let before_run = match (s.trial_hours, s.founders) {
+        (Some(_), _) => TRIAL_FILES as usize,
+        (None, Some(_)) => founders::CATALOGUE,
+        (None, None) => 0,
+    };
+    {
+        for _ in 0..before_run {
             let post = Post::alice(saved.files.len());
             post_one(
                 &peers[ALICE],
@@ -1352,8 +1411,17 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut opens_due: BTreeMap<i64, Vec<(usize, u64, bool)>> = BTreeMap::new();
     let author_hours = if s.fails.is_some() {
         fails::author_hours(s.seed, total_hours / 24 + 1)
+    } else if s.founders.is_some() {
+        founders::author_hours(s.seed, total_hours / 24 + 1)
     } else {
         BTreeMap::new()
+    };
+    let probe = founders::Probe {
+        homes: &homes,
+        net: &net,
+        settings: &settings,
+        wait: s.media.try_wait(),
+        size: s.media.file_bytes as u64,
     };
 
     for hour in 0..total_hours {
@@ -1371,6 +1439,49 @@ pub async fn run(s: &Settings) -> Result<String> {
             if until <= hour {
                 peers[n].set_online(true);
                 away_until.remove(&n);
+            }
+        }
+        // Part 3's world: who goes away, the founders' leaving, and the
+        // case's events.
+        if let Some(w) = world.as_mut() {
+            let shared = w
+                .hour_start(
+                    hour,
+                    &mut peers,
+                    &mut away_until,
+                    quota_mb << 20,
+                    &community,
+                    &saved.files,
+                    &held,
+                    &last_reachable,
+                    &probe,
+                )
+                .await?;
+            // Part 7: one file in both communities.
+            if let Some(shared) = shared
+                && let Some(birders) = shared.birders
+            {
+                let post = Post::part8(shared.author, hour, 7, false);
+                post_one(
+                    &peers[shared.author],
+                    &community,
+                    &scratch,
+                    s.seed,
+                    hour,
+                    post,
+                    &mut saved,
+                    &mut by_blob,
+                )
+                .await?;
+                follow.posted(saved.files.len() - 1, hour, peers.len());
+                let f = saved.files.len() - 1;
+                w.post_shared(
+                    &peers,
+                    &saved.files[f],
+                    f,
+                    s.media.file_bytes as u64,
+                    birders,
+                )?;
             }
         }
         // The day's opens, drawn for every subscriber, joined or not, so the
@@ -1391,7 +1502,10 @@ pub async fn run(s: &Settings) -> Result<String> {
         // Alice's file for the hour. In part 8 the files of her time away
         // and quiet are posted in some runs only, and in the outage not.
         let quiet = s.fails.is_some() && fails::alice_quiet(hour);
-        if hh < DAILY_FILES && !(quiet && s.fails.is_some_and(Case::alice_away)) {
+        if hh < DAILY_FILES
+            && !(quiet && s.fails.is_some_and(Case::alice_away))
+            && world.as_ref().is_none_or(|w| w.alice_posts(hour))
+        {
             let post = match s.fails {
                 Some(_) => Post::part8(ALICE, hour, 0, quiet),
                 None => Post::alice(saved.files.len()),
@@ -1408,6 +1522,27 @@ pub async fn run(s: &Settings) -> Result<String> {
             )
             .await?;
             follow.posted(saved.files.len() - 1, hour, peers.len());
+        }
+        // Part 3's world: its authors' files.
+        if s.founders.is_some() {
+            for n in author_hours.get(&hour).cloned().unwrap_or_default() {
+                if n >= peers.len() || !peers[n].online() {
+                    continue;
+                }
+                let post = Post::part8(n, hour, 0, false);
+                post_one(
+                    &peers[n],
+                    &community,
+                    &scratch,
+                    s.seed,
+                    hour,
+                    post,
+                    &mut saved,
+                    &mut by_blob,
+                )
+                .await?;
+                follow.posted(saved.files.len() - 1, hour, peers.len());
+            }
         }
         // Part 8: the other authors' files, Tom's first, and the event.
         if let Some(case) = s.fails {
@@ -1521,18 +1656,30 @@ pub async fn run(s: &Settings) -> Result<String> {
             let mut joined = 0;
             while peers.len() < s.joined_at(hour, r) + 1 {
                 let n = peers.len();
-                let contact = if n <= first_wave || earlier.is_empty() {
+                // Part 3's late subscribers join through one that isn't a
+                // founder.
+                let from: Vec<usize> = earlier
+                    .iter()
+                    .copied()
+                    .filter(|&m| s.founders.is_none() || founders::World::contact_ok(n, m))
+                    .collect();
+                let contact = if n <= first_wave || from.is_empty() {
                     ALICE
                 } else {
-                    earlier[rng.below(earlier.len())]
+                    from[rng.below(from.len())]
                 };
                 let peer = match ready.remove(&n) {
                     Some(peer) => peer,
-                    None => {
-                        Peer::start_with(&homes, &net, &name(n), quota_mb, upload, settings.clone())
-                            .await
-                            .with_context(|| format!("starting {}", name(n)))?
-                    }
+                    None => Peer::start_with(
+                        &homes,
+                        &net,
+                        &name(n),
+                        node_quota(n),
+                        upload,
+                        node_settings(n),
+                    )
+                    .await
+                    .with_context(|| format!("starting {}", name(n)))?,
                 };
                 index.insert(peer.media, n);
                 if let Err(e) = peer
@@ -1588,7 +1735,11 @@ pub async fn run(s: &Settings) -> Result<String> {
                     o.none += 1;
                     continue;
                 }
-                let blob = saved.files[from[(pick % from.len() as u64) as usize]].blob;
+                let f = from[(pick % from.len() as u64) as usize];
+                let blob = saved.files[f].blob;
+                if let Some(w) = world.as_mut() {
+                    w.opened(n, f, now);
+                }
                 if recent {
                     o.recent += 1;
                 } else {
@@ -1692,6 +1843,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                     if let Some(seen) = saved.fails.as_mut() {
                         seen.decision(by, &d, &by_blob, t0);
                     }
+                    if let Some(w) = world.as_mut() {
+                        w.decision(by, &d, &index, &by_blob, &saved.files);
+                    }
                     if let Some(out) = trace_out.as_mut()
                         && let Some(l) = fails::traced(by, &d, t0, &by_blob, &index, &saved.files)
                     {
@@ -1771,6 +1925,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                 }
                 for e in p.node.take_community_exclusions() {
                     let peer = index.get(&e.peer).copied();
+                    if let Some(w) = world.as_mut() {
+                        w.excluded(peer);
+                    }
                     saved.exclusions.push(ExclusionSeen {
                         hour,
                         by,
@@ -1780,21 +1937,27 @@ pub async fn run(s: &Settings) -> Result<String> {
                     });
                 }
             }
-            // Part 8: which of the authors' files each subscriber online
-            // holds at the round's end.
-            if let Some(seen) = saved.fails.as_mut() {
+            // Part 3's world: who tried only founders, and the leaver back.
+            if let Some(w) = world.as_mut() {
+                w.round_end(hour, &peers, &last_reachable, &saved.files, &community)?;
+            }
+            // Part 8 and part 3's world: which of the authors' files each
+            // subscriber online holds at the round's end.
+            if saved.fails.is_some() || s.founders.is_some() {
                 let mut held_now: HashMap<usize, HashSet<usize>> = HashMap::new();
                 for (n, p) in peers.iter().enumerate().skip(1) {
-                    if p.online() {
+                    if p.online() && !founders::left_out_of_reach(s.founders, n) {
                         let files = p.node.community_held(&community)?;
                         let files = files.iter().filter_map(|b| by_blob.get(b).copied());
                         held_now.insert(n, files.collect());
                     }
                 }
                 let newcomers = &saved.newcomers;
-                seen.round_end(now + ROUND_MS, &held_now, &saved.files, |n| {
-                    newcomers.get(&n).map(|c| c.joined_ms)
-                });
+                if let Some(seen) = saved.fails.as_mut() {
+                    seen.round_end(now + ROUND_MS, &held_now, &saved.files, |n| {
+                        newcomers.get(&n).map(|c| c.joined_ms)
+                    });
+                }
                 // Each post's time to half, and to 95%, of the subscribers.
                 let end = now + ROUND_MS;
                 for (f, file) in saved.files.iter().enumerate() {
@@ -1904,6 +2067,18 @@ pub async fn run(s: &Settings) -> Result<String> {
                 .filter_map(|e| index.get(e).copied())
                 .collect();
             peer_tables.alice += usize::from(last_reachable[n].contains(&ALICE));
+        }
+        if let Some(w) = world.as_mut() {
+            w.hour_end(
+                hour,
+                &peers,
+                &held,
+                &online,
+                &last_reachable,
+                &saved.files,
+                &saved.newcomers,
+                &community,
+            )?;
         }
         // The midnight stall's diagnostics and the introductions (run E):
         // each node online's check allowance, its estimate of each file it
@@ -2156,6 +2331,10 @@ pub async fn run(s: &Settings) -> Result<String> {
         c.named_by = named.get(&n).copied().unwrap_or(0);
     }
     stage5_at_end(&mut saved, &peers, &community)?;
+    if let Some(mut w) = world {
+        w.finish(&peers, &community)?;
+        saved.founders = Some(w.seen);
+    }
     saved.wall_secs = started.elapsed().as_secs();
     saved.intro_days = intros.days.into_values().collect();
     saved.saturated = intros.saturated;
@@ -2427,6 +2606,7 @@ async fn post_one(
         author: post.author,
         posted_ms: osp_proto::clock::now_ms(),
         case_only: post.case_only,
+        record: Some(id),
     });
     Ok(id)
 }
@@ -4739,6 +4919,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         notifications: saved.notifications,
         opens: saved.opens,
         fails: None,
+        founders: None,
         trace: false,
         waits: saved.waits.unwrap_or_default(),
         spread: saved.spread,
@@ -4778,6 +4959,7 @@ mod tests {
             notifications: true,
             opens: true,
             fails: None,
+            founders: None,
             trace: false,
             waits: Waits::default(),
             spread: Spread::default(),
@@ -4868,6 +5050,24 @@ mod tests {
         assert_eq!(earlier.joined_by(35), 33);
         assert_eq!(earlier.joined_by(47), 60);
         assert_eq!(earlier.joined_by(48), 60);
+    }
+
+    /// Part 3's world: the 50 during day 0, then 5 more in day 5's first
+    /// hour.
+    #[test]
+    fn part3_joins_50_then_5_on_day_5() {
+        let s = Settings {
+            subscribers: founders::SUBSCRIBERS + founders::LATE,
+            join_days: founders::JOIN_DAYS,
+            founders: Some(founders::Case::Away),
+            ..settings(1)
+        };
+        assert_eq!(s.by_day(0), 1);
+        assert_eq!(s.joined_by(23), 50);
+        assert_eq!(s.joined_by(founders::LATE_HOUR - 1), 50);
+        assert_eq!(s.joined_at(founders::LATE_HOUR, 0), 50);
+        assert_eq!(s.joined_at(founders::LATE_HOUR, ROUNDS_AN_HOUR - 1), 55);
+        assert_eq!(s.joined_by(30 * 24), 55);
     }
 
     #[test]
