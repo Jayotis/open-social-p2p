@@ -1456,7 +1456,7 @@ impl Core {
     /// this node, and once this node has served it checked records it
     /// refers this node, and others to it. An ask for referrals is due
     /// once a day once it answered with one; after an unsuccessful ask,
-    /// again at least an hour apart, up to 6 times in a rolling day,
+    /// again at least an hour apart, up to 6 times in a UTC day,
     /// within the node's allowance (`take_referral_turn`).
     async fn ask_referrals(&self, community: &CommunityId, peer: EndpointId) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {

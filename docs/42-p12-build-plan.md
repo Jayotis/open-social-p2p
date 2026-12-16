@@ -234,6 +234,7 @@ The maintainer's design, corrected 2026-11-30 (Doc 26, "Correction"): anonymous 
 ## Stage 9 — founding (Docs 21 E, 22; ADR 0052)
 
 - **9.1 Descriptors and matching.** Public community descriptors, built from founding records and current rules, replace the test-only ones. Suggestions match against them before suggesting a new community (Doc 21 D).
+  - **A community's doors** (decided 2026-12-16, [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#decided-a-popular-door-goes-to-stage-9)). A descriptor names several current contact endpoints of the administrators' nodes. Those nodes may take more introductions than an ordinary subscriber's 8 a day, configurably, with resources to match. They pass newcomers on with no authority over subscriptions, standing or membership.
 - **9.2 Tentative proposals.** Consent first, with outreach only through existing relationships. Proposals are versioned, expire and are deduplicated.
 - **9.3 Founding electorate.** Qualification from evidence that predates the community: OSP vouches, first-hand partner work, and at least three days of tag participation in 30. The electorate snapshot is agreed, and the founding electorate is also the first certification roster.
 - **9.4 Founding election and activation.** Founder candidates, an odd roster, approval of the agreement, then activation as one atomic step. That creates the initial membership, rosters and rules template v1, whose text is kept in the repository and committed by hash.
