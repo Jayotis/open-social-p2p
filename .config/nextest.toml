@@ -17,6 +17,7 @@ test(=vouching::tests::a_small_run_goes_through)
 | test(=a_flood_of_likes_stops_at_the_limits_and_is_told_to_wait)
 | test(=a_small_run_with_tor_like_messages_and_media_on_its_own_endpoints)
 | test(/^a_node_with_no_upload_cap_/)
+| test(=two_hundred_subscriptions_with_a_peer_leave_nothing_that_builds_up)
 """
 
 # 40 to 100 s.
