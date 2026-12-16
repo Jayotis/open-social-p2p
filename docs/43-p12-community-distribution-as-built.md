@@ -318,7 +318,8 @@ As of 2026-12-16. None of it changes what's described above. Three kinds, kept a
 
 ### Results awaited, for stage 4.6's acceptance
 
-- **Still to be written up:** the run at 1,000 subscribers on this architecture; part 8's final fault results; the trial with 32 MiB files; parts 3, 5 and 7 (founders offline, liars, leaving and coming back); and parts 2, 4, 6 and 9 set against the node tests.
+- **Still to be written up:** the run at 1,000 subscribers on this architecture; part 8's final fault results; the trial with 32 MiB files; and parts 3, 5 and 7 (founders offline, liars, leaving and coming back).
+- **Parts 2, 4, 6 and 9** are set against the node tests, with [the maintainer's dispositions](testing/p12-hosting.md#the-maintainers-dispositions-2026-12-16) of 2026-12-16: three short node tests asked for, and three worlds deferred (20 communities catching up at once, 60 posts at once, a catalogue of 20,000 files), each mark kept as not shown. Multi-community responsiveness and ordinary feed performance stay requirements before the alpha.
 - **The founder's mark,** as accepted and unchanged: "From day 3, at most 10% of the records and file bytes subscribers receive each day come from Alice's node." Both halves stand.
   - Records: in the runs at 1,000 of 2026-12-10 to 13, her records were at most 1.0% of what subscribers received. The comparison at 100 and the scaling series report file bytes only.
   - File bytes: missed in every run of that comparison and of the scaling series, at 11 to 27%. From 100 to 250 subscribers her upload grew as fast as the community's or faster, so the aim that her part falls as the community grows isn't met at 250.
