@@ -1,0 +1,330 @@
+# Community distribution as built (P12 stage 4)
+
+**Status:** A description, not a decision. It says how stage 4 of the [P12 build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) works in the code on main at 16a1214 (2026-12-16), in one place. The decisions behind it, in the order they were made, are in [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md); the runs that tested it are in [the hosting results](testing/p12-hosting.md). Neither is changed by this document. Where they say something different about what the code does today, this document is meant to be right, and is corrected when the code changes.
+
+Stage 4.6, the measured run, isn't accepted yet: [what's still open](#what-is-still-open) lists what waits on its last results. Stage 4.7, the app, isn't built: its requirements are drafted in [Doc 44](44-p12-4-7-app-requirements.md).
+
+## In short
+
+Kim subscribes to a community. From then on her node, a machine that's always on, does four things for it without her phone:
+
+1. **It pulls the community's records** from a few of the other subscribers' nodes every 3 minutes, and checks each one.
+2. **It fetches the files of new posts,** and any file Kim opens, from nodes that hold them.
+3. **It serves** what it holds to whoever asks, within the upload and the places its owner allows.
+4. **It lets copies go** when its room is needed, the ones used least lately first.
+
+A new post spreads like this. Alice posts a file. Her node tells up to 64 of its peers that it holds it. Their nodes pull the record, fetch the file, and each tells up to 8 of its own peers that it now holds it too. A node that wants the file asks the holders it has heard of. It asks Alice's node last, whatever Alice's node said, so her part shrinks as copies spread. A node that heard of no holder asks one of its peers which of its missing files that peer holds.
+
+Nobody counts copies, nobody polls for who lacks a file, and nothing goes through the founders or a directory. Keeping files after their authors have left is not part of this stage: it's stage 9b, preservation.
+
+```mermaid
+sequenceDiagram
+  participant A as Alice's node (author)
+  participant B as Bob's node
+  participant K as Kim's node
+  A->>B: announce: I hold file f
+  B->>A: pull records (from a viewing endpoint)
+  B->>A: fetch f (from a viewing endpoint)
+  B->>K: announce: I hold f
+  K->>B: pull records
+  K->>B: fetch f
+  Note over K,A: Kim's node asks Alice's only if no other holder it knows sends f
+```
+
+## The aims it's judged by
+
+As amended on 2026-12-10, and tested by the measured run:
+
+1. Content doesn't depend on its author or the founders being online.
+2. Content spreads by real demand.
+3. Small communities get fair resources.
+4. Subscribers keep control of their hardware.
+5. Useful work never grants authority by itself.
+
+## Words used here
+
+| Word | Meaning |
+| --- | --- |
+| **Round** | One pass over a node's subscribed communities, every 3 minutes: pull, ask, fetch, announce. |
+| **Potential peer** | A node Kim's node has a lead to (a contact, a referral, an introduction) and hasn't yet had a checked record from. |
+| **Reachable peer** | A node that served Kim's node at least one checked record of the community in the last 14 days. The only peers it pulls from, fetches from, takes announcements from and refers others to. |
+| **Partner** | A reachable peer with a record of checked work for Kim's node ([ADR 0023](decisions/0023-followers-keep-working-together.md)). A record of work, nothing more. |
+| **New post's file** | A file named by a post published in the last 7 days. Every subscriber's node fetches these on its own. |
+| **Holder** | A node that holds a file whole and checked, for that community. |
+| **Community media endpoint** | A node's stable, relay-only endpoint. Its binding is signed by the owner's public ID, so whoever it talks to knows whose it is. |
+| **Viewing endpoint** | A throwaway relay-only key, bound to nothing, that takes new requests for 10 minutes and lives an hour at most ([ADR 0024](decisions/0024-watching-found-posts-without-your-identity.md)). A node has at most 4 at once. |
+| **Budget, share, room** | The budget is the owner's one limit for all communities (`storage.community_quota_mb`, 10 GiB unless set). A community's share is its part of it. Its room for media is the share less its records. |
+| **Busy** | "Occupied for now". It says nothing of what a node holds or whether it's honest. |
+
+## Subscriptions
+
+A subscription is a row on Kim's node, made only by her own request. It names the community and at least one node to reach it through.
+
+| State | Pulls records | Fetches files | Serves | Keeps its holds |
+| --- | --- | --- | --- | --- |
+| Checking | the founding record only | no | no | none yet |
+| Active | yes | yes | yes | yes |
+| Paused | no | no | no | yes |
+| Unsubscribed | no | no | no | released |
+
+- **Checking** ends when the founding record is pulled and passes its checks. If it fails, or no contact answers within 10 minutes, the row goes and nothing is left. Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one.
+- **Pausing** stops all the community's network work at once, serving included, and keeps what's held.
+- **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers. It keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
+- **Subscribing is private; leaving recognized membership isn't.** Kim's node signs a participation declaration it shows nobody. If she held recognized membership, unsubscribing also signs a public withdrawal and delivers it until three other nodes hold it ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#leaving-and-rejoining)).
+- **Viewing or opening never subscribes,** and never makes the viewer anyone's peer.
+
+## Peers
+
+Kim's node keeps three kinds of relationship, each established by something different. A node that only asks questions is none of them.
+
+| Kind | What makes it | Bounds |
+| --- | --- | --- |
+| Potential peer | Where Kim subscribed, a contact she added, a referral, or an introduction | 32 a community, 1,024 on the node. 3 tries, a day apart. 256 tries a day on the node. One that never answers is excluded for 30 days; one that was busy is only dropped. |
+| Reachable peer | It served a checked record in the last 14 days | 64 a community, 4,096 on the node. One that didn't answer isn't picked again for an hour. |
+| Partner | Checked work: a record Kim lacked, or a whole checked file | 4 partners and 16 on record a community |
+
+**A round's three places.** Each round, a community is pulled from up to three nodes: one partner, one reachable peer not worked with, and one potential peer due a try. A place with nobody of its kind goes to a reachable peer. A busy or absent node gives its place to the next, up to 3 candidates a place.
+
+**Referrals.** Bob answers `peers` with up to 8 of his reachable peers, the same 8 all day, and only to a node that is a reachable peer of his own. Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node.
+
+**Introductions.** So two newcomers with one contact in common can find each other, Kim's node sends `introduce` from its community media endpoint. Bob takes her as a potential peer only, at most 8 introductions a community a UTC day from everyone together. Kim's node introduces itself only while it has fewer than 4 usable reachable peers, at most 7 times to one peer a UTC day, an hour apart, and not again for 24 hours to a peer that took her.
+
+**A newcomer's way in** (2026-12-16). Bob tries the nodes that introduced themselves, or that his owner added, before the leads referrals brought, oldest first. Of his 256 tries a day, the last 8 are kept for those first tries. A referral that then introduces itself counts as an introduction. Kim's retries count by the UTC day, the day Bob counts his 8 by, so she can try again as soon as his day turns.
+
+**Busy peers.** A node with all 32 of its places for strangers taken, or serving all the community requests it takes at once, answers busy. Kim's node then asks that endpoint nothing for 3 minutes, doubled after each further busy answer up to 30 minutes, for every community and protocol alike. Busy changes no evidence: no copy is doubted, no try counts toward an exclusion, and nothing is held against the peer.
+
+**What others can learn.** A node that serves real records to many subscribers collects 8 referrals a day from each, and over time can list a good part of a community's subscribers by media endpoint. The bounds slow it; they don't prevent it. Stage 4 adds no reputation system for it: Sybil resistance in community discovery is reviewed in P15.
+
+## Records
+
+Records are [ADR 0045](decisions/0045-community-records-and-sync.md)'s: signed, checked on arrival, and pulled between subscribers over `osp/community/0`. Stage 4 adds where they come from and how much room they may take.
+
+- **Pulls** go from a viewing endpoint, so the node answering can't tell whose pull it is. Scope by scope, deletes first, only what Kim's node lacks, at most 10 pages a peer a round.
+- **One loop for every community.** No community gets its own worker. A different community goes first each round.
+- **Records come before copies.** A checked record that doesn't fit lets copies go to make its room. So a node whose room is full of copies still sees new posts, and its owner can still post.
+- **Essential records** are the founding record, deletes, the owner's own declarations, and anything another kept record depends on. A fifth of a community's share is their reserve, inside the share.
+- **When records alone fill a community's room,** ordinary records are passed over and the community is marked behind. It catches up when room comes back. If an essential record finds no room, the community is out of date and shows nothing but its founding record until it has room and has caught up.
+- **A community whose records were removed shows nothing until it has caught up,** so a removed delete can't let old content back in.
+- **Records still grow without bound** until stage 12 trims them by age. Membership vouchers are most of them: about a third of a small subscriber's room after a week ([results](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12)).
+
+## Holds and serving
+
+- **A community hold** keeps a file for one community while a live record of that community names it. A file used by two communities is on disk once, with two holds.
+- **The author's own files** sit under an own-post hold too. Turnover, a lower budget and the disk floor never take them; only the author's signed delete does. They don't use the community budget, and they stay when she pauses or unsubscribes.
+- **What's served.** A node serves the files it holds for a community with an active subscription, to anyone who asks by hash. A paused or ended subscription's files stop being served at once.
+- **Every asker is a stranger.** Fetches come from viewing endpoints, so a serving node can't tell a partner's or a follower's fetch from anyone's. They all share the half of its transfer places kept for strangers.
+- **A private cache isn't hosting.** What a node keeps from private viewing is served to its owner's devices only. It's never announced, never named, and never answers a `have`.
+- **An author's delete** releases the hold at once.
+
+## What a node fetches
+
+At most 2 community files at once on the whole node, the communities taking turns. In this order:
+
+1. **Files the owner opened** that the node doesn't hold. Always first. Until the app reads communities (stage 6), only tests and the simulator open files.
+2. **New posts' files** it hasn't tried, each once. The authors with files waiting take turns, each author's newest first, and the turns carry on from round to round. So one author posting many files, or files nobody can send, takes one turn in as many as there are authors. Turns go by who signed the post, not by node.
+3. **Files it tried and failed to fetch,** the one tried longest ago first. In every 4th round with failed files waiting, the first place after the opened files goes to one of them, so new posts arriving all the time don't starve it.
+4. **A newcomer's first fill.** When a subscription becomes active, the node asks its peers once which of the community's older files they hold: at most 3 questions a round, each peer at most hourly, 256 files a question. A file counts once 3 peers were asked about it; before that it's unknown, not scarce. The node fetches the files fewest of those peers hold, in the room left free, taking no room from other copies. The fill ends when a file doesn't fit, when every file was asked about, or after 48 hours of the node's online time. It never starts again for that subscription. In a community whose posts are all still new, it asks nothing.
+
+A file that was a new post's and was let go later comes back only if the owner opens it.
+
+## Finding a source
+
+Asking for a file is the download: a node that holds it starts sending, and one that doesn't says so at once.
+
+**The order.** One fetch asks at most 8 sources, one at a time:
+
+1. peers whose copy this node confirmed in the last 7 days (they sent it checked bytes of the file);
+2. peers that claimed the file in the last 2 hours (a first-fill answer);
+3. peers that announced it in the last 24 hours, or said yes to a recovery question, at random among them;
+4. hosts the author's node named for it, for a day ([below](#hosting-notifications));
+5. the nodes of the file's authors, always last, whatever they announced or sent before.
+
+For a new post's file no peer is asked at random: if no source is known, the file waits for an announcement or for recovery. For any other file (one the owner opened, or the first fill's), up to 3 peers nothing is known of are asked after those three kinds, before any named host or author's node.
+
+**Holders announce.** When a node comes to hold a new post's file, whole and checked, it tells up to 8 of its reachable peers once, leaving out those it knows hold it. An author's node tells up to 64 when she posts. Nothing else makes a node announce, and no announcement is passed on. Only new posts' files are announced: every subscriber's node fetches those on its own, so holding one says nothing of what its owner opened.
+
+Taking an announcement:
+
+| The receiving node | What it does |
+| --- | --- |
+| Doesn't know the sender as a reachable peer | Drops it. Announcing gives no way in. |
+| Wants the file and lacks it | Keeps the sender as a source for 24 hours |
+| Already holds the file | Keeps the sender as a source the same way, and does nothing else |
+| Hasn't seen the post | Keeps the announcement up to an hour and pulls the sender's records in its next round |
+| Doesn't want the file | Drops it |
+
+**Recovery.** A node can miss every announcement of a file. When a wanted new post's file has no known source but its authors' nodes, the node asks one of the peers it just pulled which of up to 8 such files it holds. The first time, it asks in the round the record came, before that round's fetches, so a peer that says yes is asked for the file at once and the author's node isn't. After that first question, a file is due again only 30 minutes after its record came. A peer is asked about a file at most 3 times, 2 hours apart. A peer that lacks the file notes the question for 2 hours, and if it comes to hold the file meanwhile, tells the asker first among its 8. A note never makes it fetch anything.
+
+**Reaching the author.** A post's signature names its author, and her signed profile names her node's media endpoint. Kim's node gets the profile from its peers, with the posts: after a round's pulls it asks one reachable peer about up to 16 authors whose profile it lacks. A node answers only a question from a bound community media endpoint, and only about someone with a live post in the community there. Posting in a community is consent to that, and to nothing wider.
+
+### Hosting notifications
+
+Built on 2026-12-10, before holders announced to each other, and still on. Once Kim's node holds a complete copy of one of Alice's files for the community, it tells Alice's node, after a random wait of up to an hour. Alice's node checks a piece of each announced copy, at most 60 an hour, and keeps up to 64 announcers a file for 7 days. When Alice's node answers busy for a file, Kim's node asks it `who_hosts` once that wait ends, at most once a day a file. Alice's node names at most 3 checked holders an answer, from a set of at most 16 a file a day, and at most 8 a day to one asker.
+
+With holders announcing, the one world that compared it showed no difference that these notifications make. Whether they stay is [open](#what-is-still-open).
+
+### Waits after a failed ask
+
+Four waits, kept apart, so a file nobody can send costs little and a busy node isn't mistaken for a missing file.
+
+| Wait | What starts it | How long | What ends it early |
+| --- | --- | --- | --- |
+| A source's, for one file | It said it doesn't hold the file, or couldn't be reached for it | 2 hours, then 4, then 8 | It claims or announces the file, sends a checked copy, or is named by the author's node. For an author's node: a newer post or profile of hers arrives |
+| A file's own | A fetch in which some source was asked, none sent a checked byte and none was busy | 15 minutes, doubled each time up to 8 hours | Checked bytes of the file from a source not counted before |
+| An endpoint's busy wait | It answered busy | 3 minutes, doubled up to 30 | Any answer that isn't busy |
+| A file waiting for a busy source | A known source was left out only for its busy wait, and the fetch brought nothing | Until that busy wait ends | A new source of the file becoming known, at most 4 times a file in 24 hours |
+
+Nothing in ordinary distribution doubts a node's honesty for saying it doesn't hold a file: it may have let its copy go, as it's free to.
+
+**Short waits.** While a new post's file is known to exist from checked bytes of an earlier fetch that then failed, a peer's "not held" waits 15 minutes instead of 2 hours, 3 times at most. In every run so far, none ever began.
+
+## Which endpoint does what
+
+| Activity | Sent from | What the other node learns |
+| --- | --- | --- |
+| Pulling records; the first fill's `have` | A viewing endpoint kept for that peer | That someone pulled. Not who. |
+| Fetching a new post's file or a first-fill file | The same viewing endpoint its pulls to that node use | That the endpoint doing what every subscriber's node does took the file |
+| Fetching a file the owner opened | A viewing endpoint for opened files, which nothing automatic uses | That someone took the file |
+| Private viewing, without subscribing | A viewing endpoint of its own kind | As [ADR 0024](decisions/0024-watching-found-posts-without-your-identity.md) |
+| `introduce`, `peers`, `announce`, recovery's `have`, `profiles`, `hosting`, `who_hosts`, piece checks | The community media endpoint, with its binding | That this public identity's node subscribes, and what the message says |
+
+- A node's community fetches hold at most 2 of its 4 viewing endpoints. If none is free in time, the source isn't tried and nothing counts against it.
+- What an announcement or a recovery question reveals: that Kim's node subscribes and, at that moment, holds or lacks a new post's file. Keeping both to new posts' files keeps them from telling what she opened.
+- None of it is anonymous. The relay sees one address behind all of a node's endpoints, and timing can suggest which endpoints are one node's.
+
+## Room and turnover
+
+**One budget** for all communities, shared out by need: each community wants its records, the files it holds and those it would fetch, capped by the owner's optional limit for it, and the budget is cut level from the top. A community wanting less than an even share keeps all it wants. Files count by hold: a file held for two communities counts in both shares and is on disk once.
+
+**Room goes in this order,** highest first. Nothing lower takes room from anything higher, and nothing goes over the budget:
+
+1. essential records;
+2. the owner's own records;
+3. the community's other records;
+4. files the owner opened, up to half the room for media;
+5. copies fetched automatically.
+
+**Files the owner opened take at most half the room for media,** in bytes. Past that, the ones opened least lately lose their place and become ordinary copies. Nothing is deleted then: they go only when room is needed. Opening one again gives it back its place.
+
+**Turnover.** When a wanted file doesn't fit:
+
+- The copies used least lately go first, the oldest first. Used means sent whole to another node or opened by the owner.
+- Only the owner opening a copy protects it from a file wanted before that. A send to another node orders the copies but protects none.
+- Copies go only as the wanted file's checked bytes arrive, never ahead of them. A fetch nobody sends lets nothing go.
+- A transfer that stops keeps the part that came, counted in the budget. A part with no new bytes for 6 hours goes before any whole copy.
+- There's no timer and no check: a copy stays while there's room, and nobody is asked before it goes.
+
+**The owner's limits always hold.** A lowered budget or community limit is met at once. Below 2 GiB of free disk, community copies go at once and nothing is fetched until the disk is back over it. Community copies never push out the owner's own posts.
+
+## Honesty
+
+- **Only wrong bytes count against a node.** A source whose bytes fail the file's hash is no partner of that community for 30 days, its claims aren't taken for 7, and its work stops counting.
+- **Not holding a file, being out of reach, being slow or being busy cost nothing.**
+- **A claim or an announcement is a hint.** It chooses the order of sources. It's never counted, never passed on, and earns nothing.
+
+## What standing reads from it
+
+Stage 5 ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md)) reads stage 4, and stage 4 grants nothing by itself.
+
+- When a pull brings a record Kim's node lacked and it passes its checks, or a fetch completes a file it lacked, her node notes the serving endpoint's work for that day. It then asks that endpoint `worker`, whose work it was. That's the only credit: asking, announcing, answering `have`, holding and notifying earn nothing.
+- The partner record keeps who served Kim's node, by direction and day.
+- Bad data in a community's file ends that endpoint's work eligibility with Kim's node for 30 days.
+- Membership vouchers and the records standing is derived from are community records: they take room in the budget as records do.
+
+## The numbers in one place
+
+The node's own values. Those marked provisional were starting values the runs were to choose; none has been changed by a run.
+
+| What | Value |
+| --- | --- |
+| Round | every 3 minutes; at most 10 pages a peer |
+| Community files fetched at once, whole node | 2 |
+| A post's files count as new | 7 days |
+| Sources asked in one fetch | 8 (provisional) |
+| Announcement fan-out | 8; the author's 64 |
+| Announced files taken an hour | 32 a sender, 512 a community, 2,048 a node |
+| Announced sources kept (24 hours each) | 16 a file, 2,048 a community, 8,192 a node |
+| Unseen posts' announcements waiting (1 hour) | 8 a sender, 64 a community, 256 a node |
+| Pulls brought forward an hour | 1 a sender, 4 a community, 16 a node |
+| Recovery | 1 question a community a round, 8 files; a peer 3 times, 2 hours apart; notes 2 hours |
+| A source's wait for a file | 2, 4, 8 hours |
+| A file's own wait | 15 minutes to 8 hours (provisional) |
+| Busy wait | 3 to 30 minutes |
+| A stalled part | 6 hours (provisional) |
+| First fill | 3 peers a file, 3 questions a round, 256 files a question, 48 online hours (provisional) |
+| Introductions taken | 8 a community a UTC day |
+| Potential peers | 32 a community, 1,024 a node; 3 tries a day apart; 256 tries a day, 8 kept for first tries |
+| Reachable peers | 64 a community, 4,096 a node; 14 days |
+| Referrals | 8 an answer; 7 unsuccessful asks a peer a UTC day; 64 retries a UTC day |
+| Strangers' connections at once | 32 |
+| Hosting notifications | up to 1 hour's wait; 64 announcers a file; 60 checks an hour; 3 names an answer, 16 a file a day, 8 a day to an asker |
+| Community budget | 10 GiB unless set; disk floor 2 GiB |
+| Opened files' share of the room for media | 50% |
+| Former subscriptions kept | 100 |
+
+**No per-file upload limit.** A node sends a file as fast as its upload and its places allow. An earlier rule held a node to a set number of whole copies of one file an hour; the maintainer decided on 2026-12-13 that real nodes have none until measurements justify one, and every run since has run without it. The setting still exists for tests ([below](#experiments-not-decided)).
+
+## In the code, and off
+
+Everything here is compiled into the node and reached only through a test setting (`SimSettings`). None of it runs on a node as shipped.
+
+### Kept from the design tried first
+
+Stage 4 was first built as scarcity first: every subscriber counted every file's copies and kept the scarce ones. The amendment of 2026-12-10 moved that purpose to stage 9b. The code stays until the maintainer reviews its removal:
+
+- the timed survey of copies, the estimating piece checks and fetching the scarcest first;
+- checked, delayed releases and the target of 3 confirmed copies;
+- the scarcity variants B to E of [ADR 0051](decisions/0051-scarcity-investigate-copy-release.md), none chosen;
+- the claim hold.
+
+Stage 9b isn't committed to bringing any of it back: preservation's design is decided on its own when that stage comes (the maintainer, 2026-12-10).
+
+### Experiments, not decided
+
+| Mechanism | What it does | Status |
+| --- | --- | --- |
+| The author's help | The author's node names one checked holder to a node about to ask it for a new post's file, which asks that holder first | Off. At 250 subscribers it lowered the author's part and failed asks; at 50 and 100 it changed nothing. Decided after the runs on two more seeds. |
+| A per-file upload limit | At most a set number of whole copies of one file an hour | None. See above. |
+| A holder's own first spread | With a per-file limit, a new holder may send up to 8 copies in its first hour | Off. It does nothing without a per-file limit. |
+
+### Controls for comparisons
+
+Switches that turn a kept mechanism off, or bring back what it replaced, so a run can compare: holders not announcing (new posts' files asked of peers at random, as before 2026-12-13); recovery's first question not brought forward; no hosting notifications; and community files fetched from the media endpoint, as before the route was corrected on 2026-12-14.
+
+### Removed
+
+The author's first spread (a copy schedule and a share of her node's places for her newest files) was built on 2026-12-13 and removed on 2026-12-15: uncapped it changed nothing, and capped it traded delivery for her part.
+
+## Not in stage 4
+
+| What | Where |
+| --- | --- |
+| The subscribe sheet, subscriptions and the budget in the app | Stage 4.7 ([Doc 44](44-p12-4-7-app-requirements.md), a draft) |
+| Real communities, founded by election; several administrators' nodes as a community's doors | Stage 9 |
+| Keeping files after their authors leave; keepers; departures | Stage 9b |
+| Posts placed in communities, replies, saving a file on purpose, the app opening files | Stage 6 |
+| Someone who hasn't subscribed being given a source | The discovery stages |
+| Trimming records by age | Stage 12 |
+| Telling one machine's endpoints from independent copies; Sybil resistance in discovery | P15 |
+
+## What is still open
+
+As of 2026-12-16. None of it changes what's described above; each is a decision for the maintainer once the results are in.
+
+- **Acceptance of stage 4.6.** Still to be written up: the run at 1,000 subscribers on this architecture; part 8's final fault results; the trial with 32 MiB files; parts 3, 5 and 7 (founders offline, liars, leaving and coming back); and parts 2, 4, 6 and 9 set against the node tests.
+- **The author's part.** The mark "from day 3, at most 10% of file bytes come from the founder's node" was missed in every run of the comparison at 100 and of the scaling series: 11 to 27% of the file bytes. From 100 to 250 subscribers her upload grew as fast as the community's or faster, so the aim that her part falls as the community grows isn't met at 250. It may become a named exception after the run at 1,000.
+- **The author's help:** kept or removed, from the two further seeds at 250.
+- **Hosting notifications:** kept, kept only for the author's help, or removed.
+- **Short waits,** which never begin in practice.
+- **The route's small cost under an upload cap:** about 2 more failed asks a subscriber a day through viewing endpoints. Its cause isn't established.
+- **One newcomer short of peers** in some runs at 100 and 250, before the correction of 2026-12-16. Whether that correction closes it is one of the results awaited.
+
+## Where the history is
+
+| For | Read |
+| --- | --- |
+| Why each rule is as it is, what was tried and what wasn't chosen | [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md), with a [guide](decisions/0047-community-subscriptions-and-hosting.md#how-to-read-this-record) to which of its parts still hold |
+| The scarcity variants | [ADR 0051](decisions/0051-scarcity-investigate-copy-release.md) |
+| Marks, runs and results, misses included | [The hosting results](testing/p12-hosting.md) |
+| The product scope and the technical direction it started from | [Doc 23](23-p12-3-subscriptions-synchronization-and-hosting.md), [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md) |
+| The order of stages | [Doc 42](42-p12-build-plan.md) |
