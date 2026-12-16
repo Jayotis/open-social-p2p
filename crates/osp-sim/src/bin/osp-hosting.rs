@@ -234,6 +234,12 @@ enum Part {
         spread: SpreadArgs,
         #[command(flatten)]
         media: MediaArgs,
+        /// The community's founding members, Alice and the first
+        /// subscribers to join: 1, Alice alone, unless set. With 1 no
+        /// subscriber can become a member, as Alice, the only author, needs
+        /// nothing from anyone; 4 is ADR 0050's smallest roster.
+        #[arg(long, default_value_t = 1)]
+        founding_members: usize,
     },
     /// Part 1's report again, from what a run under `--dir` saved.
     GrowthTable {
@@ -492,6 +498,7 @@ async fn main() -> Result<()> {
             no_opens,
             spread,
             media,
+            founding_members,
         } => {
             empty(&dir)?;
             let s = growth::Settings {
@@ -516,6 +523,7 @@ async fn main() -> Result<()> {
                 waits: growth::Waits::default(),
                 spread: spread.spread(),
                 media: media.media(),
+                founding_members,
             };
             println!("{}", growth::run(&s).await?);
         }
@@ -567,6 +575,7 @@ async fn main() -> Result<()> {
                     waits,
                     spread,
                     media,
+                    founding_members: 1,
                 };
                 growth::run(&s).await?;
             }

@@ -930,6 +930,41 @@ impl Db {
         rows.into_iter().map(|a| Ok(a.parse()?)).collect()
     }
 
+    /// Every subject in this node's work table for `community`, with its
+    /// number of UTC days, for `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn work_days_by_subject(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<(String, i64)>> {
+        Ok(self
+            .conn()
+            .prepare(
+                "SELECT subject, COUNT(*) FROM community_work_days
+                 WHERE community = ?1 GROUP BY subject",
+            )?
+            .query_map(params![community.to_string()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The vouchers of `community` the walk found valid, as `(issuer,
+    /// subject)`, for `osp-sim`.
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn valid_vouchers(&self, community: &CommunityId) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .conn()
+            .prepare(
+                "SELECT issuer, subject FROM community_walk
+                 WHERE community = ?1 AND verdict = 'valid'",
+            )?
+            .query_map(params![community.to_string()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The UTC days `subject` has in this node's work table for
     /// `community`, and from how many sources, for tests.
     #[cfg(any(test, feature = "community-fixtures"))]

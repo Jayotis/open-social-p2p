@@ -3226,6 +3226,28 @@ impl Node {
         self.core.db.work_rows(community, subject)
     }
 
+    /// Every subject in this node's work table for `community`, with its
+    /// number of UTC days, in one query. For `osp-sim`'s reports, which
+    /// change nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_work_days_by_subject(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<(String, i64)>> {
+        self.core.db.work_days_by_subject(community)
+    }
+
+    /// The vouchers of `community` this node's walk found valid, as
+    /// `(issuer, subject)`, in one query. For `osp-sim`'s reports, which
+    /// change nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_valid_vouchers(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<(String, String)>> {
+        self.core.db.valid_vouchers(community)
+    }
+
     /// Signs the owner's vouchers due now, whatever the node's hour, and
     /// returns how many. For tests and `osp-sim`.
     #[cfg(feature = "community-fixtures")]
