@@ -1417,3 +1417,65 @@ On the comparison at 100 and the second seed:
 2. **Holders announcing and peer recovery stay;** peer recovery is on by default.
 3. **The author's help stays an experiment,** off by default, until the comparison at 250 is complete.
 4. **An external USB drive** may hold the runs if the comparison at 250 needs more disk.
+
+### The scaling series: 50, 100 and 250 subscribers (2026-12-15)
+
+Part 8's world after the maintainer's decisions of 2026-12-15: holders announcing and peer recovery on, the author's first spread gone. Every node online, no per-file limit, the case as is: 5 days, seed 7, run E's clock, community files through viewing endpoints, one binary from main at 9095c1d (#488). At 50, 100 and 250 subscribers, as built and with the author's help. Each ran with no cap and files of 256 KiB, and again with every node's upload capped at 20 Mbit/s and files of 4 MiB. At 50, capped, the old route through each node's media endpoint ran as a control. That's 13 runs, from 08:26 to 23:24, from 21 minutes each at 50 uncapped to about 6¼ hours at 250 capped. Every run exited cleanly and the kernel log showed no crash. The disk peaked at 109 of 240 GB used.
+
+**Distribution works at every size.** From day 3, every new post reached 95% of the subscribers within 6 hours (69 of 69 in each run), the lowest at 98% or more. No file was lost: the 24 to 30 files no subscriber held at the end were all whole at their author's node. Failed asks stayed far under the bound of 1,100 a subscriber a day: 52 at the most.
+
+As built:
+
+| Subscribers | Alice's part of the file bytes, days 1–4: no cap / capped | Alice's upload a day, days 1–4 (MiB): no cap / capped | The community's (MiB): no cap / capped | Alice's part of a post's first-half-hour copies: no cap / capped | Minutes to 95%, Alice's posts' median (other authors' 90th): no cap / capped | Failed asks a subscriber a day, days 1–4: no cap / capped |
+| --- | --- | --- | --- | --- | --- | --- |
+| 50 | 24–27% / 14–17% | 140 / 1,346 | 526 / 8,681 | 51% / 32% | 6 (9) / 9 (9) | 0–2 / 17–20 |
+| 100 | 20–23% / 13–17% | 234 / 2,521 | 1,017 / 16,491 | 41% / 28% | 8 (9) / 9 (12) | 4–6 / 22–23 |
+| 250 | 21–25% / 17–21% | 598 / 7,748 | 2,475 / 39,996 | 39% / 30% | 12 (33) / 27 (36) | 15–19 / 43–52 |
+
+With the author's help:
+
+| Subscribers | Alice's part of the file bytes: no cap / capped | Alice's upload a day (MiB): no cap / capped | Alice's part of a post's first-half-hour copies: no cap / capped | Minutes to 95%, as above: no cap / capped | Failed asks a subscriber a day: no cap / capped | `who_hosts` asked a subscriber a day, more than as built: no cap / capped |
+| --- | --- | --- | --- | --- | --- | --- |
+| 50 | 24–28% / 16–18% | 146 / 1,492 | 52% / 34% | 6 (9) / 9 (9) | 0–2 / 18–20 | 16 / 17 |
+| 100 | 21–23% / 12–16% | 234 / 2,475 | 42% / 26% | 8 (9) / 9 (12) | 4–6 / 23–28 | 18 / 24 |
+| 250 | 17–21% / 14–20% | 496 / 7,075 | 31% / 26% | 12 (18) / 18 (36) | 8–10 / 35–41 | 27 / 32 |
+
+Alice's part of a post's copies counts the posts with a day left in the run. The community's upload is every node's file bytes sent. The `who_hosts` questions count those the help asks first and part E's own: as built, only part E's.
+
+**Confirmed by the runs.**
+
+1. **As built, Alice's part falls from 50 to 100, not from 100 to 250.** From 50 to 250, her upload grew 4.3 times uncapped and 5.8 times capped, against 4.7 and 4.6 times for the community's. Capped, from 100 to 250, hers grew 3.1 times and the community's 2.4. By the ADR's measure, her upload growing much more slowly than the community's, as built doesn't meet the aim at 250.
+2. **Her first half hour grows with the community.** Her node is a new post's only holder at first, and every subscriber asks for it within minutes. Her copies of a post in its first half hour grew from 19 at 50 to 31 at 100 and 73 at 250, uncapped. Her part of them fell only from 51% to 41% and 39%.
+3. **After a day, 72 to 91% of a post's copies still come from her node,** at every size. These are owners opening old posts that no subscriber holds any more, as found on 2026-12-14: the room holds about a day and a quarter of posts.
+4. **Capped at 250, posts spread more slowly.** Her node stayed the main source from 30 minutes to 3 hours (29% of those copies, against at most 1% at 50 and 100). Her node turned askers away as busy 13,022 times, all at the strangers' half of its places, with the cap letting out 97% of what it could.
+5. **The author's help pays only at 250.** There, against as built, it lowered:
+   - Alice's part of the file bytes, by about 4 points uncapped and 2 capped;
+   - her upload, by 17% and 9%;
+   - failed asks, by about 45% and 20%;
+   - the minutes to 95%: the other authors' slowest posts uncapped, 33 to 18, and Alice's posts' median capped, 27 to 18.
+
+   Delivery was the same. At 50 and 100 it changed nothing measurable, and capped at 100, failed asks were 0 to 6 higher.
+6. **What the help costs: `who_hosts` questions to the author's node.** It adds 16 to 32 a subscriber a day, the most at 250. Beside about 2,000 community connections a subscriber a day, that's 1 to 2% more. Uncapped, the answers that named a holder were 1% at 50, 7% at 100 and 28% at 250, and the questions that failed were 1%, 17% and half (21,827 of 42,503). Capped, they failed about as often: half at 250 (31,043 of 61,008). Uncapped at 250, strangers' connections refused at once rose from 39,309 to 58,583.
+7. **The newcomers' mark at 250:** 249 of 250 in three runs, all 250 with the help uncapped. In each miss, one newcomer had at most 1 peer by the end of its first day. In both capped runs, its contact had taken its 8 introductions for the UTC day before it joined. All 7 of the newcomer's introductions were turned away as too many, and its referral asks were answered empty. Uncapped, as built, its one introduction was taken and it still had at most 1 peer.
+8. **Delivery matches the comparison at 100.** At 100, as built matches that comparison's peer recovery, less its first spread. Uncapped, Alice's part was the same (41% of the first half hour, against 42%). Capped, it was higher (28% against 17%), but posts were quicker (9 minutes to 95% at the median, against 15) and failed asks fewer (22–23 against 41–48). That's the trade the comparison found for the first spread.
+
+**The route's cost under a cap, without the first spread.** At 50, capped, viewing endpoints against each node's media endpoint:
+
+| Route | Minutes to 95%, Alice's posts: median / 90th | Failed asks a subscriber a day, days 1–4 | Alice's upload a day (MiB), days 1–4 | Alice's part of the file bytes | Refused after waiting for places: every node / Alice | Strangers' connections refused at once | Peers-table rows written for new endpoints |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Viewing endpoints | 9 / 9 | 17–20 | 1,238–1,448 | 14–17% | 3,147 / 1,861 | 1,198 | 12,625 |
+| Media endpoint | 9 / 9 | 14–18 | 1,113–1,339 | 13–15% | 2,937 / 1,759 | 1,759 | 2,417 |
+
+- **Smaller, not gone.** Viewing endpoints cost about 2 more failed asks a subscriber a day, against 3 to 4 with the first spread on seeds 7 and 11, and about 85 MiB more a day from Alice's node. Delivery was the same and no lease waited.
+- **The same shape as on seed 11.** On the media endpoint more askers were turned away at connecting; on viewing endpoints they got through and were refused after waiting, now at the strangers' half of the places. At the refusals after a wait, on average 4 of all the places were free and none of the strangers', and the cap let out 99.5% or more of what it could, so the upload was full either way. Refusals of both kinds together were fewer on viewing endpoints (4,345 against 4,696).
+
+**Not explained or not verified.**
+
+- **Why Alice's part stops falling between 100 and 250.** Item 2 is what the copies show; why asking her last doesn't spread the first half hour better isn't traced.
+- **Why the help's questions fail at 250.** Half failed, and strangers' connections refused at once rose by half. That they're turned away at her node's door is what the counts suggest, not traced.
+- **The newcomer uncapped at 250,** whose one introduction was taken: not traced. With the two misses at 100, that's 5 runs since every node stays online with one newcomer short, each with at most 1 peer.
+- **Why viewing endpoints still cost 2 failed asks a day** with fewer refusals in all.
+- **Pulls timing out at 250 with every node online:** 1,032 of 1.7 million, against 88 at 100 and none at 50, with pulls' connect times growing with the world (on day 4, 39 ms on average at 50, 85 at 100, 135 at 250). That points at the host's load, 250 nodes on 4 cores, but isn't verified.
+- **One seed** for every comparison here.
+
+No mark changes; the misses stay missed: the founder's share in every run, and the newcomers' mark in three at 250.
