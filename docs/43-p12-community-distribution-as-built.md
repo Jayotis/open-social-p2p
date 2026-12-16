@@ -1,8 +1,8 @@
 # Community distribution as built (P12 stage 4)
 
-**Status:** A description, not a decision. It says how stage 4 of the [P12 build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) works in the code on main at 16a1214 (2026-12-16), in one place. The decisions behind it, in the order they were made, are in [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md); the runs that tested it are in [the hosting results](testing/p12-hosting.md). Neither is changed by this document. Where they say something different about what the code does today, this document is meant to be right, and is corrected when the code changes.
+**Status:** The authoritative description of stage 4 as built, accepted as that by the maintainer on 2026-12-16. A description, not a decision. It says how stage 4 of the [P12 build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) works in the code on main at 16a1214 (2026-12-16), in one place. The decisions behind it, in the order they were made, are in [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md); the runs that tested it are in [the hosting results](testing/p12-hosting.md). Neither is changed by this document. Where they say something different about what the code does today, this document is meant to be right, and is corrected when the code changes.
 
-Stage 4.6, the measured run, isn't accepted yet: [what's still open](#what-is-still-open) lists what waits on its last results. Stage 4.7, the app, isn't built: its requirements are drafted in [Doc 44](44-p12-4-7-app-requirements.md).
+Stage 4.6, the measured run, isn't accepted yet: [what's still open](#what-is-still-open) lists what waits on its last results. Stage 4.7, the app, isn't built: its requirements are in [Doc 44](44-p12-4-7-app-requirements.md).
 
 ## In short
 
@@ -15,7 +15,7 @@ Kim subscribes to a community. From then on her node, a machine that's always on
 
 A new post spreads like this. Alice posts a file. Her node tells up to 64 of its peers that it holds it. Their nodes pull the record, fetch the file, and each tells up to 8 of its own peers that it now holds it too. A node that wants the file asks the holders it has heard of. It asks Alice's node last, whatever Alice's node said, so her part shrinks as copies spread. A node that heard of no holder asks one of its peers which of its missing files that peer holds.
 
-Nobody counts copies, nobody polls for who lacks a file, and nothing goes through the founders or a directory. Keeping files after their authors have left is not part of this stage: it's stage 9b, preservation.
+Nobody counts copies, nobody polls for who lacks a file, and nothing goes through the founders or a directory. So a file can be had without Alice's node only while some other node that can be reached holds a copy, and nothing in this stage makes sure one does. Keeping files for certain, and after their authors have left, is not part of this stage: it's stage 9b, preservation.
 
 ```mermaid
 sequenceDiagram
@@ -40,6 +40,8 @@ As amended on 2026-12-10, and tested by the measured run:
 3. Small communities get fair resources.
 4. Subscribers keep control of their hardware.
 5. Useful work never grants authority by itself.
+
+**How far aim 1 goes as built.** A file can be fetched without its author's node while another node that can be reached holds a copy. Stage 4 doesn't guarantee that one does: copies turn over by demand, and nobody counts them. A file whose only copy is on its author's node depends on that node, where the own-post hold keeps it until she deletes it. Guaranteed preservation belongs to stage 9b.
 
 ## Words used here
 
@@ -105,7 +107,8 @@ Records are [ADR 0045](decisions/0045-community-records-and-sync.md)'s: signed, 
 - **Essential records** are the founding record, deletes, the owner's own declarations, and anything another kept record depends on. A fifth of a community's share is their reserve, inside the share.
 - **When records alone fill a community's room,** ordinary records are passed over and the community is marked behind. It catches up when room comes back. If an essential record finds no room, the community is out of date and shows nothing but its founding record until it has room and has caught up.
 - **A community whose records were removed shows nothing until it has caught up,** so a removed delete can't let old content back in.
-- **Records still grow without bound** until stage 12 trims them by age. Membership vouchers are most of them: about a third of a small subscriber's room after a week ([results](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12)).
+- **A community's history grows until it meets its share,** which is its bound: nothing trims records by age yet. Membership vouchers are most of the growth, about a third of a small subscriber's room after a week ([results](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12)). At the bound, ordinary records are passed over, as above. If the essential records alone are over the share, the expired vouchers go, the oldest first, when that frees enough, and the owner is told the node keeps only recent membership history. When it doesn't free enough, the community is out of date for want of room, as above.
+- **Two later stages let history go.** Before stage 7.3 the only anchor of membership is the founding record, so the whole chain of vouchers back to it is kept. Stage 7.3's certified roster anchors will let the voucher evidence older than an anchor go. Stage 12 trims by age.
 
 ## Holds and serving
 
@@ -231,6 +234,8 @@ Stage 5 ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md)) reads
 - Bad data in a community's file ends that endpoint's work eligibility with Kim's node for 30 days.
 - Membership vouchers and the records standing is derived from are community records: they take room in the budget as records do.
 
+**A dependency to review.** The budget and standing call into each other. Fitting the shares, which is distribution's, lets the oldest expired vouchers go when a community's essential records don't fit. Standing's own upkeep of the voucher chain removes records, and so changes what the budget counts. It's correct today, and the cleanup after stage 4.6 leaves it as it is (the maintainer, 2026-12-16). It's to have an architectural review of its own before threads (stage 6) and governance (stage 7) add record kinds that must also make room or give it up. One direction for that review to weigh: the budget owns making room, and asks each domain what it can let go.
+
 ## The numbers in one place
 
 The node's own values. Those marked provisional were starting values the runs were to choose; none has been changed by a run.
@@ -270,14 +275,14 @@ Everything here is compiled into the node and reached only through a test settin
 
 ### Kept from the design tried first
 
-Stage 4 was first built as scarcity first: every subscriber counted every file's copies and kept the scarce ones. The amendment of 2026-12-10 moved that purpose to stage 9b. The code stays until the maintainer reviews its removal:
+Stage 4 was first built as scarcity first: every subscriber counted every file's copies and kept the scarce ones. The amendment of 2026-12-10 moved that purpose to stage 9b. The maintainer approved its removal on 2026-12-16, for after stage 4.6's acceptance ([below](#consolidation-decisions)). Until then the code stays:
 
 - the timed survey of copies, the estimating piece checks and fetching the scarcest first;
 - checked, delayed releases and the target of 3 confirmed copies;
 - the scarcity variants B to E of [ADR 0051](decisions/0051-scarcity-investigate-copy-release.md), none chosen;
 - the claim hold.
 
-Stage 9b isn't committed to bringing any of it back: preservation's design is decided on its own when that stage comes (the maintainer, 2026-12-10).
+Stage 9b isn't committed to bringing any of it back: preservation's design is decided on its own when that stage comes (the maintainer, 2026-12-10; in the [build plan](42-p12-build-plan.md#stage-9b--community-preservation-added-2026-12-10-a-new-adr) since 2026-12-16).
 
 ### Experiments, not decided
 
@@ -299,7 +304,7 @@ The author's first spread (a copy schedule and a share of her node's places for 
 
 | What | Where |
 | --- | --- |
-| The subscribe sheet, subscriptions and the budget in the app | Stage 4.7 ([Doc 44](44-p12-4-7-app-requirements.md), a draft) |
+| The subscribe sheet, subscriptions and the budget in the app | Stage 4.7 ([Doc 44](44-p12-4-7-app-requirements.md)) |
 | Real communities, founded by election; several administrators' nodes as a community's doors | Stage 9 |
 | Keeping files after their authors leave; keepers; departures | Stage 9b |
 | Posts placed in communities, replies, saving a file on purpose, the app opening files | Stage 6 |
@@ -309,15 +314,48 @@ The author's first spread (a copy schedule and a share of her node's places for 
 
 ## What is still open
 
-As of 2026-12-16. None of it changes what's described above; each is a decision for the maintainer once the results are in.
+As of 2026-12-16. None of it changes what's described above. Three kinds, kept apart: results still awaited, decisions on what the cleanup removes, and investigations put off that hold up neither.
 
-- **Acceptance of stage 4.6.** Still to be written up: the run at 1,000 subscribers on this architecture; part 8's final fault results; the trial with 32 MiB files; parts 3, 5 and 7 (founders offline, liars, leaving and coming back); and parts 2, 4, 6 and 9 set against the node tests.
-- **The author's part.** The mark "from day 3, at most 10% of file bytes come from the founder's node" was missed in every run of the comparison at 100 and of the scaling series: 11 to 27% of the file bytes. From 100 to 250 subscribers her upload grew as fast as the community's or faster, so the aim that her part falls as the community grows isn't met at 250. It may become a named exception after the run at 1,000.
-- **The author's help:** kept or removed, from the two further seeds at 250.
-- **Hosting notifications:** kept, kept only for the author's help, or removed.
-- **Short waits,** which never begin in practice.
-- **The route's small cost under an upload cap:** about 2 more failed asks a subscriber a day through viewing endpoints. Its cause isn't established.
+### Results awaited, for stage 4.6's acceptance
+
+- **Still to be written up:** the run at 1,000 subscribers on this architecture; part 8's final fault results; the trial with 32 MiB files; parts 3, 5 and 7 (founders offline, liars, leaving and coming back); and parts 2, 4, 6 and 9 set against the node tests.
+- **The founder's mark,** as accepted and unchanged: "From day 3, at most 10% of the records and file bytes subscribers receive each day come from Alice's node." Both halves stand.
+  - Records: in the runs at 1,000 of 2026-12-10 to 13, her records were at most 1.0% of what subscribers received. The comparison at 100 and the scaling series report file bytes only.
+  - File bytes: missed in every run of that comparison and of the scaling series, at 11 to 27%. From 100 to 250 subscribers her upload grew as fast as the community's or faster, so the aim that her part falls as the community grows isn't met at 250.
+  - The last run at 1,000 reports both halves. The miss may become a named exception after it; the mark isn't rewritten.
 - **One newcomer short of peers** in some runs at 100 and 250, before the correction of 2026-12-16. Whether that correction closes it is one of the results awaited.
+
+### Consolidation decisions
+
+Stage 4.6 is to close with a smaller implementation, not another investigation. The maintainer's decisions of 2026-12-16 on what goes. Nothing is removed before the remaining results are reviewed and stage 4.6 is accepted.
+
+| What | Decision | Waits on |
+| --- | --- | --- |
+| The [design tried first](#kept-from-the-design-tried-first): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Stage 4.6's acceptance |
+| The per-file upload limit, and a holder's own first spread | Removed, unless the run at 1,000 shows a need for a per-file limit. The tests that use the limit only to make a node busy keep what they check, by another way. | The review of that run |
+| The [controls for comparisons](#controls-for-comparisons): holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | Removed once the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept. | Those results' acceptance |
+| The author's help | **Open.** Decided from the comparisons on two more seeds at 250. | Those runs |
+| [Hosting notifications](#hosting-notifications) | **Open.** Removed if the author's help isn't needed and nothing else depends on them. They aren't kept for stage 9b's sake. Piece checks stay either way. | The author's help |
+| Short waits | Removed if the last runs confirm none ever begins and nothing's correctness rests on them. The [four waits](#waits-after-a-failed-ask) stay. | The last runs |
+| Counters kept for finished experiments | Removed. Detailed instrumentation for simulations moves behind a test-only feature. A node keeps small, local diagnostics for troubleshooting: connectivity, synchronization, storage pressure, busy conditions, invalid data, transfers and failed background tasks. No telemetry, no public rankings, no reading histories. | Each with the removal it follows |
+| Test settings that nothing sets | Become constants where what they govern stays. One, written for standing's measured run (stage 5.6), stays until that run. | The first removal |
+
+**Not in this cleanup:** follower and community distribution stay two paths; the tables of evidence and the four waits aren't merged; and the relation between the budget and standing isn't redesigned ([above](#what-standing-reads-from-it)).
+
+**How it's done.** The code before the cleanup is kept under a tag, with the reports, seeds, settings and protocol samples the results rest on. Each removal is its own reviewable change, with the full tests. A migration from a populated database of before is tested: subscriptions, own-post holds, standing evidence and vouchers. The saved results stay readable. One bounded validation of the consolidated node closes it, not the whole set of simulations again.
+
+### Investigations put off
+
+Neither holds up acceptance or the cleanup.
+
+- **The route's small cost under an upload cap:** about 2 more failed asks a subscriber a day through viewing endpoints. Its cause isn't established.
+- **Why the author's part stops falling between 100 and 250 subscribers.** The copies show that it does; why asking her node last doesn't spread a post's first half hour better isn't traced.
+
+### Settled, for later stages
+
+- **A community's doors (stage 9).** Decided 2026-12-16: a community's public descriptor names several contact endpoints of its administrators' nodes, each with its own allowance of introductions and no authority ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#decided-a-popular-door-goes-to-stage-9), [Doc 42, 9.1](42-p12-build-plan.md#stage-9--founding-docs-21-e-22-adr-0052)). Nothing of it is built in stage 4, and it isn't an open question of this stage.
+- **Preservation (stage 9b)** isn't committed to reusing the copy-counting code. Its spec decides how keepers are checked, on its own merits.
+- **The app (stage 4.7)** is built after stage 4.6's acceptance and the cleanup, against the interfaces that remain ([Doc 44](44-p12-4-7-app-requirements.md)).
 
 ## Where the history is
 

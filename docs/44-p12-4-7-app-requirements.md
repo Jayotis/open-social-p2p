@@ -1,6 +1,6 @@
-# P12 stage 4.7: app requirements (draft)
+# P12 stage 4.7: app requirements
 
-**Status:** A draft for the maintainer's review, 2026-12-16. Nothing here is built or approved. It sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md). Building waits for stage 4.6's acceptance and for the maintainer's answers to the [questions](#questions-for-the-maintainer) below.
+**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Nothing here is built. Building follows stage 4.6's acceptance and the cleanup after it, so the app is built against the interfaces that remain. This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
 
 ## What 4.7 is
 
@@ -12,6 +12,8 @@ Three things in the app, behind the Front Page switch in Advanced:
 
 The node does all the work. The phone shows state and carries her decisions, and it never talks to a community's nodes.
 
+**Kept simple** (the maintainer, 2026-12-16). No screen shows protocol counters, counts of copies, rankings of who distributes what, or a score of progress toward membership.
+
 **It isn't** the community page, discussions or the composer (stage 6), membership status (stage 5.7), founding (stage 9) or preservation storage (stage 9b).
 
 ## What exists to build on
@@ -20,6 +22,7 @@ The node does all the work. The phone shows state and carries her decisions, and
 | --- | --- | --- |
 | Subscribe, pause, resume, unsubscribe, add a contact, set a community's limit, list subscriptions | The node's requests, used today by `osp-cli community` | Built and tested (4.1–4.5) |
 | Each subscription's state, catch-up state, bytes of files and of records, share, limit, files held, and messages | The answer to the list request | Built |
+| Free space on the node's disk | The node's status answer | Built |
 | The Front Page tab, showing emerging groups | `app/lib/screens/front_page_tab.dart` | Built (stage 3.5) |
 | You → Home node, with Carrying and Advanced details | `node_summary_screen.dart`, `carrying_screen.dart` | Built |
 | The phone's bridge: the Rust layer between the screens and the node | `app/rust/src/api/osp.rs` | No community functions yet |
@@ -29,37 +32,58 @@ The node does all the work. The phone shows state and carries her decisions, and
 
 Four things found while checking §4.7 against the code:
 
-1. **No request reads or changes the budget.** §4.7 says "the quota goes through the existing config request". There isn't one for storage. The node can change the budget while running, and fits its copies to it at once, but only tests call that, and nothing saves the new value. The nearest thing built is Carrying's settings, which apply at once and are saved in the node's config file.
-2. **"Files under the target" belongs to the design tried first.** The list still counts, for every subscription, the files with fewer than 3 copies confirmed elsewhere. Nobody confirms copies that way any more, so the number means nothing. The app mustn't show it.
+1. **No request reads or changes the budget.** §4.7 says "the quota goes through the existing config request". There isn't one for storage. The node can change the budget while running, and fits its copies to it at once, but only tests call that, and nothing saves the new value. The nearest thing built is Carrying's settings, which apply at once and are saved in the node's config file. Decided: two requests modelled on those ([R4](#r4-what-the-phone-needs-from-the-node)).
+2. **"Files under the target" belongs to the design tried first.** The list still counts, for every subscription, the files with fewer than 3 copies confirmed elsewhere. Nobody confirms copies that way any more, so the number means nothing. The app never shows it, and it's removed from the node with that design.
 3. **"Copies will be released, the scarcest last" is no longer true.** A lowered budget lets go at once of the copies used least lately.
-4. **The messages are English sentences made on the node.** Elsewhere the app writes the words from what the node reports, as the Carrying screen does.
+4. **The messages are English sentences made on the node.** Elsewhere the app writes the words from what the node reports, as the Carrying screen does. Decided: the node reports named conditions and the app writes the words.
 
 ## Requirements
 
 ### R1. The subscribe sheet
 
-Shown before the node does anything. Subscribing takes one deliberate tap on it; nothing subscribes by browsing, opening or viewing.
+Shown before the node does anything. Subscribing takes one deliberate tap on it, and the button comes after everything the sheet says. Nothing subscribes by browsing, opening or viewing.
 
-It must say, in plain words and without scrolling on a small phone:
+It says three things, in short plain sentences. Each line is there because the node does what the right-hand column says.
+
+**What her node will do**
 
 | It says | Because the node does this |
 | --- | --- |
 | Your node keeps part of this community's posts and media, and sends them to other subscribers | It pulls records, fetches new posts' files, and serves what it holds |
-| It works while your phone is off, and it needs your node to stay on | The node does it, every 3 minutes, on its own. A node that's off contributes nothing and falls behind. |
+| It works while your phone is off. Your node is meant to stay on all the time | The node does it on its own, every 3 minutes. A node that's off contributes nothing and falls behind |
 | It uses your node's storage, up to your community budget (the figure), shared with your other communities | One budget, shared out level |
 | It uses your node's upload, within the limits you set for it | Serving keeps to the node's upload and places |
-| Other subscribers' nodes can learn that your node carries this community, and which of its files it holds | Her node's media endpoint, tied to her public identity, introduces itself, is passed on in referrals, and announces the new posts' files it holds |
-| It doesn't show anyone what you open or read | New posts' files are fetched by every node on its own. Opened files come through a separate throwaway endpoint, and are never announced. |
-| Nothing is posted or shared under your name, and it doesn't make you a member | Subscribing is private. Standing comes only from stage 5's vouchers. |
-| You can pause or leave at any time, and leaving takes effect at once | Pause and unsubscribe, as built |
+| You can pause or leave at any time, and it takes effect at once | Pause and unsubscribe, as built |
+
+**What others can learn**
+
+| It says | Because the node does this |
+| --- | --- |
+| Taking part can be seen, and it's tied to your public identity. The nodes yours works with can learn that your node carries this community, and which of its new posts' files it holds | Her node's community media endpoint is bound to her public identity. It introduces itself, is passed on in referrals, announces the new posts' files it comes to hold, and asks peers about ones it lacks |
+| The nodes of people whose files your node holds are told that it holds them | Hosting notifications, sent from the same endpoint. This line stays only while they do: whether they're kept is [open](43-p12-community-distribution-as-built.md#consolidation-decisions) |
+| What you open yourself is asked for separately from that automatic work, and is never announced. That makes it harder to tie to you. It doesn't make it impossible | Every subscriber's node fetches new posts' files on its own, so holding one says nothing of what she opened. A file she opens comes through a throwaway endpoint that nothing automatic uses. The node that sends it learns that someone took it. A relay sees one address behind all of a node's endpoints, and timing can suggest which are one node's |
+
+**What it signs for her**
+
+| It says | Because the node does this |
+| --- | --- |
+| Your node signs some records with your identity, on its own. If two members' nodes vouch for yours because it helped them, you become a member. Those vouchers are public and name you | [ADR 0048](decisions/0048-community-standing-and-sponsorship.md#52-membership-vouchers): a member's node issues a voucher for a node that did checked work for it on 3 days in 30, and two vouchers from different members make a Reader |
+| As a member, your node vouches for members whose nodes help yours. Those vouches are public. What your node received stays private | The same. Vouching is on unless she turns it off: the node has the switch, and the app gets it with stage 5.7 |
+| If you've become a member, leaving is public: your node signs a withdrawal other members' nodes will see | [Leaving and rejoining](decisions/0048-community-standing-and-sponsorship.md#leaving-and-rejoining) |
+| None of that is a post. Nothing is published as content under your name unless you post it | Membership records say who is a member and who vouched for whom. The note that she subscribed is signed and kept on her own node, and shown to nobody |
 
 - **The budget figure** on the sheet links to the budget screen (R3).
-- **It mustn't say** that files are kept safe, backed up or preserved, that a number of copies is kept, or that she's anonymous. None is true of stage 4: copies turn over, and a relay sees one address behind all of a node's endpoints.
+- **It mustn't say:**
+  - that files are kept safe, backed up or preserved, or that a number of copies is kept: copies turn over;
+  - that she's anonymous, or that nobody can tell what she opens or reads;
+  - that nothing is signed in her name.
+- **No uptime figure.** The sheet says the node is meant to stay on, and nothing more. The app shows no measure, score or statistic of how much a node is on.
 - **After the tap** the sheet shows Checking: the node is reading the community's founding record, for at most 10 minutes. Then Active. If the check fails or nobody answers, it says so, and nothing is left on the node.
+- **Stage 5.7's line for this sheet** ("Members can see who vouched for whom") is taken in above, so the sheet is true of a node with standing from the day 4.7 is built.
 
 ### R2. Subscriptions
 
-A list, and a page for each.
+A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be, opens a list, with a page for each.
 
 **Each subscription shows:**
 
@@ -72,7 +96,7 @@ A list, and a page for each.
 | Its share of the budget | `share_bytes`, `limit_mb` | "2.5 GB share" or "limited to 1 GB" |
 | Since | `since_ms` | "Subscribed 3 weeks ago" |
 
-**What Kim should know,** one line each, only when it applies:
+**What Kim should know,** one line each, only when it applies. The node reports each condition as a named value, and the app writes the words:
 
 | Condition on the node | What the app says | What she can do |
 | --- | --- | --- |
@@ -82,7 +106,7 @@ A list, and a page for each.
 | The oldest membership vouchers went for room | "Keeps only recent membership history" | Raise the budget |
 | Her own post's record found no room | "No room for your post here: this community's share holds only your own posts and records it can't do without" | Raise the budget |
 | Free disk is under 2 GiB | "Your node's disk is nearly full: community copies were let go, and nothing is fetched until there's space" | Free space on the node |
-| Her own membership records aren't settled on this node | The node's two messages for it, as stage 5.7 words them | Wait |
+| Her own membership records aren't settled on this node | The two conditions the node has for it, worded with stage 5.7 | Wait |
 
 **Actions:**
 
@@ -92,31 +116,33 @@ A list, and a page for each.
 - **Add a contact:** a node to reach this community through, by its code. For a subscription with nobody answering.
 - **Limit this community:** an optional cap in the advanced part of its page (R3).
 
-**The list is never a scoreboard.** No ranks, no counts of what was sent to others, no comparison between communities or with other people.
+**The list is never a scoreboard.** No ranks, no counts of what was sent to others, no counts of copies, no protocol counters, no progress toward membership, and no comparison between communities or with other people.
 
 ### R3. The community budget
 
 Under You → Home node, a row "Communities: 3.1 of 10 GB" that opens the screen.
 
 - **The budget:** one figure, changeable. The node's own value is 10 GiB unless she set it.
-- **Used:** what's on disk for communities, counted once. A file held for two communities is one file on disk, and the screen says so where the shares add up to more than the total.
-- **Each community's share:** its media, its records, and its limit if she set one.
+- **It applies at once and is saved,** so it holds after the node restarts.
+- **Two kinds of figure, never mixed:**
+  - **Counted against the budget.** What the node's accounting charges each community: its records, and the files held for it, with the parts of files still arriving. A file held for two communities is charged to both. Her own posts' files are charged to none. These are the figures the budget limits, and the screen calls them that: "counted against your budget".
+  - **On the disk.** What the node's disk really has free, which the node measures. It isn't the same number. A file charged to two communities is on the disk once. The database that holds the records takes more disk than the records' counted bytes: about five times as much in the one subscriber [measured](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12). The screen never calls a counted figure "disk used".
+- **Each community's share:** its media, its records, and its limit if she set one. All counted figures.
+- **Free space on the node,** with the 2 GiB floor's state: under it, community copies are let go and nothing is fetched.
 - **What lowering does,** said before she confirms: "Your node lets go at once of copies over the new budget, the ones used least lately first. Posts and records are kept before copies. Your own posts' files are never touched."
 - **Limits per community** sit behind an "advanced" fold. A limit only caps: it never raises a share past the budget.
 - **Files she opened** keep their place before automatic copies, up to half a community's room for media. The screen says this in one line; it shows no list of what she opened.
-- **It applies at once and is saved,** so it holds after the node restarts.
 
 ### R4. What the phone needs from the node
 
 | Need | Today | Required |
 | --- | --- | --- |
 | Subscribe, pause, resume, unsubscribe, contacts, limits, list | Node requests exist | Bridge functions for each |
-| Read the budget and what's used | Nothing | A request, or fields on the node summary |
-| Change the budget | Nothing saved; a runtime call for tests only | A request that applies at once and saves it, as Carrying's does |
+| Read the budget | Nothing | A request that gives the budget, the total counted against it, and the disk floor's state. Free disk space comes from the status answer, as today |
+| Change the budget | Nothing saved; a runtime call for tests only | A request modelled on Carrying's: applied at once, saved in the node's config file, and still in force after a restart |
 | Whether unsubscribing would sign a public withdrawal | Nothing | A field on each subscription: recognized member or not |
-| The disk floor's state | Not reported to the owner | A field with the budget |
-| The messages | English sentences from the node | See [question 2](#questions-for-the-maintainer) |
-| "Files under the target" | Computed on every list | Not shown. Its removal is a code change proposed in the consolidation review |
+| Each subscription's conditions | English sentences from the node | A named value for each condition. The node keeps its sentences for the command line and its log |
+| "Files under the target" | Computed on every list | Removed from the node with the design tried first |
 | The subscribe sheet's facts: the community's name, and that its founding record checks | The founding record, once pulled | Enough of it in the answer to subscribe to show a name |
 
 The app–node interface is the project's own and versioned with the app. None of this changes the protocol between nodes.
@@ -124,14 +150,15 @@ The app–node interface is the project's own and versioned with the app. None o
 ### R5. Honest state
 
 - **Every action shows its real outcome:** done, waiting for the node, or refused with the reason. A tap is never shown as done before the node answers.
-- **When the phone can't reach the node,** the screens show the last state it read, marked as such, and actions wait or fail visibly. Whether subscribe and unsubscribe queue for later is [question 4](#questions-for-the-maintainer).
+- **Nothing is queued while the node can't be reached.** Subscribe and unsubscribe are disabled then, with the reason. Subscribing needs the node to check the founding record, and an unsubscribe sent later could sign a public withdrawal at a time she didn't choose. This narrows [Doc 39](39-p12-technical-front-page-interface.md)'s decision 64 for these two actions.
+- **When the phone can't reach the node,** the screens show the last state it read, marked as such.
 - **Numbers are the node's.** The app computes no storage figure of its own.
 
 ### R6. Testing
 
 - **Until stage 9, real builds have no community to subscribe to.** The screens are tested against a node built with the test-only fixtures: a fixture community founded on one lab node, subscribed to from another, through the phones.
 - **Widget tests** for each state and message in R2 and R3, from fixed answers.
-- **On devices:** subscribe, pause, resume, lower the budget below what's held, unsubscribe, with the node's own tables read back to check each screen told the truth.
+- **On devices:** subscribe, pause, resume, lower the budget below what's held, restart the node and read the budget back, unsubscribe, with the node's own tables read back to check each screen told the truth.
 - **The sheet's claims** are checked against Doc 43 whenever distribution changes: a claim the code stops backing is a defect in the sheet.
 
 ## Not in 4.7
@@ -140,28 +167,33 @@ The app–node interface is the project's own and versioned with the app. None o
 | --- | --- |
 | Finding a community to subscribe to; the community page | Stages 6 and 9: until then a subscription starts from a code or a test fixture |
 | Joined and New views, reading and opening posts | Stage 6 |
-| Membership status and progress | Stage 5.7 |
+| Membership status, in plain words with no score or progress bar; the vouching switch | Stage 5.7 |
 | Activity entries for subscriptions | With stage 5.7's |
 | Offering preservation storage | Stage 9b |
 | Priorities between communities beyond a limit | Not built on the node; Doc 28 lists it as optional |
+| Any measure of how much a node is on | Not planned. The node is meant to stay on |
 
-## Questions for the maintainer
+## The maintainer's answers (2026-12-16)
 
-Each with what I'd do, for a yes or a change.
+The draft asked seven questions. The answers, each now written into the requirements above.
 
-1. **The budget request.** Add one request that reads the budget, what's used and the disk floor's state, and one that changes the budget and saves it, modelled on Carrying's. *Recommended.* The other way is to show the budget read-only in 4.7 and leave changing it to the node's config file.
-2. **Messages as codes.** The node reports each condition as a named value and the app writes the sentence, as the Carrying screen does. The node keeps its sentences for the command line and its log. *Recommended:* the app's words can then be corrected without a node release.
-3. **The sheet's sentence on what others can learn.** The table in R1 keeps §4.7's wording: other subscribers' nodes can learn that her node carries the community and which of its files it holds. Is that the sentence, or should it also say that the nodes of authors whose files she holds are told (hosting notifications), while those stay on?
-4. **Queueing while the node is out of reach.** Doc 39 asks for subscribe and unsubscribe to queue for reconnection. *Recommended for 4.7:* don't queue. Subscribing needs the node to check the founding record, and a queued unsubscribe that signs a public withdrawal later is a surprise. The buttons are disabled with the reason while the node can't be reached.
-5. **Where subscriptions live.** *Recommended:* a "Subscriptions" row on the Front Page tab, which is where stage 6's Joined view will be, with the budget under You → Home node as the plan says. Both stay behind the switch.
-6. **A node that's often off.** The sheet only says the node needs to stay on. The node doesn't measure how much it's away today. Should 4.7 do more, or leave it to a later stage?
-7. **When to build.** *Recommended:* after 4.6 is accepted and the consolidation's deletions are done, so the bridge is written once against the interface that stays. The requests 4.7 needs don't depend on any mechanism whose fate is still open.
+| # | Question | Answer |
+| --- | --- | --- |
+| 1 | The budget request | Yes: requests to read and to change the budget, modelled on Carrying's. A change applies at once and survives a restart. What's on the disk is told apart from what's counted against the budget (R3, R4). |
+| 2 | Messages as codes | Yes: the node reports named conditions, and the app writes the words (R2, R4). |
+| 3 | What the sheet says others can learn | Revised. It doesn't promise that nobody can tell what she reads. It says that what she opens is asked for apart from the automatic work, which can be tied to her. It says what taking part and hosting reveal. It tells records her node signs on its own, for participation and membership, apart from publishing content under her name (R1). |
+| 4 | Queueing while the node is out of reach | No queue for subscribing or unsubscribing. Every action shows its real outcome (R5). |
+| 5 | Where things live | Subscriptions on the Front Page; community storage under You → Home node (R2, R3). |
+| 6 | A node that's often off | No uptime measurement, scores or statistics. The node is meant to stay on all the time (R1). |
+| 7 | When to build | After stage 4.6's acceptance and the cleanup, against the interfaces that remain. |
 
 ## How 4.7 is judged done
 
-- Every row of R1's table is on the sheet, and each is true of the node as built.
+- Every line of R1's three tables is on the sheet, and each is true of the node as built.
 - Each state and message in R2 and R3 has been seen on a device, caused on purpose on a lab node.
-- Lowering the budget below what's held lets go at once, the screen says what went, and her own posts' files are all still there.
+- Lowering the budget below what's held lets go at once, the screen says what went, and her own posts' files are all still there. The new budget is still in force after the node restarts.
+- No screen calls a counted figure disk use.
 - Unsubscribing as a recognized member shows the public-withdrawal warning; as a plain subscriber it doesn't.
-- Nothing on any screen ranks, scores or compares.
+- With the node out of reach, subscribe and unsubscribe can't be tapped, and say why.
+- Nothing on any screen ranks, scores or compares, or shows a protocol counter, a count of copies or progress toward membership.
 - With the Front Page switch off, nothing of this shows.

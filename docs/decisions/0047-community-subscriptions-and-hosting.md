@@ -11,6 +11,7 @@ This record holds the decision of 2026-12-02 and its amendments, the newest firs
 - **How stage 4 works today** is in [Doc 43](../43-p12-community-distribution-as-built.md): one description, checked against the code, corrected when the code changes.
 - **What was decided, when and why** stays here. A change to stage 4's rules is still an amendment here first.
 - **What the runs showed** stays in [the hosting results](../testing/p12-hosting.md).
+- **What the cleanup after stage 4.6 removes,** of the parts marked *Off* below, is decided in [Doc 43](../43-p12-community-distribution-as-built.md#consolidation-decisions) (the maintainer, 2026-12-16). Nothing goes before stage 4.6 is accepted, and what's removed is recorded here when it goes.
 
 The table says what holds today of each part. *In force* means the code on main does it by default. *Off* means the code is there and reached only through a test setting.
 
@@ -43,7 +44,7 @@ The table says what holds today of each part. *In force* means the code on main 
 | [4.4 Scarcity first](#44-scarcity-first) | Every subscriber counts copies, fetches the scarcest first and checks before letting go | Superseded for stage 4 on 2026-12-10. The code is off. Picking sources by what's known of each copy, and bad data's penalty, stay |
 | [4.5 One budget](#45-one-budget) | One budget, level shares, records within it, the disk floor | In force, as amended 2026-12-11 and 2026-12-12. Letting go "the scarcest last" is superseded: the least recently used go first |
 | [4.6 The measured run](#46-the-measured-run) | The run and its marks | Marks amended 2026-12-10. Not yet accepted |
-| [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Not built. Its wording on releases and "files under the target" is superseded. Requirements are drafted in [Doc 44](../44-p12-4-7-app-requirements.md) |
+| [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Not built. Its wording on releases and "files under the target" is superseded. Its requirements are [Doc 44](../44-p12-4-7-app-requirements.md)'s, accepted 2026-12-16 |
 
 ## Amendment (2026-12-16): a newcomer's way in
 
