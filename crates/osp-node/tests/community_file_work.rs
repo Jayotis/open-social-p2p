@@ -66,19 +66,38 @@ async fn held(node: &Node, blob: &BlobHash) -> bool {
     !node.community_file(blob).await.unwrap().1.is_empty()
 }
 
-/// The endpoints that sent `blob` whole to `node`, as its events since the
-/// last look say.
-fn sent_by(node: &Node, blob: &BlobHash) -> Vec<EndpointId> {
-    node.take_standing_events()
-        .into_iter()
-        .filter_map(|l| match l.event {
+/// What `node`'s events since the last look say of fetching `blob`: the
+/// peers each try could ask, when the node didn't hold it; and for each
+/// time it came whole, the endpoints that sent it and the authors of the
+/// records naming it.
+#[derive(Default)]
+struct Fetched {
+    asked: Vec<Vec<EndpointId>>,
+    done: Vec<(Vec<EndpointId>, Vec<iroh::PublicKey>)>,
+}
+
+fn fetched(node: &Node, blob: &BlobHash) -> Fetched {
+    let mut f = Fetched::default();
+    for l in node.take_standing_events() {
+        match l.event {
+            StandingEvent::FileAsked {
+                blob: b,
+                held_before: false,
+                peers,
+                ..
+            } if b == *blob => f.asked.push(peers),
             StandingEvent::FileDone {
-                blob: b, sources, ..
-            } if b == *blob => Some(sources.into_iter().map(|(e, _)| e)),
-            _ => None,
-        })
-        .flatten()
-        .collect()
+                blob: b,
+                sources,
+                authors,
+                ..
+            } if b == *blob => f
+                .done
+                .push((sources.into_iter().map(|(e, _)| e).collect(), authors)),
+            _ => {}
+        }
+    }
+    f
 }
 
 /// The days `node` credits `worker` with in `community`.
@@ -160,10 +179,19 @@ async fn a_file_another_subscribers_node_serves_is_a_days_work() {
         osp_proto::clock::advance(HOUR);
     }
     assert!(held(&jo, &a.blob).await, "a didn't come from Bob's node");
+    // The standing event log (ADR 0048 §5.6), which the measured run's
+    // judge reads: the fetch, of a file not held before, with peers to ask;
+    // and the file done, sent by Bob's node, noted by the endpoint it was
+    // reached at, with Alice as the author of what names it.
+    let log = fetched(&jo, &a.blob);
+    assert!(
+        log.asked.iter().any(|peers| !peers.is_empty()),
+        "no fetch with a peer to ask was logged"
+    );
     assert_eq!(
-        sent_by(&jo, &a.blob),
-        vec![media(&bob).await],
-        "Bob's node sent it, noted by the endpoint it was reached at"
+        log.done,
+        vec![(vec![media(&bob).await], vec![author])],
+        "Bob's node sent it whole, once, and Alice wrote what names it"
     );
     // Its next round asks that endpoint whose work the day's was, if the
     // one that fetched the file hadn't yet.
