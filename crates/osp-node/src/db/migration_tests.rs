@@ -286,7 +286,12 @@ const FACTS_BEFORE_CLEANUP: &str = include_str!("../../testdata/pre-consolidatio
 
 /// Tables a migration of the cleanup dropped. What a database from before
 /// held in them isn't looked for after; everything else is.
-const DROPPED_BY_CLEANUP: &[&str] = &[];
+const DROPPED_BY_CLEANUP: &[&str] = &[
+    "community_checks",
+    "community_check_times",
+    "community_releases",
+    "community_deferrals",
+];
 
 /// A database from before the cleanup opens in this build with all it
 /// held (the cleanup's safeguard: Doc 43, "Consolidation decisions"): the
@@ -387,30 +392,87 @@ fn a_database_from_before_the_cleanup_opens_with_all_it_held() {
         drop(db);
 
         // And everything else: each table still there holds the rows it held.
-        let conn = open_raw(&path);
-        assert_eq!(version(&conn), MIGRATIONS.len() as i64, "{who}");
-        let after = contents(&conn);
-        for (table, rows) in &before {
-            if DROPPED_BY_CLEANUP.contains(&table.as_str()) {
-                assert!(!after.contains_key(table), "{who}: {table} was to go");
-                continue;
-            }
-            assert_eq!(
-                after.get(table),
-                Some(rows),
-                "{who}: what {table} held changed"
-            );
-        }
-        let sound: String = conn
-            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(sound, "ok", "{who}");
-        let broken = conn
-            .prepare("PRAGMA foreign_key_check")
-            .unwrap()
-            .query_map([], |_| Ok(()))
-            .unwrap()
-            .count();
-        assert_eq!(broken, 0, "{who}: rows that point at rows that are gone");
+        the_rest_is_as_it_was(who, &path, &before);
     }
+}
+
+/// The database at `path`, opened by this build since `before` was read
+/// from it: at this build's version, without the tables the cleanup
+/// dropped, every other table holding the rows it held, and sound.
+fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<String>>) {
+    let conn = open_raw(path);
+    assert_eq!(version(&conn), MIGRATIONS.len() as i64, "{who}");
+    let after = contents(&conn);
+    for (table, rows) in before {
+        if DROPPED_BY_CLEANUP.contains(&table.as_str()) {
+            assert!(!after.contains_key(table), "{who}: {table} was to go");
+            continue;
+        }
+        assert_eq!(
+            after.get(table),
+            Some(rows),
+            "{who}: what {table} held changed"
+        );
+    }
+    let sound: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sound, "ok", "{who}");
+    let broken = conn
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |_| Ok(()))
+        .unwrap()
+        .count();
+    assert_eq!(broken, 0, "{who}: rows that point at rows that are gone");
+}
+
+/// The two databases from before the cleanup hold nothing in the tables it
+/// drops: their nodes ran as nodes do, without counting copies. A node that
+/// had counted them (in the simulator only) held rows there. Kim's
+/// database with such rows put in opens too: the tables go with their
+/// rows, and nothing else changes.
+#[test]
+fn what_copy_counting_left_in_a_database_goes_with_its_tables() {
+    let facts: serde_json::Value = serde_json::from_str(FACTS_BEFORE_CLEANUP).unwrap();
+    let (community, file) = (
+        facts["community"].as_str().unwrap(),
+        facts["file"].as_str().unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pre-consolidation");
+    std::fs::copy(fixtures.join("kim.db"), &path).unwrap();
+    let before = {
+        let conn = open_raw(&path);
+        conn.execute(
+            "INSERT INTO community_checks (day, blob, count) VALUES (20000, ?1, 3)",
+            [file],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO community_check_times (at_ms, blob) VALUES (1765000000000, ?1)",
+            [file],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO community_releases (community, blob, due_ms, kept_until_ms)
+             VALUES (?1, ?2, 1765000000000, NULL)",
+            [community, file],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO community_deferrals (community, blob, since_ms, eligible_ms)
+             VALUES (?1, ?2, 1000, NULL)",
+            [community, file],
+        )
+        .unwrap();
+        let held = contents(&conn);
+        for table in DROPPED_BY_CLEANUP {
+            assert_eq!(held[*table].len(), 1, "{table} holds a row before");
+        }
+        held
+    };
+    drop(Db::open(&path).unwrap());
+    the_rest_is_as_it_was("kim, having counted", &path, &before);
 }

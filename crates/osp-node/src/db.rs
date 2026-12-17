@@ -1641,11 +1641,12 @@ const MIGRATIONS: &[&str] = &[
     // A potential peer's tries that it answered busy (ADR 0047 §4.2, busy peers): one
     // that ran out of tries with any of them busy is dropped, not excluded.
     "ALTER TABLE community_peers ADD COLUMN busy_tries INTEGER NOT NULL DEFAULT 0;",
-    // ADR 0051's exploratory variants (`db::scarcity`): the node's own
-    // running time; a deferral clock, in that time, for each community file
-    // it lacks and can't yet tell is scarce; the estimating checks of the
-    // last 24 hours, for the rolling allowances; and when each community
-    // peer was last out of reach, not as busy.
+    // ADR 0051's exploratory variants, removed since: the node's own
+    // running time, which stays (`db::online`); a deferral clock, in
+    // that time, for each community file it lacks and can't yet tell is
+    // scarce; the estimating checks of the last 24 hours, for the rolling
+    // allowances; and when each community peer was last out of reach, not
+    // as busy.
     "CREATE TABLE node_online (
         id        INTEGER PRIMARY KEY CHECK (id = 0),
         online_ms INTEGER NOT NULL,
@@ -1872,6 +1873,14 @@ const MIGRATIONS: &[&str] = &[
     // The author's first spread went (the maintainer, 2026-12-15), and with
     // it the times her files were first posted.
     "DROP TABLE IF EXISTS community_first_posted;",
+    // Stage 4's cleanup (Doc 43, "Removed"): the design tried first counted
+    // each file's copies. Its estimating checks, by day and of the last 24
+    // hours, its queue of copies to let go and its deferral clocks go. No
+    // code reads or writes them.
+    "DROP TABLE IF EXISTS community_checks;
+    DROP TABLE IF EXISTS community_check_times;
+    DROP TABLE IF EXISTS community_releases;
+    DROP TABLE IF EXISTS community_deferrals;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9385,8 +9394,7 @@ pub(crate) mod tests {
                      DROP TABLE community_cursors; DROP TABLE community_subscriptions;
                      DROP TABLE community_peers; DROP TABLE community_excluded;
                      DROP TABLE community_referred; DROP TABLE community_tries;
-                     DROP TABLE community_copies; DROP TABLE community_checks;
-                     DROP TABLE community_releases; DROP TABLE community_doubted;
+                     DROP TABLE community_copies; DROP TABLE community_doubted;
                      DROP TABLE community_deps; DROP TABLE community_catch_up;
                      DROP TABLE community_former; DROP TABLE community_tombstones;
                      DROP TABLE community_founding; DROP TABLE community_members;
@@ -9414,8 +9422,7 @@ pub(crate) mod tests {
                      DROP TABLE tag_act_counts;
                      DROP TRIGGER tag_act_copies_held_again;
                      DROP TABLE tag_pairs_marked;
-                     DROP TABLE node_online; DROP TABLE community_deferrals;
-                     DROP TABLE community_check_times;
+                     DROP TABLE node_online;
                      DROP TABLE community_use;
                      DROP TABLE community_fill; DROP TABLE community_fill_answers;
                      DROP TABLE community_authors; DROP TABLE community_author_asks;
