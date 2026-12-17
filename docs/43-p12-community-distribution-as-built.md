@@ -71,6 +71,7 @@ A subscription is a row on Kim's node, made only by her own request. It names th
 
 - **Checking** ends when the founding record is pulled and passes its checks. If it fails, or no contact answers within 10 minutes, the row goes and nothing is left. Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one.
 - **Pausing** stops all the community's network work at once, serving included, and keeps what's held.
+- **The node pauses a subscription for room** when the community's essential records alone don't fit its share ([below](#records)), and resumes it once room returns. Only the owner's Resume ends her own Pause.
 - **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers. It keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
 - **Subscribing is private; leaving recognized membership isn't.** Kim's node signs a participation declaration it shows nobody. If she held recognized membership, unsubscribing also signs a public withdrawal and delivers it until three other nodes hold it ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#leaving-and-rejoining)).
 - **Viewing or opening never subscribes,** and never makes the viewer anyone's peer.
@@ -107,7 +108,7 @@ Records are [ADR 0045](decisions/0045-community-records-and-sync.md)'s: signed, 
 - **Essential records** are the founding record, deletes, the owner's own declarations, and anything another kept record depends on. A fifth of a community's share is their reserve, inside the share.
 - **When records alone fill a community's room,** ordinary records are passed over and the community is marked behind. It catches up when room comes back. If an essential record finds no room, the community is out of date and shows nothing but its founding record until it has room and has caught up.
 - **A community whose records were removed shows nothing until it has caught up,** so a removed delete can't let old content back in.
-- **A community's history grows until it meets its share,** which is its bound: nothing trims records by age yet. Membership vouchers are most of the growth, about a third of a small subscriber's room after a week ([results](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12)). At the bound, ordinary records are passed over, as above. If the essential records alone are over the share, the expired vouchers go, the oldest first, when that frees enough, and the owner is told the node keeps only recent membership history. When it doesn't free enough, the community is out of date for want of room, as above.
+- **A community's history grows until it meets its share,** which is its bound: nothing trims records by age yet. Membership vouchers are most of the growth, about a third of a small subscriber's room after a week ([results](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12)). At the bound, ordinary records are passed over, as above. If the essential records alone are over the share, the expired vouchers go, the oldest first, when that frees enough, and the owner is told the node keeps only recent membership history. When it doesn't free enough, the subscription is paused and its records are removed, the founding record kept if it fits. The node resumes it by itself once the community's share has a quarter more room than those essential records took. It resumes at most one a round and each at most once a day, and never one the owner paused ([ADR 0047, amended 2026-12-17](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns)). Resumed, it catches up before it shows anything.
 - **Two later stages let history go.** Before stage 7.3 the only anchor of membership is the founding record, so the whole chain of vouchers back to it is kept. Stage 7.3's certified roster anchors will let the voucher evidence older than an anchor go. Stage 12 trims by age.
 
 ## Holds and serving
@@ -266,6 +267,7 @@ The node's own values. Those marked provisional were starting values the runs we
 | Community budget | 10 GiB unless set; disk floor 2 GiB |
 | Opened files' share of the room for media | 50% |
 | Former subscriptions kept | 100 |
+| A pause for room ends | at a quarter more room than it needed; one a round, each once a day |
 
 **No per-file upload limit.** A node sends a file as fast as its upload and its places allow. An earlier rule held a node to a set number of whole copies of one file an hour; the maintainer decided on 2026-12-13 that real nodes have none until measurements justify one, and every run since has run without it. The setting still exists for tests ([below](#experiments-not-decided)).
 

@@ -100,7 +100,7 @@ A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be
 
 | Condition on the node | What the app says | What she can do |
 | --- | --- | --- |
-| Its records alone need more room than its share | "Paused: its posts and records need more room than its share" | Raise the budget, raise its limit, or unsubscribe from something |
+| Its records alone need more room than its share | "Paused: its posts and records need more room than its share. It resumes by itself when there's room" | Nothing, or raise the budget or its limit, or unsubscribe from something, for room sooner. If she pauses it herself, it stays paused until her Resume |
 | An essential record found no room | "Out of date: it needs more room to stay up to date" | The same |
 | A wanted file doesn't fit | "Wants more room than its share" | The same, or nothing: the node carries on with what fits |
 | The oldest membership vouchers went for room | "Keeps only recent membership history" | Raise the budget |
