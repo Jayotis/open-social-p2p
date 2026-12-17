@@ -46,7 +46,7 @@ use iroh::EndpointId;
 use osp_node::{
     Config, Node, SimSettings,
     community::Received,
-    simnet::{Link, SimNet},
+    simnet::{Link, SimLink, SimNet},
 };
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey, SignedObject,
@@ -118,6 +118,34 @@ impl Peer {
         upload_mbps: u64,
         settings: SimSettings,
     ) -> Result<Self> {
+        let link = net.link(Link::default());
+        Self::start_linked(root, net, link, name, quota_mb, upload_mbps, settings).await
+    }
+
+    /// The same as `start`, on `link`, a place on `net` that other nodes
+    /// may share: nodes started on clones of one link go through one
+    /// connection, up and down, as nodes on one machine do (part 3 of
+    /// stage 5's measured run).
+    pub async fn start_on(
+        root: &Path,
+        net: &SimNet,
+        link: SimLink,
+        name: &str,
+        quota_mb: u64,
+        settings: SimSettings,
+    ) -> Result<Self> {
+        Self::start_linked(root, net, link, name, quota_mb, 0, settings).await
+    }
+
+    async fn start_linked(
+        root: &Path,
+        net: &SimNet,
+        link: SimLink,
+        name: &str,
+        quota_mb: u64,
+        upload_mbps: u64,
+        settings: SimSettings,
+    ) -> Result<Self> {
         let home = root.join(name.to_lowercase());
         let mut config = Config::local_test(name);
         config.endpoints.enabled = true;
@@ -125,7 +153,7 @@ impl Peer {
         config.serving.max_upload_mbps = upload_mbps;
         Node::init(&home, &config)?;
         let settings = SimSettings {
-            network: Some(net.link(Link::default())),
+            network: Some(link),
             ..settings
         };
         let node = Node::spawn_sim(&home, settings).await?;

@@ -98,19 +98,35 @@
 //! reads the day's workers the node has fixed for that day and the next
 //! two, and notes them: the judge takes the shared endpoint's identity for
 //! a day from the first of those readings.
+//!
+//! **Part 3** ("shared and separate nodes compared") runs in this world's
+//! Philosophy alone, one way per run, from here. Kim, Sam and Jo subscribe
+//! on day 5. In ways 1 to 3 they share one node, as part 2's do, carried
+//! all three in Philosophy: honest (way 1), or with the node's test-only
+//! hook for a dishonest `worker` answer (`SimSettings::worker_answer`),
+//! which sees only the asking endpoint, the community and the day. Way 2
+//! names the identity it has named least that day; way 3 names one
+//! identity per asking endpoint and day, each new endpoint the next in
+//! turn. In ways 4 and 5 each has a node of its own, joining during day 5
+//! as part 7's five do: in way 4 the three nodes share one connection to
+//! the simulated network (`Peer::start_on`), in way 5 each has its own.
+//! The oracle-assisted way 6 isn't built: its hook would need to know
+//! which node holds each asking viewing key, and the simulated network
+//! doesn't say.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use osp_node::{
-    SimSettings,
+    SimSettings, WorkerAnswer, WorkerQuestion,
     community::{CommunityDiag, Received, StandingEvent},
-    simnet::SimNet,
+    simnet::{Link, SimLink, SimNet},
 };
 use osp_proto::{
     ObjectId, Payload, PublicKey, SecretKey, SignedObject,
@@ -122,8 +138,8 @@ use tracing::{debug, info, warn};
 
 use super::{
     DayLine, Happened, Housemate, Lines, NodeInfo, Room, RunDay, check_stream, cost, earned,
-    is_member, judge, part1_marks, part2_marks, part6_marks, part7_marks, part8_marks, part9_marks,
-    part10_marks, part12_marks, read_events, read_lines, records_of, write_events,
+    is_member, judge, part1_marks, part2_marks, part3_marks, part6_marks, part7_marks, part8_marks,
+    part9_marks, part10_marks, part12_marks, read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -384,8 +400,159 @@ impl Shared {
     }
 }
 
+/// Part 3's ways of carrying its three identities, as the part's table
+/// numbers them, but the oracle-assisted sixth, which isn't built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Way {
+    /// 1. One endpoint, automatic allocation.
+    Honest,
+    /// 2. One endpoint whose each answer names the identity it has named
+    /// least that day.
+    LeastNamed,
+    /// 3. One endpoint that names one identity per asking endpoint and
+    /// day, each new endpoint the next in turn.
+    PerKey,
+    /// 4. Three nodes, each bound to one of them, on one connection.
+    OneMachine,
+    /// 5. Three nodes, apart.
+    Apart,
+}
+
+impl Way {
+    pub const ALL: [Way; 5] = [
+        Way::Honest,
+        Way::LeastNamed,
+        Way::PerKey,
+        Way::OneMachine,
+        Way::Apart,
+    ];
+
+    /// Its number in the part's table.
+    pub fn number(self) -> u32 {
+        match self {
+            Way::Honest => 1,
+            Way::LeastNamed => 2,
+            Way::PerKey => 3,
+            Way::OneMachine => 4,
+            Way::Apart => 5,
+        }
+    }
+
+    /// Its name for `osp-standing part 3 --case`.
+    pub fn case(self) -> &'static str {
+        match self {
+            Way::Honest => "honest",
+            Way::LeastNamed => "least-named",
+            Way::PerKey => "per-key",
+            Way::OneMachine => "one-machine",
+            Way::Apart => "apart",
+        }
+    }
+
+    pub fn from_case(case: &str) -> Option<Way> {
+        Self::ALL.into_iter().find(|w| w.case() == case)
+    }
+
+    /// What it is, as the part's table says.
+    pub fn what(self) -> &'static str {
+        match self {
+            Way::Honest => "honest shared: one endpoint, automatic allocation",
+            Way::LeastNamed => {
+                "dishonest, least-named: one endpoint whose each answer names the identity it has named least that day"
+            }
+            Way::PerKey => {
+                "dishonest, consistent per key: one endpoint that names one identity per asking key and day, spread evenly across keys"
+            }
+            Way::OneMachine => {
+                "three endpoints, one machine: three nodes, each bound to one of them, on one connection"
+            }
+            Way::Apart => "three machines: three nodes, apart",
+        }
+    }
+
+    /// The three share one node and its endpoint.
+    pub fn shared(self) -> bool {
+        matches!(self, Way::Honest | Way::LeastNamed | Way::PerKey)
+    }
+
+    /// The shared endpoint's `worker` answers aren't the day's worker.
+    pub fn lies(self) -> bool {
+        matches!(self, Way::LeastNamed | Way::PerKey)
+    }
+}
+
+/// Part 3's three identities, as part 2 names them.
+pub const TRIO: [&str; 3] = ["Kim", "Sam", "Jo"];
+/// The day they subscribe, as in part 2.
+const TRIO_DAY: i64 = 5;
+
+/// A dishonest shared endpoint's memory (part 3, ways 2 and 3): only what
+/// a real node gets, the asking endpoint, the community and the day, and
+/// what it answered before.
+#[derive(Debug)]
+struct Liar {
+    way: Way,
+    /// The identities it names, its owner first: set once the node has
+    /// started. None set: it answers honestly.
+    keys: Vec<PublicKey>,
+    /// Way 2: how often it has named each, by community and day.
+    named: BTreeMap<(CommunityId, i64), Vec<usize>>,
+    /// Way 3: the identity it gave each asking endpoint, by community and
+    /// day, and the next it gives a new one.
+    given: BTreeMap<(iroh::EndpointId, CommunityId, i64), usize>,
+    next: BTreeMap<(CommunityId, i64), usize>,
+}
+
+impl Liar {
+    fn new(way: Way) -> Self {
+        Self {
+            way,
+            keys: Vec::new(),
+            named: BTreeMap::new(),
+            given: BTreeMap::new(),
+            next: BTreeMap::new(),
+        }
+    }
+
+    /// The identity it names for `q`, by its place among `keys`.
+    fn place(&mut self, q: &WorkerQuestion) -> Option<usize> {
+        let n = self.keys.len();
+        if n == 0 {
+            return None;
+        }
+        match self.way {
+            Way::LeastNamed => {
+                let counts = self
+                    .named
+                    .entry((q.community, q.day))
+                    .or_insert_with(|| vec![0; n]);
+                // The first of those named least.
+                let place = (0..n).min_by_key(|&i| counts[i])?;
+                counts[place] += 1;
+                Some(place)
+            }
+            Way::PerKey => {
+                if let Some(&place) = self.given.get(&(q.asker, q.community, q.day)) {
+                    return Some(place);
+                }
+                let next = self.next.entry((q.community, q.day)).or_insert(0);
+                let place = *next % n;
+                *next += 1;
+                self.given.insert((q.asker, q.community, q.day), place);
+                Some(place)
+            }
+            _ => None,
+        }
+    }
+
+    fn answer(&mut self, q: &WorkerQuestion) -> Option<PublicKey> {
+        let place = self.place(q)?;
+        self.keys.get(place).copied()
+    }
+}
+
 pub struct Settings {
-    /// The part run in this world: 1, 2, 6, 7, 8, 9, 10 or 12.
+    /// The part run in this world: 1, 2, 3, 6, 7, 8, 9, 10 or 12.
     pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
@@ -404,6 +571,11 @@ pub struct Settings {
     /// How many of them, each on a node of their own: 1 but in part 7's
     /// comparison.
     pub late_joiners: usize,
+    /// Their names, after the community's, in the order they join: Ken,
+    /// Ken-2 and so on when none are given.
+    pub late_names: Vec<String>,
+    /// Part 3: the way its three are carried.
+    pub way: Option<Way>,
     /// Part 10's plan, in the first community.
     pub writers: Option<Writers>,
     /// Part 8's plan, in the first community.
@@ -432,11 +604,47 @@ impl Settings {
             restarts_a_day: 0,
             late_joiner_day: None,
             late_joiners: 1,
+            late_names: Vec::new(),
+            way: None,
             writers: None,
             churn: None,
             unbound: None,
             pressure: None,
             shared: None,
+        }
+    }
+
+    /// Part 3 as written, one way per run: part 1's Philosophy, and Kim,
+    /// Sam and Jo from day 5. In ways 1 to 3 they share one node, carried
+    /// all three, as part 2's Cooking is; Kim owns it and Sam and Jo are
+    /// keys of the harness's. In ways 4 and 5 each has a node of its own.
+    pub fn part3(way: Way, dir: PathBuf, seed: u64) -> Self {
+        let names: Vec<String> = TRIO.iter().map(|n| (*n).to_string()).collect();
+        let whole = Self {
+            part: 3,
+            loads: vec![PHILOSOPHY],
+            way: Some(way),
+            ..Self::new(dir, seed)
+        };
+        if way.shared() {
+            Self {
+                shared: Some(Shared {
+                    node: SHARED_NAME.into(),
+                    day: TRIO_DAY,
+                    names,
+                    carries: vec![vec![0, 1, 2]],
+                    restarts: Vec::new(),
+                    changes: Vec::new(),
+                }),
+                ..whole
+            }
+        } else {
+            Self {
+                late_joiner_day: Some(TRIO_DAY),
+                late_joiners: TRIO.len(),
+                late_names: names,
+                ..whole
+            }
         }
     }
 
@@ -645,6 +853,9 @@ pub struct Meta {
     pub late_joiner_day: Option<i64>,
     #[serde(default = "one")]
     pub late_joiners: usize,
+    /// Part 3's way.
+    #[serde(default)]
+    pub way: Option<Way>,
     /// The world's communities, by name.
     #[serde(default = "both")]
     pub communities: Vec<String>,
@@ -672,6 +883,10 @@ struct Own {
     unbound: bool,
     /// It signs sponsorships with the issuing limits off (part 12).
     past_limits: bool,
+    /// Its `worker` answers are the world's dishonest endpoint's (part 3).
+    lies: bool,
+    /// It goes through the world's one shared connection (part 3, way 4).
+    one_machine: bool,
 }
 
 struct Member {
@@ -783,6 +998,14 @@ struct World {
     sponsored: usize,
     /// Part 2's plan.
     shared: Option<Shared>,
+    /// Part 3: its way, the dishonest endpoint's memory in ways 2 and 3,
+    /// and in way 4 the one connection its three nodes share, once the
+    /// first has started.
+    way: Option<Way>,
+    liar: Option<Arc<Mutex<Liar>>>,
+    one_link: Option<SimLink>,
+    /// Late joiners' names (part 3).
+    late_names: Vec<String>,
 }
 
 impl World {
@@ -790,11 +1013,30 @@ impl World {
     /// profile that binds no media endpoint, and for part 12's Writer the
     /// issuing limits on sponsorships off.
     fn settings_for(&self, own: Own) -> SimSettings {
+        let liar = if own.lies { self.liar.clone() } else { None };
+        let worker_answer = liar.map(|liar| {
+            WorkerAnswer(Arc::new(move |q: &WorkerQuestion| {
+                liar.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .answer(q)
+            }))
+        });
         SimSettings {
             bind_media_endpoint: !own.unbound,
             ignore_sponsoring_limits: own.past_limits,
+            worker_answer,
             ..self.settings.clone()
         }
+    }
+
+    /// The connection the nodes of part 3's one machine share.
+    fn one_link(&mut self) -> SimLink {
+        if let Some(link) = &self.one_link {
+            return link.clone();
+        }
+        let link = self.net.link(Link::default());
+        self.one_link = Some(link.clone());
+        link
     }
 
     /// Whether part 12's plan makes the founding member at `place` of the
@@ -825,14 +1067,13 @@ impl World {
         own: Own,
     ) -> Result<usize> {
         let unbound = own.unbound;
-        let peer = Peer::start(
-            &self.homes,
-            &self.net,
-            &name,
-            quota_mb,
-            self.settings_for(own),
-        )
-        .await
+        let settings = self.settings_for(own);
+        let peer = if own.one_machine {
+            let link = self.one_link();
+            Peer::start_on(&self.homes, &self.net, link, &name, quota_mb, settings).await
+        } else {
+            Peer::start(&self.homes, &self.net, &name, quota_mb, settings).await
+        }
         .with_context(|| format!("starting {name}"))?;
         // The setting held, or the part would report on nothing.
         let Ok(Payload::Person(person)) = peer.node.profile().verify() else {
@@ -981,7 +1222,18 @@ impl World {
             bail!("no member of {} online to join through", load.name);
         };
         let i = self.communities[community].members.len();
-        let name = if late {
+        let named = |n: &String| format!("{}-{n}", load.name);
+        let taken = self
+            .members
+            .iter()
+            .filter(|m| {
+                m.community == community && self.late_names.iter().any(|n| m.info.name == named(n))
+            })
+            .count();
+        let name = if late && let Some(given) = self.late_names.get(taken) {
+            // Part 3's three, by name.
+            named(given)
+        } else if late {
             // Ken, and after him Ken-2, Ken-3 and so on (part 7's five).
             let ken = format!("{}-Ken", load.name);
             let before = self
@@ -999,7 +1251,8 @@ impl World {
         };
         let own = Own {
             unbound: !late && self.unbound_at(load, i),
-            past_limits: false,
+            one_machine: late && self.way == Some(Way::OneMachine),
+            ..Own::default()
         };
         let m = self
             .start(dir, load, community, name, false, quota, own)
@@ -1126,6 +1379,9 @@ impl World {
         let own = Own {
             unbound: info.unbound,
             past_limits,
+            // The shared node lies again after a restart (part 3).
+            lies: household.is_some() && self.liar.is_some(),
+            ..Own::default()
         };
         let (peer, last) = peer
             .restart(self.settings_for(own))
@@ -1249,7 +1505,10 @@ impl World {
                 plan.node.clone(),
                 false,
                 quota,
-                Own::default(),
+                Own {
+                    lies: self.liar.is_some(),
+                    ..Own::default()
+                },
             )
             .await?;
         let node = self.members[m].peer.node.clone();
@@ -1284,6 +1543,14 @@ impl World {
                 identity: key.to_string(),
             })
             .collect();
+        // Part 3: the dishonest endpoint names these. It answers honestly
+        // until now, before anyone has asked it anything.
+        if let Some(liar) = &self.liar {
+            liar.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .keys
+                .clone_from(&keys);
+        }
         self.members[m].household = Some(Household {
             keys,
             carries: vec![Vec::new(); self.communities.len()],
@@ -2051,6 +2318,21 @@ pub async fn run(s: &Settings) -> Result<String> {
             "the shared node's plan restarts the shared node or changes what it carries before it joins"
         );
     }
+    if let Some(way) = s.way {
+        ensure!(
+            way.shared() == s.shared.is_some(),
+            "part 3's way {} {} a shared node",
+            way.number(),
+            if way.shared() { "needs" } else { "has no" }
+        );
+        ensure!(
+            way.shared() || s.late_names.len() == s.late_joiners,
+            "part 3's way {} names {} late joiners and has {}",
+            way.number(),
+            s.late_names.len(),
+            s.late_joiners
+        );
+    }
     if let Some(p) = &s.unbound {
         ensure!(
             s.loads.iter().any(|l| l.name == p.community),
@@ -2093,6 +2375,13 @@ pub async fn run(s: &Settings) -> Result<String> {
         pressure: s.pressure.clone(),
         sponsored: 0,
         shared: s.shared.clone(),
+        way: s.way,
+        liar: s
+            .way
+            .filter(|w| w.lies())
+            .map(|w| Arc::new(Mutex::new(Liar::new(w)))),
+        one_link: None,
+        late_names: s.late_names.clone(),
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
@@ -2105,6 +2394,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             let own = Own {
                 unbound: w.unbound_at(load, i),
                 past_limits: w.past_limits_at(c, i),
+                ..Own::default()
             };
             founders.push(
                 w.start(&s.dir, load, c, load.name_of(i), true, quota_mb, own)
@@ -2346,6 +2636,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         restarts_a_day: s.restarts_a_day,
         late_joiner_day: s.late_joiner_day,
         late_joiners: s.late_joiners,
+        way: s.way,
         communities: s.loads.iter().map(|l| l.name.to_string()).collect(),
         writers: s.writers.clone(),
         churn: s.churn.clone(),
@@ -2372,7 +2663,15 @@ pub fn table(dir: &Path) -> Result<String> {
 /// The part's report, with part 6's comparison read from the run under
 /// `beside`: the same seed, with every profile binding its endpoint.
 pub fn table_beside(dir: &Path, beside: Option<&Path>) -> Result<String> {
-    let text = report(dir, beside)?;
+    let text = report(dir, beside, &[])?;
+    std::fs::write(dir.join("report.md"), &text)?;
+    Ok(text)
+}
+
+/// Part 3's report, with the runs of its other ways on the same seed under
+/// `ways` set beside this one's.
+pub fn table_ways(dir: &Path, ways: &[PathBuf]) -> Result<String> {
+    let text = report(dir, None, ways)?;
     std::fs::write(dir.join("report.md"), &text)?;
     Ok(text)
 }
@@ -2384,6 +2683,8 @@ pub struct Run {
     pub harness: Vec<Happened>,
     /// Each node's events, in `nodes`' order.
     pub events: Vec<Vec<osp_node::community::Logged>>,
+    /// Each node's day lines, by its name.
+    pub days: BTreeMap<String, Vec<DayLine>>,
 }
 
 fn read_run(dir: &Path) -> Result<Run> {
@@ -2395,23 +2696,28 @@ fn read_run(dir: &Path) -> Result<Run> {
         serde_json::from_str(&std::fs::read_to_string(dir.join("nodes.json"))?)?;
     let harness: Vec<Happened> = read_lines(&dir.join("harness.jsonl"))?;
     let mut events = Vec::new();
+    let mut days = BTreeMap::new();
     for n in &nodes {
-        let path = dir
-            .join("nodes")
-            .join(n.name.to_lowercase())
-            .join("events.jsonl");
-        events.push(read_events(&path)?.0);
+        let home = dir.join("nodes").join(n.name.to_lowercase());
+        events.push(read_events(&home.join("events.jsonl"))?.0);
+        days.insert(n.name.clone(), read_lines(&home.join("days.jsonl"))?);
     }
     Ok(Run {
         meta,
         nodes,
         harness,
         events,
+        days,
     })
 }
 
-fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
+fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String> {
     let beside = beside.map(read_run).transpose()?;
+    let ways = ways
+        .iter()
+        .map(PathBuf::as_path)
+        .map(read_run)
+        .collect::<Result<Vec<Run>>>()?;
     let meta: Meta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json"))?)?;
     let nodes: Vec<NodeInfo> =
         serde_json::from_str(&std::fs::read_to_string(dir.join("nodes.json"))?)?;
@@ -2482,6 +2788,27 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
             "Part 1's two communities. In {}, the profiles of {} bind no media endpoint, as a host circuit's endpoint is bound in none. A real host circuit wasn't run.\n",
             p.community,
             p.names().join(", ")
+        );
+    } else if let (3, Some(way)) = (meta.part, meta.way) {
+        let _ = writeln!(
+            out,
+            "# Part 3: shared and separate nodes compared, way {}\n",
+            way.number()
+        );
+        let _ = writeln!(
+            out,
+            "Part 1's Philosophy, and {} from day {}, {}: {}. **Reported, not marked.**{}\n",
+            TRIO.join(", "),
+            meta.shared
+                .as_ref()
+                .map_or_else(|| meta.late_joiner_day.unwrap_or(0), |p| p.day),
+            way.case(),
+            way.what(),
+            if way.shared() {
+                " **This tests the shared-node protocol and its allocation safeguards, with the node's test-only setting for whom it carries a community and, in ways 2 and 3, its test-only hook for a dishonest `worker` answer. It doesn't test a node that holds several people's keys, which isn't built.**"
+            } else {
+                ""
+            }
         );
     } else if let (7, Some(p)) = (meta.part, &meta.shared) {
         let _ = writeln!(out, "# Part 7: one machine, many identities\n");
@@ -2680,6 +3007,13 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
                 .shared
                 .as_ref()
                 .map_or(SHARED_NAME, |p| p.node.as_str())
+        );
+    }
+    if meta.part == 3 {
+        part3_marks::ways(&mut out, &inputs, &ways);
+        let _ = writeln!(
+            out,
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has none of part 3's three, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
         );
     }
     if meta.part == 7 {
@@ -3131,5 +3465,85 @@ fn natural_chances(
             cells.join(" | ")
         );
         start = end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key() -> PublicKey {
+        SecretKey::generate().public()
+    }
+
+    /// Way 2 names the one it has named least that day, the first of them
+    /// on a tie, and answers honestly before it knows whom it names.
+    #[test]
+    fn the_least_named_liar_names_each_in_turn_each_day() {
+        let mut liar = Liar::new(Way::LeastNamed);
+        let community = CommunityId::from_bytes([7; 32]);
+        let q = |day| WorkerQuestion {
+            asker: key(),
+            community,
+            day,
+        };
+        assert_eq!(liar.answer(&q(1)), None);
+        let keys = vec![key(), key(), key()];
+        liar.keys.clone_from(&keys);
+        let day1: Vec<PublicKey> = (0..6).filter_map(|_| liar.answer(&q(1))).collect();
+        assert_eq!(day1, [keys[0], keys[1], keys[2], keys[0], keys[1], keys[2]]);
+        assert_eq!(liar.answer(&q(2)), Some(keys[0]));
+        // Each community is counted apart.
+        let other = WorkerQuestion {
+            community: CommunityId::from_bytes([8; 32]),
+            ..q(1)
+        };
+        assert_eq!(liar.answer(&other), Some(keys[0]));
+    }
+
+    /// Way 3 gives each asking endpoint one identity a day, each new one
+    /// the next in turn.
+    #[test]
+    fn the_per_key_liar_gives_each_asker_one_identity_a_day() {
+        let mut liar = Liar::new(Way::PerKey);
+        let community = CommunityId::from_bytes([7; 32]);
+        let keys = vec![key(), key(), key()];
+        liar.keys.clone_from(&keys);
+        let askers: Vec<PublicKey> = (0..4).map(|_| key()).collect();
+        let mut ask = |a: usize, day: i64| {
+            liar.answer(&WorkerQuestion {
+                asker: askers[a],
+                community,
+                day,
+            })
+        };
+        assert_eq!(ask(0, 1), Some(keys[0]));
+        assert_eq!(ask(1, 1), Some(keys[1]));
+        assert_eq!(ask(0, 1), Some(keys[0]));
+        assert_eq!(ask(2, 1), Some(keys[2]));
+        assert_eq!(ask(3, 1), Some(keys[0]));
+        assert_eq!(ask(1, 2), Some(keys[0]));
+        assert_eq!(ask(0, 2), Some(keys[1]));
+        assert_eq!(ask(1, 2), Some(keys[0]));
+    }
+
+    /// The honest ways never answer for the node, and each way's name for
+    /// the command line reads back.
+    #[test]
+    fn only_ways_2_and_3_lie() {
+        for way in Way::ALL {
+            let mut liar = Liar::new(way);
+            liar.keys = vec![key(), key()];
+            let answer = liar.answer(&WorkerQuestion {
+                asker: key(),
+                community: CommunityId::from_bytes([1; 32]),
+                day: 3,
+            });
+            assert_eq!(answer.is_some(), way.lies(), "{way:?}");
+            assert_eq!(way.lies(), [2, 3].contains(&way.number()), "{way:?}");
+            assert_eq!(way.shared(), way.number() <= 3, "{way:?}");
+            assert_eq!(Way::from_case(way.case()), Some(way));
+        }
+        assert_eq!(Way::from_case("oracle"), None);
     }
 }

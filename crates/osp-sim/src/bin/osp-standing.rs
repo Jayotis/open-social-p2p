@@ -19,8 +19,8 @@ struct Cli {
 enum Command {
     /// Runs one part on one seed.
     Part {
-        /// The part, 1 to 12. Only parts 1, 2, 6, 8, 9, 10 and 12 are built
-        /// so far, and part 7's third case.
+        /// The part, 1 to 12. Only parts 1, 2, 3, 6, 8, 9, 10 and 12 are
+        /// built so far, and part 7's third case.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -38,9 +38,14 @@ enum Command {
         /// on day 60) or `churn` (a sponsorship signed and withdrawn 20
         /// times a day, from day 60 to day 75). Part 7: `oscar` (one node
         /// binding 5 identities), and `five` (5 nodes of their own), the
-        /// run `oscar` is read beside.
+        /// run `oscar` is read beside. Part 3, one way a run: `honest`,
+        /// `least-named`, `per-key`, `one-machine` or `apart`.
         #[arg(long)]
         case: Option<String>,
+        /// Part 3: the directories of runs of its other ways on the same
+        /// seed, each set beside this one. Given once for each.
+        #[arg(long)]
+        ways: Vec<PathBuf>,
     },
     /// The report again, from the logs a run under `--dir` wrote.
     Table {
@@ -49,6 +54,10 @@ enum Command {
         /// Part 6: the directory of a part 1 run on the same seed.
         #[arg(long)]
         beside: Option<PathBuf>,
+        /// Part 3: the directories of runs of its other ways on the same
+        /// seed.
+        #[arg(long)]
+        ways: Vec<PathBuf>,
     },
     /// Part 11's last measure, run apart from the worlds, on the machine
     /// the times are wanted for: generates a community's chain of
@@ -90,10 +99,14 @@ async fn main() -> Result<()> {
             days,
             beside,
             case,
+            ways,
         } => {
             empty(&dir)?;
-            if number != 12 && number != 7 && case.is_some() {
-                bail!("only parts 7 and 12 have cases");
+            if ![3, 7, 12].contains(&number) && case.is_some() {
+                bail!("only parts 3, 7 and 12 have cases");
+            }
+            if number != 3 && !ways.is_empty() {
+                bail!("only part 3 sets other runs' ways beside it");
             }
             // Part 9 runs in part 1's world, with restarts and a late
             // joiner; part 10 in its Philosophy, with Writers; part 8 there
@@ -105,6 +118,12 @@ async fn main() -> Result<()> {
             let whole = match number {
                 1 => part1::Settings::new(dir, seed),
                 2 => part1::Settings::part2(dir, seed),
+                3 => match case.as_deref().and_then(part1::Way::from_case) {
+                    Some(way) => part1::Settings::part3(way, dir, seed),
+                    None => bail!(
+                        "part 3 runs one way at a time: --case honest, least-named, per-key, one-machine or apart; the oracle-assisted sixth isn't built"
+                    ),
+                },
                 7 => match case.as_deref() {
                     Some("oscar") => part1::Settings::part7_oscar(dir, seed),
                     Some("five") => part1::Settings::part7_five(dir, seed),
@@ -129,11 +148,16 @@ async fn main() -> Result<()> {
                 Some(beside) => {
                     println!("{}", part1::table_beside(&s.dir, Some(beside.as_path()))?);
                 }
+                None if !ways.is_empty() => println!("{}", part1::table_ways(&s.dir, &ways)?),
                 None => println!("{report}"),
             }
         }
-        Command::Table { dir, beside } => {
-            println!("{}", part1::table_beside(&dir, beside.as_deref())?);
+        Command::Table { dir, beside, ways } => {
+            if ways.is_empty() {
+                println!("{}", part1::table_beside(&dir, beside.as_deref())?);
+            } else {
+                println!("{}", part1::table_ways(&dir, &ways)?);
+            }
         }
         Command::Derive {
             seed,
