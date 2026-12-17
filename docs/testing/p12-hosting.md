@@ -1718,3 +1718,35 @@ Two things the runs weren't built to look for weigh more than the marks, and a t
 - **The harness, before these worlds run again:** a mark whose comparison is "never" against "never" prints inconclusive, not met; turnover's rule is checked as amended, within half the room; recovery's answers are counted by who gave them; a pull is dated by when it was answered; the introductions' 30-day figure falls inside the run; and a world that lowers a budget says whether its owner resumes.
 
 None of these is counted as passed.
+
+### The author's help on two more seeds at 250 (2026-12-16 and 17)
+
+The scaling series' world at 250 subscribers again, on seeds 11 and 13, from the same binary (main at 9095c1d): as built and with the author's help, each with no cap and files of 256 KiB, and again with every node's upload capped at 20 Mbit/s and files of 4 MiB. Every node online, no per-file limit, 5 days, run E's clock. The two runs of a capped pair ran side by side, so both saw the same load on the machine. That's 8 runs, 2¼ to 5¼ hours each uncapped and about 9¾ hours capped. Every run exited cleanly and the kernel log shows no crash.
+
+**In short.** At 250, new posts reached 95% of the subscribers within 6 hours in 7 of the 8 runs, with the help or without it. The help did here what it did on seed 7: Alice's node sent 5 to 12% less, fetches that fail fell by about a quarter capped and by two fifths to a half uncapped, and capped, her posts got round sooner. That isn't what was asked of it to stay.
+
+As built → with the author's help:
+
+| Seed, upload | Alice's upload a day, days 1–4 (MiB) | Alice's part of the file bytes, days 1–4 | Minutes to 95%, Alice's posts: median (90th) | Failed asks a subscriber a day, days 1–4 | Fetches that failed, whole run | New posts at 95% within 6 hours, from day 3 | Newcomers with 3 peers within a day, of 250 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 11, no cap | 644 → 568 (−12%) | 22–28% → 17–25% | 14 (17) → 12 (23) | 15–19 → 6–11 | 16,822 → 7,789 | 68 of 68 → 68 of 68 | 250, met → 248, missed |
+| 13, no cap | 678 → 610 (−10%) | 24–28% → 21–27% | 15 (35) → 15 (26) | 15–18 → 10–12 | 16,647 → 10,198 | 69 of 69 → 69 of 69 | 245 → 249, missed both |
+| 11, capped | 7,624 → 7,093 (−7%) | 17–21% → 15–20% | 29 (36) → 18 (36) | 42–57 → 35–49 | 49,988 → 38,228 | 57 of 68, missed → 68 of 68, met | 247 → 249, missed both |
+| 13, capped | 7,738 → 7,374 (−5%) | 18–20% → 16–20% | 36 (39) → 29 (39) | 52–59 → 41–51 | 54,832 → 42,183 | 69 of 69 → 69 of 69 | 249 → 247, missed both |
+
+**Against what was written before the runs.** [Doc 43](../43-p12-community-distribution-as-built.md#what-settles-each-conditional-removal) keeps the help only if, on both seeds with upload capped, it turns a mark missed as built into one met or lowers the author's node's upload by at least a quarter, and no mark is worse with it, capped or not.
+
+1. **A missed mark met: on one seed of the two.** Seed 11, capped: as built, 11 of day 4's 32 posts were short of 95% of the subscribers at 6 hours; with the help all 32 were there. Seed 13, capped: every post was there both ways, and no mark differs.
+2. **Her upload lower by a quarter: on neither.** 7% and 5% lower capped, 12% and 10% uncapped.
+3. **No mark worse: one is.** Seed 11, uncapped: all 250 newcomers had 3 reachable peers within a day as built, and 248 with the help. On seed 13 it went the other way, 245 and 249, and on seed 7 it was 249 and 250. That reads as the newcomers' mark moving by a few between any two runs and not as the help's doing; as the condition is written, it's still a mark worse.
+
+So by the condition, the help isn't kept. What it gave on both seeds is what Doc 43 counts as marginal: a few points off Alice's part, her posts spreading sooner inside a mark already met, and fewer failed asks.
+
+**Not explained or not verified.**
+
+- **Why 11 posts were late on seed 11, capped, as built,** and none in the other 7 runs: not traced. In both runs of that pair, pulls timed out by the tens of thousands on days 3 and 4 (44,895 and 62,793 as built; 56,455 and 46,528 with the help). That points at the machine's load, as in the scaling series, and isn't verified. On seed 13, capped, pulls timed out by the tens of thousands on days 1 to 3 too, and no post was late.
+- **The newcomers' mark** was missed in 7 of the 8 runs, by 1 to 5 newcomers. These runs are from before [a newcomer's way in](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-16-a-newcomers-way-in) was amended.
+
+The decision is the maintainer's. The last run at 1,000 has the help off either way, as the node's default has it. If the help goes, hosting notifications go with it, as Doc 43 has it.
+
+No mark changes; the misses stay missed: the founder's share in all 8 runs, the newcomers' mark in 7, and new posts within 6 hours in 1.
