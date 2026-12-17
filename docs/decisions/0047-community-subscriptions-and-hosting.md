@@ -68,7 +68,7 @@ The fault runs of parts 3, 5 and 7 each had 1 to 3 posts whose file the author's
 
 That one rule covers a post given up, an import that was cut short and a post the node refused: nothing has to tell the node which of them happened.
 
-**The day is my figure,** not the maintainer's. Posting takes moments, so the wait only bounds how long a file nobody posted takes room. A day is long enough that a post retried after a failure still finds its file.
+**The day is provisional.** It was my figure, and the maintainer accepted it on 2026-12-17 as the provisional protection of a file imported and not yet posted. Posting takes moments, so the wait only bounds how long a file nobody posted takes room. A day is long enough that a post retried after a failure still finds its file.
 
 ### What doesn't change
 
