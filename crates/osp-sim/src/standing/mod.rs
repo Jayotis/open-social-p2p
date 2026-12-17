@@ -51,7 +51,9 @@
 //!   own, both run from `part1`; `part7_marks`, its mark and report.
 //!   Part 3's is part 1's Philosophy with Kim, Sam and Jo carried one of
 //!   five ways, a run each, from `part1`; `part3_marks`, its report, with
-//!   the other ways' runs beside it.
+//!   the other ways' runs beside it. Part 4's is part 3's honest shared
+//!   world with Kim's second endpoint, and one answer changed for one
+//!   receiver, run from `part1` too; `part4_marks`, its marks.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 //! - `derive`: part 11's last measure, run apart from the worlds: a
@@ -68,6 +70,7 @@ mod part12_marks;
 mod part1_marks;
 mod part2_marks;
 mod part3_marks;
+mod part4_marks;
 mod part6_marks;
 mod part7_marks;
 mod part8_marks;
@@ -241,6 +244,34 @@ pub enum Happened {
         day: i64,
         worker: String,
         at_ms: i64,
+    },
+    /// Part 4: the harness signed `identity`'s profile again, binding the
+    /// nodes named, and each of them keeps it.
+    Bound {
+        identity: String,
+        nodes: Vec<String>,
+        at_ms: i64,
+    },
+    /// Part 4: the harness had `receiver`'s node ask `node`'s endpoint again
+    /// whose UTC day `day` it was, though it holds the assignment.
+    AskedAgain {
+        receiver: String,
+        node: String,
+        day: i64,
+        at_ms: i64,
+    },
+    /// Part 4: `node`'s endpoint answered `receiver`'s question about the
+    /// UTC day `day` naming `named`, as a key, where the day's worker it had
+    /// fixed is `fixed`: at `at_ms`, in the receiver's round alone, which
+    /// ended at `round_end_ms`.
+    ChangedAnswer {
+        node: String,
+        receiver: String,
+        day: i64,
+        fixed: String,
+        named: String,
+        at_ms: i64,
+        round_end_ms: i64,
     },
     /// Something a part's plan had `node` do to `about`, that it couldn't.
     NotDone {
