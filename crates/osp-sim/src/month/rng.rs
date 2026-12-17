@@ -1,6 +1,9 @@
 //! A small seeded random number generator (SplitMix64), so that a run of the
 //! model can be repeated exactly, without a new dependency.
 
+/// A clone goes on from the same place: part 5 of stage 5's measured run
+/// replays a copied world's days with its draws.
+#[derive(Clone)]
 pub struct Rng(u64);
 
 impl Rng {

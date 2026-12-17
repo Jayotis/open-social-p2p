@@ -162,14 +162,14 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    DayLine, Happened, Housemate, Lines, NodeInfo, Room, RunDay, check_stream, cost, earned,
-    is_member, judge, part1_marks, part2_marks, part3_marks, part4_marks, part6_marks, part7_marks,
-    part8_marks, part9_marks, part10_marks, part12_marks, read_events, read_lines, records_of,
-    write_events,
+    CopyMeta, DayLine, Happened, Housemate, Lines, NodeInfo, Room, RoundLine, RunDay, check_stream,
+    cost, earned, is_member, judge, part1_marks, part2_marks, part3_marks, part4_marks,
+    part5_marks, part6_marks, part7_marks, part8_marks, part9_marks, part10_marks, part12_marks,
+    read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
-    DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
-    import, memory, quantile, show,
+    DAY_MS, HOUR_MS, NETWORK_WAIT, Parked, Peer, ROUND_MS, call, clock_to, copy_dir, cpu_secs,
+    dir_bytes, file_bytes, import, memory, quantile, show,
 };
 use crate::month::rng::Rng;
 
@@ -738,6 +738,10 @@ pub struct Settings {
     pub circle: Option<Circle>,
     /// Part 7's self-serving newcomer, Sam, in the first community.
     pub sam: Option<SelfServing>,
+    /// Part 5: the days, as each starts, the world is copied, and the days
+    /// each copy runs, twice: with worker questions and without.
+    pub copies: Vec<i64>,
+    pub copy_days: i64,
 }
 
 impl Settings {
@@ -766,6 +770,19 @@ impl Settings {
             changed: None,
             circle: None,
             sam: None,
+            copies: Vec::new(),
+            copy_days: 2,
+        }
+    }
+
+    /// Part 5's copied worlds as written: part 1's world, copied as days
+    /// 10, 60 and 110 start. Each copy runs 2 days twice, with worker
+    /// questions and without, while the world waits.
+    pub fn part5(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 5,
+            copies: vec![10, 60, 110],
+            ..Self::new(dir, seed)
         }
     }
 
@@ -1134,6 +1151,12 @@ pub struct Meta {
     pub circle: Option<Circle>,
     #[serde(default)]
     pub sam: Option<SelfServing>,
+    /// Part 5: the days the world was copied as each started, and the
+    /// days each copy ran.
+    #[serde(default)]
+    pub copies: Vec<i64>,
+    #[serde(default)]
+    pub copy_days: i64,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
@@ -1323,6 +1346,8 @@ struct World {
     circle_places: ServeOnlyTo,
     circle: Vec<usize>,
     sam: Option<usize>,
+    /// Part 5: in a copied world, each round's times (`RoundLine`).
+    round_log: Option<Lines>,
 }
 
 /// Part 4: what the harness watches the nodes' logs for, from the day Kim's
@@ -1393,6 +1418,240 @@ struct Changing {
 }
 
 impl World {
+    /// A world with no nodes yet, writing its logs under `dir`: a run's,
+    /// or a copy's (part 5). `words` and `posters` are part 7's newcomers
+    /// who post, made ahead.
+    fn new(
+        s: &Settings,
+        dir: &Path,
+        t0: i64,
+        words: BTreeMap<String, String>,
+        posters: Vec<PublicKey>,
+    ) -> Result<World> {
+        let scratch = dir.join("files");
+        std::fs::create_dir_all(&scratch)?;
+        Ok(World {
+            members: Vec::new(),
+            communities: Vec::new(),
+            harness: Lines::create(&dir.join("harness.jsonl"))?,
+            homes: dir.join("homes"),
+            scratch,
+            net: SimNet::new(s.seed),
+            settings: SimSettings {
+                community_disk_floor: 0,
+                record_standing_events: true,
+                own_community_rounds: false,
+                fixture_posters: posters,
+                ..SimSettings::default()
+            },
+            files: 0,
+            offering: Vec::new(),
+            offer_refused: None,
+            accepting: Vec::new(),
+            unbound: s.unbound.clone(),
+            pressure: s.pressure.clone(),
+            sponsored: 0,
+            shared: s.shared.clone(),
+            way: s.way,
+            // Part 4's shared endpoint answers as an honest one does, but once.
+            liar: s
+                .way
+                .filter(|w| w.lies())
+                .or(s.changed.as_ref().map(|_| Way::Honest))
+                .map(|w| Arc::new(Mutex::new(Liar::new(w)))),
+            one_link: None,
+            late_names: s.late_names.clone(),
+            t0,
+            changed: s.changed.clone(),
+            housemate_keys: BTreeMap::new(),
+            second: None,
+            watch: None,
+            asked: false,
+            changing: None,
+            vouched: BTreeMap::new(),
+            mallory_for: None,
+            mallory_basis: None,
+            words,
+            circle_places: ServeOnlyTo::default(),
+            circle: Vec::new(),
+            sam: None,
+            round_log: None,
+        })
+    }
+
+    /// Every node shut down, its last events kept, in order: what the
+    /// world's `nodes.json` lists.
+    async fn stop_all(&mut self) -> Result<Vec<NodeInfo>> {
+        let mut infos = Vec::new();
+        for mut m in std::mem::take(&mut self.members) {
+            let events = m.peer.shutdown_taking_events().await?;
+            write_events(&mut m.events, &events)?;
+            m.events.flush()?;
+            self.harness.put(&Happened::Stopped {
+                node: m.info.name.clone(),
+                at_ms: osp_proto::clock::now_ms(),
+            })?;
+            infos.push(m.info);
+        }
+        self.harness.flush()?;
+        Ok(infos)
+    }
+
+    /// Part 5: as `day` starts, every node stops in order. From copies of
+    /// their homes, the world runs `s.copy_days` days apart twice, with
+    /// worker questions and without, while it waits (`run_copy`); then
+    /// each node starts again from its own home, and the world goes on
+    /// where it was. The order of the two alternates from one copy to the
+    /// next, so neither always runs first.
+    async fn copy_world(&mut self, s: &Settings, day: i64, rng: &Rng, extra: &Rng) -> Result<()> {
+        self.take_events()?;
+        let now = osp_proto::clock::now_ms();
+        self.log(Happened::Copied { day, at_ms: now })?;
+        self.harness.flush()?;
+        let mut parked = Vec::new();
+        for m in std::mem::take(&mut self.members) {
+            let Member {
+                peer,
+                community,
+                info,
+                mut events,
+                days,
+                mut today,
+                mut walk_open,
+                past_limits,
+                withdrawals_seen,
+                household,
+                ..
+            } = m;
+            let (p, last) = peer
+                .park()
+                .await
+                .with_context(|| format!("stopping {}", info.name))?;
+            note_walk(&last, &mut walk_open);
+            let (n, bytes) = write_events(&mut events, &last)?;
+            events.flush()?;
+            today.events += n;
+            today.event_bytes += bytes;
+            today.restarts += 1;
+            parked.push(Resting {
+                parked: p,
+                community,
+                info,
+                events,
+                days,
+                today,
+                walk_open,
+                past_limits,
+                withdrawals_seen,
+                household,
+            });
+        }
+        let snap = Snapshot {
+            day,
+            rng: rng.clone(),
+            extra: extra.clone(),
+            files: self.files,
+            members: parked
+                .iter()
+                .map(|r| {
+                    (
+                        r.parked.home.clone(),
+                        r.info.clone(),
+                        r.community,
+                        r.walk_open,
+                    )
+                })
+                .collect(),
+            communities: self
+                .communities
+                .iter()
+                .map(|c| (c.load, c.id, c.quota_mb, c.members.clone(), c.newcomers))
+                .collect(),
+            t0: self.t0,
+        };
+        let first = s.copies.iter().position(|&d| d == day).unwrap_or(0) % 2 == 0;
+        for ask_workers in [first, !first] {
+            run_copy(s, &snap, ask_workers).await?;
+        }
+        // Back to the moment the world stopped, which no node of its saw
+        // pass: the copies' nodes are all stopped too.
+        osp_proto::clock::start_at(now);
+        for r in parked {
+            let own = Own {
+                unbound: r.info.unbound,
+                past_limits: r.past_limits,
+                ..Own::default()
+            };
+            let peer = r
+                .parked
+                .start(self.settings_for(own))
+                .await
+                .with_context(|| format!("starting {} again", r.info.name))?;
+            let what = Happened::Restarted {
+                node: r.info.name.clone(),
+                cut_round: false,
+                walk_open: r.walk_open,
+                at_ms: now,
+            };
+            self.members.push(Member {
+                peer,
+                community: r.community,
+                info: r.info,
+                events: r.events,
+                days: r.days,
+                today: r.today,
+                // Its counters began again with it.
+                diag_at: CommunityDiag::default(),
+                walk_open: r.walk_open,
+                past_limits: r.past_limits,
+                withdrawals_seen: r.withdrawals_seen,
+                household: r.household,
+            });
+            self.log(what)?;
+        }
+        Ok(())
+    }
+
+    /// Part 5: one of a copy's nodes, started from `home`, a copy of the
+    /// world's node's own, with its place in the world.
+    async fn adopt(
+        &mut self,
+        dir: &Path,
+        home: PathBuf,
+        info: NodeInfo,
+        community: usize,
+        walk_open: bool,
+    ) -> Result<()> {
+        let own = Own {
+            unbound: info.unbound,
+            ..Own::default()
+        };
+        let peer = Peer::open(home, &self.net, &info.name, self.settings_for(own))
+            .await
+            .with_context(|| format!("starting {}'s copy", info.name))?;
+        ensure!(
+            peer.node.identity().to_string() == info.identity
+                && peer.media.to_string() == info.media,
+            "{}'s copy came up as another node",
+            info.name
+        );
+        let nodes = dir.join("nodes").join(info.name.to_lowercase());
+        self.members.push(Member {
+            peer,
+            community,
+            events: Lines::create(&nodes.join("events.jsonl"))?,
+            days: Lines::create(&nodes.join("days.jsonl"))?,
+            info,
+            today: DayLine::default(),
+            diag_at: CommunityDiag::default(),
+            walk_open,
+            past_limits: false,
+            withdrawals_seen: BTreeSet::new(),
+            household: None,
+        });
+        Ok(())
+    }
+
     /// A node's settings: the world's, for one of part 6's members a
     /// profile that binds no media endpoint, and for part 12's Writer the
     /// issuing limits on sponsorships off.
@@ -1688,6 +1947,13 @@ impl World {
     /// receiver asking again goes first, alone, with the shared endpoint's
     /// changed answer ready for it: the hook can't tell who asks.
     async fn round(&mut self) -> Result<()> {
+        // A copied world's nodes' counters before the round (part 5).
+        let before: Option<Vec<(u64, u64, u64)>> = self.round_log.as_ref().map(|_| {
+            self.members
+                .iter()
+                .map(|m| round_counts(&m.peer.node.community_diag()))
+                .collect()
+        });
         let spawn = |i: usize, node: Arc<osp_node::Node>| {
             tokio::spawn(async move {
                 let began = Instant::now();
@@ -1717,6 +1983,23 @@ impl World {
             .collect();
         for t in tasks {
             finished.push(t.await?);
+        }
+        if let (Some(log), Some(before)) = (&mut self.round_log, before) {
+            let mut line = RoundLine {
+                at_ms: osp_proto::clock::now_ms(),
+                round_us: vec![0; self.members.len()],
+                workers_us: vec![0; self.members.len()],
+                ..RoundLine::default()
+            };
+            for (i, _, took) in &finished {
+                let (us, asked, cut) = round_counts(&self.members[*i].peer.node.community_diag());
+                let (us_was, asked_was, cut_was) = before.get(*i).copied().unwrap_or_default();
+                line.round_us[*i] = took.as_micros() as u64;
+                line.workers_us[*i] = us.saturating_sub(us_was);
+                line.asked += asked.saturating_sub(asked_was);
+                line.cut_short += cut.saturating_sub(cut_was);
+            }
+            log.put(&line)?;
         }
         for (i, done, took) in finished {
             let m = &mut self.members[i];
@@ -3281,6 +3564,17 @@ fn note_walk(events: &[osp_node::community::Logged], open: &mut bool) {
     }
 }
 
+/// What part 5's round log takes from a node's counters: its time on
+/// `worker` questions in microseconds, the questions it asked, and its
+/// rounds whose questions stopped at the time budget.
+fn round_counts(diag: &CommunityDiag) -> (u64, u64, u64) {
+    (
+        diag.phases.workers.micros,
+        diag.work.asked,
+        diag.work.cut_short,
+    )
+}
+
 /// The day's acts, each at a round of the day, in order. Part 9's restarts
 /// and late joiners draw from `extra`, so part 1's acts are the same with
 /// and without them.
@@ -3485,6 +3779,207 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
     acts
 }
 
+/// Part 5: a member whose node is stopped while the world is copied, with
+/// all the harness keeps of it.
+struct Resting {
+    parked: Parked,
+    community: usize,
+    info: NodeInfo,
+    events: Lines,
+    days: Lines,
+    today: DayLine,
+    walk_open: bool,
+    past_limits: bool,
+    withdrawals_seen: BTreeSet<ObjectId>,
+    household: Option<Household>,
+}
+
+/// Part 5: what a copy of the world starts from, as its day starts: the
+/// draws, the count of posts, each node's home with its place in the
+/// world, the communities, and the run's start.
+struct Snapshot {
+    day: i64,
+    rng: Rng,
+    extra: Rng,
+    files: usize,
+    members: Vec<(PathBuf, NodeInfo, usize, bool)>,
+    communities: Vec<(Load, CommunityId, u64, Vec<usize>, usize)>,
+    t0: i64,
+}
+
+/// Part 5: runs a copy of the world from `snap`, `s.copy_days` days, with
+/// worker questions or without, under `copies/day-DDD-on` or `-off`: the
+/// same acts at the same rounds, from the world's draws as it was copied,
+/// on a network of its own. Its nodes' homes go once it's done; their logs
+/// stay, with each round's times (`rounds.jsonl`).
+async fn run_copy(s: &Settings, snap: &Snapshot, ask_workers: bool) -> Result<()> {
+    let started = Instant::now();
+    let dir = part5_marks::copy_at(&s.dir, snap.day, ask_workers);
+    // At the day's start: every node is stopped, the world's and the last
+    // copy's, so none sees the clock go back.
+    osp_proto::clock::start_at(snap.t0 + snap.day * DAY_MS);
+    let mut w = World::new(s, &dir, snap.t0, BTreeMap::new(), Vec::new())?;
+    w.settings.ask_workers = ask_workers;
+    w.files = snap.files;
+    w.round_log = Some(Lines::create(&dir.join("rounds.jsonl"))?);
+    for (home, info, community, walk_open) in &snap.members {
+        let copy = w.homes.join(info.name.to_lowercase());
+        copy_dir(home, &copy).with_context(|| format!("copying {}'s home", info.name))?;
+        w.adopt(&dir, copy, info.clone(), *community, *walk_open)
+            .await?;
+    }
+    w.communities = snap
+        .communities
+        .iter()
+        .map(|(load, id, quota_mb, members, newcomers)| Community {
+            load: *load,
+            id: *id,
+            quota_mb: *quota_mb,
+            members: members.clone(),
+            newcomers: *newcomers,
+        })
+        .collect();
+    let (mut rng, mut extra) = (snap.rng.clone(), snap.extra.clone());
+    let mut run_out = Lines::create(&dir.join("run.jsonl"))?;
+    for day in snap.day..snap.day + s.copy_days {
+        run_day(&mut w, s, &dir, &mut rng, &mut extra, day, &mut run_out).await?;
+    }
+    if let Some(log) = &mut w.round_log {
+        log.flush()?;
+    }
+    let infos = w.stop_all().await?;
+    std::fs::write(
+        dir.join("nodes.json"),
+        serde_json::to_string_pretty(&infos)?,
+    )?;
+    let meta = CopyMeta {
+        day: snap.day,
+        days: s.copy_days,
+        ask_workers,
+        t0_ms: snap.t0,
+        wall_secs: started.elapsed().as_secs(),
+    };
+    std::fs::write(dir.join("copy.json"), serde_json::to_string_pretty(&meta)?)?;
+    std::fs::remove_dir_all(&w.homes).ok();
+    std::fs::remove_dir_all(&w.scratch).ok();
+    Ok(())
+}
+
+/// One day of a world: its acts at their rounds, every round, and the
+/// day's lines. A copied world's days (part 5) are run by it too, with the
+/// draws the world had as the copy was made.
+async fn run_day(
+    w: &mut World,
+    s: &Settings,
+    dir: &Path,
+    rng: &mut Rng,
+    extra: &mut Rng,
+    day: i64,
+    run_out: &mut Lines,
+) -> Result<()> {
+    let day_began = Instant::now();
+    let cpu_began = cpu_secs();
+    let day_start = w.t0 + day * DAY_MS;
+    clock_to(day_start);
+    let acts = schedule(rng, extra, day, w, s);
+    let mut next = 0;
+    for r in 0..ROUNDS_A_DAY {
+        let at = day_start + r * ROUND_MS;
+        clock_to(at);
+        while let Some(&(due, act)) = acts.get(next) {
+            if due > r {
+                break;
+            }
+            next += 1;
+            match act {
+                Act::Post { community, file } => w.post(rng, community, file, s).await?,
+                Act::Join {
+                    community,
+                    late: false,
+                } => w.join(rng, dir, community, false).await?,
+                Act::Join {
+                    community,
+                    late: true,
+                } => w.join(extra, dir, community, true).await?,
+                Act::Restart { walking } => w.restart(extra, walking).await?,
+                Act::Recognize => {
+                    if let Some(p) = &s.writers {
+                        w.recognize(p).await?;
+                    }
+                }
+                Act::Away {
+                    place,
+                    back,
+                    until_day,
+                } => w.away(place, back, w.t0 + until_day * DAY_MS)?,
+                Act::Leave { place, again } => w.leave(extra, place, again).await?,
+                Act::Mallory => {
+                    if let Some(m) = s.churn.as_ref().and_then(|c| c.mallory.as_ref()) {
+                        w.mallory(m).await?;
+                    }
+                }
+                Act::JoinCircle => {
+                    if let Some(p) = &s.circle {
+                        w.join_circle(extra, dir, p.nodes).await?;
+                    }
+                }
+                Act::JoinSam => w.join_sam(extra, dir).await?,
+                Act::NewcomerPost { circle } => w.newcomer_post(extra, circle).await?,
+                Act::CircleVouch => w.circle_vouch().await?,
+                Act::Sponsor { count, withdraw } => w.sponsor(count, withdraw).await?,
+                Act::JoinShared => w.join_shared(extra, dir).await?,
+                Act::JoinSecond => w.join_second(extra, dir).await?,
+                Act::LeaveSecond => w.leave_second().await?,
+                Act::RestartShared => w.restart_shared(extra).await?,
+                Act::Carry { change } => w.change_carried(change, false)?,
+            }
+        }
+        w.offer().await?;
+        w.accept_offers().await?;
+        clock_to(at + ROUND_MS);
+        // Part 2: the next day has just started and no node's first
+        // round of it has run. A change of what the shared node carries
+        // made now comes before tomorrow's worker is fixed.
+        if r + 1 == ROUNDS_A_DAY
+            && let Some(p) = &s.shared
+        {
+            for (change, c) in p.changes.iter().enumerate() {
+                if c.early && c.day == day + 1 {
+                    w.change_carried(change, true)?;
+                }
+            }
+        }
+        w.round().await?;
+        if (r + 1) % ROUNDS_AN_HOUR == 0 {
+            w.take_events()?;
+            // Part 4: on its day, from the first hour a receiver holds
+            // the day's assignment.
+            w.ask_again(day)?;
+        }
+    }
+    w.end_day(day, day_start)?;
+    let (peak, _) = memory();
+    let rd = RunDay {
+        day,
+        wall_secs: day_began.elapsed().as_secs_f64(),
+        cpu_secs: cpu_secs() - cpu_began,
+        peak_memory: peak,
+        nodes: w.members.len(),
+        online: w.members.iter().filter(|m| m.peer.online()).count(),
+    };
+    run_out.put(&rd)?;
+    run_out.flush()?;
+    info!(
+        day,
+        nodes = rd.nodes,
+        online = rd.online,
+        secs = format!("{:.0}", rd.wall_secs),
+        cpu = format!("{:.0}", rd.cpu_secs),
+        "day done"
+    );
+    Ok(())
+}
+
 pub async fn run(s: &Settings) -> Result<String> {
     if let Some(p) = &s.writers {
         ensure!(
@@ -3635,6 +4130,30 @@ pub async fn run(s: &Settings) -> Result<String> {
             "part 7's circle vouches every so many days, more than none"
         );
     }
+    if !s.copies.is_empty() {
+        ensure!(
+            s.writers.is_none()
+                && s.churn.is_none()
+                && s.unbound.is_none()
+                && s.pressure.is_none()
+                && s.shared.is_none()
+                && s.changed.is_none()
+                && s.circle.is_none()
+                && s.sam.is_none()
+                && s.way.is_none()
+                && s.restarts_a_day == 0
+                && s.late_joiner_day.is_none(),
+            "part 5 copies part 1's world, with nothing of another part's in it"
+        );
+        ensure!(s.copy_days > 0, "part 5's copies run a day at least");
+    }
+    // The copies whose days fit in the run.
+    let copies: Vec<i64> = s
+        .copies
+        .iter()
+        .copied()
+        .filter(|&d| d >= 0 && d + s.copy_days <= s.days)
+        .collect();
     let started = Instant::now();
     osp_proto::clock::reset();
     osp_node::community::set_network_wait(NETWORK_WAIT);
@@ -3654,52 +4173,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         posters.push(osp_node::backup::identity_from_words(&said)?.public());
         words.insert(name, said);
     }
-    let mut w = World {
-        members: Vec::new(),
-        communities: Vec::new(),
-        harness: Lines::create(&s.dir.join("harness.jsonl"))?,
-        homes: s.dir.join("homes"),
-        scratch: scratch.clone(),
-        net: SimNet::new(s.seed),
-        settings: SimSettings {
-            community_disk_floor: 0,
-            record_standing_events: true,
-            own_community_rounds: false,
-            fixture_posters: posters,
-            ..SimSettings::default()
-        },
-        files: 0,
-        offering: Vec::new(),
-        offer_refused: None,
-        accepting: Vec::new(),
-        unbound: s.unbound.clone(),
-        pressure: s.pressure.clone(),
-        sponsored: 0,
-        shared: s.shared.clone(),
-        way: s.way,
-        // Part 4's shared endpoint answers as an honest one does, but once.
-        liar: s
-            .way
-            .filter(|w| w.lies())
-            .or(s.changed.as_ref().map(|_| Way::Honest))
-            .map(|w| Arc::new(Mutex::new(Liar::new(w)))),
-        one_link: None,
-        late_names: s.late_names.clone(),
-        t0,
-        changed: s.changed.clone(),
-        housemate_keys: BTreeMap::new(),
-        second: None,
-        watch: None,
-        asked: false,
-        changing: None,
-        vouched: BTreeMap::new(),
-        mallory_for: None,
-        mallory_basis: None,
-        words,
-        circle_places: ServeOnlyTo::default(),
-        circle: Vec::new(),
-        sam: None,
-    };
+    let mut w = World::new(s, &s.dir, t0, words, posters)?;
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
     // Founding, at day 0's start.
@@ -3821,106 +4295,11 @@ pub async fn run(s: &Settings) -> Result<String> {
     }
 
     for day in 0..s.days {
-        let day_began = Instant::now();
-        let cpu_began = cpu_secs();
-        let day_start = t0 + day * DAY_MS;
-        clock_to(day_start);
-        let acts = schedule(&mut rng, &mut extra, day, &w, s);
-        let mut next = 0;
-        for r in 0..ROUNDS_A_DAY {
-            let at = day_start + r * ROUND_MS;
-            clock_to(at);
-            while let Some(&(due, act)) = acts.get(next) {
-                if due > r {
-                    break;
-                }
-                next += 1;
-                match act {
-                    Act::Post { community, file } => w.post(&mut rng, community, file, s).await?,
-                    Act::Join {
-                        community,
-                        late: false,
-                    } => w.join(&mut rng, &s.dir, community, false).await?,
-                    Act::Join {
-                        community,
-                        late: true,
-                    } => w.join(&mut extra, &s.dir, community, true).await?,
-                    Act::Restart { walking } => w.restart(&mut extra, walking).await?,
-                    Act::Recognize => {
-                        if let Some(p) = &s.writers {
-                            w.recognize(p).await?;
-                        }
-                    }
-                    Act::Away {
-                        place,
-                        back,
-                        until_day,
-                    } => w.away(place, back, t0 + until_day * DAY_MS)?,
-                    Act::Leave { place, again } => w.leave(&mut extra, place, again).await?,
-                    Act::Mallory => {
-                        if let Some(m) = s.churn.as_ref().and_then(|c| c.mallory.as_ref()) {
-                            w.mallory(m).await?;
-                        }
-                    }
-                    Act::JoinCircle => {
-                        if let Some(p) = &s.circle {
-                            w.join_circle(&mut extra, &s.dir, p.nodes).await?;
-                        }
-                    }
-                    Act::JoinSam => w.join_sam(&mut extra, &s.dir).await?,
-                    Act::NewcomerPost { circle } => w.newcomer_post(&mut extra, circle).await?,
-                    Act::CircleVouch => w.circle_vouch().await?,
-                    Act::Sponsor { count, withdraw } => w.sponsor(count, withdraw).await?,
-                    Act::JoinShared => w.join_shared(&mut extra, &s.dir).await?,
-                    Act::JoinSecond => w.join_second(&mut extra, &s.dir).await?,
-                    Act::LeaveSecond => w.leave_second().await?,
-                    Act::RestartShared => w.restart_shared(&mut extra).await?,
-                    Act::Carry { change } => w.change_carried(change, false)?,
-                }
-            }
-            w.offer().await?;
-            w.accept_offers().await?;
-            clock_to(at + ROUND_MS);
-            // Part 2: the next day has just started and no node's first
-            // round of it has run. A change of what the shared node carries
-            // made now comes before tomorrow's worker is fixed.
-            if r + 1 == ROUNDS_A_DAY
-                && let Some(p) = &s.shared
-            {
-                for (change, c) in p.changes.iter().enumerate() {
-                    if c.early && c.day == day + 1 {
-                        w.change_carried(change, true)?;
-                    }
-                }
-            }
-            w.round().await?;
-            if (r + 1) % ROUNDS_AN_HOUR == 0 {
-                w.take_events()?;
-                // Part 4: on its day, from the first hour a receiver holds
-                // the day's assignment.
-                w.ask_again(day)?;
-            }
+        if copies.contains(&day) {
+            clock_to(t0 + day * DAY_MS);
+            w.copy_world(s, day, &rng, &extra).await?;
         }
-        w.end_day(day, day_start)?;
-        let (peak, _) = memory();
-        let rd = RunDay {
-            day,
-            wall_secs: day_began.elapsed().as_secs_f64(),
-            cpu_secs: cpu_secs() - cpu_began,
-            peak_memory: peak,
-            nodes: w.members.len(),
-            online: w.members.iter().filter(|m| m.peer.online()).count(),
-        };
-        run_out.put(&rd)?;
-        run_out.flush()?;
-        info!(
-            day,
-            nodes = rd.nodes,
-            online = rd.online,
-            secs = format!("{:.0}", rd.wall_secs),
-            cpu = format!("{:.0}", rd.cpu_secs),
-            "day done"
-        );
+        run_day(&mut w, s, &s.dir, &mut rng, &mut extra, day, &mut run_out).await?;
     }
 
     // An offer of Writer never made, or nobody accepted, is said, not left
@@ -3945,18 +4324,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     }
 
     // The end: every node shut down, its last events kept.
-    let mut infos = Vec::new();
-    for mut m in std::mem::take(&mut w.members) {
-        let events = m.peer.shutdown_taking_events().await?;
-        write_events(&mut m.events, &events)?;
-        m.events.flush()?;
-        w.harness.put(&Happened::Stopped {
-            node: m.info.name.clone(),
-            at_ms: osp_proto::clock::now_ms(),
-        })?;
-        infos.push(m.info);
-    }
-    w.harness.flush()?;
+    let infos = w.stop_all().await?;
     std::fs::write(
         s.dir.join("nodes.json"),
         serde_json::to_string_pretty(&infos)?,
@@ -3981,6 +4349,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         changed: s.changed.clone(),
         circle: s.circle.clone(),
         sam: s.sam.clone(),
+        copies: copies.clone(),
+        copy_days: s.copy_days,
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -4243,6 +4613,21 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
             out,
             "Part 1's {community} alone, its founding record naming Alice the founder and {writer} a Writer, whose node signs sponsorships with the issuing limits off.\n"
         );
+    } else if meta.part == 5 {
+        let _ = writeln!(
+            out,
+            "# Part 5: what recording work costs, in copied worlds\n"
+        );
+        let _ = writeln!(
+            out,
+            "Part 1's two communities, copied as days {} start. Each copy runs {} days twice, with worker questions on and off, while the world waits. **This tests what worker questions cost a round, with the node's test-only setting that turns them off. Every node stops in order and starts again from its home as each copy is made, which part 1's world doesn't do.**\n",
+            meta.copies
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            meta.copy_days
+        );
     } else {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
     }
@@ -4366,6 +4751,13 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         incomplete: &incomplete,
         communities: &names,
     };
+    if meta.part == 5 {
+        part5_marks::copies(&mut out, dir, &meta);
+        let _ = writeln!(
+            out,
+            "**The sections from here on are part 1's, read on this world as a comparison.** Its nodes stopped and started again as each copy was made, so part 1's marks aren't judged here.\n"
+        );
+    }
     if meta.part == 9 {
         part9_marks::same_answer(&mut out, &inputs);
         let _ = writeln!(

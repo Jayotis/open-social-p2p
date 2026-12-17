@@ -344,11 +344,12 @@ impl<'a> World<'a> {
                     }
                 }
                 // A restart takes no test time: the node counts as online
-                // through it. Part 10's acts change nobody's time online:
-                // one who unsubscribed is still there. A voucher signed
-                // anyway (part 8) has its author from its signer's own log,
-                // as every voucher has.
+                // through it, as through a copy (part 5). Part 10's acts
+                // change nobody's time online: one who unsubscribed is
+                // still there. A voucher signed anyway (part 8) has its
+                // author from its signer's own log, as every voucher has.
                 Happened::NotPosted { .. }
+                | Happened::Copied { .. }
                 | Happened::Restarted { .. }
                 | Happened::Recognized { .. }
                 | Happened::Accepted { .. }
@@ -494,6 +495,7 @@ fn at_of(h: &Happened) -> i64 {
         | Happened::Away { at_ms, .. }
         | Happened::Back { at_ms, .. }
         | Happened::Stopped { at_ms, .. }
+        | Happened::Copied { at_ms, .. }
         | Happened::Restarted { at_ms, .. }
         | Happened::Recognized { at_ms, .. }
         | Happened::Accepted { at_ms, .. }
