@@ -23,10 +23,11 @@
 //! rechecked from them.
 //!
 //! - `part1`: a quiet community and a busy one; `part1_marks`, its marks
-//!   on standing.
+//!   on standing; `cost`, the measures of parts 5 and 11 its files hold.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 
+mod cost;
 pub mod earned;
 pub mod judge;
 pub mod part1;
@@ -132,6 +133,9 @@ pub struct DayLine {
     /// hash hold the same records.
     pub scope_records: usize,
     pub scope_hash: String,
+    /// The community's live records it holds, by kind.
+    #[serde(default)]
+    pub kinds: BTreeMap<String, Held>,
     /// What its community rounds did that day.
     pub diag: CommunityDiag,
     /// Its rounds that day, and their wall time, together and the longest.
@@ -143,6 +147,13 @@ pub struct DayLine {
     pub event_bytes: u64,
     /// Its home on disk at the day's end.
     pub disk_bytes: u64,
+}
+
+/// A node's live records of one kind: how many, and their signed bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub records: usize,
+    pub bytes: u64,
 }
 
 /// A test day of the run, as `run.jsonl` lists it.
@@ -194,10 +205,23 @@ pub fn read_lines<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
         .collect()
 }
 
-/// The membership-scope records `node` holds in `community`, with its
-/// founding record: how many, and a hash of their sorted IDs.
-pub fn scope_of(node: &Node, community: &CommunityId) -> Result<(usize, String)> {
+/// What a node holds of a community at one moment.
+#[derive(Debug, Clone, Default)]
+pub struct Records {
+    /// The membership-scope records, with the founding record: how many,
+    /// and a hash of their sorted IDs.
+    pub scope_records: usize,
+    pub scope_hash: String,
+    /// Every live record, by kind.
+    pub kinds: BTreeMap<String, Held>,
+}
+
+/// The live records `node` holds in `community`: its membership-scope
+/// records with the founding record, counted and hashed, and all of them
+/// by kind.
+pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
     let mut ids: Vec<ObjectId> = Vec::new();
+    let mut kinds: BTreeMap<String, Held> = BTreeMap::new();
     for id in node.community_live(community)? {
         let Some(obj) = node.community_record(&id)? else {
             continue;
@@ -205,6 +229,9 @@ pub fn scope_of(node: &Node, community: &CommunityId) -> Result<(usize, String)>
         let Ok(Payload::Community(record)) = obj.stored_payload() else {
             continue;
         };
+        let held = kinds.entry(record.body.kind().to_string()).or_default();
+        held.records += 1;
+        held.bytes += obj.payload_bytes().len() as u64;
         let founding = record.community.is_none();
         let membership = matches!(record.body.scope(), KindScope::Is(Scope::Membership));
         if founding || membership {
@@ -216,7 +243,11 @@ pub fn scope_of(node: &Node, community: &CommunityId) -> Result<(usize, String)>
     for id in &ids {
         all.extend_from_slice(id.as_bytes());
     }
-    Ok((ids.len(), ObjectId::of(&all).to_string()))
+    Ok(Records {
+        scope_records: ids.len(),
+        scope_hash: ObjectId::of(&all).to_string(),
+        kinds,
+    })
 }
 
 /// Whether a standing row is a member's: a Reader or above, recognized.

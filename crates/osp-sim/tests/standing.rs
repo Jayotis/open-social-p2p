@@ -1,8 +1,9 @@
 //! `osp-standing`'s part 1 world, small: 3 founders and a newcomer in each
 //! community, for a day. Every node's event stream is complete, every node
 //! has its day's line, and the founders are Readers at their own nodes on
-//! their founding standing. It moves the test clock, so it's a test file of
-//! its own.
+//! their founding standing. Each day's line says what its node holds by kind,
+//! and the report judges the last of part 1's marks from it. It moves the
+//! test clock, so it's a test file of its own.
 
 use osp_sim::standing::{DayLine, Happened, NodeInfo, check_stream, is_member, part1, read_lines};
 
@@ -19,6 +20,16 @@ async fn a_small_part_1_keeps_complete_logs() {
     let report = part1::run(&s).await.unwrap();
     assert!(
         report.contains("8 of 8 nodes' streams are complete"),
+        "{report}"
+    );
+    // No one withdraws, nominates or sponsors in part 1, and the report
+    // says so from what the nodes held; the cost section follows the marks.
+    assert!(
+        report.contains("Records made for standing other than vouchers (mark 0): 0, met"),
+        "{report}"
+    );
+    assert!(
+        report.contains("## Cost (parts 5 and 11, from this run's files)"),
         "{report}"
     );
 
@@ -38,7 +49,21 @@ async fn a_small_part_1_keeps_complete_logs() {
         assert_eq!(stream.sessions, 1, "{}", n.name);
         let days: Vec<DayLine> = read_lines(&home.join("days.jsonl")).unwrap();
         assert_eq!(days.len(), 1, "{}", n.name);
+        let held: usize = days[0].kinds.values().map(|h| h.records).sum();
+        assert!(
+            held >= days[0].scope_records,
+            "{}: the day's line counts every live record by kind: {:?}",
+            n.name,
+            days[0].kinds
+        );
         if n.founder {
+            assert_eq!(
+                days[0].kinds.get("fixture_founding").map(|h| h.records),
+                Some(1),
+                "{} holds its community's founding record: {:?}",
+                n.name,
+                days[0].kinds
+            );
             let own = days[0].standing.get(&n.identity);
             assert!(
                 own.is_some_and(|r| is_member(r)),
