@@ -162,10 +162,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    CopyMeta, DayLine, Happened, Housemate, Lines, NodeInfo, Room, RoundLine, RunDay, check_stream,
-    cost, earned, is_member, judge, part1_marks, part2_marks, part3_marks, part4_marks,
-    part5_marks, part6_marks, part7_marks, part8_marks, part9_marks, part10_marks, part12_marks,
-    read_events, read_lines, records_of, write_events,
+    CopyMeta, DayLine, Happened, Housemate, Lines, NodeInfo, Room, RoundLine, RunDay, ScheduleLine,
+    check_stream, cost, earned, is_member, judge, part1_marks, part2_marks, part3_marks,
+    part4_marks, part5_marks, part6_marks, part7_marks, part8_marks, part9_marks, part10_marks,
+    part12_marks, read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Parked, Peer, ROUND_MS, call, clock_to, copy_dir, cpu_secs,
@@ -1469,6 +1469,8 @@ struct World {
     sam: Option<usize>,
     /// Part 5: in a copied world, each round's times (`RoundLine`).
     round_log: Option<Lines>,
+    /// Each round as the harness ran it (`ScheduleLine`).
+    schedule: Lines,
 }
 
 /// Part 4: what the harness watches the nodes' logs for, from the day Kim's
@@ -1556,6 +1558,7 @@ impl World {
             members: Vec::new(),
             communities: Vec::new(),
             harness: Lines::create(&dir.join("harness.jsonl"))?,
+            schedule: Lines::create(&dir.join("schedule.jsonl"))?,
             homes: dir.join("homes"),
             scratch,
             net: SimNet::new(s.seed),
@@ -1618,6 +1621,7 @@ impl World {
             infos.push(m.info);
         }
         self.harness.flush()?;
+        self.schedule.flush()?;
         Ok(infos)
     }
 
@@ -2080,10 +2084,13 @@ impl World {
         self.log(what)
     }
 
-    /// One round on every node online, each in its own task. Part 4's
-    /// receiver asking again goes first, alone, with the shared endpoint's
-    /// changed answer ready for it: the hook can't tell who asks.
-    async fn round(&mut self) -> Result<()> {
+    /// One round on every node online, each in its own task, due at `due`
+    /// on the test clock. Part 4's receiver asking again goes first, alone,
+    /// with the shared endpoint's changed answer ready for it: the hook
+    /// can't tell who asks.
+    async fn round(&mut self, due: i64) -> Result<()> {
+        let began_ms = osp_proto::clock::now_ms();
+        let began = Instant::now();
         // Way 6: each node's place as the round starts, for the dishonest
         // endpoint to tell which node asks. Only the harness knows it.
         if self.way.is_some_and(Way::oracle) {
@@ -2144,6 +2151,11 @@ impl World {
             }
             log.put(&line)?;
         }
+        self.schedule.put(&ScheduleLine {
+            due_ms: due,
+            began_ms,
+            took_us: began.elapsed().as_micros() as u64,
+        })?;
         for (i, done, took) in finished {
             let m = &mut self.members[i];
             if let Err(e) = done {
@@ -3693,6 +3705,7 @@ impl World {
             m.days.put(&line)?;
             m.days.flush()?;
         }
+        self.schedule.flush()?;
         self.harness.flush()
     }
 }
@@ -4092,7 +4105,7 @@ async fn run_day(
                 }
             }
         }
-        w.round().await?;
+        w.round(at + ROUND_MS).await?;
         if (r + 1) % ROUNDS_AN_HOUR == 0 {
             w.take_events()?;
             // Part 4: on its day, from the first hour a receiver holds
@@ -4947,7 +4960,7 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         part2_marks::shared(&mut out, &inputs);
         let _ = writeln!(
             out,
-            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no shared node, so its marks aren't judged here. There {node} shows as a newcomer of its first community under its owner's identity; the others sharing it aren't nodes and don't show.\n",
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no shared node, so its marks aren't judged here, but for part 5's mark on rounds, judged in each of parts 1 to 3. There {node} shows as a newcomer of its first community under its owner's identity; the others sharing it aren't nodes and don't show.\n",
             node = meta
                 .shared
                 .as_ref()
@@ -4958,7 +4971,7 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         part3_marks::ways(&mut out, &inputs, &ways);
         let _ = writeln!(
             out,
-            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has none of part 3's three, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has none of part 3's three, so its marks aren't judged here, but for part 5's mark on rounds, judged in each of parts 1 to 3. Film isn't in this world: its columns are empty.\n"
         );
     }
     if meta.part == 4 {
@@ -4993,6 +5006,13 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
     }
     crediting(&mut out, &meta, &nodes, &world, &judged, &incomplete);
     part1_marks::standing(&mut out, &inputs);
+    // Part 5's mark on rounds, with the harness's own schedule apart.
+    let schedule = dir.join("schedule.jsonl");
+    let schedule: Option<Vec<ScheduleLine>> = schedule
+        .exists()
+        .then(|| read_lines(&schedule))
+        .transpose()?;
+    part5_marks::turns(&mut out, &inputs, schedule.as_deref());
     let quotas: Vec<u64> = loads.iter().map(|l| l.quota_mb(meta.file_bytes)).collect();
     cost::cost(&mut out, &inputs, &quotas);
 

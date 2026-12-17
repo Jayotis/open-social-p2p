@@ -165,6 +165,36 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
     assert!(matches!(logged[0].event, StandingEvent::Started { .. }));
     assert!(logged.iter().enumerate().all(|(i, l)| l.seq == i as u64));
     let log: Vec<_> = logged.into_iter().map(|l| l.event).collect();
+    // Each round its pull of Gardeners, timed in wall time within the
+    // round, with nothing left out (part 5's mark). Its own loop may have
+    // run one too.
+    let rounds: Vec<_> = log
+        .iter()
+        .filter_map(|e| match e {
+            StandingEvent::Round {
+                done,
+                took_us,
+                pulls,
+                not_pulled,
+                ..
+            } => Some((*done, *took_us, pulls, not_pulled)),
+            _ => None,
+        })
+        .collect();
+    assert!(rounds.len() >= 3, "{rounds:?}");
+    for (done, took_us, pulls, not_pulled) in &rounds {
+        assert!(*done && not_pulled.is_empty(), "{rounds:?}");
+        assert_eq!(
+            pulls.iter().map(|p| p.community).collect::<Vec<_>>(),
+            [gardeners]
+        );
+        assert!(
+            pulls
+                .iter()
+                .all(|p| p.done && p.after_us + p.took_us <= *took_us),
+            "{rounds:?}"
+        );
+    }
     for id in &notes {
         // What came is tied to the `get` that asked for it.
         let request = log

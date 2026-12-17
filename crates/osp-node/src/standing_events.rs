@@ -5,7 +5,8 @@
 //! it credited was work the rules allow: what it asked peers for, what came
 //! and what became of it, the work it noted, its questions about each day's
 //! worker, each day credited or taken away and why, the vouchers it signed,
-//! its walks, and every change in the standing it derives. The harness
+//! its walks, every change in the standing it derives, and each round's
+//! pull of each community, timed (part 5's mark). The harness
 //! takes them with `Node::take_standing_events`.
 //!
 //! **Complete or not, the harness can tell.** Every event has a sequence
@@ -326,6 +327,37 @@ pub enum StandingEvent {
         after: Option<String>,
         at_ms: i64,
     },
+    /// One round of the node's community work (`pull_communities`), for
+    /// part 5's mark: every community pulled at least once every 2 rounds.
+    /// `began_ms`, on the test clock, is when the simulation ran it; every
+    /// other time is wall time, what the work itself took, so the two are
+    /// never mixed. `pulls` are each active subscription's pull of records
+    /// from its peers, in the round's order. `not_pulled` are those active
+    /// as the round began that it never pulled, the round having stopped
+    /// first. A round a restart cuts short leaves no event.
+    Round {
+        began_ms: i64,
+        took_us: u64,
+        /// False if it stopped on an error. One that stopped before it
+        /// listed its subscriptions has no pulls and none not pulled.
+        done: bool,
+        /// Its time on `worker` questions (ADR 0048 §5.1).
+        workers_us: u64,
+        pulls: Vec<CommunityPull>,
+        not_pulled: Vec<CommunityId>,
+    },
+}
+
+/// One community's pull of records from its peers in a round
+/// (`StandingEvent::Round`), in wall time: how far into the round it began
+/// and how long it took.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityPull {
+    pub community: CommunityId,
+    pub after_us: u64,
+    pub took_us: u64,
+    /// False if the pull failed, which stops the round.
+    pub done: bool,
 }
 
 /// An event with its number in the session.
@@ -447,6 +479,72 @@ impl Batch {
             self.events.push(event());
         }
     }
+}
+
+/// A round of community work as it goes, for `StandingEvent::Round`: made
+/// only while the log is on.
+#[derive(Debug)]
+pub(crate) struct RoundRecord {
+    began_ms: i64,
+    began: Instant,
+    active: Vec<CommunityId>,
+    pulls: Vec<CommunityPull>,
+    workers_us: u64,
+}
+
+impl RoundRecord {
+    /// A record of the round beginning now, if `log` is on.
+    pub(crate) fn begin(log: &EventLog) -> Option<Self> {
+        log.on().then(|| Self {
+            began_ms: now_ms(),
+            began: Instant::now(),
+            active: Vec::new(),
+            pulls: Vec::new(),
+            workers_us: 0,
+        })
+    }
+
+    /// The subscriptions active as the round began, in the round's order.
+    pub(crate) fn active(&mut self, active: &[CommunityId]) {
+        active.clone_into(&mut self.active);
+    }
+
+    /// `community`'s pull, which began at `began` and has just ended.
+    pub(crate) fn pulled(&mut self, community: CommunityId, began: Instant, done: bool) {
+        self.pulls.push(CommunityPull {
+            community,
+            after_us: micros(began.saturating_duration_since(self.began)),
+            took_us: micros(began.elapsed()),
+            done,
+        });
+    }
+
+    /// Time the round spent on `worker` questions.
+    pub(crate) fn workers(&mut self, took: std::time::Duration) {
+        self.workers_us += micros(took);
+    }
+
+    /// The round's event, as it ends, `done` or stopped on an error.
+    pub(crate) fn event(self, done: bool) -> StandingEvent {
+        let not_pulled = self
+            .active
+            .iter()
+            .filter(|c| !self.pulls.iter().any(|p| p.community == **c))
+            .copied()
+            .collect();
+        StandingEvent::Round {
+            began_ms: self.began_ms,
+            took_us: micros(self.began.elapsed()),
+            done,
+            workers_us: self.workers_us,
+            pulls: self.pulls,
+            not_pulled,
+        }
+    }
+}
+
+fn micros(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
 }
 
 impl Core {

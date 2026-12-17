@@ -33,7 +33,10 @@ pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
 pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
-pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
+use crate::standing_events::RoundRecord;
+pub use crate::standing_events::{
+    CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
@@ -652,13 +655,24 @@ impl Core {
     pub(crate) async fn pull_communities(&self) -> Result<Pulled> {
         let _one = self.pulling_communities.lock().await;
         let round = Instant::now();
-        let pulled = self.pull_communities_phases().await;
+        // Each community's pull, for part 5's mark, while the standing
+        // event log is on (ADR 0048 §5.6); a round a restart cuts short
+        // logs nothing.
+        let mut record = RoundRecord::begin(self.db.standing_log());
+        let pulled = self.pull_communities_phases(record.as_mut()).await;
         self.community_diag.phase(PhaseKind::Round, round.elapsed());
+        if let Some(record) = record {
+            self.db.standing_log().push(|| record.event(pulled.is_ok()));
+        }
         pulled
     }
 
-    /// `pull_communities`, each phase timed.
-    async fn pull_communities_phases(&self) -> Result<Pulled> {
+    /// `pull_communities`, each phase timed, and each community's pull and
+    /// the worker questions in `record`, if there is one.
+    async fn pull_communities_phases(
+        &self,
+        mut record: Option<&mut RoundRecord>,
+    ) -> Result<Pulled> {
         let mut timer = Timer::new(&self.community_diag);
         // The node's own running time, for ADR 0051's deferrals.
         self.db.advance_online(now_ms())?;
@@ -711,8 +725,16 @@ impl Core {
             let first = round % active.len();
             active.rotate_left(first);
         }
+        if let Some(r) = record.as_deref_mut() {
+            r.active(&active);
+        }
         for community in &active {
-            let answered = self.pull_places(community, &mut pulled).await?;
+            let began = record.is_some().then(Instant::now);
+            let answered = self.pull_places(community, &mut pulled).await;
+            if let (Some(r), Some(began)) = (record.as_deref_mut(), began) {
+                r.pulled(*community, began, answered.is_ok());
+            }
+            let answered = answered?;
             // Files that missed every announcement, asked about from one
             // of the peers just pulled (ADR 0047, amended 2026-12-13, item
             // 9).
@@ -765,7 +787,12 @@ impl Core {
         self.db
             .fix_day_workers(|c| self.day_candidates(c), now_ms())?;
         let credited = if self.sim.ask_workers {
-            self.ask_workers().await?
+            let asking = record.is_some().then(Instant::now);
+            let credited = self.ask_workers().await;
+            if let (Some(r), Some(asking)) = (record.as_deref_mut(), asking) {
+                r.workers(asking.elapsed());
+            }
+            credited?
         } else {
             0
         };

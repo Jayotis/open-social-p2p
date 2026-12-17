@@ -27,13 +27,20 @@
 //!   shared node carries a community for and the day's workers it had
 //!   fixed), each with its test time;
 //! - `run.jsonl`: each test day's wall time and the process's CPU and
-//!   memory.
+//!   memory;
+//! - `schedule.jsonl`: each round of the world as the harness ran it, when
+//!   it was due and when it began on the test clock, and its wall time
+//!   until every node's round had ended: the simulation's schedule, kept
+//!   apart from each node's own, which its `Round` events give.
 //!
 //! `report.md` is built from these only (`table`), so every mark can be
 //! rechecked from them.
 //!
 //! - `part1`: a quiet community and a busy one; `part1_marks`, its marks
-//!   on standing; `cost`, the measures of parts 5 and 11 its files hold.
+//!   on standing; `cost`, the measures of parts 5 and 11 its files hold;
+//!   `part5_marks`, part 5's mark on rounds, judged in parts 1 to 3, and
+//!   the report of its copied worlds, part 1's world copied as three days
+//!   start, run from `part1` too.
 //!   Part 9's world is part 1's with restarts and a late joiner, run from
 //!   `part1` too; `part9_marks`, its marks. Part 10's is part 1's
 //!   Philosophy with Writers recognized and nominated, one away and one
@@ -420,6 +427,19 @@ pub struct RunDay {
     pub peak_memory: u64,
     pub nodes: usize,
     pub online: usize,
+}
+
+/// One round of the world as the harness ran it, as `schedule.jsonl` lists
+/// it: when it was due on the test clock, when it began on it, and its wall
+/// time until every node online had ended its round. Every node's round
+/// runs at once, and the next waits for them all, so a round begins late
+/// only by as much as the acts before it or the round before ran past the
+/// 3 minutes between rounds: the simulation's schedule, not a node's own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScheduleLine {
+    pub due_ms: i64,
+    pub began_ms: i64,
+    pub took_us: u64,
 }
 
 /// One round of a copied world (part 5), as its `rounds.jsonl` lists it:
