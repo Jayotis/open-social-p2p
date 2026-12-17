@@ -140,6 +140,10 @@ pub type DeviceRow = (EndpointId, Option<String>, String, bool);
 
 /// Changes to the schema above, applied in order to every database, old or
 /// new. SQLite's `user_version` records how many have run. Only ever append.
+///
+/// One that drops or renames a column, or renames a table, fails on a new
+/// database unless the two triggers that name the tag index step aside for
+/// it: see the one that drops `community_peers.unreached_ms`.
 const MIGRATIONS: &[&str] = &[
     // 1: when each follower last answered or subscribed, so long-silent ones can be dropped.
     "ALTER TABLE followers ADD COLUMN seen_ms INTEGER",
@@ -1881,6 +1885,30 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE IF EXISTS community_check_times;
     DROP TABLE IF EXISTS community_releases;
     DROP TABLE IF EXISTS community_deferrals;",
+    // And when each community peer was last out of reach, which that
+    // design's variants read, and nothing a node does since.
+    //
+    // SQLite checks every trigger of the database before it drops a
+    // column, and refuses if one names a table that isn't there. The two
+    // triggers on `refs` name the tag index, `post_tags`, which isn't made
+    // by a migration: it's built once they have run
+    // (`tags::build_tag_index`), so a new database doesn't have it yet
+    // here. The two step aside and are made again, word for word as their
+    // migration made them. A later migration that drops or renames a
+    // column, or renames a table, has to do the same.
+    "DROP TRIGGER tags_due_on_reshare;
+    DROP TRIGGER tags_due_on_unshare;
+    ALTER TABLE community_peers DROP COLUMN unreached_ms;
+    CREATE TRIGGER tags_due_on_reshare AFTER INSERT ON refs
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM post_tags WHERE post = new.ref;
+    END;
+    CREATE TRIGGER tags_due_on_unshare AFTER DELETE ON refs
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM post_tags WHERE post = old.ref;
+    END;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
