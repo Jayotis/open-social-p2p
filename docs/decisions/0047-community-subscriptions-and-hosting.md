@@ -69,7 +69,7 @@ In the fault runs of parts 3, 5 and 7, a subscriber's budget was lowered for a d
 4. **The owner's pause is hers.** If she pauses an active subscription, or one the node had already paused for room, the node never resumes it. Her Resume works as before. Unsubscribing removes the subscription, so nothing is left to resume.
 5. **Not under the disk floor.** While free disk is under its floor, nothing is resumed.
 
-**The quarter and the day are my figures,** not the maintainer's. The quarter keeps a community from being resumed into the share that just failed it. The day bounds how often a share that comes and goes makes the node remove a community's records and fetch them again.
+**The quarter and the day were my figures; the maintainer accepted them on 2026-12-17,** with the rules against cycling: "accept the 25% headroom, once-daily retry and reservation safeguards." The quarter keeps a community from being resumed into the share that just failed it. The day bounds how often a share that comes and goes makes the node remove a community's records and fetch them again.
 
 ### What doesn't change
 
@@ -77,7 +77,9 @@ In the fault runs of parts 3, 5 and 7, a subscriber's budget was lowered for a d
 - The owner's Pause, Resume and Unsubscribe.
 - The budget's shares, and what each community wants once it has caught up.
 
-**One migration** adds two columns to `community_subscriptions`: `room_needed`, what the pause needed, and `room_resumed_ms`, when the node last resumed it. A subscription paused for room before the migration has no figure kept, so it's resumed at the first room. **For the maintainer to check:** before this, an owner's Pause of a subscription already paused for room left no trace, so after the migration the node resumes such a pause too. Only nodes with a pause for room from before the migration are affected, which today means test and lab nodes.
+**One migration** adds two columns to `community_subscriptions`: `room_needed`, what the pause needed, and `room_resumed_ms`, when the node last resumed it. A subscription paused for room before the migration has no figure kept, so it's resumed at the first room.
+
+**A known limitation of the migration** (documented at the maintainer's request, 2026-12-17). Before this, an owner's Pause of a subscription the node had already paused for room left no trace. After the migration the node can't tell her pause from its own on such a row, and resumes it at the first room too. Only nodes with a pause for room from before the migration are affected, which today means test and lab nodes. An owner who finds one resumed can pause it again: that pause is hers, and the node never ends it.
 
 ### Tests
 
