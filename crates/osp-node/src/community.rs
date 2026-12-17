@@ -475,6 +475,28 @@ impl Core {
         Ok(resp)
     }
 
+    /// Whether this node answers `asker` for its communities' records and
+    /// files: anyone, unless `osp-sim` has it serve only some nodes
+    /// (`SimSettings::serve_only_to`, part 7's circle).
+    fn serves(&self, asker: &EndpointId) -> bool {
+        #[cfg(feature = "sim")]
+        if let Some(only) = &self.sim.serve_only_to {
+            return only
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|place| place.carries(asker));
+        }
+        let _ = asker;
+        true
+    }
+
+    /// The owner, if `osp-sim` has this node serve its owner's records
+    /// alone (`SimSettings::serve_own_only`, part 7's Sam).
+    fn own_only(&self) -> Option<iroh::PublicKey> {
+        self.sim.serve_own_only.then(|| self.signer.identity())
+    }
+
     fn answer_community_unmeasured(
         &self,
         req: &CommunityRequest,
@@ -489,6 +511,9 @@ impl Core {
                     blobs.len() <= MAX_HAVE_BLOBS,
                     "ask about at most {MAX_HAVE_BLOBS} files at once"
                 );
+                if !self.serves(asker) || self.sim.serve_own_only {
+                    return Ok(CommunityResponse::Have { blobs: Vec::new() });
+                }
                 let mut held = self.db.holds_for_community(community, blobs)?;
                 // Told now: none of these copies goes for a while.
                 self.note_claimed(community, &held, now_ms());
@@ -548,10 +573,26 @@ impl Core {
                 epoch,
             } => {
                 let mine = self.db.community_epoch()?;
+                if !self.serves(asker) {
+                    return Ok(CommunityResponse::Ids {
+                        epoch: mine,
+                        records: Vec::new(),
+                        more: false,
+                    });
+                }
                 let after = if *epoch == mine { *after } else { 0 };
-                let mut records =
-                    self.db
-                        .community_ids(community, *scope, after, MAX_IDS_PAGE + 1)?;
+                let mut records = match self.own_only() {
+                    Some(owner) => self.db.community_ids_by(
+                        community,
+                        *scope,
+                        after,
+                        MAX_IDS_PAGE + 1,
+                        Some(&owner),
+                    )?,
+                    None => self
+                        .db
+                        .community_ids(community, *scope, after, MAX_IDS_PAGE + 1)?,
+                };
                 let more = records.len() > MAX_IDS_PAGE;
                 records.truncate(MAX_IDS_PAGE);
                 Ok(CommunityResponse::Ids {
@@ -565,12 +606,23 @@ impl Core {
                     ids.len() <= MAX_GET_IDS,
                     "ask for at most {MAX_GET_IDS} records at once"
                 );
+                if !self.serves(asker) {
+                    return Ok(CommunityResponse::Records {
+                        records: Vec::new(),
+                    });
+                }
+                let owner = self.own_only();
                 let mut records = Vec::new();
                 let mut bytes = 0;
                 for id in ids {
                     let Some(obj) = self.db.community_servable(community, id)? else {
                         continue;
                     };
+                    if let Some(owner) = &owner
+                        && self.db.community_record_actor(id)?.as_ref() != Some(owner)
+                    {
+                        continue;
+                    }
                     let size = serde_json::to_vec(&obj)?.len();
                     if !records.is_empty() && bytes + size > MAX_GET_PAGE_BYTES {
                         break;
@@ -2242,27 +2294,37 @@ impl Core {
     /// Pushes one withdrawal to one peer, from the media endpoint: it's
     /// one endpoint, so the peer can take one at a time from it.
     async fn push_withdrawal(&self, due: &OutboxDue) -> Result<CommunityResponse> {
-        let media = self
-            .endpoints
-            .as_ref()
-            .and_then(|e| e.media.as_ref())
-            .context("no media endpoint to deliver from")?;
-        let conn = tokio::time::timeout(
-            network_wait(PULL_WAIT),
-            media
-                .endpoint
-                .connect(EndpointAddr::new(due.peer), COMMUNITY_ALPN),
-        )
-        .await
-        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
-        let answer = ask(
-            &conn,
+        self.ask_once(
+            due.peer,
             &CommunityRequest::Deliver {
                 community: due.community,
                 record: due.record.clone(),
             },
         )
-        .await;
+        .await
+    }
+
+    /// One request to `peer`'s media endpoint, from this node's, on a
+    /// connection of its own, and the answer.
+    async fn ask_once(
+        &self,
+        peer: EndpointId,
+        req: &CommunityRequest,
+    ) -> Result<CommunityResponse> {
+        let media = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .context("no media endpoint to ask from")?;
+        let conn = tokio::time::timeout(
+            network_wait(PULL_WAIT),
+            media
+                .endpoint
+                .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let answer = ask(&conn, req).await;
         conn.close(0u32.into(), b"done");
         answer
     }
@@ -3316,6 +3378,17 @@ impl Node {
                 record,
             })
             .await
+    }
+
+    /// Asks `peer`'s media endpoint one community request, from this
+    /// node's media endpoint, and returns the answer. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub async fn ask_community(
+        &self,
+        peer: EndpointId,
+        request: CommunityRequest,
+    ) -> Result<CommunityResponse> {
+        self.core.ask_once(peer, &request).await
     }
 
     /// Signs the owner's reactivation in `community` now if it's due, as a
