@@ -1,6 +1,6 @@
 # ADR 0049: Community threads and nested replies
 
-**Status:** Proposed, revised 2026-12-16 after the maintainer's review of the first draft. The review accepted the direction and asked for nine revisions; this version makes them, and [the table below](#what-the-review-changed) says where. Nothing here is built, and no number in it is measured. The spec for stage 6 of the [P12 build plan](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049). It carries out [Doc 25](../25-p12-5-thread-admission-and-nested-replies.md) and decisions 31 to 40 of [Doc 36](../36-p12-technical-thread-admission-and-replies.md), with **decision 35 amended by the maintainer** ([6.2](#62-replies)): a new subscriber takes part at once with emoji, and with text once a member's node has vouched for theirs. It would amend [ADR 0045](0045-community-records-and-sync.md) (§2.2 to §2.4: a sixth scope, how discussion is listed and fetched, when a new epoch is made), [ADR 0047 §4.5](0047-community-subscriptions-and-hosting.md#45-one-budget) (where discussion sits in the order of room) and [ADR 0048](0048-community-standing-and-sponsorship.md) in two places (what counts as work, and what a used sponsorship keeps). It changes nothing in how files are distributed. [Six choices](#choices-that-remain) remain the maintainer's.
+**Status:** Accepted (2026-12-16). The maintainer reviewed the first draft and asked for nine revisions ([the table below](#what-the-review-changed)), then decided the six choices that were left and asked for the clarifications made in this version ([Choices decided](#choices-decided)). Nothing here is built, and no number in it is measured. The spec for stage 6 of the [P12 build plan](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049). It carries out [Doc 25](../25-p12-5-thread-admission-and-nested-replies.md) and decisions 31 to 40 of [Doc 36](../36-p12-technical-thread-admission-and-replies.md), with **decision 35 amended by the maintainer** ([6.2](#62-replies)): a new subscriber takes part at once with emoji, and with text once a member's node has vouched for theirs. It amends [ADR 0045](0045-community-records-and-sync.md) (§2.2 to §2.4: a sixth scope, how discussion is listed and fetched, when a new epoch is made), [ADR 0047 §4.5](0047-community-subscriptions-and-hosting.md#45-one-budget) (where discussion sits in the order of room) and [ADR 0048](0048-community-standing-and-sponsorship.md) in three places (what counts as work, what a used sponsorship keeps, and which expired vouchers a node may trim), each as its part is built. Until then those records describe the code as it is. It changes nothing in how files are distributed.
 
 ## How to read this record
 
@@ -9,7 +9,7 @@ Stage 6 lets a community talk: an author places a post in a community, and subsc
 - **[Foundations](#60-foundations)** (6.0a to 6.0i) are what has to be decided before any stage 6 code: what a node must keep and what may go, how much room talk may take and from whom, what a node holds when it holds part of a discussion, how sync lists it, how deletes keep working, and what earns standing.
 - **[The stage's own parts](#61-placements-and-receipts)** (6.1 to 6.6) are the records and rules Doc 42 lists, written on those foundations.
 
-[What changes in the code that exists](#what-changes-in-the-code-that-exists) lists every change to sync, to which records are let in, and to storage, each with the reason for it. No stage 6 code is written before this record is accepted, and none of it is merged before stage 4.6 is.
+[What changes in the code that exists](#what-changes-in-the-code-that-exists) lists every change to sync, to which records are let in, and to storage, each with the reason for it. This record is accepted. Stage 6's code keeps its place in the [order of building](#order-of-building): after stage 4.6 is accepted and the cleanup is merged.
 
 The aim throughout is to reuse what exists: the checking path, the pending table, pulls, the voucher check, the tombstone table, the budget's order of room. Where something new is needed it's named as new.
 
@@ -23,7 +23,7 @@ Each is an aim the measured run (6.5) has to test.
 
 1. **Kim can take part at once, and in words once her node has worked for a member's.** She subscribed today and has no standing. Her reactions and emoji replies reach other subscribers while Alice's node and every moderator's node are off. When one recognized member's node has vouched for hers, her text replies are taken everywhere, and nobody approved anything.
 2. **Every node shows the same conversation from the same records.** Whatever order they arrived in, and after a restart, a reply sits under the reply it answered, and a closed thread holds the same replies.
-3. **What an author deletes is gone, and what answered it stays.** The deleted text or post leaves every node that learns of the delete and doesn't come back there. The replies under it keep their place, through deletion, withdrawal and return.
+3. **What an author deletes is gone, and what answered it stays.** The deleted text or post leaves every node that learns of the delete, and doesn't come back there while the node remembers the delete. The replies under it keep their place, through deletion, withdrawal and return.
 4. **Talk can't be used to take a community away, or to earn standing.** No one identity, and no number of free identities, takes room from members' discussion, from files, or from the records a community is checked by. None of them pauses a community, and none earns a day's work by writing.
 5. **A node that keeps part of a discussion says so.** It's never shown as behind for what it chose not to keep. A newcomer reads the recent discussion without listing the community's whole history, and can fetch older threads a page at a time.
 6. **A placement legitimately made stands.** Nothing its author or sponsor signs later, whatever date they give it, takes it back. One made after the authority behind it ended doesn't count.
@@ -59,6 +59,8 @@ The maintainer's nine points of 2026-12-16, and where this version answers each.
 | 7. No fixed end date that lets deleted text back; bounded protection with its limits said; any eligible node carries a post's own signed delete; the conversation survives | [6.0g](#60g-deletes), [6.3](#63-deletion-withdrawal-and-closing) |
 | 8. No evidence of discussion becomes an essential obligation without bound; safe before stages 7.3 and 12; moderators' and founders' part kept; the fixture note kept | [6.0a](#60a-stage-6-adds-nothing-essential), [6.0c](#60c-what-a-node-keeps), [What stage 6 keeps](#what-stage-6-keeps-and-what-bounds-it) |
 | 9. Proportionate; existing mechanisms reused; only what prevents building is raised | Throughout; [what was found](#found-while-revising) |
+
+The six choices that revision left were decided the same day: [Choices decided](#choices-decided).
 
 ### Found while revising
 
@@ -101,7 +103,9 @@ Both are **kept with** the record. A node serves a stage 6 record only together 
 
 **What stage 6 doesn't keep: the chain behind a voucher.** A voucher is proved by its issuer's vouchers, and theirs, back to founding. Those are standing's, kept and trimmed by ADR 0048's rules, and a node that has checked a voucher keeps its verdict as it does now. Stage 6 asks nothing of that chain that stage 5 doesn't already ask for today's members. What that means for a node that joins late is a [stated limit](#stated-limits).
 
-**Two sentences of ADR 0048's rules for keeping vouchers change.** "A voucher is kept while anything in effect depends on it: a valid voucher, a live Writer recognition or a used sponsorship" loses the used sponsorship, and "from stage 6 a placement that names it keeps it the same way" becomes: a placement needs its sponsorship until it's confirmed, and keeps nothing essential.
+**The proof stays beside what it proves.** A reply or a receipt is checked at its own signed date, so a voucher that expires later takes nothing from a record signed while it was valid ([6.2](#62-replies)). For that to stay checkable, a voucher that a held reply or receipt names isn't removed when standing trims expired vouchers for room. From then on it's kept with the record that names it: counted where that record is counted, no longer essential, and gone with the last of them.
+
+**ADR 0048's rules for keeping vouchers change in three places.** "A voucher is kept while anything in effect depends on it: a valid voucher, a live Writer recognition or a used sponsorship" loses the used sponsorship. "From stage 6 a placement that names it keeps it the same way" becomes: a placement needs its sponsorship until it's confirmed, and keeps nothing essential. And the trimming of expired vouchers passes over one that a held reply or receipt names, as above.
 
 #### 6.0b Small signed records, and content that can be taken away
 
@@ -120,7 +124,7 @@ Two rules, accepted on review, give every node a thread it can show whole withou
 - **A node holds a reply only together with its parent,** and so with everything above it up to the top of its thread. Every reply a node holds can be placed, and is checked against the parent it really names. A reply whose parent the node won't take isn't taken either.
 - **A node lets a reply go only when it holds no reply to it.** Threads shrink from their tips. What's left is always a thread with its top on.
 
-**Long chains get the ordinary safeguards and nothing more.** One person answering themselves a thousand times is rare, and nothing here is built around it. What applies to it is what applies to every reply: the day's limit per author (6.0e), so a member's chain of a thousand takes ten days and a newcomer's a hundred; its author's part of the room (6.0d); letting go tip first; and a path fetched 100 records a page, at most 10 pages for one reply in a round, with a reply on a longer path waiting in the pending table within its limits. No depth is invalid (decision 34). A reply's ID is the hash of bytes that contain its parent's ID, so a reply can't be its own ancestor and no check for cycles is needed.
+**Long chains get the ordinary safeguards and nothing more.** One person answering themselves a thousand times is rare, and nothing here is built around it. What applies to it is what applies to every reply: the day's limit per author (6.0e), so a member's chain of a thousand takes ten days and a newcomer's a hundred; its author's part of the room (6.0d); letting go tip first; and a path listed 100 entries a page, at most 10 pages for one community and peer in a pull, whatever number of replies they're for (6.0f). A reply whose path isn't walked inside its 20 minutes in the pending table is passed and offered again. Nothing else is built for long paths: no second store, index or summary of a thread's ancestry. No depth is invalid (decision 34). A reply's ID is the hash of bytes that contain its parent's ID, so a reply can't be its own ancestor and no check for cycles is needed.
 
 **The horizon.** A node doesn't keep a community's whole discussion unless it has the room.
 
@@ -131,7 +135,7 @@ Two rules, accepted on review, give every node a thread it can show whole withou
 
 **Older discussion is fetched a page at a time** (6.4). Opening an older thread brings its first 100 records, and reading on brings the next 100, each page only if there's room for it. What comes this way counts as opened.
 
-**A moderator's or founder's node keeps the whole discussion while it has room** (Doc 36, decision 36: "moderators prioritize complete discussion records"). It sets no horizon when it joins and lists discussion from the start, so it's where older threads can be fetched from. Its owner's budget still binds it: when room runs short it follows the same rules as any node, and tells its owner that the community's whole discussion no longer fits. In stage 6 a moderator is a founder, as in stage 5.
+**A moderator's or founder's node keeps the whole discussion while it has room** (Doc 36, decision 36: "moderators prioritize complete discussion records"). It sets no horizon when it joins and lists discussion from the start, so it's where older threads can be fetched from. Its owner's budget still binds it, and so does the split with files at half (6.0d): when room runs short it follows the same rules as any node, its horizon moving forward as any node's does, and tells its owner that the community's whole discussion no longer fits. In stage 6 a moderator is a founder, as in stage 5.
 
 **Placements are not behind the horizon.** A node lists every placement, as it lists every post's record now. So it knows every thread that exists, and distribution knows every file, exactly as today. Trimming them by age is stage 12's history retention.
 
@@ -173,15 +177,21 @@ ADR 0047's order of room (2026-12-11) gains one place and changes nothing above 
 
 Signing limits don't stop Mallory: her node isn't honest. So **every receiving node enforces the limits below on what it takes in.** They decide what a node **holds**, never whether a reply is **valid**. A reply not taken for a limit is not bad data: it costs its sender no standing, and the node doesn't call it invalid.
 
-- **An emoji reply is at most 128 bytes** (provisional) of emoji and nothing else ([6.2](#62-replies) says how that's checked). Anyone with a declaration may send one.
+- **An emoji reply is at most 128 bytes** (provisional) of emoji and ordinary spacing, and nothing else ([6.2](#62-replies) says how that's checked). Anyone with a declaration may send one.
 - **A text reply is at most 4,000 bytes,** as an ordinary reply's (ADR 0028). Text only (Doc 42). Its basis must show that a recognized member's node has vouched for its author's (6.2).
 - **Per author, per community, per UTC day by the reply's signed date:** 100 replies from a recognized member, 10 from anyone else, emoji and text together (provisional). The first to arrive are taken. An honest node signs within the same limits, so for an honest author every node holds the same replies. Only a dishonest author's surplus differs from node to node, and replies to the surplus live only where it does.
 - **A reply dated more than 10 minutes ahead of the node's clock isn't taken,** so nobody spends tomorrow's allowance today. A reply dated at or before the horizon isn't taken unless it's context or its thread was opened.
 - **Which limit applies is read from the reply itself:** its basis, checked at its signed date. It's the same on every node that holds the same records.
 - **Deletes aren't counted.** A delete is taken only with the record it deletes (6.0g), so there's never more of them than replies.
-- **The pending table's limits stay** (1,000 on the node, 200 a community, 20 minutes).
 
-What this leaves Mallory, with any number of free identities: emoji only, a tenth of discussion's half on each node, where she crowds other newcomers and nobody else.
+**The work discussion asks of a node is bounded on the whole node and in each community.** These are limits the code has today, applied to discussion's requests. All are provisional.
+
+- **Serving.** `path` and `thread` (6.0f) are requests in the same connections as `ids` and `get`, under the same limits: 16 pulls served at once on the whole node, 256 requests in one connection, 20 seconds a request, and a `get` page of at most 100 records and 256 KiB.
+- **Asking.** In one pull of one community from one peer: 10 pages of `ids`, as now, and 10 pages of `path`, whatever number of replies they're for.
+- **Waiting.** The pending table's limits stay: 1,000 records on the node, 200 a community, 20 minutes.
+- **Older history.** A node fetches it only when its owner opens a thread, a page of 100 at a time as she reads (6.4), and holds it inside half of discussion's room (6.0d). A moderator's or founder's node, which lists from the start, does that at a pull's ordinary pace.
+
+What this leaves Mallory, with any number of free identities that no member's node has vouched for: emoji only, a tenth of discussion's half on each node, where she crowds other newcomers and nobody else.
 
 #### 6.0f Sync for discussion
 
@@ -190,7 +200,7 @@ Sync stays pulls only, every 3 minutes, 10 pages a community and peer. Five thin
 1. **A sixth scope, `discussion`,** for replies and their deletes. It's pulled after content and before discovery. Placements, receipts and sponsorships stay in content, listed in full.
 2. **`ids` for discussion takes `since`:** the peer lists only replies dated after it, and deletes of such replies. Kim's node sends its horizon. Each entry gives the record's author and date as well as its ID and kind, so a node passes by what it won't take, over a limit or before its horizon, without fetching it. A flood then costs a node a line of a list for each record it passes by, not a fetch of up to 4,000 bytes.
 3. **`get` answers carry content:** for each structure record the peer holds live, its text or post. For a deleted one, its delete instead.
-4. **Two new requests.** `path { community, record }` gives the records from `record`'s parent up to the top of its thread, nearest first, at most 100 a page. It replaces asking for a missing parent one level a round. `thread { community, thread, after }` lists one thread's records whatever their date, 100 a page, in the order the peer stored them, so each page can be shown as it comes.
+4. **Two new requests.** `path { community, record }` lists the records from `record`'s parent up to the top of its thread, nearest first, at most 100 a page, each entry as `ids` gives it. Kim's node reads on until it meets a record it holds, then fetches the ones it lacks from that end down, so every record it stores has its parent already and only the one reply waits. It replaces asking for a missing parent one level a round. `thread { community, thread, after }` lists one thread's records whatever their date, 100 a page, in the order the peer stored them, so each page can be shown as it comes.
 5. **The cursor passes five things and waits for two.** It moves past a record that was stored, refused for good, not taken for a limit, outside the horizon, or still without its evidence when its 20 minutes in the pending table end. It stops before one still waiting or not yet fetched. None of the five marks the community behind.
 
 **A reply nobody can check here is passed, not waited for.** Unknown isn't invalid, and it isn't a reason to stop either. A reply whose evidence a peer can't supply is passed in that peer's list, offered again by the next peer's, and asked for again when its thread is opened. Without this, one such reply would hold up everything after it in a peer's list for good.
@@ -205,7 +215,7 @@ What's left is the limit sync has always had: a node whose every peer lies learn
 
 **Removals make no new epoch.** All seven places that make one today are removals, and from reading the code none of them needs it:
 
-| Where a new epoch is made today | Proposed |
+| Where a new epoch is made today | From stage 6 |
 | --- | --- |
 | Ordinary records removed for room: `remove_ordinary_records`, and making room when a record is taken in (`db/community.rs`) | None |
 | A community paused for room | None |
@@ -223,14 +233,16 @@ This is read in the code, not shown. The change is its own PR, made only after t
 
 **A delete takes the content and leaves the record** (6.0b). ADR 0045's rule that deletes win is kept.
 
-- **A delete of a structure record is fetched together with that record.** The peer holds both, lists both, and sends both. Jo's node checks the delete against the record's author there and then. It stores the record and the delete and never the content.
+- **A delete of a structure record is fetched together with that record.** The peer holds both, lists both, and sends both. Jo's node checks the delete against the record's author, or against its proof (below), there and then. It stores the record and the delete and never the content.
 - **While a node holds the record, it holds the delete with it:** counted as discussion, let go with it, tips first. It isn't essential. Today every delete is; that stays true for every other kind.
 - **When a node lets the record go, or never wanted it, it keeps a tombstone:** the record's ID and its author, in the table that exists (`community_tombstones`). If a peer that hasn't heard of the delete offers the record later, its content isn't taken.
 - **A delete travels to nodes whose cursors have passed its record,** as now: it gets its own, later place in each node's list.
 
-**A tombstone has no end date.** The first draft ended them after 30 days, which would have let a node that knew of a delete take the deleted text back from a peer that didn't. Instead they're bounded by room: **tombstones take at most a tenth of discussion's room** (provisional), newcomers' tombstones inside the newcomers' part, and past that the oldest go first. Counted at 192 bytes as today, a tenth of 100 MB is about 50,000 of them. Where that protection ends is a [stated limit](#stated-limits).
+**A tombstone has no end date.** The first draft ended them after 30 days, which would have let a node that knew of a delete take the deleted text back from a peer that didn't. Instead they're bounded by room: **tombstones take at most a tenth of discussion's room** (provisional), newcomers' tombstones inside the newcomers' part, and past that the oldest go first. Counted at 192 bytes as today, a tenth of 100 MB is about 50,000 of them.
 
-**A post's own signed delete is carried by any member's node that has it.** Alice deletes a post with the ordinary delete (ADR 0019), which goes to her followers. The community `delete` gains one optional field, `proof`:
+This is accepted for development, with the limit it has. A node that lets a tombstone go for room no longer knows of that delete, and a peer that's out of date can then bring the deleted text back to it, until the delete arrives again. That's a [stated limit](#stated-limits), and closing it belongs to stage 12's history retention, before any public release.
+
+**A post's own signed delete is carried by any node that has it.** Alice deletes a post with the ordinary delete (ADR 0019), which goes to her followers. The community `delete` gains one optional field, `proof`:
 
 ```text
 delete {
@@ -240,11 +252,15 @@ delete {
 ```
 
 - **Alice's node** writes a community delete of each placement of the post, signed by her, with no proof. That's the author's own, as today.
-- **Any recognized member's node that holds her ordinary delete and a placement of that post** writes a community delete of the placement, signed by its owner, with her signed delete as the proof. It does so by itself, as a node signs receipts. A node takes it when the proof is a valid delete of the placement's post, signed by the identity that signed the placement.
-- Either way it's an ordinary community delete from there on: it's listed, fetched, and wins, and one that arrives before its placement follows today's rule (kept when its signer is the founder or a member). A node keeps one delete for a placement, the lowest ID.
+- **Any node in the community that holds her ordinary delete and a placement of that post,** and no delete of that placement yet, writes a community delete of the placement with her signed delete as the proof. It does so by itself. Whether its owner is a member, a newcomer, or has never written there makes no difference.
+- **The proof decides, and nothing about the carrier is checked.** A node takes a carried delete when the proof is a valid delete of the placement's post, signed by the identity that signed the placement. The carrier deletes nothing: it delivers Alice's own decision. So a carried delete counts as Alice's wherever her own would. It takes the placement out of the live records, and its tombstone is under her identity.
+- **A carrier signs with a key made for that one record,** not with its owner's identity, as a viewing endpoint uses a key of its own. Signed by Kim, the record would tell everyone that she subscribes and that her node had Alice's delete, and nothing reads the signer anyway.
+- **A node keeps the first delete of a placement it takes** and passes any other by: they all say the same thing. Nodes may hold different ones, with the same effect on each.
 - A node that holds Alice's ordinary delete stops showing and serving the post at once, whether or not a community delete has reached it.
 
-**Deletes that arrive before their records** are then four cases, each kept. A delete of another kind (a sponsorship can't be deleted; a fixture note can) keeps ADR 0045's rule. A community delete of a placement, the author's or a carried one: the same rule, and when the placement comes its post is never fetched or shown. An ordinary delete of a post that a node holds when a placement of that post arrives: the same result. A tombstone, then the record with its text from a peer that's out of date: the record is stored, the text never.
+**Keeping carriers to recognized members wouldn't make the safeguard for early deletes simpler,** so that limit isn't taken. The safeguard (next) is untouched, and a carried delete doesn't lean on it: an honest peer holds a placement's delete only with the placement, and sends both. Members only would have added a check instead. The store knows who is a member now, not who was one at a record's date, so every node would have had to check the carrier's standing by a named basis, as a receipt's witness is checked, for a record its proof already decides.
+
+**Deletes that arrive before their records.** ADR 0045's rule stays for the founder and members: their early delete is kept, and when its record comes that record is never live. A delete from anyone else that's offered before its record, a newcomer's own or a carried one, waits for the record as a record waits for its evidence, within the pending table's limits. If the record doesn't come the delete is passed, not refused, and the next list that offers the record offers its delete with it. An ordinary delete of a post that a node holds when a placement of that post arrives: the post is never fetched or shown. A tombstone, then the record with its text from a peer that's out of date: the record is stored, the text never.
 
 **One defect in today's code is closed by this, and needs a test either way.** A delete that arrives before its target from someone who is neither founder nor member is refused, and a refused record is passed for good: that peer's list never offers it again. With only members writing content it can't be refused wrongly today. With subscribers writing it would be, if their deletes were still checked without their targets. They no longer are. A node test will hold the case: Kim, a newcomer, deletes her reply; Jo's node is offered the delete before it has the reply; the text is never shown on Jo's node.
 
@@ -268,7 +284,7 @@ A node can't know of replies no peer listed to it, so it never says a thread is 
 ADR 0048's rules for work that was requested, needed and checked are kept. Two things are said so they stay true once subscribers write.
 
 - **Writing earns no standing.** A reply, a reaction or a placement is a social contribution. None of them counts toward a voucher, as a record's own author earns nothing for serving it today.
-- **Carrying a newcomer's reply, or a declaration, is never a day's work.** Carrying a recognized member's reply is, as carrying any member's record is now. A need that free identities can make for nothing isn't a need the community has. Without this rule Mallory earns standing by serving her own identities' replies to members' nodes ([found while revising](#found-while-revising)).
+- **Carrying a record that no recognized member's standing is behind is never a day's work:** a newcomer's reply or its delete, a declaration, a carried delete. Carrying a recognized member's reply is, as carrying any member's record is now, and so is carrying a placement, which a Writer or a sponsor answers for. Which a reply is, is read from its own basis, never from the part of the room it's counted in. A need that free identities can make for nothing isn't a need the community has, and activity made up for the purpose must not make a working relationship. Without this rule Mallory earns standing by serving her own identities' replies to members' nodes ([found while revising](#found-while-revising)).
 
 So what Kim's node does to open text for her is what earns standing today: it serves members' nodes records and files they lacked, including members' replies.
 
@@ -336,7 +352,7 @@ reply {
 
 **Decision 35, as the maintainer amended it on 2026-12-16.** A new subscriber takes part at once, through reactions and emoji-only replies at any depth: the standard emoji and their combinations, not a short list of buttons. Text replies open by themselves once the subscriber has enough verified working relationships, without Reader membership, a moderator's approval, a waiting period or a number of posts. What they write earns no technical standing (6.0i).
 
-**How that's built from what exists.** The only public, checkable statement of verified work is the voucher: a member's node signs one when Kim's node has served it something it needed, on three days in thirty (ADR 0048 §5.2). A recognized member has two, from different issuers. So the one level below membership that the records can already show is **one valid voucher**, and that's what opens text (provisional; [choice 1](#choices-that-remain)). A reply says what its author had by naming it, as a voucher names its issuer's basis and a sponsorship its sponsor's:
+**How that's built from what exists.** The only public, checkable statement of verified work is the voucher: a member's node signs one when Kim's node has served it something it needed, on three days in thirty (ADR 0048 §5.2). A recognized member has two, from different issuers. So the one level below membership that the records can already show is **one valid voucher**, and that's what opens text ([choice 1](#choices-decided); the number is provisional). A reply says what its author had by naming it, as a voucher names its issuer's basis and a sponsorship its sponsor's:
 
 | The reply's basis shows, at its signed date | It may carry | A day's limit | Its part of the room |
 | --- | --- | --- | --- |
@@ -347,11 +363,19 @@ reply {
 - **It's the existing check.** `basis_check` reads the named vouchers at the reply's date and is asked for one issuer or two. A named voucher that isn't here yet leaves the reply waiting, not refused. A basis that fails with everything known is refused.
 - **It isn't a standing.** Nothing is derived or stored about Kim, no roster lists her, and it gives her no right but this one. It's a fact about each reply, read from the reply.
 - **It's automatic.** Kim's node names her vouchers when she has them. Until then the app says text opens when a member's node has vouched for hers.
-- **It lasts with the voucher.** A voucher is valid for 30 days and renewed while the work goes on. If Kim's node stops serving, her replies go back to emoji. What she wrote stays.
+- **What opens text lasts with the voucher.** A voucher is valid for 30 days and renewed while the work goes on. If Kim's node stops serving, her new replies go back to emoji.
 
-**Emoji only, checked by a table.** `osp-proto` holds a fixed table of emoji characters: Unicode's pictographs (78 ranges in its Emoji 15.1 data, which include the places Unicode has reserved for future emoji and no letter or digit), skin tones, flag letters, and the joining characters that combine them. A reply with no basis is taken only when every character of its text is in the table and at least one is a pictograph. The twelve keycaps (a digit, `#` or `*` in a box) are allowed only whole. There's no list of approved sequences and no new dependency. Every node must use the same table, so it changes only with the protocol. The review asked for any substantial technical hurdle to be named: I found none.
+**A reply is judged at its own signed date, and stays judged.** `basis_check` reads each voucher a reply names at the reply's date, not at today's. So a voucher's expiry, and its author lapsing, leaving or losing standing later, change nothing for a reply signed while the voucher was valid. The vouchers a reply names are kept with it past their 30 days (6.0a), and a node keeps the verdict it reached. The check has three answers, and the third is not the second:
 
-**A reaction is an emoji reply.** The app shows a single emoji that nothing answers as a reaction on what it answers. That's how it's drawn, not another record: there's no separate emoji protocol. Taking a reaction back is deleting that reply.
+- **It holds:** the reply is taken, for good.
+- **It fails with everything known:** the reply is refused.
+- **Proof is missing:** the reply is unknown on that node. It isn't shown there, isn't refused, isn't bad data, and costs nobody standing. It's passed in that peer's list (6.0f) and taken when the proof comes.
+
+**Emoji only, checked by a fixed table.** `osp-proto` holds a table of characters: Unicode's pictographs (78 ranges in its Emoji 15.1 data, which include the places Unicode has reserved for future emoji and no letter or digit), skin tones, flag letters, the two joining characters that build compound emoji, and ordinary spacing, which is the space and the line break. A reply with no basis is taken only when every character of its text is in the table and at least one of them is something to see, not spacing or a joiner. Fifteen sequences that need other characters are allowed only whole: the twelve keycaps (a digit, `#` or `*` in a box) and the three flags Unicode builds from tag characters (England, Scotland and Wales). So compound emoji pass as they're typed: families, professions, skin tones, flags.
+
+Checked with a script against Unicode's own test list for Emoji 15.1: all 5,034 entries pass and the longest is 35 bytes, while letters, digits, other kinds of space and loose tag characters don't pass. There's no list of approved emoji and no new dependency. Every node must use the same table, so it changes only with the protocol. No substantial technical hurdle was found. The check stays this size: it bounds what a newcomer can send, and doesn't judge what a row of symbols means ([stated limits](#stated-limits)).
+
+**A reaction is an emoji reply.** The app shows a single emoji that nothing answers as a reaction on what it answers. That's how it's drawn, not another record: there's no separate emoji protocol. Taking a reaction back is deleting that reply. Ordinary likes ([ADR 0038](0038-likes-and-activity.md)) are unchanged: a like still goes only to the post's author's node, is never published, and is no part of a community's discussion.
 
 **Who may reply** is anyone who subscribed: the reply names its author's declaration, which must be by the same identity, in the same community, and dated at or before the reply. Members name theirs too.
 
@@ -368,11 +392,20 @@ reply {
 - **Kim deletes her reply:** 6.0g. Her text goes; the record stays and shows "[Deleted]"; what answered it stays under it.
 - **Alice deletes her post:** 6.0g. Every node that learns of it stops showing and serving the post and lets go of the placement's holds on its files. Files another placement or a follower relationship still holds are untouched, as now. The top of the thread shows "Original post deleted by author", and the discussion goes on. Nothing brings the post back: once a placement of it is deleted, no placement in that thread shows it (decision 40).
 - **Alice withdraws a placement** with `placement_withdrawal { placement }`: this community only, and the same effect there, shown as "Original post withdrawn". She puts it back with a new placement naming the withdrawal in `after`: the same thread, fresh authority, fresh receipts (decision 40). Her placements and withdrawals in a thread are a chain, read as ADR 0048 reads leaving and rejoining: each link checked against the one it names, and a fork settled by the lowest ID. The post is shown when the chain ends in a placement, and that placement, or one before it back to the last withdrawal, counts. A chain holds at most 16 links (provisional); past that it stays as it is.
-- **A moderator closes a thread** with `thread_closure { thread, after }` and reopens it with `thread_reopening { closure }`, in the moderation scope, which opens for these two kinds. `after` names the reopening a second closure follows, so these are a chain too. In stage 6 a moderator is a founder, as in stage 5; stage 10 brings the full rules, and hiding and removing.
+- **A moderator closes a thread** with `thread_closure { thread, after }` and reopens it with `thread_reopening { closure }`, in the moderation scope, which opens for these two kinds. `after` names the reopening a later closure follows. In stage 6 a moderator is a founder, as in stage 5; stage 10 brings the full rules, and hiding and removing.
 
-**A closed thread takes the replies dated before the closure, and no others.** The closure's own signed date is the cut. A reply dated before it is in, on every node, whenever it arrives: what was said before the closure survives a slow delivery (decision 39). A reply dated at or after it is out, on every node: a node that took one before it heard of the closure lets it go when the closure comes. After a reopening, replies dated from the reopening on are in again. So nodes that hold the same records hold the same thread, and when each record reached them plays no part.
+**A closed thread takes the replies dated before the closure, and no others.** The closure's own signed date is the cut. A reply dated before it is in, on every node, whenever it arrives: what was said before the closure survives a slow delivery (decision 39). A reply dated at or after it is out, on every node: a node that took one before it heard of the closure lets it go when the closure comes. After a reopening, replies dated from the reopening on are in again.
 
-The first draft cut by when a node had held the closure for 72 hours, which made nodes disagree for good by when the closure reached them. The cost of the new rule is that the cut trusts the reply's date: see [stated limits](#stated-limits) and [choice 4](#choices-that-remain).
+**The history of closing and reopening is read from the records alone,** the way ADR 0048 reads leaving and rejoining. The reader exists (`chain` in `osp-proto/src/standing.rs`) and is made to serve a thread's links, by any moderator, as it serves one identity's.
+
+- A closure that names nothing starts the chain. Each link after it names the one before, is of the other kind, and is dated later.
+- Where two links name the same one, or two closures name nothing, the lowest ID counts. The other counts for nothing, and so does whatever names it.
+- **A reply is out when the last link dated at or before it is a closure.** That's the whole rule. It reads the reply's signed date and the links' signed dates, and nothing else.
+- A reply under one that's out isn't held either, as no reply is held without its parent (6.0c).
+
+So nodes that hold the same records hold the same thread, whatever order the records came in and whenever each arrived. A node reads the chain again when a link arrives. What it holds that's now out, it lets go. When a link lets in replies that were out, it lists the community's discussion again from its horizon, so those it passed by are offered again.
+
+The first draft cut by when a node had held the closure for 72 hours, which made nodes disagree for good by when the closure reached them. The cost of the new rule is that the cut trusts signed dates, which can be set back: see [stated limits](#stated-limits). It's accepted as the first implementation ([choice 4](#choices-decided)), and acting on deliberate abuse is stage 10's.
 
 ### 6.4 Reading
 
@@ -388,15 +421,15 @@ Report: `docs/testing/p12-threads.md`. Its marks are written after exploratory s
 | Aim | Part |
 | --- | --- |
 | 1 | Newcomers react and reply with the author's and every moderator's node off; a newcomer's text is taken from the day one member's node vouches for hers, and not before |
-| 2 | Replies delivered out of order, twice, and across restarts; a closure that reaches nodes at different times; every node derives the same tree |
-| 3 | Deletes that arrive late, first, and from a peer that's out of date; a post's own delete carried in by a member's node with its author's off; a deleted, a withdrawn and a returned root keep their replies |
+| 2 | Replies delivered out of order, twice, and across restarts; a closure that reaches nodes at different times; a closure, a reopening and a second closure in every order; every node derives the same tree |
+| 3 | Deletes that arrive late, first, and from a peer that's out of date; a post's own delete carried in by a newcomer's node with its author's off; a deleted, a withdrawn and a returned root keep their replies |
 | 4 | One identity flooding; a thousand free identities flooding; chains thousands deep and replies thousands wide; what honest members' discussion and files lose (the aim is: nothing); free identities serving each other's replies earn no day's work |
 | 5 | A small budget in a busy community: the horizon moves, nothing is shown as behind; a newcomer's time to read the last 30 days; an older thread fetched in pages |
 | 6 | A placement and a withdrawal racing; a backdated sponsorship; a witness with old news; receipts that come days late; too few witnesses; two colluding witnesses, recorded as the stated limit it is |
 | 7 | The stage 4.6 distribution marks and ADR 0028's reply tests, unchanged |
 | 8 | A visitor's reads leave no public identity on any node's records |
 
-Measured alongside: bytes a new reply and a reaction cost each node, how long a reply takes to reach 95% of subscribers, the pending table under missing parents, essential bytes before and after (the aim is: the same), and how many days a newcomer's node takes to earn its first voucher.
+Measured alongside: bytes a new reply and a reaction cost each node, how long a reply takes to reach 95% of subscribers, the pending table under missing parents, essential bytes before and after (the aim is: the same), and how many days a newcomer's node takes to earn its first voucher, in a busy community and in a quiet one where members' nodes lack little.
 
 ### 6.6 The app
 
@@ -415,7 +448,7 @@ Added to ADR 0045's table.
 | `participation` | membership | the founding record | none | the subscriber | by ID, as evidence of a held reply; never listed |
 | `thread_closure`, `thread_reopening` | moderation | the founding record; the moderator's office; the link it names | none | a moderator | anyone |
 
-`delete` is allowed for a reply, by its author; for a placement, by its author, or by a recognized member with the post's own signed delete as proof. It's refused for a receipt, a placement withdrawal, a closure and a reopening.
+`delete` is allowed for a reply, by its author; for a placement, by its author, or by anyone with the post's own signed delete as proof. It's refused for a receipt, a placement withdrawal, a closure and a reopening.
 
 ## What stage 6 keeps, and what bounds it
 
@@ -428,9 +461,9 @@ Everything stage 6 adds to a node's store, in one place.
 | Its receipts, and the vouchers they name | Ordinary, with the placement | 4 receipts, 8 vouchers each | With the placement |
 | Its authority: a sponsorship, its author's bases | As today | Needed until the placement is confirmed, or 72 hours | By stage 5's own rules |
 | A closure or reopening | Ordinary, with its thread | Only a moderator writes one | With the thread's placement |
-| A carried delete of a post | Ordinary, with its placement | One kept a placement | With the placement |
+| A delete of a placement, its author's own or carried | Ordinary, with its placement | One kept a placement | With the placement, leaving a tombstone |
 | A reply and its text | Discussion | The limits of 6.0e; the parts of 6.0d | Tips first |
-| A declaration, and the vouchers a reply names | Discussion, counted once | One declaration and 8 vouchers an author | With that author's last reply here |
+| A declaration, and the vouchers a reply names, past their expiry too | Discussion, counted once | One declaration an author; 8 vouchers a reply, shared by every reply that names them | With the last reply here that names them |
 | A reply's delete | Discussion, with its record | One a reply | With the record, leaving a tombstone |
 | A tombstone | Discussion | A tenth of discussion's room | Oldest first |
 
@@ -442,69 +475,88 @@ Every change to sync, to what's let in, and to storage that stage 6 needs from c
 
 | # | Change | Where | Why |
 | --- | --- | --- | --- |
-| 1 | Links from stage 6's kinds make nothing essential; what such a record names is kept with it | `ESSENTIAL`; `community_deps` | 6.0a |
+| 1 | Links from stage 6's kinds make nothing essential; what such a record names is kept with it; trimming expired vouchers passes over one a held reply or receipt names, which is then not essential | `ESSENTIAL`; `community_deps`; `trim_voucher_chain` | 6.0a |
 | 2 | `participation` is essential only when it's the owner's own; a delete of a reply or a placement isn't essential | `ESSENTIAL`, `REMAINS` | 6.0a, 6.0g |
 | 3 | Removals make no new epoch; letting discussion go doesn't reset the node's own cursors | `next_epoch`'s seven callers; `reset_cursors` | 6.0f |
 | 4 | The budget asks each domain what it can let go; standing's voucher upkeep moves behind the same questions | `community_budget.rs`, `db/community_budget.rs`, standing's trimming | 6.0d; Doc 43's review |
-| 5 | `ids` takes `since` and lists author and date as hints; `get` carries content; `path` and `thread` | `osp/community/0`; `community_ids` | 6.0f |
-| 6 | The cursor passes records not taken for a limit, the horizon, or evidence that didn't come, without marking behind; a delete is fetched with its record | `Pull::run`, `fetch_lacking`, `cursor_after` | 6.0f, 6.0g |
+| 5 | `ids` takes `since` and lists author and date as hints; `get` carries content; `path` and `thread`, under the limits requests have now | `osp/community/0`; `community_ids` | 6.0e, 6.0f |
+| 6 | The cursor passes records not taken for a limit, the horizon, or evidence that didn't come, without marking behind; a delete is fetched with its record, and one from anyone but the founder or a member that comes first waits for it | `Pull::run`, `fetch_lacking`, `cursor_after`; `eligible` | 6.0f, 6.0g |
 | 7 | A structure record that was deleted is still served, without its content | `SERVABLE` | 6.0b |
 | 8 | Declarations are served by ID as evidence | `OWN_ONLY`, `SERVABLE` | 6.2 |
 | 9 | Limits on intake by author and day; the parts of discussion's room; the split with files; opened files' half counted after discussion | the checking path; the budget | 6.0d, 6.0e |
 | 10 | Tombstones for discussion: when each was made and in which part; bounded by room, with no end date | `community_tombstones` | 6.0g |
 | 11 | The moderation scope opens for two kinds; the viewing endpoint answers community reads | `SERVABLE`; the viewing endpoint | 6.3, 6.4 |
-| 12 | A newcomer's reply, and a declaration, credit no day's work | where a served record is credited: `note_work`'s callers in `community.rs` | 6.0i |
+| 12 | A newcomer's reply or its delete, a declaration and a carried delete credit no day's work | where a served record is credited: `note_work`'s callers in `community.rs` | 6.0i |
 | 13 | A basis can be asked for one issuer as well as two, and may name one voucher | `basis_check`, `check_basis` in `osp-proto/src/standing.rs` | 6.2 |
-| 14 | `delete` gains `proof`; a member may delete a placement with the post's own signed delete | `CommunityDelete`; `eligible` in `db/community.rs` | 6.0g |
+| 14 | `delete` gains `proof`; any node may carry the post's own signed delete of a placement, and it counts as its author's; the first delete of a placement is kept | `CommunityDelete`; `eligible`, `update_views` in `db/community.rs` | 6.0g |
 | 15 | The table of emoji characters and its check | new, in `osp-proto` | 6.2 |
+| 16 | The chain reader serves a thread's closures and reopenings as well as an identity's leaving and rejoining | `chain`, `follows` in `osp-proto/src/standing.rs` | 6.3 |
 
-**What doesn't change:** how files are found, fetched, announced, held and let go among themselves; who is asked for a file and in what order; partners, referrals and introductions; how vouchers are earned, issued, checked and kept; follower sync; ordinary replies. The fixture note stays for the tests and the simulator.
+**What doesn't change:** how files are found, fetched, announced, held and let go among themselves; who is asked for a file and in what order; partners, referrals and introductions; how vouchers are earned, issued, checked and kept; follower sync; ordinary replies and likes. The fixture note stays for the tests and the simulator.
 
 ## Order of building
 
 1. **Before 6.1,** each its own PR: change 3 (epochs) with its tests; change 1 (links); change 4 (the budget's questions, with the Doc 43 review); changes 5 to 7 (sync), which nothing uses until 6.2.
 2. **6.1** placements and receipts, with change 11's content half and `placed` beside `Sponsored`.
 3. **6.2** replies, with changes 2, 8, 9, 10, 12, 13 and 15 **in the same PR as the kind itself.** Declarations never open without the limits, replies are never taken without both, and no reply is ever taken while carrying one could earn standing.
-4. **6.3** with change 14, then **6.4,** then exploratory worlds, the marks, **6.5,** and **6.6.**
+4. **6.3** with changes 14 and 16, then **6.4,** then exploratory worlds, the marks, **6.5,** and **6.6.**
 
 ## Tests
 
-- **6.0a:** a chain of replies is never essential; letting it go takes it tip first; a community full of them isn't paused; essential bytes are the same with and without a busy discussion; a sponsorship's vouchers are no longer kept for a confirmed placement.
+- **6.0a:** a chain of replies is never essential; letting it go takes it tip first; a community full of them isn't paused; essential bytes are the same with and without a busy discussion; a sponsorship's vouchers are no longer kept for a confirmed placement; an expired voucher that a held reply names survives the trimming of expired vouchers and isn't essential.
 - **6.0b:** a reply's text that doesn't match its commitment is refused; a deleted reply's record and delete, with no text, give a newcomer the same tree; no text or salt is left in the database after a delete.
 - **6.0c:** a reply isn't held without its parent; a thread shrinks from its tips; the horizon moves forward under pressure and back when room is given; the owner's own replies never go; a founder's node lists from the start.
 - **6.0d:** discussion stops taking copies' room at half and uses more when files don't want it; a wanted file takes discussion's room down to half; a reply never takes the room of an opened file inside its half; a member's reply never gives way to a newcomer's; a member's answer brings the newcomers' replies above it into the members' part; a reply keeps its part when its author's standing changes; one flooding newcomer loses its own replies first.
 - **6.0e:** the 101st and the 11th reply of a day aren't held and aren't refused as bad data; a reply dated ahead isn't taken; a reply over a limit costs its sender nothing.
 - **6.0f, epochs** (the maintainer's list): Bob removes a record and takes it back, and Kim's cursor finds it with no new epoch; a delete reaches a node whose cursor passed its record; the same across Bob's and Kim's restarts; with Bob's budget under pressure, removing all day; Kim catches up after room is given; Bob carrying three communities and removing in one.
-- **6.0f, the rest:** `since` lists nothing older; a flood is passed by without one `get`; a path of 250 comes in three pages; a peer whose list gives a false author or date hides nothing from a node with one honest peer, and is noted for bad data when the record comes; a reply whose evidence no peer has doesn't stop the list; none of this marks a community behind.
-- **6.0g:** the four cases of a delete before its record; Kim the newcomer's delete offered first; a tombstone still refuses the text after 60 days; tombstones past their room go oldest first; a member's node carries Alice's signed delete and every node drops the post; a carried delete with another author's signature is refused.
-- **6.0i:** a newcomer's reply served to a node that lacked it credits nobody; a member's does.
+- **6.0f, the rest:** `since` lists nothing older; a flood is passed by without one `get`; a path of 250 comes in three pages, and each record is stored with its parent already there; a pull reads no more than 10 pages of path for one community and peer; a peer whose list gives a false author or date hides nothing from a node with one honest peer, and is noted for bad data when the record comes; a reply whose evidence no peer has doesn't stop the list; none of this marks a community behind.
+- **6.0g:** each case of a delete before its record; Kim the newcomer's delete offered first; a tombstone still refuses the text after 60 days; tombstones past their room go oldest first; a newcomer's node carries Alice's signed delete, signed with a key of its own, and every node drops the post; a second carried delete of the same placement is passed by; one whose proof another identity signed is refused; one offered before its placement waits and is taken with it.
+- **6.0i:** a newcomer's reply served to a node that lacked it credits nobody, nor does its delete, a declaration, a carried delete, or a newcomer's reply that a member's answer brought into the members' part; a member's reply does.
 - **6.1:** a placement counts with two receipts and not with one, or with two from one member, or with the author's or sponsor's; the race with a withdrawal comes out the same on every node; a backdated sponsorship gets no honest receipt; a node that's catching up signs nothing; a receipt that arrives a week late counts; a placement not confirmed in 72 hours stops being shown, and its author's second placement is the same thread.
-- **6.2 and 6.3:** an emoji reply with a letter in it is refused; a text reply with no voucher is refused, with one is taken, and waits while its voucher isn't here; a reply across threads is refused; a reply dated after a closure is let go by a node that took it first, and one dated before is taken a week later; a deleted, a withdrawn and a returned root keep their replies; a placement put back is the same thread.
+- **6.2 and 6.3:** an emoji reply with a letter in it is refused; every emoji in Unicode's test list is taken, with spaces and line breaks between them; spacing alone isn't, and tag characters outside the three flags aren't; a reply signed while its voucher was valid is taken after the voucher has expired; one whose voucher can't be proved here is unknown, not refused, and is taken when the proof comes; a closure, a reopening and a second closure give the same thread in every order of arrival; of two closures made at once the lowest ID counts; replies passed by while a thread was closed are taken after the reopening; a text reply with no voucher is refused, with one is taken, and waits while its voucher isn't here; a reply across threads is refused; a reply dated after a closure is let go by a node that took it first, and one dated before is taken a week later; a deleted, a withdrawn and a returned root keep their replies; a placement put back is the same thread.
 - **Regression:** ADR 0028's replies, follower sync and the distribution node tests pass unchanged.
 
-## Choices that remain
+## Choices decided
 
-The first draft's nine choices were answered by the review: content beside the record, the whole path kept, the horizon, the split and the newcomers' part, and two witnesses stand; closing, tombstones and how a post's delete arrives were sent back and are revised above. Six choices are left, each with what I'd choose as the developer who has to build it.
+The first draft's nine choices were answered by the review of that draft. Content beside the record, the whole path kept, the horizon, the split and the newcomers' part, and two witnesses stood; closing, tombstones and how a post's delete arrives were sent back and revised. The six choices the revision left were decided by the maintainer on 2026-12-16.
 
-1. **Text opens at one valid voucher.** Leaning: **yes,** provisional. It's the only level below membership that existing records show, and it means a real member's node needed and checked Kim's node's work on three days. The shortest road to text is therefore three days. Anything faster needs a new record for a single day's work, which I wouldn't add: it's a new mechanism, and one day is cheap to stage.
-2. **A reaction is an emoji reply, with no record of its own.** Leaning: **yes.** One kind, one check, one way to delete. The cost is that a reaction is a whole signed record, about 500 bytes, and counts in the day's limit. A thousand reactions to one post are about half a megabyte on a node that keeps them all. A lighter form is worth designing only if the run shows the need.
-3. **Emoji are checked by a table of characters, not a list of approved emoji.** Leaning: **yes.** It's small, needs no dependency, and takes emoji Unicode adds later in the places it has reserved. It isn't a filter of meaning: [its limit](#stated-limits) is stated.
-4. **A closure cuts by the reply's signed date.** Leaning: **yes.** It's the simplest rule that gives every node the same thread. The stronger rule would have the closure list the thread's last replies, so that only what the moderator's node held counts; nothing could then be dated into it, but the list of a wide thread passes a record's 16 KiB, and a reply still on its way when the moderator closed would be lost.
-5. **A member's node carries a post's delete by itself,** as it signs receipts, and only members' nodes do. Leaning: **yes.** The proof is the author's own signature, so the carrier adds no judgment; keeping it to members keeps today's rule for deletes that arrive early.
-6. **A moderator's or founder's node has no horizon; the split at half still applies to it.** Leaning: **yes.** If you'd rather such a node put discussion ahead of its copies altogether, as decision 36's "prioritize" could be read, that's one condition in the budget, and it would change what a moderator's node contributes to distribution.
+1. **Text opens at one valid voucher.** Accepted. The existing voucher and `basis_check` are reused, and no standing class is added. How long a newcomer's node takes to earn its first voucher is measured, in quiet communities above all (6.5).
+2. **A reaction is an ordinary emoji reply.** Accepted. Ordinary likes stay as they are.
+3. **Emoji are checked by a fixed table of characters, within 128 bytes (provisional).** Accepted, with ordinary spacing and common compound emoji let through. That symbols can spell a short word is accepted as a limit of talking in symbols. The check isn't to grow into a project of its own.
+4. **A closure cuts by signed date.** Accepted as the first implementation, with its limit recorded: dates can be set back. The history of closing and reopening is read from the same records on every node (6.3). Deliberate abuse is stage 10's.
+5. **A post's own signed delete is carried by any node that has it.** The maintainer's preference, over the draft's members only: the carrier exercises no authority to delete. Members only was allowed as a temporary limit if it made the early-delete safeguards much simpler. Read against the code it doesn't (6.0g), so the limit isn't taken.
+6. **A moderator's or founder's node starts with no horizon,** within its owner's budget and the same split with files. Accepted.
 
-One thing offered, not needed: with receipts, a sponsorship withdrawal can't matter more than 15 days after its sponsorship's date, since no honest witness signs for a placement later than that. It could stop being essential then, which would end the growth ADR 0048 states as a limit of its own. I'd do it after 5.6 has measured that limit, not before.
+Decided with them:
+
+- **Newcomers' replies and declarations are no qualifying work** (6.0i). Activity made up for the purpose must not make a working relationship.
+- **Tombstones are bounded by room and never end by date,** for development. That deleted text can come back once its tombstone is let go stays a stated limit, to be closed with history retention before a public release.
+- **A reply's evidence stays good after its voucher expires,** where enough proof is still there. Missing proof is unknown, not invalid (6.2).
+- **Work stays bounded on the whole node and in each community,** fetching older history and long paths included, with no second design for ancestry (6.0c, 6.0e).
+
+**Settled while finalizing, by the developer, and not reviewed one by one.** Each follows from a decision above; each is small.
+
+- A carrier signs a carried delete with a key made for it, since signing as its owner would publish that she subscribes (6.0g).
+- A node keeps the first delete of a placement it takes. The draft kept the lowest ID, which, with anyone able to carry, would have let someone make every node swap records by making IDs to order (6.0g).
+- `path` is a list read until a record the node holds, and its 10 pages are for a community and peer in a pull, not for each reply (6.0f).
+- An emoji reply must hold something to see. The draft asked for a pictograph, which would have refused a reply of one flag or one keycap (6.2).
+- A voucher that a held reply or receipt names is passed over when expired vouchers are trimmed, and is then not essential (6.0a).
+- Whether carrying a reply is work is read from the reply's own basis, and a carried delete never is (6.0i).
+- When a reopening lets replies in, a node lists the community's discussion again (6.3).
+
+One thing offered and not taken up: with receipts, a sponsorship withdrawal can't matter more than 15 days after its sponsorship's date, since no honest witness signs for a placement later than that. It could stop being essential then, which would end the growth ADR 0048 states as a limit of its own. It's worth a look after 5.6 has measured that limit, not before.
 
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
 - **Before stage 7.3, a node that joins late can check an old reply or receipt only as far back as some node still keeps the chain behind its vouchers.** Where no node does, the reply isn't shown there: unknown, not invalid (decision 32: "missing proof remains pending"). It's the limit ADR 0048 already has for members' own standing, and founders' nodes are where the chain is kept longest. Roster anchors end it.
 - **Enough free identities make newcomers' emoji short-lived.** Every newcomer gets the same small part of the newcomers' room, and Mallory can make that part smaller than one reply. Members' discussion, files and the community's records lose nothing. The way out for a real newcomer is the one the design already has: a node that serves.
-- **One voucher is cheaper than two.** Mallory can earn text for an identity with three days of real work for one member's node, and must keep working to keep it. What she then writes is still in the newcomers' part, at ten a day.
+- **One voucher is cheaper than two.** Mallory can earn text for an identity with three days of real work for one member's node, and must keep working to keep it. One member who colludes with her, or whose node is taken over, can vouch for as many of her identities as that node will sign for, and each voucher names that member. What those identities then write is still in the newcomers' part, at ten a day.
+- **In a quiet community text may open slowly, or not at all.** A voucher needs a member's node to have lacked something on three days. Where members' nodes lack little, a newcomer's node has little to serve them. The run measures how long it takes (6.5).
 - **A recognized member can move a newcomer's chain into the members' part by answering it,** and a hundred a day. It costs a member's standing to do it on purpose, and it displaces members' oldest tips, nothing else. Discipline is stage 10's.
-- **A reply can be dated into a closed thread.** A dishonest author dates a new reply before the closure and every node takes it. What bounds it: the day's limit counts by signed date, so each identity adds at most the rest of its allowance for the days before the closure; a reply can't be dated before the reply it answers, or before the voucher that lets it carry text. Removing one is stage 10's.
-- **Deletion protection ends where its room does.** A node forgets its oldest tombstones when they pass a tenth of discussion's room; a peer that's out of date, or dishonest, can then bring that text back when its thread is fetched again, until the delete arrives again. A node that never heard of a delete has no protection, as today. And no delete reaches a copy someone made outside the network.
-- **Emoji aren't harmless by being emoji.** Flag letters that don't make a flag are drawn as letters in boxes, and some pictographs are letters and signs, so a short word can be spelled in 128 bytes. An emoji Unicode adds outside its reserved places isn't taken until the table changes with the protocol.
+- **A reply can be dated into a closed thread, and a closure can be dated back.** A dishonest author dates a new reply before the closure and every node takes it. What bounds it: the day's limit counts by signed date, so each identity adds at most the rest of its allowance for the days before the closure; a reply can't be dated before the reply it answers, or before the voucher that lets it carry text. A moderator can date a closure back as well, which takes out what was said since that date. Both are accepted for the first implementation. Acting on deliberate abuse of either is stage 10's.
+- **Deleted text can come back on a node that let its tombstone go.** A node forgets its oldest tombstones when they pass a tenth of discussion's room. A peer that's out of date, or dishonest, can then bring that text back to it when its thread is fetched again, and it stays until the delete arrives again. This is accepted for development only: closing it belongs to stage 12's history retention, before any public release. A node that never heard of a delete has no protection, as today. And no delete reaches a copy someone made outside the network.
+- **Emoji aren't harmless by being emoji.** Flag letters that don't make a flag are drawn as letters in boxes, and some pictographs are letters and signs, so a short word can be spelled in 128 bytes. The maintainer accepts that as the limit of talking in symbols; what a row of them means is for moderation, not for the check. An emoji Unicode adds outside its reserved places isn't taken until the table changes with the protocol.
 - **A community with fewer than three recognized members can't confirm a placement.**
 - **A node whose clock runs more than 10 minutes ahead has its replies passed by** until its clock is right.
 - **No node is promised the whole discussion,** and no reply is promised a place on every node (decision 36).
