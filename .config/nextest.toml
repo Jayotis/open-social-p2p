@@ -18,6 +18,8 @@ test(=vouching::tests::a_small_run_goes_through)
 | test(=a_small_run_with_tor_like_messages_and_media_on_its_own_endpoints)
 | test(/^a_node_with_no_upload_cap_/)
 | test(=two_hundred_subscriptions_with_a_peer_leave_nothing_that_builds_up)
+| test(=a_small_part_9_restarts_nodes_and_judges_the_same_answer)
+| test(=a_small_part_10_makes_writers_and_judges_them)
 """
 
 # 40 to 100 s.
