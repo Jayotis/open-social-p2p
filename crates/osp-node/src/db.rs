@@ -7715,12 +7715,16 @@ pub(crate) mod tests {
         db.show_held(&[first.id()]).unwrap();
         assert_eq!(ids(&db), vec![third.id(), first.id(), second.id()]);
 
-        // One whose time is up is shown without being asked.
+        // One whose time is up is shown without being asked. It's held for
+        // 2 seconds of the real clock: the feed must be read before they
+        // pass, and a slow machine took over 50 ms to store the post.
         let (fourth, payload) = post("fourth");
-        db.insert_object_held(&fourth, &payload, now_ms() + 50)
-            .unwrap();
+        let until = now_ms() + 2_000;
+        db.insert_object_held(&fourth, &payload, until).unwrap();
         assert_eq!(ids(&db).len(), 3);
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        while now_ms() <= until {
+            pause();
+        }
         assert_eq!(ids(&db)[0], fourth.id());
 
         // And a restart shows them all.
