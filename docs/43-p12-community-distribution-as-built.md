@@ -293,7 +293,10 @@ Switches that turn a kept mechanism off, or bring back what it replaced, so a ru
 - checked, delayed releases and the target of 3 confirmed copies;
 - the scarcity variants B to E of [ADR 0051](decisions/0051-scarcity-investigate-copy-release.md), none chosen;
 - the claim hold;
-- the count of "files under the target" in the list of subscriptions.
+- the count of "files under the target" in the list of subscriptions;
+- the note of whether each peer was reached lately, which only that design read.
+
+**Reading a run's late-files section across the removal.** The simulator's late-files section says, for each file a subscriber lacked, whether it knew a holder and how many confirmed copies it knew of. In reports made before the removal, a peer the node couldn't reach in the last hour wasn't counted in either. In reports made after, a confirmed copy counts for its 7 days whether or not its holder was reached lately: the node still knows of it. So "a known holder" and the confirmed copies can read slightly higher in a new report than in an old one of the same world. Nothing a node does differs. The section wasn't redesigned (the maintainer, 2026-12-16).
 
 What ordinary distribution also uses stayed: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The code as it was is kept under the tag `archive/pre-consolidation`, with the simulator worlds and tests that ran it, so the runs in [the results](testing/p12-hosting.md) that name its settings can be made again from there.
 
