@@ -177,10 +177,10 @@ async fn a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_th
                     ..
                 } => {
                     assert_ne!(*taken_as, TakenAs::Conflict, "{}", nodes[i].name);
+                    let the_changed_answer =
+                        endpoint.to_string() == *media && *d == day && worker.to_string() == named;
                     assert!(
-                        !(endpoint.to_string() == *media
-                            && *d == day
-                            && worker.to_string() == named),
+                        !the_changed_answer,
                         "{} took the changed answer",
                         nodes[i].name
                     );

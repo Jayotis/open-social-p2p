@@ -516,7 +516,7 @@ struct Liar {
     /// changed answer, while the harness has it ready; and when it was
     /// given, until the harness has read it.
     armed: Option<(CommunityId, i64, PublicKey)>,
-    given: Option<i64>,
+    changed_at: Option<i64>,
     /// The identities it names, its owner first: set once the node has
     /// started. None set: it answers honestly.
     keys: Vec<PublicKey>,
@@ -533,7 +533,7 @@ impl Liar {
         Self {
             way,
             armed: None,
-            given: None,
+            changed_at: None,
             keys: Vec::new(),
             named: BTreeMap::new(),
             given: BTreeMap::new(),
@@ -579,7 +579,7 @@ impl Liar {
             && q.day == day
         {
             self.armed = None;
-            self.given = Some(osp_proto::clock::now_ms());
+            self.changed_at = Some(osp_proto::clock::now_ms());
             return Some(named);
         }
         let place = self.place(q)?;
@@ -2046,7 +2046,7 @@ impl World {
         let given = liar
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .given
+            .changed_at
             .take();
         if let Some(at_ms) = given {
             self.changing = None;
