@@ -574,6 +574,7 @@ mod tests {
                 media: key(b + 100).public().to_string(),
                 founder: b <= 3,
                 joined_ms: T0,
+                unbound: false,
             })
             .collect()
     }

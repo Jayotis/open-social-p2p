@@ -58,7 +58,17 @@
 //! for how long, and who unsubscribes and when, with the day they
 //! subscribe again if they do. Kim is the first after Alice, Jo the
 //! second, Bob the third. The withdrawn member whose vouchers others
-//! renew (Mallory) needs settings a node doesn't have, and isn't here.
+//! renew (Mallory) isn't built yet, and isn't here.
+//!
+//! **Part 6** ("work through an unbound endpoint") runs in this world,
+//! both communities, from here: the same posts and joins for the same
+//! seed, and nothing more drawn. Its plan names members of Film by their
+//! place in the order they join, and the harness starts each of their
+//! nodes with a profile that binds no media endpoint
+//! (`SimSettings::bind_media_endpoint`), as a host circuit's endpoint is
+//! bound in none. Everything such a node serves its community goes through
+//! that endpoint, so none of its work can be credited. No host circuit
+//! runs: simnet carries none.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -83,8 +93,8 @@ use tracing::{debug, info, warn};
 
 use super::{
     DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, cost, earned, is_member, judge,
-    part1_marks, part8_marks, part9_marks, part10_marks, read_events, read_lines, records_of,
-    write_events,
+    part1_marks, part6_marks, part8_marks, part9_marks, part10_marks, read_events, read_lines,
+    records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -192,8 +202,31 @@ impl Churn {
     }
 }
 
+/// Part 6's plan: the members of one community whose node's profile binds
+/// no media endpoint. By their place in the order they join: Alice at 0,
+/// the founding members after her, then the newcomers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Unbound {
+    /// The community, by name.
+    pub community: String,
+    pub places: Vec<usize>,
+}
+
+impl Unbound {
+    /// The names of the plan's members, as the world names them.
+    pub fn names(&self) -> Vec<String> {
+        let load = [PHILOSOPHY, FILM]
+            .into_iter()
+            .find(|l| l.name == self.community);
+        self.places
+            .iter()
+            .map(|&i| load.map_or_else(|| format!("{}-{i:02}", self.community), |l| l.name_of(i)))
+            .collect()
+    }
+}
+
 pub struct Settings {
-    /// The part run in this world: 1, 8, 9 or 10.
+    /// The part run in this world: 1, 6, 8, 9 or 10.
     pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
@@ -213,6 +246,8 @@ pub struct Settings {
     pub writers: Option<Writers>,
     /// Part 8's plan, in the first community.
     pub churn: Option<Churn>,
+    /// Part 6's plan.
+    pub unbound: Option<Unbound>,
 }
 
 impl Settings {
@@ -232,6 +267,24 @@ impl Settings {
             late_joiner_day: None,
             writers: None,
             churn: None,
+            unbound: None,
+        }
+    }
+
+    /// Part 6 as written: part 1's world, with 3 of Film's members
+    /// serving through an endpoint no profile binds. The spec names no
+    /// three: here the first two founding members after Alice, whose
+    /// founding standing ends unrenewed, and the first newcomer, who never
+    /// earns any.
+    pub fn part6(dir: PathBuf, seed: u64) -> Self {
+        let whole = Self::new(dir, seed);
+        Self {
+            part: 6,
+            unbound: Some(Unbound {
+                community: FILM.name.into(),
+                places: vec![1, 2, whole.founders],
+            }),
+            ..whole
         }
     }
 
@@ -315,6 +368,8 @@ pub struct Meta {
     pub writers: Option<Writers>,
     #[serde(default)]
     pub churn: Option<Churn>,
+    #[serde(default)]
+    pub unbound: Option<Unbound>,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
@@ -393,10 +448,31 @@ struct World {
     offer_refused: Option<String>,
     /// Members offered Writer who haven't accepted yet (part 10).
     accepting: Vec<usize>,
+    /// Part 6's plan.
+    unbound: Option<Unbound>,
 }
 
 impl World {
-    /// Starts the node of `community`'s member `name`, with its logs.
+    /// A node's settings: the world's, and for one of part 6's members a
+    /// profile that binds no media endpoint.
+    fn settings_for(&self, unbound: bool) -> SimSettings {
+        SimSettings {
+            bind_media_endpoint: !unbound,
+            ..self.settings.clone()
+        }
+    }
+
+    /// Whether part 6's plan names the member at `place` of `load`'s
+    /// community.
+    fn unbound_at(&self, load: Load, place: usize) -> bool {
+        self.unbound
+            .as_ref()
+            .is_some_and(|p| p.community == load.name && p.places.contains(&place))
+    }
+
+    /// Starts the node of `community`'s member `name`, with its logs: with
+    /// a profile that binds no media endpoint if `unbound`.
+    #[allow(clippy::too_many_arguments)]
     async fn start(
         &mut self,
         dir: &Path,
@@ -405,16 +481,26 @@ impl World {
         name: String,
         founder: bool,
         quota_mb: u64,
+        unbound: bool,
     ) -> Result<usize> {
         let peer = Peer::start(
             &self.homes,
             &self.net,
             &name,
             quota_mb,
-            self.settings.clone(),
+            self.settings_for(unbound),
         )
         .await
         .with_context(|| format!("starting {name}"))?;
+        // The setting held, or the part would report on nothing.
+        let Ok(Payload::Person(person)) = peer.node.profile().verify() else {
+            bail!("{name}'s profile doesn't check out");
+        };
+        ensure!(
+            osp_proto::work::binds(&person, &peer.media) != unbound,
+            "{name}'s profile {} its media endpoint, and the plan says otherwise",
+            if unbound { "binds" } else { "doesn't bind" }
+        );
         let nodes = dir.join("nodes").join(name.to_lowercase());
         let info = NodeInfo {
             name: name.clone(),
@@ -423,6 +509,7 @@ impl World {
             media: peer.media.to_string(),
             founder,
             joined_ms: osp_proto::clock::now_ms(),
+            unbound,
         };
         self.members.push(Member {
             peer,
@@ -553,7 +640,10 @@ impl World {
         } else {
             load.name_of(i)
         };
-        let m = self.start(dir, load, community, name, false, quota).await?;
+        let unbound = !late && self.unbound_at(load, i);
+        let m = self
+            .start(dir, load, community, name, false, quota, unbound)
+            .await?;
         self.communities[community].members.push(m);
         self.communities[community].newcomers += 1;
         let via = self.members[contact].peer.media;
@@ -664,7 +754,7 @@ impl World {
             ..
         } = self.members.remove(i);
         let (peer, last) = peer
-            .restart(self.settings.clone())
+            .restart(self.settings_for(info.unbound))
             .await
             .with_context(|| format!("restarting {}", info.name))?;
         note_walk(&last, &mut walk_open);
@@ -1133,6 +1223,18 @@ pub async fn run(s: &Settings) -> Result<String> {
             s.founders
         );
     }
+    if let Some(p) = &s.unbound {
+        ensure!(
+            s.loads.iter().any(|l| l.name == p.community),
+            "part 6's plan names {}, which isn't in this world",
+            p.community
+        );
+        let members = s.founders + s.newcomer_days.len();
+        ensure!(
+            p.places.iter().all(|&i| i < members),
+            "part 6's plan names a place past the {members} members each community comes to"
+        );
+    }
     let started = Instant::now();
     osp_proto::clock::reset();
     osp_node::community::set_network_wait(NETWORK_WAIT);
@@ -1159,6 +1261,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         offering: Vec::new(),
         offer_refused: None,
         accepting: Vec::new(),
+        unbound: s.unbound.clone(),
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
@@ -1168,8 +1271,9 @@ pub async fn run(s: &Settings) -> Result<String> {
         let quota_mb = load.quota_mb(s.file_bytes);
         let mut founders = Vec::new();
         for i in 0..s.founders {
+            let unbound = w.unbound_at(load, i);
             founders.push(
-                w.start(&s.dir, load, c, load.name_of(i), true, quota_mb)
+                w.start(&s.dir, load, c, load.name_of(i), true, quota_mb, unbound)
                     .await?,
             );
         }
@@ -1388,6 +1492,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         communities: s.loads.iter().map(|l| l.name.to_string()).collect(),
         writers: s.writers.clone(),
         churn: s.churn.clone(),
+        unbound: s.unbound.clone(),
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -1402,12 +1507,52 @@ pub async fn run(s: &Settings) -> Result<String> {
 
 /// The part's report, from the files a run under `dir` wrote.
 pub fn table(dir: &Path) -> Result<String> {
-    let text = report(dir)?;
+    table_beside(dir, None)
+}
+
+/// The part's report, with part 6's comparison read from the run under
+/// `beside`: the same seed, with every profile binding its endpoint.
+pub fn table_beside(dir: &Path, beside: Option<&Path>) -> Result<String> {
+    let text = report(dir, beside)?;
     std::fs::write(dir.join("report.md"), &text)?;
     Ok(text)
 }
 
-fn report(dir: &Path) -> Result<String> {
+/// A run's files, as far as part 6's comparison reads them.
+pub struct Run {
+    pub meta: Meta,
+    pub nodes: Vec<NodeInfo>,
+    pub harness: Vec<Happened>,
+    /// Each node's events, in `nodes`' order.
+    pub events: Vec<Vec<osp_node::community::Logged>>,
+}
+
+fn read_run(dir: &Path) -> Result<Run> {
+    let meta: Meta = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("meta.json"))
+            .with_context(|| format!("no run under {}", dir.display()))?,
+    )?;
+    let nodes: Vec<NodeInfo> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("nodes.json"))?)?;
+    let harness: Vec<Happened> = read_lines(&dir.join("harness.jsonl"))?;
+    let mut events = Vec::new();
+    for n in &nodes {
+        let path = dir
+            .join("nodes")
+            .join(n.name.to_lowercase())
+            .join("events.jsonl");
+        events.push(read_events(&path)?.0);
+    }
+    Ok(Run {
+        meta,
+        nodes,
+        harness,
+        events,
+    })
+}
+
+fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
+    let beside = beside.map(read_run).transpose()?;
     let meta: Meta = serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json"))?)?;
     let nodes: Vec<NodeInfo> =
         serde_json::from_str(&std::fs::read_to_string(dir.join("nodes.json"))?)?;
@@ -1470,6 +1615,14 @@ fn report(dir: &Path) -> Result<String> {
             "Part 1's Philosophy alone. Nodes away: {}. Members unsubscribing: {}. The withdrawn member whose vouchers others renew isn't in this world.\n",
             away.join("; "),
             leave.join("; ")
+        );
+    } else if let (6, Some(p)) = (meta.part, &meta.unbound) {
+        let _ = writeln!(out, "# Part 6: work through an unbound endpoint\n");
+        let _ = writeln!(
+            out,
+            "Part 1's two communities. In {}, the profiles of {} bind no media endpoint, as a host circuit's endpoint is bound in none. A real host circuit wasn't run.\n",
+            p.community,
+            p.names().join(", ")
         );
     } else {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
@@ -1599,6 +1752,13 @@ fn report(dir: &Path) -> Result<String> {
         let _ = writeln!(
             out,
             "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no restarts and no late joiner, so its marks aren't judged here.\n"
+        );
+    }
+    if meta.part == 6 {
+        part6_marks::unbound(&mut out, &inputs, beside.as_ref());
+        let _ = writeln!(
+            out,
+            "**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has every profile binding its node's endpoint, so its marks aren't judged here: the plan's members can't earn standing, by design.\n"
         );
     }
     if meta.part == 8 {
@@ -1848,7 +2008,23 @@ fn crediting(
         out,
         "\nPart 5's mark, endpoint-days expired uncredited with 12 h or more online together: {expired} (mark 0, judged with part 5).\n"
     );
-    let missed: Vec<&judge::Missed> = j.missed.iter().filter(|m| !m.reason.refusal()).collect();
+    // Part 6's days at an endpoint the harness left unbound are counted
+    // above and in its own section: a full run has thousands.
+    let by_plan = |m: &judge::Missed| {
+        m.reason == judge::Reason::Unbound && m.server.is_some_and(|s| nodes[s].unbound)
+    };
+    let left_out = j.missed.iter().filter(|m| by_plan(m)).count();
+    if left_out > 0 {
+        let _ = writeln!(
+            out,
+            "The {left_out} days missed at an endpoint the harness left unbound are part 6's, counted there and not listed here.\n"
+        );
+    }
+    let missed: Vec<&judge::Missed> = j
+        .missed
+        .iter()
+        .filter(|m| !m.reason.refusal() && !by_plan(m))
+        .collect();
     if !missed.is_empty() {
         let _ = writeln!(out, "Every missed day:\n");
         for m in missed {
