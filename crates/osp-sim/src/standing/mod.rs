@@ -15,7 +15,9 @@
 //!   membership-scope records and one of those nodes pass on, its
 //!   `CommunityDiag` for the day, its rounds and what its log cost;
 //! - `harness.jsonl`: what the harness did (foundings, joins, posts,
-//!   outages, returns, restarts, shutdowns), each with its test time;
+//!   outages, returns, restarts, shutdowns, and part 10's recognitions,
+//!   acceptances, nominations, leaving and return), each with its test
+//!   time;
 //! - `run.jsonl`: each test day's wall time and the process's CPU and
 //!   memory.
 //!
@@ -25,7 +27,9 @@
 //! - `part1`: a quiet community and a busy one; `part1_marks`, its marks
 //!   on standing; `cost`, the measures of parts 5 and 11 its files hold.
 //!   Part 9's world is part 1's with restarts and a late joiner, run from
-//!   `part1` too; `part9_marks`, its marks.
+//!   `part1` too; `part9_marks`, its marks. Part 10's is part 1's
+//!   Philosophy with Writers recognized and nominated, one away and one
+//!   leaving, run from `part1` too; `part10_marks`, its marks.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 
@@ -33,6 +37,7 @@ mod cost;
 pub mod earned;
 pub mod judge;
 pub mod part1;
+mod part10_marks;
 mod part1_marks;
 mod part9_marks;
 
@@ -125,6 +130,43 @@ pub enum Happened {
         node: String,
         cut_round: bool,
         walk_open: bool,
+        at_ms: i64,
+    },
+    /// A founder's node offered `subject` Writer (part 10).
+    Recognized {
+        by: String,
+        subject: String,
+        at_ms: i64,
+    },
+    /// `node`'s owner accepted the Writer offer `recognition`.
+    Accepted {
+        node: String,
+        recognition: String,
+        at_ms: i64,
+    },
+    /// `by`'s owner nominated `subject` as a Writer.
+    Nominated {
+        by: String,
+        subject: String,
+        at_ms: i64,
+    },
+    /// `node`'s owner unsubscribed.
+    Left {
+        node: String,
+        at_ms: i64,
+    },
+    /// `node`'s owner subscribed again, through `contact`.
+    Rejoined {
+        node: String,
+        contact: String,
+        at_ms: i64,
+    },
+    /// Something a part's plan had `node` do to `about`, that it couldn't.
+    NotDone {
+        what: String,
+        node: String,
+        about: String,
+        why: String,
         at_ms: i64,
     },
 }

@@ -38,6 +38,19 @@
 //! batch of walking vouchers left more to walk, if there is one. What the
 //! restarts and Ken draw comes from a generator of their own, so they
 //! change nothing part 1 draws.
+//!
+//! **Part 10** ("Writers") runs in this world's Philosophy alone, from
+//! here. Recognizing a Writer takes a founder by the founding record, and
+//! the node's fixture command names none, so here the harness signs the
+//! founding record itself, with a key of its own, naming Alice the founder;
+//! her node takes it as the owner's and the others subscribe through her as
+//! in part 1. On the plan's day Alice's node offers Writer to the members
+//! after her (Kim, Jo and on), who each accept once the offer has reached
+//! their node; the members after them are nominated by those after them,
+//! and never recognized. Kim's node is then away for a stretch, the one
+//! outage of the part, and Jo unsubscribes and later subscribes again.
+//! Each is the owner's own request to their node, and each is in the
+//! harness's log, with what couldn't be done.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,14 +59,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use osp_node::{
     SimSettings,
-    community::{CommunityDiag, StandingEvent},
+    community::{CommunityDiag, Received, StandingEvent},
     simnet::SimNet,
 };
 use osp_proto::{
-    community::CommunityId,
+    Payload, SecretKey, SignedObject,
+    community::{CommunityBody, CommunityId, CommunityRecord, FixtureFounding},
     rpc::{ClientRequest, ClientResponse, SubscriptionState},
 };
 use serde::{Deserialize, Serialize};
@@ -61,7 +75,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, cost, earned, is_member, judge,
-    part1_marks, part9_marks, read_events, read_lines, records_of, write_events,
+    part1_marks, part9_marks, part10_marks, read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -119,12 +133,43 @@ impl Load {
     }
 }
 
+/// Part 10's plan, in the world's first community: who is offered Writer
+/// and who is nominated, by their place among the founding members after
+/// Alice, and when Kim (the first of them) is away and Jo (the second)
+/// leaves.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Writers {
+    /// The day Alice offers Writer, and the nominations are made.
+    pub day: i64,
+    /// Members offered Writer: the first after Alice, Kim and Jo among
+    /// them.
+    pub recognized: usize,
+    /// Members nominated and never offered: the next after those.
+    pub nominated: usize,
+    /// Members who each nominate each of them: the next after those.
+    pub nominators: usize,
+    /// Kim's node is away from the first day's start to the second's.
+    pub away: (i64, i64),
+    /// Jo unsubscribes at the first day's start and subscribes again at
+    /// the second's.
+    pub leave: (i64, i64),
+}
+
+impl Writers {
+    /// Founding members the plan needs: Alice and everyone it names.
+    pub fn members(&self) -> usize {
+        1 + self.recognized + self.nominated + self.nominators
+    }
+}
+
 pub struct Settings {
-    /// The part run in this world: 1, or 9.
+    /// The part run in this world: 1, 9 or 10.
     pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
     pub days: i64,
+    /// The communities of the world, in order.
+    pub loads: Vec<Load>,
     /// Founding members of each community, Alice among them.
     pub founders: usize,
     /// The day each newcomer joins, in each community.
@@ -134,6 +179,8 @@ pub struct Settings {
     pub restarts_a_day: usize,
     /// The day a late joiner subscribes to each community (part 9).
     pub late_joiner_day: Option<i64>,
+    /// Part 10's plan, in the first community.
+    pub writers: Option<Writers>,
 }
 
 impl Settings {
@@ -145,11 +192,13 @@ impl Settings {
             dir,
             seed,
             days: 120,
+            loads: vec![PHILOSOPHY, FILM],
             founders: 14,
             newcomer_days: vec![10, 25, 40, 55, 70, 85],
             file_bytes: 2 << 20,
             restarts_a_day: 0,
             late_joiner_day: None,
+            writers: None,
         }
     }
 
@@ -163,6 +212,31 @@ impl Settings {
             ..Self::new(dir, seed)
         }
     }
+
+    /// Part 10 as written: part 1's Philosophy; on day 50 Alice offers
+    /// Writer to 3 Readers and 2 more are nominated by 5 members each; Kim
+    /// is away from day 60 to day 95; Jo unsubscribes on day 60 and
+    /// subscribes again on day 75.
+    pub fn part10(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 10,
+            loads: vec![PHILOSOPHY],
+            writers: Some(Writers {
+                day: 50,
+                recognized: 3,
+                nominated: 2,
+                nominators: 5,
+                away: (60, 95),
+                leave: (60, 75),
+            }),
+            ..Self::new(dir, seed)
+        }
+    }
+}
+
+/// Both communities' names, as a run before part 10 had them.
+fn both() -> Vec<String> {
+    vec![PHILOSOPHY.name.into(), FILM.name.into()]
 }
 
 /// The run's settings, as `meta.json` keeps them.
@@ -178,6 +252,11 @@ pub struct Meta {
     pub restarts_a_day: usize,
     #[serde(default)]
     pub late_joiner_day: Option<i64>,
+    /// The world's communities, by name.
+    #[serde(default = "both")]
+    pub communities: Vec<String>,
+    #[serde(default)]
+    pub writers: Option<Writers>,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
@@ -224,6 +303,16 @@ enum Act {
     Restart {
         walking: bool,
     },
+    /// Part 10: Alice offers Writer, and the nominations are made.
+    Recognize,
+    /// Part 10: Kim's node goes away, or comes back.
+    Away {
+        back: bool,
+    },
+    /// Part 10: Jo unsubscribes, or subscribes again.
+    Leave {
+        again: bool,
+    },
 }
 
 struct World {
@@ -235,6 +324,8 @@ struct World {
     net: SimNet,
     settings: SimSettings,
     files: usize,
+    /// Members offered Writer who haven't accepted yet (part 10).
+    accepting: Vec<usize>,
 }
 
 impl World {
@@ -539,6 +630,223 @@ impl World {
         self.log(what)
     }
 
+    /// The first community's founding member at place `i`: Alice at 0.
+    fn placed(&self, i: usize) -> Option<usize> {
+        self.communities[0].members.get(i).copied()
+    }
+
+    /// Notes something the plan had `node` do, to `about` if anyone, that
+    /// it couldn't.
+    fn not_done(
+        &mut self,
+        what: &str,
+        node: usize,
+        about: Option<usize>,
+        why: String,
+    ) -> Result<()> {
+        let name = |m: usize| self.members[m].info.name.clone();
+        let what = Happened::NotDone {
+            what: what.into(),
+            node: name(node),
+            about: about.map(name).unwrap_or_default(),
+            why,
+            at_ms: osp_proto::clock::now_ms(),
+        };
+        self.log(what)
+    }
+
+    /// Part 10's day: Alice's node offers Writer to the members the plan
+    /// names, and the members after them are nominated, each by the
+    /// members after those.
+    async fn recognize(&mut self, plan: &Writers) -> Result<()> {
+        let now = osp_proto::clock::now_ms();
+        let id = self.communities[0].id;
+        let Some(alice) = self.placed(0) else {
+            return Ok(());
+        };
+        for i in 1..=plan.recognized {
+            let Some(m) = self.placed(i) else { continue };
+            let subject = self.members[m].peer.node.identity();
+            let offered = call(
+                &self.members[alice].peer.node,
+                ClientRequest::CommunityRecognizeWriter {
+                    community: id,
+                    subject,
+                },
+            )
+            .await;
+            match offered {
+                Ok(_) => {
+                    self.accepting.push(m);
+                    let what = Happened::Recognized {
+                        by: self.members[alice].info.name.clone(),
+                        subject: self.members[m].info.name.clone(),
+                        at_ms: now,
+                    };
+                    self.log(what)?;
+                }
+                Err(e) => self.not_done("recognize", alice, Some(m), format!("{e:#}"))?,
+            }
+        }
+        let first = 1 + plan.recognized;
+        let by = first + plan.nominated;
+        for i in first..by {
+            let Some(m) = self.placed(i) else { continue };
+            let subject = self.members[m].peer.node.identity();
+            for k in by..by + plan.nominators {
+                let Some(n) = self.placed(k) else { continue };
+                let nominated = call(
+                    &self.members[n].peer.node,
+                    ClientRequest::CommunityNominate {
+                        community: id,
+                        subject,
+                    },
+                )
+                .await;
+                match nominated {
+                    Ok(_) => {
+                        let what = Happened::Nominated {
+                            by: self.members[n].info.name.clone(),
+                            subject: self.members[m].info.name.clone(),
+                            at_ms: now,
+                        };
+                        self.log(what)?;
+                    }
+                    Err(e) => self.not_done("nominate", n, Some(m), format!("{e:#}"))?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each member offered Writer accepts, once the offer has reached its
+    /// node: asked before each round until it has.
+    async fn accept_offers(&mut self) -> Result<()> {
+        if self.accepting.is_empty() {
+            return Ok(());
+        }
+        let now = osp_proto::clock::now_ms();
+        let id = self.communities[0].id;
+        let mut waiting = Vec::new();
+        for m in std::mem::take(&mut self.accepting) {
+            if !self.members[m].peer.online() {
+                waiting.push(m);
+                continue;
+            }
+            let node = self.members[m].peer.node.clone();
+            let asked = call(
+                &node,
+                ClientRequest::CommunityWriterOffers { community: id },
+            )
+            .await;
+            let recognition = match asked {
+                Ok(ClientResponse::WriterOffers { offers }) => {
+                    offers.first().map(|o| o.recognition)
+                }
+                _ => None,
+            };
+            let Some(recognition) = recognition else {
+                waiting.push(m);
+                continue;
+            };
+            let accepted = call(
+                &node,
+                ClientRequest::CommunityAcceptWriter {
+                    community: id,
+                    recognition,
+                },
+            )
+            .await;
+            match accepted {
+                Ok(_) => {
+                    let what = Happened::Accepted {
+                        node: self.members[m].info.name.clone(),
+                        recognition: recognition.to_string(),
+                        at_ms: now,
+                    };
+                    self.log(what)?;
+                }
+                Err(e) => {
+                    debug!("{} hasn't accepted yet: {e:#}", self.members[m].info.name);
+                    waiting.push(m);
+                }
+            }
+        }
+        self.accepting = waiting;
+        Ok(())
+    }
+
+    /// Kim's node goes away until `until_ms`, or comes back.
+    fn away(&mut self, back: bool, until_ms: i64) -> Result<()> {
+        let now = osp_proto::clock::now_ms();
+        let Some(kim) = self.placed(1) else {
+            return Ok(());
+        };
+        self.members[kim].peer.set_online(back);
+        let node = self.members[kim].info.name.clone();
+        self.log(if back {
+            Happened::Back { node, at_ms: now }
+        } else {
+            Happened::Away {
+                node,
+                until_ms,
+                at_ms: now,
+            }
+        })
+    }
+
+    /// Jo unsubscribes; or, if `again`, subscribes again through a member
+    /// online picked at random.
+    async fn leave(&mut self, rng: &mut Rng, again: bool) -> Result<()> {
+        let now = osp_proto::clock::now_ms();
+        let id = self.communities[0].id;
+        let Some(jo) = self.placed(2) else {
+            return Ok(());
+        };
+        let node = self.members[jo].info.name.clone();
+        if !again {
+            let left = call(
+                &self.members[jo].peer.node,
+                ClientRequest::CommunityUnsubscribe { community: id },
+            )
+            .await;
+            return match left {
+                Ok(_) => self.log(Happened::Left { node, at_ms: now }),
+                Err(e) => self.not_done("unsubscribe", jo, None, format!("{e:#}")),
+            };
+        }
+        let contacts: Vec<usize> = self
+            .active(0, false)
+            .into_iter()
+            .filter(|&m| m != jo)
+            .collect();
+        let Some(&contact) = contacts.get(rng.below(contacts.len().max(1))) else {
+            return self.not_done(
+                "subscribe again",
+                jo,
+                None,
+                "no member online to subscribe through".into(),
+            );
+        };
+        let via = self.members[contact].peer.media;
+        let back = self.members[jo]
+            .peer
+            .node
+            .subscribe_community(&id, Some(via))
+            .await;
+        match back {
+            Ok(_) => {
+                let contact = self.members[contact].info.name.clone();
+                self.log(Happened::Rejoined {
+                    node,
+                    contact,
+                    at_ms: now,
+                })
+            }
+            Err(e) => self.not_done("subscribe again", jo, Some(contact), format!("{e:#}")),
+        }
+    }
+
     /// Each node's line for the end of `day`.
     fn end_day(&mut self, day: i64, day_start: i64) -> Result<()> {
         let now = osp_proto::clock::now_ms();
@@ -623,11 +931,35 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
             },
         ));
     }
+    // Part 10's acts come at the start of their days.
+    if let Some(p) = &s.writers {
+        if day == p.day {
+            acts.push((0, Act::Recognize));
+        }
+        for (at, back) in [(p.away.0, false), (p.away.1, true)] {
+            if day == at {
+                acts.push((0, Act::Away { back }));
+            }
+        }
+        for (at, again) in [(p.leave.0, false), (p.leave.1, true)] {
+            if day == at {
+                acts.push((0, Act::Leave { again }));
+            }
+        }
+    }
     acts.sort_by_key(|(r, _)| *r);
     acts
 }
 
 pub async fn run(s: &Settings) -> Result<String> {
+    if let Some(p) = &s.writers {
+        ensure!(
+            s.founders >= p.members(),
+            "part 10's plan names {} founding members, and each community has {}",
+            p.members(),
+            s.founders
+        );
+    }
     let started = Instant::now();
     osp_proto::clock::reset();
     osp_node::community::set_network_wait(NETWORK_WAIT);
@@ -651,11 +983,12 @@ pub async fn run(s: &Settings) -> Result<String> {
             ..SimSettings::default()
         },
         files: 0,
+        accepting: Vec::new(),
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
     // Founding, at day 0's start.
-    for load in [PHILOSOPHY, FILM] {
+    for load in s.loads.clone() {
         let c = w.communities.len();
         let quota_mb = load.quota_mb(s.file_bytes);
         let mut founders = Vec::new();
@@ -666,20 +999,60 @@ pub async fn run(s: &Settings) -> Result<String> {
             );
         }
         let alice = founders[0];
-        let members = founders
+        let members: Vec<_> = founders
             .iter()
             .map(|&m| w.members[m].peer.node.identity())
             .collect();
-        let ClientResponse::Community { id } = call(
-            &w.members[alice].peer.node,
-            ClientRequest::CommunityFixture {
-                name: load.name.into(),
-                members,
-            },
-        )
-        .await?
-        else {
-            bail!("{} wasn't founded", load.name);
+        let (id, by, record) = if s.writers.is_some() && c == 0 {
+            // Part 10: only a founder by the founding record can recognize
+            // a Writer, and the node's fixture command names none. So the
+            // harness signs the founding record, with a key of its own,
+            // naming Alice, and her node takes it as its owner's.
+            let key = SecretKey::generate();
+            let founding = SignedObject::sign(
+                &key,
+                &Payload::Community(CommunityRecord {
+                    actor: key.public(),
+                    published: osp_proto::rfc3339_from_ms(osp_proto::clock::now_ms() as u64),
+                    community: None,
+                    body: CommunityBody::FixtureFounding(FixtureFounding {
+                        name: load.name.into(),
+                        founders: vec![members[0]],
+                        members,
+                        rules: String::new(),
+                        writers: Vec::new(),
+                        restricted: Vec::new(),
+                    }),
+                }),
+            )?;
+            let node = &w.members[alice].peer.node;
+            match node.receive_community(&founding, None)? {
+                Received::Stored { .. } => {}
+                other => bail!("{}'s founding record wasn't stored: {other:?}", load.name),
+            }
+            let id = CommunityId::of_founding(founding.id());
+            node.subscribe_community(&id, None)
+                .await
+                .with_context(|| format!("{} subscribing", w.members[alice].info.name))?;
+            (id, "the harness".to_string(), founding)
+        } else {
+            let ClientResponse::Community { id } = call(
+                &w.members[alice].peer.node,
+                ClientRequest::CommunityFixture {
+                    name: load.name.into(),
+                    members,
+                },
+            )
+            .await?
+            else {
+                bail!("{} wasn't founded", load.name);
+            };
+            let record = w.members[alice]
+                .peer
+                .node
+                .community_record(&id.founding())?
+                .with_context(|| format!("{}'s founding record isn't held", load.name))?;
+            (id, w.members[alice].info.name.clone(), record)
         };
         let via = w.members[alice].peer.media;
         for &m in &founders[1..] {
@@ -691,15 +1064,10 @@ pub async fn run(s: &Settings) -> Result<String> {
                 .with_context(|| format!("{} subscribing", w.members[m].info.name))?;
         }
         let now = osp_proto::clock::now_ms();
-        let record = w.members[alice]
-            .peer
-            .node
-            .community_record(&id.founding())?
-            .with_context(|| format!("{}'s founding record isn't held", load.name))?;
         w.log(Happened::Founded {
             community: load.name.into(),
             id: id.to_string(),
-            by: w.members[alice].info.name.clone(),
+            by,
             founders: founders
                 .iter()
                 .map(|&m| w.members[m].info.name.clone())
@@ -752,8 +1120,19 @@ pub async fn run(s: &Settings) -> Result<String> {
                         late: true,
                     } => w.join(&mut extra, &s.dir, community, true).await?,
                     Act::Restart { walking } => w.restart(&mut extra, walking).await?,
+                    Act::Recognize => {
+                        if let Some(p) = &s.writers {
+                            w.recognize(p).await?;
+                        }
+                    }
+                    Act::Away { back } => {
+                        let until = s.writers.as_ref().map_or(at, |p| t0 + p.away.1 * DAY_MS);
+                        w.away(back, until)?;
+                    }
+                    Act::Leave { again } => w.leave(&mut extra, again).await?,
                 }
             }
+            w.accept_offers().await?;
             clock_to(at + ROUND_MS);
             w.round().await?;
             if (r + 1) % ROUNDS_AN_HOUR == 0 {
@@ -782,6 +1161,16 @@ pub async fn run(s: &Settings) -> Result<String> {
         );
     }
 
+    // An offer of Writer nobody accepted is said, not left out.
+    for m in std::mem::take(&mut w.accepting) {
+        w.not_done(
+            "accept",
+            m,
+            None,
+            "no Writer offer it could accept by the run's end".into(),
+        )?;
+    }
+
     // The end: every node shut down, its last events kept.
     let mut infos = Vec::new();
     for mut m in std::mem::take(&mut w.members) {
@@ -808,6 +1197,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         file_bytes: s.file_bytes,
         restarts_a_day: s.restarts_a_day,
         late_joiner_day: s.late_joiner_day,
+        communities: s.loads.iter().map(|l| l.name.to_string()).collect(),
+        writers: s.writers.clone(),
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -849,9 +1240,29 @@ fn report(dir: &Path) -> Result<String> {
             meta.late_joiner_day
                 .map_or_else(|| "none".into(), |d| d.to_string())
         );
+    } else if let (10, Some(p)) = (meta.part, &meta.writers) {
+        let _ = writeln!(out, "# Part 10: Writers\n");
+        let _ = writeln!(
+            out,
+            "Part 1's Philosophy alone, its founding record naming Alice the founder. On day {} Alice's node offers Writer to {} members and {} more are nominated by {} members each. Kim's node is away from day {} to day {}. Jo unsubscribes on day {} and subscribes again on day {}.\n",
+            p.day,
+            p.recognized,
+            p.nominated,
+            p.nominators,
+            p.away.0,
+            p.away.1,
+            p.leave.0,
+            p.leave.1
+        );
     } else {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
     }
+    // The world's communities, in part 1's order.
+    let loads: Vec<Load> = [PHILOSOPHY, FILM]
+        .into_iter()
+        .filter(|l| meta.communities.iter().any(|c| c == l.name))
+        .collect();
+    let names: Vec<&'static str> = loads.iter().map(|l| l.name).collect();
     let _ = writeln!(
         out,
         "Seed {}, {} days, {} founders and newcomers on days {:?} in each community, files of {} bytes. Commit {}. {} s of wall time.\n",
@@ -919,7 +1330,7 @@ fn report(dir: &Path) -> Result<String> {
         "| Community | Nodes | Newcomers | Posts | With a file | Not posted | Times away |"
     );
     let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
-    for load in [PHILOSOPHY, FILM] {
+    for load in &loads {
         let ours = |name: &str| {
             nodes
                 .iter()
@@ -964,7 +1375,7 @@ fn report(dir: &Path) -> Result<String> {
         rules: &rules,
         views: &views,
         incomplete: &incomplete,
-        communities: &[PHILOSOPHY.name, FILM.name],
+        communities: &names,
     };
     if meta.part == 9 {
         part9_marks::same_answer(&mut out, &inputs);
@@ -973,16 +1384,17 @@ fn report(dir: &Path) -> Result<String> {
             "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no restarts and no late joiner, so its marks aren't judged here.\n"
         );
     }
+    if meta.part == 10 {
+        part10_marks::writers(&mut out, &inputs);
+        let _ = writeln!(
+            out,
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has nobody away and nobody leaving, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
+        );
+    }
     crediting(&mut out, &meta, &nodes, &world, &judged, &incomplete);
     part1_marks::standing(&mut out, &inputs);
-    cost::cost(
-        &mut out,
-        &inputs,
-        &[
-            PHILOSOPHY.quota_mb(meta.file_bytes),
-            FILM.quota_mb(meta.file_bytes),
-        ],
-    );
+    let quotas: Vec<u64> = loads.iter().map(|l| l.quota_mb(meta.file_bytes)).collect();
+    cost::cost(&mut out, &inputs, &quotas);
 
     // What the nodes derived: each member's own view, and agreement.
     let _ = writeln!(out, "\n## What the nodes derived (not a mark)\n");
@@ -990,14 +1402,15 @@ fn report(dir: &Path) -> Result<String> {
         out,
         "Each day's end: members a Reader or above at their own node, of those started; and how many different sets of the membership-scope records nodes pass on the community's nodes online held. A subscriber's own declaration isn't in them: it stays on its node, so every node's whole set differs from every other's.\n"
     );
-    let _ = writeln!(
-        out,
-        "| Day | Philosophy: Readers at own node | Philosophy: record sets | Film: Readers at own node | Film: record sets |"
-    );
-    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    let heads: Vec<String> = loads
+        .iter()
+        .map(|l| format!("{0}: Readers at own node | {0}: record sets", l.name))
+        .collect();
+    let _ = writeln!(out, "| Day | {} |", heads.join(" | "));
+    let _ = writeln!(out, "| ---{} |", " | ---".repeat(2 * loads.len()));
     for day in 0..meta.days {
         let mut cells = Vec::new();
-        for load in [PHILOSOPHY, FILM] {
+        for load in &loads {
             let (mut started, mut readers) = (0, 0);
             let mut sets = std::collections::BTreeSet::new();
             for n in nodes.iter().filter(|n| n.community == load.name) {

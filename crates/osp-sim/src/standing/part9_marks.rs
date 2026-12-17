@@ -55,9 +55,9 @@ const LISTED: usize = 10;
 /// A standing row as a node gives it: `level status status_ms office
 /// link_pending next_change_ms`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Row {
-    level: String,
-    status: String,
+pub(super) struct Row {
+    pub(super) level: String,
+    pub(super) status: String,
     status_ms: Option<i64>,
     office: Option<String>,
     link_pending: bool,
@@ -75,7 +75,7 @@ fn some_ms(word: &str) -> Option<i64> {
 }
 
 impl Row {
-    fn read(row: &str) -> Option<Self> {
+    pub(super) fn read(row: &str) -> Option<Self> {
         let w: Vec<&str> = row.split(' ').collect();
         if w.len() != 6 {
             return None;
@@ -92,7 +92,7 @@ impl Row {
         })
     }
 
-    fn pending(&self) -> bool {
+    pub(super) fn pending(&self) -> bool {
         self.status == "pending" || self.link_pending
     }
 
@@ -141,7 +141,7 @@ enum Verdict {
 
 /// What one node did with the vouchers it took in, by its log.
 #[derive(Debug, Default)]
-struct Walks {
+pub(super) struct Walks {
     /// When each voucher was first stored here.
     stored: BTreeMap<ObjectId, i64>,
     /// Each voucher's verdicts here, in order.
@@ -149,7 +149,7 @@ struct Walks {
 }
 
 impl Walks {
-    fn new(log: &[Logged]) -> Self {
+    pub(super) fn new(log: &[Logged]) -> Self {
         let mut w = Self::default();
         for l in log {
             w.note(&l.event);
@@ -238,7 +238,7 @@ impl Walks {
     /// The subjects with a voucher held here at `t` that would count by
     /// its date and whose walk isn't decided: views pending, whatever their
     /// rows say.
-    fn pending_subjects(&self, rules: &Rules, t: i64) -> BTreeSet<String> {
+    pub(super) fn pending_subjects(&self, rules: &Rules, t: i64) -> BTreeSet<String> {
         self.stored
             .keys()
             .filter(|id| self.undecided_at(id, t))
