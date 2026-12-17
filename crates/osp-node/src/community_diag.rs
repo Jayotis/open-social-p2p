@@ -343,15 +343,13 @@ pub struct ServedFetch {
     pub known_others: usize,
 }
 
-/// A word against a copy, or its end, for `Diag::noted`.
+/// A word against a copy, for `Diag::noted`. Each keeps its place in
+/// `Selection`'s counts; the places between were the survey's and the
+/// piece checks' of the copy-counting design, and stay empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Noted {
-    NoHave = 0,
-    NoCheck = 1,
     NoFetch = 2,
-    UnreachableCheck = 3,
     UnreachableFetch = 4,
-    Superseded = 5,
 }
 
 /// `have` asks, from the asking side; the serving side is in
@@ -1097,8 +1095,8 @@ pub(crate) enum BusyPath {
     Try = 1,
     Have = 2,
     Referral = 3,
-    Check = 4,
-    /// An endpoint of a fetch; skipped, a source left out.
+    /// An endpoint of a fetch; skipped, a source left out. 4 was a piece
+    /// check of the copy-counting design: its place stays, empty.
     Fetch = 5,
 }
 
