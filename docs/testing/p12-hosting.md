@@ -1719,6 +1719,26 @@ Two things the runs weren't built to look for weigh more than the marks, and a t
 
 None of these is counted as passed.
 
+#### The maintainer's decision (2026-12-17): the fault scenarios stay outstanding
+
+The maintainer decided on 2026-12-17:
+- **No new runs of these worlds now.** Each runs 15 hours or more.
+- **Every missed and inconclusive mark above stays as written.**
+- **The two defects shown are corrected and checked with targeted node tests**, not with these worlds:
+  - finding 1, a subscription the node paused for room resumes by itself once room returns (#530);
+  - finding 2, a file imported to post is its owner's from the import (#528, with both tests of #518).
+
+  Both change the node, so they wait for 4.6's acceptance.
+- **Keeping the old catalogue is stage 9b's,** the preservation the administrators' nodes carry. Part 3's first mark measures it, and stage 4 doesn't aim to meet it.
+
+**So the fault-scenario validation of parts 3, 5 and 7 is outstanding, not passed.** It's recorded apart from the marks met. What stays to be shown, once the harness corrections listed above are made and the two corrections are in:
+
+| Part | Outstanding |
+| --- | --- |
+| 3, the founders gone | The introductions connecting the community (missed, 4 of 5; the 30-day figure not in the run); turnover's rule checked as amended; a second seed |
+| 5, liars | The spread with liars past day 6 (inconclusive); the liars' answers counted apart from honest ones; a node that sends wrong bytes dropped as a partner within one failed piece (only a store test shows it) |
+| 7, leaving | The pulls just after an unsubscription (missed, not explained); the copy let go as its other holder left (a shortfall); the 39 earlier posts not shown at first on coming back |
+
 ### The author's help on two more seeds at 250 (2026-12-16 and 17)
 
 The scaling series' world at 250 subscribers again, on seeds 11 and 13, from the same binary (main at 9095c1d): as built and with the author's help, each with no cap and files of 256 KiB, and again with every node's upload capped at 20 Mbit/s and files of 4 MiB. Every node online, no per-file limit, 5 days, run E's clock. The two runs of a capped pair ran side by side, so both saw the same load on the machine. That's 8 runs, 2¼ to 5¼ hours each uncapped and about 9¾ hours capped. Every run exited cleanly and the kernel log shows no crash.
@@ -1750,3 +1770,23 @@ So by the condition, the help isn't kept. What it gave on both seeds is what Doc
 The decision is the maintainer's. The last run at 1,000 has the help off either way, as the node's default has it. If the help goes, hosting notifications go with it, as Doc 43 has it.
 
 No mark changes; the misses stay missed: the founder's share in all 8 runs, the newcomers' mark in 7, and new posts within 6 hours in 1.
+
+### A newcomer's way in, checked at 250 (2026-12-16 and 17)
+
+The scaling series' run at 250 subscribers on seed 7 again, on the binary of [a newcomer's way in](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-16-a-newcomers-way-in) with the review's corrections (ac7640f), everything else the same: every node online, no per-file limit, the case as is, 5 days, run E's clock. Once with no cap and files of 256 KiB (2 hours), then with every node's upload capped at 20 Mbit/s and files of 4 MiB (6¼ hours). Both exited cleanly, neither stopped for disk, and the kernel log shows no crash.
+
+**Every newcomer found its peers.** All 250 had 3 reachable peers other than Alice within a day, with the cap and without it. Before the change, on the same seed, 249 did in each, and the one short had at most 1 peer.
+
+| Seed 7, 250 subscribers | Newcomers with 3 peers within a day | Hours to get them: median / 90th / most | Short newcomers' introductions taken / turned away as too many, days 0 and 1 | Failed asks a subscriber a day, days 1–4 | Alice's part of the file bytes, days 1–4 | Minutes to 95%, Alice's posts: median (90th) | New posts at 95% within 6 hours, from day 3 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| No cap, before (9095c1d) | 249 | 2 / 2 / 7 | 624 / 27 | 15–19 | 21–25% | 12 (17) | 69 of 69 |
+| No cap, with the change | **250** | 2 / 2 / 9 | 651 / 21 | 18–20 | 21–27% | 12 (17) | 69 of 69 |
+| Capped, before (9095c1d) | 249 | 2 / 2 / 8 | 642 / 41 | 43–52 | 17–21% | 27 (36) | 69 of 69 |
+| Capped, with the change | **250** | 2 / 2 / 18 | 638 / 49 | 45–54 | 18–21% | 30 (36) | 69 of 69 |
+
+- **The slowest newcomer waited for its contact's day to turn.** Capped, the last to get its peers took 18 hours. Before the change, a newcomer in its place stopped trying before that turn and stayed short.
+- **Nothing else moved beyond a run's ordinary spread.** Failed asks rose by about 2 a subscriber a day, the founder's part and delivery stayed where they were, and no file was lost: the 23 and 27 files no subscriber held at the end were whole at their author's node.
+
+**One run each can't show the fix by itself.** Across the runs at 250 before the change, the mark ran from 245 to 250: on seed 7, 249 in both; on seed 11, 250 uncapped and 247 capped; on seed 13, 245 and 249 ([above](#the-authors-help-on-two-more-seeds-at-250-2026-12-16-and-17)). Two runs at 250 of 250 fit the change working. Those runs' spread would also allow them without it. The last run at 1,000 runs on main after the change (b4a9838) and counts the same mark at four times the size.
+
+No mark changes.
