@@ -6,7 +6,8 @@
 //! **Every mark is judged from files.** A run writes, under its directory:
 //!
 //! - `nodes.json`: each node's name, community, identity and endpoint, so
-//!   the judge can map endpoints and identities to nodes;
+//!   the judge can map endpoints and identities to nodes, and whether the
+//!   harness had its profile bind no media endpoint (part 6);
 //! - `nodes/<name>/events.jsonl`: the node's standing event log
 //!   (`osp_node::community::Logged`), one event a line, taken each hour and
 //!   at shutdown;
@@ -32,7 +33,10 @@
 //!   Philosophy with Writers recognized and nominated, one away and one
 //!   leaving, run from `part1` too; `part10_marks`, its marks. Part 8's is
 //!   part 1's Philosophy with nodes going away and members leaving, some
-//!   to come back, run from `part1` too; `part8_marks`, its marks.
+//!   to come back, run from `part1` too; `part8_marks`, its marks. Part
+//!   6's is part 1's with three of Film's members serving through an
+//!   endpoint no profile binds, run from `part1` too; `part6_marks`, its
+//!   report.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 
@@ -42,6 +46,7 @@ pub mod judge;
 pub mod part1;
 mod part10_marks;
 mod part1_marks;
+mod part6_marks;
 mod part8_marks;
 mod part9_marks;
 
@@ -75,6 +80,10 @@ pub struct NodeInfo {
     pub founder: bool,
     /// When it subscribed, on the test clock.
     pub joined_ms: i64,
+    /// The harness had its profile bind no media endpoint (part 6): its
+    /// work can be credited to nobody.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unbound: bool,
 }
 
 /// Something the harness did, as `harness.jsonl` lists it.

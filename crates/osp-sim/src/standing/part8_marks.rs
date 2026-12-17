@@ -17,7 +17,7 @@
 //! node's own sync, in the round that derives from it.
 //!
 //! The withdrawn member whose vouchers others renew (Mallory) isn't judged:
-//! it needs settings a node doesn't have.
+//! that case isn't built yet.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

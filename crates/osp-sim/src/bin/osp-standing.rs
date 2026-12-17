@@ -19,7 +19,7 @@ struct Cli {
 enum Command {
     /// Runs one part on one seed.
     Part {
-        /// The part, 1 to 12. Only parts 1, 8, 9 and 10 are built so far.
+        /// The part, 1 to 12. Only parts 1, 6, 8, 9 and 10 are built so far.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -29,11 +29,18 @@ enum Command {
         /// Fewer days, to try the harness. A measured run keeps 120.
         #[arg(long, default_value_t = 120)]
         days: i64,
+        /// Part 6: the directory of a part 1 run on the same seed, read as
+        /// the same members with their work served directly.
+        #[arg(long)]
+        beside: Option<PathBuf>,
     },
     /// The report again, from the logs a run under `--dir` wrote.
     Table {
         #[arg(long)]
         dir: PathBuf,
+        /// Part 6: the directory of a part 1 run on the same seed.
+        #[arg(long)]
+        beside: Option<PathBuf>,
     },
 }
 
@@ -58,22 +65,33 @@ async fn main() -> Result<()> {
             seed,
             dir,
             days,
+            beside,
         } => {
             empty(&dir)?;
             // Part 9 runs in part 1's world, with restarts and a late
             // joiner; part 10 in its Philosophy, with Writers; part 8 there
-            // too, with nodes away and members leaving.
+            // too, with nodes away and members leaving; part 6 in part 1's
+            // world, with three profiles binding no media endpoint.
             let whole = match number {
                 1 => part1::Settings::new(dir, seed),
+                6 => part1::Settings::part6(dir, seed),
                 8 => part1::Settings::part8(dir, seed),
                 9 => part1::Settings::part9(dir, seed),
                 10 => part1::Settings::part10(dir, seed),
                 _ => bail!("part {number} isn't built yet"),
             };
             let s = part1::Settings { days, ..whole };
-            println!("{}", part1::run(&s).await?);
+            let report = part1::run(&s).await?;
+            match &beside {
+                Some(beside) => {
+                    println!("{}", part1::table_beside(&s.dir, Some(beside.as_path()))?);
+                }
+                None => println!("{report}"),
+            }
         }
-        Command::Table { dir } => println!("{}", part1::table(&dir)?),
+        Command::Table { dir, beside } => {
+            println!("{}", part1::table_beside(&dir, beside.as_deref())?);
+        }
     }
     Ok(())
 }

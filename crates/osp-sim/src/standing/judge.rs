@@ -113,7 +113,9 @@ pub enum Reason {
     /// Every item waited for others and was taken up later: the node notes
     /// no work for those.
     TakenUpFromWaiting,
-    /// The world maps the endpoint to no node.
+    /// The world maps the endpoint to no node; or to one whose profile the
+    /// harness had bind no media endpoint (part 6), where an answer naming
+    /// its owner failed only that.
     Unbound,
     /// An assignment naming the worker was kept and nothing credited.
     Unexplained,
@@ -1123,6 +1125,18 @@ fn missed_reason<'k>(
             Reason::AnotherWorker
         };
     }
+    // Part 6: the harness had the server's profile bind no media endpoint,
+    // and an answer naming its owner checks out here but for that. At a
+    // node the world says is bound, the same failure stays a refused
+    // answer, to be looked into.
+    let unbound = it.server.is_some_and(|s| world.nodes[s].unbound);
+    if unbound
+        && h.given
+            .iter()
+            .any(|g| g.identity == *worker && matches!(g.check, Err((_, true))))
+    {
+        return Reason::Unbound;
+    }
     if h.sets_full {
         return Reason::SetsFull;
     }
@@ -1187,6 +1201,7 @@ mod tests {
                 media: key(media).public().to_string(),
                 founder: true,
                 joined_ms: 0,
+                unbound: false,
             })
             .collect()
     }
@@ -1298,7 +1313,11 @@ mod tests {
 
     /// Kim's log, judged, in a world where `author` posted.
     fn judged(author: &str, kim: Vec<StandingEvent>) -> Judged {
-        let nodes = nodes();
+        judged_in(nodes(), author, kim)
+    }
+
+    /// The same, in a world of `nodes`.
+    fn judged_in(nodes: Vec<NodeInfo>, author: &str, kim: Vec<StandingEvent>) -> Judged {
         let mut log = vec![StandingEvent::Started { at_ms: T - HOUR_MS }];
         log.extend(kim);
         log.push(StandingEvent::Stopped {
@@ -1463,5 +1482,76 @@ mod tests {
         let own = reasons("Bob", served);
         assert_eq!(own, [Reason::OwnContent]);
         assert!(own[0].refusal());
+    }
+
+    /// Kim's node asks Bob's endpoint whose day it was and refuses the
+    /// answer: it names Bob, whose profile doesn't bind the endpoint.
+    fn refused_for_the_binding() -> Vec<StandingEvent> {
+        let profile = profile(2, false);
+        vec![
+            asked(0),
+            came(Some(0), CameAs::Stored { woke: 0 }),
+            StandingEvent::Evidence {
+                id: profile.id(),
+                object: profile.clone(),
+            },
+            StandingEvent::WorkerAsked {
+                community: community(),
+                endpoint: bob(),
+                day: DAY,
+                at_ms: T + 1,
+            },
+            StandingEvent::WorkerFailed {
+                community: community(),
+                endpoint: bob(),
+                day: DAY,
+                why: "the profile doesn't bind the endpoint".into(),
+                refused: true,
+                answer: Some((
+                    DayAssignment::sign(&key(3), community(), DAY, key(2).public()),
+                    profile.id(),
+                )),
+                at_ms: T + 2,
+            },
+        ]
+    }
+
+    #[test]
+    fn work_through_an_endpoint_the_harness_left_unbound_is_missed_as_that() {
+        let reasons = |nodes: Vec<NodeInfo>| -> Vec<Reason> {
+            judged_in(nodes, "Alice", refused_for_the_binding())
+                .missed
+                .into_iter()
+                .map(|m| m.reason)
+                .collect()
+        };
+        // Part 6: the harness had Bob's profile bind no media endpoint.
+        let mut unbound = nodes();
+        unbound[1].unbound = true;
+        assert_eq!(reasons(unbound.clone()), [Reason::Unbound]);
+        assert_eq!(Reason::Unbound.read_as(), "documented temporary limitation");
+        // In a world where it should be bound, the same refusal is a
+        // finding, not the documented limitation.
+        assert!(
+            matches!(reasons(nodes()).as_slice(), [Reason::AnswerRefused(_)]),
+            "{:?}",
+            reasons(nodes())
+        );
+        // Unbound by the harness, and the answer fails another check (it
+        // names Alice, with Bob's profile): a refused answer still.
+        let mut other = refused_for_the_binding();
+        if let Some(StandingEvent::WorkerFailed { answer, .. }) = other.last_mut() {
+            let profile = profile(2, false);
+            *answer = Some((
+                DayAssignment::sign(&key(3), community(), DAY, key(1).public()),
+                profile.id(),
+            ));
+        }
+        let j = judged_in(unbound, "Alice", other);
+        assert!(
+            matches!(j.missed[0].reason, Reason::AnswerRefused(_)),
+            "{:?}",
+            j.missed
+        );
     }
 }
