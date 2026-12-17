@@ -44,10 +44,10 @@
 //! the node's fixture command names none, so here the harness signs the
 //! founding record itself, with a key of its own, naming Alice the founder;
 //! her node takes it as the owner's and the others subscribe through her as
-//! in part 1. On the plan's day Alice's node offers Writer to the members
-//! after her (Kim, Jo and on), who each accept once the offer has reached
-//! their node; the members after them are nominated by those after them,
-//! and never recognized. Kim's node is then away for a stretch, the one
+//! in part 1. From the plan's day Alice's node offers Writer to the members
+//! after her (Kim, Jo and on), asked each round until it can, and each
+//! accepts once the offer has reached their node; the members after them
+//! are nominated by those after them, and never recognized. Kim's node is then away for a stretch, the one
 //! outage of the part, and Jo unsubscribes and later subscribes again.
 //! Each is the owner's own request to their node, and each is in the
 //! harness's log, with what couldn't be done.
@@ -324,6 +324,10 @@ struct World {
     net: SimNet,
     settings: SimSettings,
     files: usize,
+    /// Members Alice's node is to offer Writer and hasn't yet (part 10),
+    /// and why it last couldn't.
+    offering: Vec<usize>,
+    offer_refused: Option<String>,
     /// Members offered Writer who haven't accepted yet (part 10).
     accepting: Vec<usize>,
 }
@@ -655,39 +659,47 @@ impl World {
         self.log(what)
     }
 
-    /// Part 10's day: Alice's node offers Writer to the members the plan
-    /// names, and the members after them are nominated, each by the
-    /// members after those.
+    /// A node's subscription to the first community as it says it is, and
+    /// the peers it knows: said when the plan couldn't be carried out.
+    fn subscription_note(&self, m: usize) -> String {
+        let id = self.communities[0].id;
+        let node = &self.members[m].peer.node;
+        let (reachable, potential) = node
+            .community_peers(&id)
+            .map(|(r, p)| (r.len(), p.len()))
+            .unwrap_or_default();
+        let subscription = node
+            .community_subscriptions()
+            .ok()
+            .and_then(|subs| subs.into_iter().find(|s| s.community == id));
+        match subscription {
+            Some(s) => format!(
+                "its subscription is {:?}{}, with {reachable} reachable peers and {potential} potential{}",
+                s.state,
+                if s.catch_up.is_some() {
+                    ", catching up"
+                } else {
+                    ""
+                },
+                if s.problems.is_empty() {
+                    String::new()
+                } else {
+                    format!("; it says: {}", s.problems.join("; "))
+                }
+            ),
+            None => "it has no subscription".into(),
+        }
+    }
+
+    /// Part 10's day: the members the plan names are to be offered Writer,
+    /// from the next round on (`offer`), and the members after them are
+    /// nominated, each by the members after those.
     async fn recognize(&mut self, plan: &Writers) -> Result<()> {
         let now = osp_proto::clock::now_ms();
         let id = self.communities[0].id;
-        let Some(alice) = self.placed(0) else {
-            return Ok(());
-        };
-        for i in 1..=plan.recognized {
-            let Some(m) = self.placed(i) else { continue };
-            let subject = self.members[m].peer.node.identity();
-            let offered = call(
-                &self.members[alice].peer.node,
-                ClientRequest::CommunityRecognizeWriter {
-                    community: id,
-                    subject,
-                },
-            )
-            .await;
-            match offered {
-                Ok(_) => {
-                    self.accepting.push(m);
-                    let what = Happened::Recognized {
-                        by: self.members[alice].info.name.clone(),
-                        subject: self.members[m].info.name.clone(),
-                        at_ms: now,
-                    };
-                    self.log(what)?;
-                }
-                Err(e) => self.not_done("recognize", alice, Some(m), format!("{e:#}"))?,
-            }
-        }
+        self.offering = (1..=plan.recognized)
+            .filter_map(|i| self.placed(i))
+            .collect();
         let first = 1 + plan.recognized;
         let by = first + plan.nominated;
         for i in first..by {
@@ -716,6 +728,56 @@ impl World {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Alice's node offers Writer to each member still to be offered. A
+    /// node acts as a member only once its owner's own membership is
+    /// settled on it, so it's asked before each round until it does. The
+    /// log has when each offer was made, and each new reason it couldn't
+    /// be yet, with the node's subscription as it was then.
+    async fn offer(&mut self) -> Result<()> {
+        if self.offering.is_empty() {
+            return Ok(());
+        }
+        let now = osp_proto::clock::now_ms();
+        let id = self.communities[0].id;
+        let Some(alice) = self.placed(0) else {
+            return Ok(());
+        };
+        let mut waiting = Vec::new();
+        for m in std::mem::take(&mut self.offering) {
+            let subject = self.members[m].peer.node.identity();
+            let offered = call(
+                &self.members[alice].peer.node,
+                ClientRequest::CommunityRecognizeWriter {
+                    community: id,
+                    subject,
+                },
+            )
+            .await;
+            match offered {
+                Ok(_) => {
+                    self.accepting.push(m);
+                    let what = Happened::Recognized {
+                        by: self.members[alice].info.name.clone(),
+                        subject: self.members[m].info.name.clone(),
+                        at_ms: now,
+                    };
+                    self.log(what)?;
+                }
+                Err(e) => {
+                    let why = format!("{e:#}");
+                    if self.offer_refused.as_ref() != Some(&why) {
+                        let said = format!("{why}; {}", self.subscription_note(alice));
+                        self.not_done("offer Writer yet to", alice, Some(m), said)?;
+                    }
+                    self.offer_refused = Some(why);
+                    waiting.push(m);
+                }
+            }
+        }
+        self.offering = waiting;
         Ok(())
     }
 
@@ -983,6 +1045,8 @@ pub async fn run(s: &Settings) -> Result<String> {
             ..SimSettings::default()
         },
         files: 0,
+        offering: Vec::new(),
+        offer_refused: None,
         accepting: Vec::new(),
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
@@ -1132,6 +1196,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                     Act::Leave { again } => w.leave(&mut extra, again).await?,
                 }
             }
+            w.offer().await?;
             w.accept_offers().await?;
             clock_to(at + ROUND_MS);
             w.round().await?;
@@ -1161,7 +1226,18 @@ pub async fn run(s: &Settings) -> Result<String> {
         );
     }
 
-    // An offer of Writer nobody accepted is said, not left out.
+    // An offer of Writer never made, or nobody accepted, is said, not left
+    // out.
+    if let Some(alice) = w.placed(0) {
+        let why = format!(
+            "{}; {}",
+            w.offer_refused.clone().unwrap_or_default(),
+            w.subscription_note(alice)
+        );
+        for m in std::mem::take(&mut w.offering) {
+            w.not_done("offer Writer to", alice, Some(m), why.clone())?;
+        }
+    }
     for m in std::mem::take(&mut w.accepting) {
         w.not_done(
             "accept",

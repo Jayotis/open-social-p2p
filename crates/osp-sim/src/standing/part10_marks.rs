@@ -29,7 +29,7 @@ use super::{
     part1_marks::Inputs,
     part9_marks::{Row, Walks},
 };
-use crate::hosting::DAY_MS;
+use crate::hosting::{DAY_MS, HOUR_MS};
 
 const RECOGNITION: &str = "writer_recognition";
 const NOMINATION: &str = "nomination";
@@ -96,8 +96,9 @@ struct Look {
 /// Who did what, from the harness's log, by their place in `nodes`.
 #[derive(Debug, Default)]
 struct Did {
-    /// Offered Writer.
+    /// Offered Writer, and when the last was.
     offered: Vec<usize>,
+    last_offer: Option<i64>,
     /// Accepted, with the minutes from the offer.
     accepted: Vec<(usize, f64)>,
     /// Nominations signed for each member nominated.
@@ -119,6 +120,7 @@ impl Did {
                 Happened::Recognized { subject, at_ms, .. } => {
                     if let Some(i) = index(subject) {
                         d.offered.push(i);
+                        d.last_offer = d.last_offer.max(Some(*at_ms));
                         offered_at.insert(i, *at_ms);
                     }
                 }
@@ -372,9 +374,14 @@ pub fn writers(out: &mut String, x: &Inputs) {
     let signed: usize = did.nominated.values().sum();
     let _ = writeln!(
         out,
-        "**What happened:** Writer offered to {} of {} planned, and accepted by {}{}. {} nominations signed of {} planned, for {} members.",
+        "**What happened:** Writer offered to {} of {} planned{}, and accepted by {}{}. {} nominations signed of {} planned, for {} members.",
         did.offered.len(),
         plan.recognized,
+        did.last_offer.map_or_else(String::new, |t| format!(
+            ", the last {:.1} hours into day {}",
+            (t - x.day_at(plan.day)) as f64 / HOUR_MS as f64,
+            plan.day
+        )),
         did.accepted.len(),
         minutes.last().map_or_else(String::new, |m| format!(
             ", the last {m:.0} minutes after the offer"

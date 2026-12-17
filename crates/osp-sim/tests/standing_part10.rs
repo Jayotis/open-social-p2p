@@ -1,9 +1,9 @@
 //! `osp-standing`'s part 10 world, small: Philosophy alone with 6 founding
-//! members for 5 days. On day 1 Alice's node offers Writer to Kim and Jo,
+//! members for 4 days. On day 1 Alice's node offers Writer to Kim and Jo,
 //! who accept, and two members nominate a third. On day 2 Kim's node goes
-//! away and Jo unsubscribes; on day 3 Jo subscribes again, a day after her
-//! withdrawal as a return needs; on day 4 Kim's node is back. Founding
-//! standing lasts the whole run, so Kim never lapses and that mark says it
+//! away and Jo unsubscribes; on day 3 Kim's node is back and Jo subscribes
+//! again, a day after her withdrawal as a return needs. Founding standing
+//! lasts the whole run, so Kim never lapses and that mark says it
 //! has nothing to judge; Jo comes back a Reader and not a Writer; the
 //! member nominated is never a Writer. The report is the same made again
 //! from the files. It moves the test clock, so it's a test file of its
@@ -24,7 +24,7 @@ fn row<'a>(report: &'a str, case: &str) -> &'a str {
 async fn a_small_part_10_makes_writers_and_judges_them() {
     let dir = tempfile::tempdir().unwrap();
     let s = part1::Settings {
-        days: 5,
+        days: 4,
         founders: 6,
         newcomer_days: Vec::new(),
         writers: Some(part1::Writers {
@@ -32,7 +32,7 @@ async fn a_small_part_10_makes_writers_and_judges_them() {
             recognized: 2,
             nominated: 1,
             nominators: 2,
-            away: (2, 4),
+            away: (2, 3),
             leave: (2, 3),
         }),
         ..part1::Settings::part10(dir.path().to_path_buf(), 503)
@@ -51,7 +51,7 @@ async fn a_small_part_10_makes_writers_and_judges_them() {
         .iter()
         .filter(|h| matches!(h, Happened::NotDone { .. }))
         .collect();
-    assert!(not_done.is_empty(), "{not_done:?}");
+    assert!(not_done.is_empty(), "{not_done:#?}\n{report}");
     assert_eq!(count(|h| matches!(h, Happened::Recognized { .. })), 2);
     assert_eq!(count(|h| matches!(h, Happened::Accepted { .. })), 2);
     assert_eq!(count(|h| matches!(h, Happened::Nominated { .. })), 2);
@@ -68,7 +68,9 @@ async fn a_small_part_10_makes_writers_and_judges_them() {
         harness.first()
     );
     assert!(
-        report.contains("Writer offered to 2 of 2 planned, and accepted by 2"),
+        report.contains(
+            "Writer offered to 2 of 2 planned, the last 0.0 hours into day 1, and accepted by 2"
+        ),
         "{report}"
     );
     assert!(
@@ -77,7 +79,7 @@ async fn a_small_part_10_makes_writers_and_judges_them() {
     );
     assert!(
         report.contains(
-            "Kim's node was away from day 2 to day 4. Jo unsubscribed on day 2 and subscribed again on day 3."
+            "Kim's node was away from day 2 to day 3. Jo unsubscribed on day 2 and subscribed again on day 3."
         ),
         "{report}"
     );
@@ -93,12 +95,12 @@ async fn a_small_part_10_makes_writers_and_judges_them() {
         "{report}"
     );
 
-    // Five days are inside founding standing: Kim can't lapse, and the
+    // Four days are inside founding standing: Kim can't lapse, and the
     // mark says so. Jo is back a Reader, no Writer; nominations made none.
     let back = row(&report, "Lapse and return");
     assert!(
         back.ends_with(
-            "| inconclusive: Kim's standing hadn't lapsed at every settled node by day 3's end |"
+            "| inconclusive: Kim's standing hadn't lapsed at every settled node by day 2's end |"
         ),
         "{back}"
     );
