@@ -28,11 +28,12 @@ pub use crate::community_diag::{
     Fills, Hosting, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch,
     TryFailure,
 };
+pub use crate::community_distribution::FetchWhy;
 pub use crate::community_traffic::{CommunityTraffic, Refusals};
 pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
-pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
+pub use crate::scarcity::{LackedSeen, Scarcity};
 pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{

@@ -50,6 +50,7 @@ mod likes;
 pub(crate) mod membership_outbox;
 #[cfg(test)]
 mod migration_tests;
+mod online;
 mod opened;
 pub(crate) mod partners;
 mod profiles;

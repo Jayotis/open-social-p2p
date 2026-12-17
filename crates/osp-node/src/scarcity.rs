@@ -42,6 +42,7 @@ use osp_proto::{BlobHash, community::CommunityId};
 use crate::{
     community_copies::CommunityDecision,
     community_diag::ScarcityCount,
+    community_distribution::FetchWhy,
     db::{
         carriers::DAY_MS,
         community_copies::{CHECKS_PER_FILE_A_DAY, CONFIRMED_FOR_MS, File},
@@ -134,27 +135,6 @@ impl FromStr for Scarcity {
             .find(|v| v.to_string() == s.to_ascii_lowercase())
             .ok_or_else(|| anyhow::anyhow!("no scarcity variant {s:?}: a, b, c, d, e or de"))
     }
-}
-
-/// Why a file was planned to be fetched, recorded with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FetchWhy {
-    /// Variant A: under the target.
-    Scarce,
-    /// Eligible: to copy, or its deferral ended.
-    Eligible,
-    /// Eligible for 24 hours of the node online or more.
-    Aged,
-    /// Unknown, posted in the last day, a known holder ready (variant E).
-    Early,
-    /// Ordinary distribution (ADR 0047, amended 2026-12-10): a post
-    /// published lately, fetched as its record arrives.
-    New,
-    /// The owner opened it.
-    Opened,
-    /// A newcomer's first fill found few peers hold it; `claimed` is how
-    /// many of those asked said they do.
-    Fill,
 }
 
 /// A file the node lacks, as it stands this round.

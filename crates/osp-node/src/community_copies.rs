@@ -67,6 +67,7 @@ use tracing::{debug, info};
 use crate::{
     busy::is_busy,
     community_diag::{BusyPath, Heard, Noted, ScarcityCount},
+    community_distribution::FetchWhy,
     config::StorageConfig,
     db::{
         community_announce::SOURCE_ANNOUNCED_FOR_MS,
@@ -79,7 +80,7 @@ use crate::{
         scarcity::{ClosedWhy, EligibleWhy},
     },
     node::Core,
-    scarcity::{Check, CheckGroup, FetchWhy, Wanted},
+    scarcity::{Check, CheckGroup, Wanted},
     store::{CheckFailedAt, PieceFailure, Source},
 };
 
