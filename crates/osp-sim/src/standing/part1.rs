@@ -27,6 +27,17 @@
 //! what's credited comes of members' nodes fetching what they lack.
 //! Day 0 starts at a UTC midnight, so the harness's days are the days work
 //! is credited on.
+//!
+//! **Part 9** ("same evidence, same answer") runs in a copy of this world,
+//! from here: the same posts and joins for the same seed, and besides them
+//! 2 nodes picked at random restart each day, and a late joiner (Ken)
+//! subscribes to each community on day 90. A restart is a round of the
+//! node's own begun and cut where it stands, then the node stopped in order
+//! and started again from its home; a process killed with no shutdown
+//! isn't simulated. The second restart of a day takes a node whose last
+//! batch of walking vouchers left more to walk, if there is one. What the
+//! restarts and Ken draw comes from a generator of their own, so they
+//! change nothing part 1 draws.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,7 +47,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use osp_node::{SimSettings, community::CommunityDiag, simnet::SimNet};
+use osp_node::{
+    SimSettings,
+    community::{CommunityDiag, StandingEvent},
+    simnet::SimNet,
+};
 use osp_proto::{
     community::CommunityId,
     rpc::{ClientRequest, ClientResponse, SubscriptionState},
@@ -46,7 +61,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, cost, earned, is_member, judge,
-    part1_marks, read_events, read_lines, records_of, write_events,
+    part1_marks, part9_marks, read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -62,6 +77,11 @@ const TEXT_BYTES: (usize, usize) = (200, 4096);
 const BUDGET_DAYS: u64 = 30;
 /// Room in every budget for the records.
 const RECORDS_MB: u64 = 40;
+/// A restart cuts the node's round this long after it began, at most, in
+/// wall microseconds.
+const CUT_WITHIN_US: usize = 3_000;
+/// What the restarts and the late joiners draw is seeded apart.
+const EXTRA_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// A community of the part, and its daily load.
 #[derive(Debug, Clone, Copy)]
@@ -100,6 +120,8 @@ impl Load {
 }
 
 pub struct Settings {
+    /// The part run in this world: 1, or 9.
+    pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
     pub days: i64,
@@ -108,19 +130,37 @@ pub struct Settings {
     /// The day each newcomer joins, in each community.
     pub newcomer_days: Vec<i64>,
     pub file_bytes: usize,
+    /// Nodes restarted each day (part 9).
+    pub restarts_a_day: usize,
+    /// The day a late joiner subscribes to each community (part 9).
+    pub late_joiner_day: Option<i64>,
 }
 
 impl Settings {
-    /// The part as written: 120 days, 14 founders, 6 newcomers, 2 MiB
+    /// Part 1 as written: 120 days, 14 founders, 6 newcomers, 2 MiB
     /// files.
     pub fn new(dir: PathBuf, seed: u64) -> Self {
         Self {
+            part: 1,
             dir,
             seed,
             days: 120,
             founders: 14,
             newcomer_days: vec![10, 25, 40, 55, 70, 85],
             file_bytes: 2 << 20,
+            restarts_a_day: 0,
+            late_joiner_day: None,
+        }
+    }
+
+    /// Part 9 as written: part 1's world, 2 restarts a day, and Ken on day
+    /// 90.
+    pub fn part9(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 9,
+            restarts_a_day: 2,
+            late_joiner_day: Some(90),
+            ..Self::new(dir, seed)
         }
     }
 }
@@ -134,6 +174,10 @@ pub struct Meta {
     pub founders: usize,
     pub newcomer_days: Vec<i64>,
     pub file_bytes: usize,
+    #[serde(default)]
+    pub restarts_a_day: usize,
+    #[serde(default)]
+    pub late_joiner_day: Option<i64>,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
@@ -149,6 +193,9 @@ struct Member {
     days: Lines,
     today: DayLine,
     diag_at: CommunityDiag,
+    /// Its last batch of walking vouchers left more to walk, by the events
+    /// taken so far.
+    walk_open: bool,
 }
 
 struct Community {
@@ -163,8 +210,20 @@ struct Community {
 /// What the harness does at a round of the day.
 #[derive(Debug, Clone, Copy)]
 enum Act {
-    Post { community: usize, file: bool },
-    Join { community: usize },
+    Post {
+        community: usize,
+        file: bool,
+    },
+    /// A newcomer joins, or the late joiner if `late`.
+    Join {
+        community: usize,
+        late: bool,
+    },
+    /// A node restarts: one whose walk is open, if `walking` and there is
+    /// one.
+    Restart {
+        walking: bool,
+    },
 }
 
 struct World {
@@ -179,17 +238,16 @@ struct World {
 }
 
 impl World {
-    /// Starts member `i` of `community`'s node, with its logs.
+    /// Starts the node of `community`'s member `name`, with its logs.
     async fn start(
         &mut self,
         dir: &Path,
         load: Load,
         community: usize,
-        i: usize,
+        name: String,
         founder: bool,
         quota_mb: u64,
     ) -> Result<usize> {
-        let name = load.name_of(i);
         let peer = Peer::start(
             &self.homes,
             &self.net,
@@ -216,6 +274,7 @@ impl World {
             days: Lines::create(&nodes.join("days.jsonl"))?,
             today: DayLine::default(),
             diag_at: CommunityDiag::default(),
+            walk_open: false,
         });
         Ok(self.members.len() - 1)
     }
@@ -313,8 +372,14 @@ impl World {
     }
 
     /// The next newcomer of `community` joins, through a member online
-    /// picked at random.
-    async fn join(&mut self, rng: &mut Rng, dir: &Path, community: usize) -> Result<()> {
+    /// picked at random: Ken, the late joiner, if `late`.
+    async fn join(
+        &mut self,
+        rng: &mut Rng,
+        dir: &Path,
+        community: usize,
+        late: bool,
+    ) -> Result<()> {
         let now = osp_proto::clock::now_ms();
         let contacts = self.active(community, false);
         let (load, id, quota) = {
@@ -325,7 +390,12 @@ impl World {
             bail!("no member of {} online to join through", load.name);
         };
         let i = self.communities[community].members.len();
-        let m = self.start(dir, load, community, i, false, quota).await?;
+        let name = if late {
+            format!("{}-Ken", load.name)
+        } else {
+            load.name_of(i)
+        };
+        let m = self.start(dir, load, community, name, false, quota).await?;
         self.communities[community].members.push(m);
         self.communities[community].newcomers += 1;
         let via = self.members[contact].peer.media;
@@ -384,12 +454,89 @@ impl World {
     fn take_events(&mut self) -> Result<()> {
         for m in &mut self.members {
             let events = m.peer.node.take_standing_events();
+            note_walk(&events, &mut m.walk_open);
             let (n, bytes) = write_events(&mut m.events, &events)?;
             m.today.events += n;
             m.today.event_bytes += bytes;
             m.events.flush()?;
         }
         Ok(())
+    }
+
+    /// Restarts a node online picked at random: one whose walk is open, if
+    /// `walking` and there is one. A round of its own is begun and cut
+    /// where it stands, then the node stops in order and starts again from
+    /// its home.
+    async fn restart(&mut self, rng: &mut Rng, walking: bool) -> Result<()> {
+        let now = osp_proto::clock::now_ms();
+        // What each node logged up to now, so a walk left open shows.
+        self.take_events()?;
+        let online: Vec<usize> = (0..self.members.len())
+            .filter(|&i| self.members[i].peer.online())
+            .collect();
+        let open: Vec<usize> = online
+            .iter()
+            .copied()
+            .filter(|&i| self.members[i].walk_open)
+            .collect();
+        let from = if walking && !open.is_empty() {
+            &open
+        } else {
+            &online
+        };
+        let Some(&i) = from.get(rng.below(from.len().max(1))) else {
+            return Ok(());
+        };
+        let node = self.members[i].peer.node.clone();
+        let round = tokio::spawn(async move { node.pull_communities().await.map(|_| ()) });
+        let cut_after = Duration::from_micros(200 + rng.below(CUT_WITHIN_US) as u64);
+        tokio::time::sleep(cut_after).await;
+        round.abort();
+        // Cancelled, the task has let go of the node: only the harness
+        // holds it now.
+        let cut_round = round.await.is_err();
+        let Member {
+            peer,
+            community,
+            info,
+            mut events,
+            days,
+            mut today,
+            mut walk_open,
+            ..
+        } = self.members.remove(i);
+        let (peer, last) = peer
+            .restart(self.settings.clone())
+            .await
+            .with_context(|| format!("restarting {}", info.name))?;
+        note_walk(&last, &mut walk_open);
+        let (n, bytes) = write_events(&mut events, &last)?;
+        events.flush()?;
+        today.events += n;
+        today.event_bytes += bytes;
+        today.restarts += 1;
+        let what = Happened::Restarted {
+            node: info.name.clone(),
+            cut_round,
+            walk_open,
+            at_ms: now,
+        };
+        // Back in its place: the communities name their members by it. The
+        // node's counters began again with it.
+        self.members.insert(
+            i,
+            Member {
+                peer,
+                community,
+                info,
+                events,
+                days,
+                today,
+                diag_at: CommunityDiag::default(),
+                walk_open,
+            },
+        );
+        self.log(what)
     }
 
     /// Each node's line for the end of `day`.
@@ -408,6 +555,8 @@ impl World {
                 standing: node.community_standing_rows(&id)?,
                 scope_records: held.scope_records,
                 scope_hash: held.scope_hash,
+                shared_records: held.shared_records,
+                shared_hash: held.shared_hash,
                 kinds: held.kinds,
                 diag: diag.since(&m.diag_at),
                 disk_bytes: dir_bytes(&m.peer.home),
@@ -421,8 +570,20 @@ impl World {
     }
 }
 
-/// The day's acts, each at a round of the day, in order.
-fn schedule(rng: &mut Rng, day: i64, w: &World, s: &Settings) -> Vec<(i64, Act)> {
+/// Whether the last batch of walking vouchers in `events` left more to
+/// walk, kept in `open`; unchanged if they hold no batch.
+fn note_walk(events: &[osp_node::community::Logged], open: &mut bool) {
+    for l in events {
+        if let StandingEvent::Walked { more, .. } = &l.event {
+            *open = *more;
+        }
+    }
+}
+
+/// The day's acts, each at a round of the day, in order. Part 9's restarts
+/// and late joiners draw from `extra`, so part 1's acts are the same with
+/// and without them.
+fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -> Vec<(i64, Act)> {
     let mut acts = Vec::new();
     for (c, community) in w.communities.iter().enumerate() {
         let load = community.load;
@@ -436,9 +597,31 @@ fn schedule(rng: &mut Rng, day: i64, w: &World, s: &Settings) -> Vec<(i64, Act)>
         for _ in s.newcomer_days.iter().filter(|&&d| d == day) {
             acts.push((
                 rng.below(ROUNDS_A_DAY as usize) as i64,
-                Act::Join { community: c },
+                Act::Join {
+                    community: c,
+                    late: false,
+                },
             ));
         }
+    }
+    if s.late_joiner_day == Some(day) {
+        for c in 0..w.communities.len() {
+            acts.push((
+                extra.below(ROUNDS_A_DAY as usize) as i64,
+                Act::Join {
+                    community: c,
+                    late: true,
+                },
+            ));
+        }
+    }
+    for k in 0..s.restarts_a_day {
+        acts.push((
+            extra.below(ROUNDS_A_DAY as usize) as i64,
+            Act::Restart {
+                walking: k % 2 == 1,
+            },
+        ));
     }
     acts.sort_by_key(|(r, _)| *r);
     acts
@@ -451,6 +634,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let t0 = (osp_proto::clock::now_ms() / DAY_MS + 1) * DAY_MS;
     clock_to(t0);
     let mut rng = Rng::new(s.seed);
+    let mut extra = Rng::new(s.seed ^ EXTRA_SEED);
     let scratch = s.dir.join("files");
     std::fs::create_dir_all(&scratch)?;
     let mut w = World {
@@ -476,7 +660,10 @@ pub async fn run(s: &Settings) -> Result<String> {
         let quota_mb = load.quota_mb(s.file_bytes);
         let mut founders = Vec::new();
         for i in 0..s.founders {
-            founders.push(w.start(&s.dir, load, c, i, true, quota_mb).await?);
+            founders.push(
+                w.start(&s.dir, load, c, load.name_of(i), true, quota_mb)
+                    .await?,
+            );
         }
         let alice = founders[0];
         let members = founders
@@ -544,7 +731,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         let cpu_began = cpu_secs();
         let day_start = t0 + day * DAY_MS;
         clock_to(day_start);
-        let acts = schedule(&mut rng, day, &w, s);
+        let acts = schedule(&mut rng, &mut extra, day, &w, s);
         let mut next = 0;
         for r in 0..ROUNDS_A_DAY {
             let at = day_start + r * ROUND_MS;
@@ -556,7 +743,15 @@ pub async fn run(s: &Settings) -> Result<String> {
                 next += 1;
                 match act {
                     Act::Post { community, file } => w.post(&mut rng, community, file, s).await?,
-                    Act::Join { community } => w.join(&mut rng, &s.dir, community).await?,
+                    Act::Join {
+                        community,
+                        late: false,
+                    } => w.join(&mut rng, &s.dir, community, false).await?,
+                    Act::Join {
+                        community,
+                        late: true,
+                    } => w.join(&mut extra, &s.dir, community, true).await?,
+                    Act::Restart { walking } => w.restart(&mut extra, walking).await?,
                 }
             }
             clock_to(at + ROUND_MS);
@@ -605,12 +800,14 @@ pub async fn run(s: &Settings) -> Result<String> {
         serde_json::to_string_pretty(&infos)?,
     )?;
     let meta = Meta {
-        part: 1,
+        part: s.part,
         seed: s.seed,
         days: s.days,
         founders: s.founders,
         newcomer_days: s.newcomer_days.clone(),
         file_bytes: s.file_bytes,
+        restarts_a_day: s.restarts_a_day,
+        late_joiner_day: s.late_joiner_day,
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -643,7 +840,18 @@ fn report(dir: &Path) -> Result<String> {
     }
 
     let mut out = String::new();
-    let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
+    if meta.part == 9 {
+        let _ = writeln!(out, "# Part 9: same evidence, same answer\n");
+        let _ = writeln!(
+            out,
+            "Part 1's two communities, with {} nodes restarted each day and a late joiner in each on day {}.\n",
+            meta.restarts_a_day,
+            meta.late_joiner_day
+                .map_or_else(|| "none".into(), |d| d.to_string())
+        );
+    } else {
+        let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
+    }
     let _ = writeln!(
         out,
         "Seed {}, {} days, {} founders and newcomers on days {:?} in each community, files of {} bytes. Commit {}. {} s of wall time.\n",
@@ -743,7 +951,6 @@ fn report(dir: &Path) -> Result<String> {
 
     let world = judge::World::new(&nodes, &harness, &events);
     let judged = judge::judge(&world, &events);
-    crediting(&mut out, &meta, &nodes, &world, &judged, &incomplete);
     let rules = earned::Rules::new(&nodes, &harness, &events);
     let views = earned::Views::new(&events);
     let inputs = part1_marks::Inputs {
@@ -751,6 +958,7 @@ fn report(dir: &Path) -> Result<String> {
         nodes: &nodes,
         harness: &harness,
         days: &days,
+        events: &events,
         world: &world,
         judged: &judged,
         rules: &rules,
@@ -758,6 +966,14 @@ fn report(dir: &Path) -> Result<String> {
         incomplete: &incomplete,
         communities: &[PHILOSOPHY.name, FILM.name],
     };
+    if meta.part == 9 {
+        part9_marks::same_answer(&mut out, &inputs);
+        let _ = writeln!(
+            out,
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no restarts and no late joiner, so its marks aren't judged here.\n"
+        );
+    }
+    crediting(&mut out, &meta, &nodes, &world, &judged, &incomplete);
     part1_marks::standing(&mut out, &inputs);
     cost::cost(
         &mut out,
@@ -772,7 +988,7 @@ fn report(dir: &Path) -> Result<String> {
     let _ = writeln!(out, "\n## What the nodes derived (not a mark)\n");
     let _ = writeln!(
         out,
-        "Each day's end: members a Reader or above at their own node, of those started; and how many different sets of membership-scope records the community's nodes online held.\n"
+        "Each day's end: members a Reader or above at their own node, of those started; and how many different sets of the membership-scope records nodes pass on the community's nodes online held. A subscriber's own declaration isn't in them: it stays on its node, so every node's whole set differs from every other's.\n"
     );
     let _ = writeln!(
         out,
@@ -793,7 +1009,7 @@ fn report(dir: &Path) -> Result<String> {
                     readers += 1;
                 }
                 if line.online {
-                    sets.insert(line.scope_hash.clone());
+                    sets.insert(line.shared_hash.clone());
                 }
             }
             cells.push(format!("{readers} of {started}"));

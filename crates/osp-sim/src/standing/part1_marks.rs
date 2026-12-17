@@ -10,6 +10,7 @@ use std::{
 };
 
 use iroh::PublicKey;
+use osp_node::community::Logged;
 use osp_proto::community::CommunityId;
 
 use super::{
@@ -32,6 +33,8 @@ pub struct Inputs<'a> {
     pub nodes: &'a [NodeInfo],
     pub harness: &'a [Happened],
     pub days: &'a BTreeMap<String, Vec<DayLine>>,
+    /// Each node's events, in `nodes`' order.
+    pub events: &'a [Vec<Logged>],
     pub world: &'a judge::World<'a>,
     pub judged: &'a judge::Judged,
     pub rules: &'a Rules,
@@ -53,7 +56,7 @@ impl Inputs<'_> {
         self.meta.t0_ms + day * DAY_MS
     }
 
-    fn day_of(&self, t: i64) -> f64 {
+    pub(super) fn day_of(&self, t: i64) -> f64 {
         (t - self.meta.t0_ms) as f64 / DAY_MS as f64
     }
 
@@ -63,13 +66,13 @@ impl Inputs<'_> {
             .collect()
     }
 
-    fn key(&self, node: usize) -> Option<PublicKey> {
+    pub(super) fn key(&self, node: usize) -> Option<PublicKey> {
         self.nodes[node].identity.parse().ok()
     }
 
     /// An integrity mark's state: missed if any failed, inconclusive on an
     /// incomplete stream, else met.
-    fn integrity(&self, failed: usize) -> String {
+    pub(super) fn integrity(&self, failed: usize) -> String {
         if failed > 0 {
             "**missed**".into()
         } else if !self.incomplete.is_empty() {

@@ -19,7 +19,7 @@ struct Cli {
 enum Command {
     /// Runs one part on one seed.
     Part {
-        /// The part, 1 to 12. Only part 1 is built so far.
+        /// The part, 1 to 12. Only parts 1 and 9 are built so far.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -59,14 +59,15 @@ async fn main() -> Result<()> {
             dir,
             days,
         } => {
-            if number != 1 {
-                bail!("part {number} isn't built yet");
-            }
             empty(&dir)?;
-            let s = part1::Settings {
-                days,
-                ..part1::Settings::new(dir, seed)
+            // Part 9 runs in part 1's world, with restarts and a late
+            // joiner.
+            let whole = match number {
+                1 => part1::Settings::new(dir, seed),
+                9 => part1::Settings::part9(dir, seed),
+                _ => bail!("part {number} isn't built yet"),
             };
+            let s = part1::Settings { days, ..whole };
             println!("{}", part1::run(&s).await?);
         }
         Command::Table { dir } => println!("{}", part1::table(&dir)?),

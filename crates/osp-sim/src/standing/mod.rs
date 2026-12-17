@@ -12,10 +12,10 @@
 //!   at shutdown;
 //! - `nodes/<name>/days.jsonl`: one line at the end of each test day, the
 //!   standing the node derives for every identity, a hash of its
-//!   membership-scope records, its `CommunityDiag` for the day, its rounds
-//!   and what its log cost;
+//!   membership-scope records and one of those nodes pass on, its
+//!   `CommunityDiag` for the day, its rounds and what its log cost;
 //! - `harness.jsonl`: what the harness did (foundings, joins, posts,
-//!   outages, returns, shutdowns), each with its test time;
+//!   outages, returns, restarts, shutdowns), each with its test time;
 //! - `run.jsonl`: each test day's wall time and the process's CPU and
 //!   memory.
 //!
@@ -24,6 +24,8 @@
 //!
 //! - `part1`: a quiet community and a busy one; `part1_marks`, its marks
 //!   on standing; `cost`, the measures of parts 5 and 11 its files hold.
+//!   Part 9's world is part 1's with restarts and a late joiner, run from
+//!   `part1` too; `part9_marks`, its marks.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 
@@ -32,6 +34,7 @@ pub mod earned;
 pub mod judge;
 pub mod part1;
 mod part1_marks;
+mod part9_marks;
 
 use std::{
     collections::BTreeMap,
@@ -47,7 +50,7 @@ use osp_node::{
 };
 use osp_proto::{
     ObjectId, Payload,
-    community::{CommunityId, KindScope, Scope},
+    community::{CommunityBody, CommunityId, KindScope, Scope},
 };
 use serde::{Deserialize, Serialize};
 
@@ -115,6 +118,15 @@ pub enum Happened {
         node: String,
         at_ms: i64,
     },
+    /// A node stopped in order and started again from its home (part 9):
+    /// whether a round of its own was cut short by it, and whether its
+    /// last batch of walking vouchers had left more to walk.
+    Restarted {
+        node: String,
+        cut_round: bool,
+        walk_open: bool,
+        at_ms: i64,
+    },
 }
 
 /// One node's end of a test day, as `days.jsonl` lists it.
@@ -133,6 +145,13 @@ pub struct DayLine {
     /// hash hold the same records.
     pub scope_records: usize,
     pub scope_hash: String,
+    /// Of those, the records nodes pass on: all but a subscriber's
+    /// declaration and its withdrawal, which a node keeps only from its own
+    /// owner and serves to nobody, so no two nodes hold the same. Counted
+    /// and hashed the same way. Two nodes with the same hash hold the same
+    /// evidence.
+    pub shared_records: usize,
+    pub shared_hash: String,
     /// The community's live records it holds, by kind.
     #[serde(default)]
     pub kinds: BTreeMap<String, Held>,
@@ -147,6 +166,10 @@ pub struct DayLine {
     pub event_bytes: u64,
     /// Its home on disk at the day's end.
     pub disk_bytes: u64,
+    /// Times the harness restarted it that day (part 9). Its `diag` counts
+    /// from its last start.
+    #[serde(default)]
+    pub restarts: u32,
 }
 
 /// A node's live records of one kind: how many, and their signed bytes.
@@ -212,15 +235,30 @@ pub struct Records {
     /// and a hash of their sorted IDs.
     pub scope_records: usize,
     pub scope_hash: String,
+    /// Of those, the records nodes pass on (all but a subscriber's
+    /// declaration and its withdrawal), counted and hashed the same way.
+    pub shared_records: usize,
+    pub shared_hash: String,
     /// Every live record, by kind.
     pub kinds: BTreeMap<String, Held>,
 }
 
+/// One hash of `ids`, sorted.
+fn hash_of(ids: &mut [ObjectId]) -> String {
+    ids.sort_unstable();
+    let mut all = Vec::with_capacity(ids.len() * 32);
+    for id in ids.iter() {
+        all.extend_from_slice(id.as_bytes());
+    }
+    ObjectId::of(&all).to_string()
+}
+
 /// The live records `node` holds in `community`: its membership-scope
-/// records with the founding record, counted and hashed, and all of them
-/// by kind.
+/// records with the founding record, counted and hashed, those of them
+/// nodes pass on, and all of them by kind.
 pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
     let mut ids: Vec<ObjectId> = Vec::new();
+    let mut shared: Vec<ObjectId> = Vec::new();
     let mut kinds: BTreeMap<String, Held> = BTreeMap::new();
     for id in node.community_live(community)? {
         let Some(obj) = node.community_record(&id)? else {
@@ -236,16 +274,22 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
         let membership = matches!(record.body.scope(), KindScope::Is(Scope::Membership));
         if founding || membership {
             ids.push(id);
+            // A declaration and its withdrawal stay on their owner's node
+            // (`OWN_ONLY` in the node's store).
+            let own_only = matches!(
+                record.body,
+                CommunityBody::Participation(_) | CommunityBody::Withdrawal(_)
+            );
+            if !own_only {
+                shared.push(id);
+            }
         }
-    }
-    ids.sort_unstable();
-    let mut all = Vec::with_capacity(ids.len() * 32);
-    for id in &ids {
-        all.extend_from_slice(id.as_bytes());
     }
     Ok(Records {
         scope_records: ids.len(),
-        scope_hash: ObjectId::of(&all).to_string(),
+        scope_hash: hash_of(&mut ids),
+        shared_records: shared.len(),
+        shared_hash: hash_of(&mut shared),
         kinds,
     })
 }

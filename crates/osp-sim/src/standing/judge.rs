@@ -310,7 +310,9 @@ impl<'a> World<'a> {
                         online[i].push((from, *at_ms));
                     }
                 }
-                Happened::NotPosted { .. } => {}
+                // A restart takes no test time: the node counts as online
+                // through it.
+                Happened::NotPosted { .. } | Happened::Restarted { .. } => {}
             }
             end_ms = end_ms.max(at_of(h));
         }
@@ -402,7 +404,8 @@ fn at_of(h: &Happened) -> i64 {
         | Happened::NotPosted { at_ms, .. }
         | Happened::Away { at_ms, .. }
         | Happened::Back { at_ms, .. }
-        | Happened::Stopped { at_ms, .. } => *at_ms,
+        | Happened::Stopped { at_ms, .. }
+        | Happened::Restarted { at_ms, .. } => *at_ms,
     }
 }
 
