@@ -384,6 +384,10 @@ async fn the_authors_node_keeps_her_files_until_she_deletes_them() {
 /// holds that no live record uses.
 ///
 /// File B, with nothing between its import and its note, is the control.
+/// What the node says of file A is read at three moments and judged in one
+/// assertion, so a failure shows all three: straight after the note, after
+/// a round of Alice's own subscription with room for copies, and after a
+/// round with no room for them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_delete_between_the_import_and_the_note_leaves_the_file_its_authors_own() {
     let dir = tempfile::tempdir().unwrap();
@@ -397,7 +401,7 @@ async fn a_delete_between_the_import_and_the_note_leaves_the_file_its_authors_ow
     write(&alices_node, &earlier);
 
     let b = alices_node
-        .import_community_file(&gardeners, &some_file(dir.path(), "b", 1))
+        .import_community_file(&gardeners, &some_file(dir.path(), "b", 2))
         .await
         .unwrap();
     write(&alices_node, &note(&alice, gardeners, "Beans", &[b]));
@@ -408,7 +412,7 @@ async fn a_delete_between_the_import_and_the_note_leaves_the_file_its_authors_ow
     );
 
     let a = alices_node
-        .import_community_file(&gardeners, &some_file(dir.path(), "a", 1))
+        .import_community_file(&gardeners, &some_file(dir.path(), "a", 2))
         .await
         .unwrap();
     // Before the note naming A is written, a delete is stored.
@@ -423,27 +427,45 @@ async fn a_delete_between_the_import_and_the_note_leaves_the_file_its_authors_ow
         ),
     );
     write(&alices_node, &note(&alice, gardeners, "Tomatoes", &[a]));
-    assert_eq!(
-        alices_node.blob_class(&a.blob).unwrap(),
-        Some(BlobClass::Own),
-        "a note written after a delete came in between holds its file as its author's own too"
-    );
+    let after_the_note = alices_node.blob_class(&a.blob).unwrap();
 
-    // And it stays hers through a round with no room for copies.
+    // A round of her own subscription, with room for copies.
     alices_node
         .subscribe_community(&gardeners, None)
         .await
         .unwrap();
+    alices_node.pull_communities().await.unwrap();
+    let after_a_round = alices_node.blob_class(&a.blob).unwrap();
+    let held_for = alices_node.community_file(&a.blob).await.unwrap();
+
+    // And a round with no room for copies: 1 MB, the records and not the
+    // 2 MB files. An author's own files stay through it.
+    alices_node.set_community_disk_floor(u64::MAX);
     alices_node.set_community_quota(1 << 20).await.unwrap();
     alices_node.pull_communities().await.unwrap();
-    for f in [a, b] {
-        assert_eq!(
-            alices_node.community_file(&f.blob).await.unwrap(),
-            (true, vec![gardeners])
-        );
-        assert_eq!(
-            alices_node.blob_class(&f.blob).unwrap(),
+    let with_no_room = alices_node.blob_class(&a.blob).unwrap();
+
+    // The control went through the same rounds.
+    assert_eq!(
+        alices_node.community_file(&b.blob).await.unwrap(),
+        (true, vec![gardeners]),
+        "the control"
+    );
+    assert_eq!(
+        alices_node.blob_class(&b.blob).unwrap(),
+        Some(BlobClass::Own),
+        "the control"
+    );
+    assert_eq!(
+        (after_the_note, after_a_round, held_for, with_no_room),
+        (
+            Some(BlobClass::Own),
+            Some(BlobClass::Own),
+            (true, vec![gardeners]),
             Some(BlobClass::Own)
-        );
-    }
+        ),
+        "a note written after a delete came in between holds its file as its author's own \
+         too: straight after the note, after a round with room for copies (and held for \
+         the community), and after a round with no room for them"
+    );
 }
