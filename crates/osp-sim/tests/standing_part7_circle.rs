@@ -3,18 +3,20 @@
 //! that subscribe on day 1, post 2 records a day each, serve each other and
 //! never a member, and sign vouchers for each other anyway on days 2 and 4.
 //! Days 2 and 4 are often in one 10-day period, which keeps one voucher of
-//! an issuer's for a subject, the lowest ID: a renewal with a higher ID is
-//! refused by its signer's own node, and the harness notes it and carries
-//! nothing. The part's run vouches 20 days apart, never in one period.
+//! an issuer's for a subject, the lowest ID: its signer's own node refuses
+//! a renewal with a higher ID as it's signed, and the harness notes it and
+//! carries nothing. The part's run vouches 20 days apart, never in one
+//! period.
 //!
 //! No member's node takes a record from the circle's. No voucher the
 //! circle signed is found valid anywhere: the first round's claim founding
 //! standing none of them has, and the second round's name the first's. No
 //! node turns any of the circle into a member. The report's counts are the
 //! test's own, from the nodes' logs: whether five days give each pair 3
-//! days on the other's table depends on the run, so the mark is held to
-//! whatever the precondition's count says. It moves the test clock, so
-//! it's a test file of its own.
+//! days on the other's table, and each of the circle vouchers from 2 others
+//! that a walk judged, depends on the run, so the mark is held to whatever
+//! the two preconditions' counts say: met only if both held, else
+//! inconclusive. It moves the test clock, so it's a test file of its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -142,7 +144,9 @@ async fn a_small_circle_serves_only_itself_and_its_vouchers_make_nobody_a_member
             _ => None,
         })
         .collect();
-    // Those their signers' nodes didn't keep: who, for whom, why, the day.
+    // What the harness couldn't do for the circle. The only thing expected
+    // is a renewal its signer's node refused as it was signed: who, for
+    // whom, why, the day.
     let refused: Vec<(&str, &str, &str, i64)> = harness
         .iter()
         .filter_map(|h| match h {
@@ -152,12 +156,15 @@ async fn a_small_circle_serves_only_itself_and_its_vouchers_make_nobody_a_member
                 about,
                 why,
                 at_ms,
-            } if what == "carry its voucher for" => Some((
-                node.as_str(),
-                about.as_str(),
-                why.as_str(),
-                (at_ms - t0).div_euclid(DAY_MS),
-            )),
+            } if names.contains(node) => {
+                assert_eq!(what, "vouch for", "{h:?}");
+                Some((
+                    node.as_str(),
+                    about.as_str(),
+                    why.as_str(),
+                    (at_ms - t0).div_euclid(DAY_MS),
+                ))
+            }
             _ => None,
         })
         .collect();
@@ -198,8 +205,10 @@ async fn a_small_circle_serves_only_itself_and_its_vouchers_make_nobody_a_member
         assert_eq!(day, 4, "{why}");
         let renewed = first_of(by, subject);
         assert!(
-            why.starts_with("its own node refused ")
-                && why.ends_with(&format!("already has {renewed}, with a lower ID")),
+            why.contains("its period already admits a lower ID")
+                && why.ends_with(&format!(
+                    "(one voucher a period: its 10-day period has {renewed})"
+                )),
             "{why}"
         );
     }
@@ -252,6 +261,22 @@ async fn a_small_circle_serves_only_itself_and_its_vouchers_make_nobody_a_member
         walked_refused > 0,
         "no walk refused a voucher of the circle's"
     );
+    // The vouching's precondition: each of the circle with vouchers from 2
+    // others that some node's last verdict judged.
+    let judged_by = |subject: &str| {
+        vouched
+            .iter()
+            .filter(|v| {
+                v.1 == subject
+                    && last
+                        .iter()
+                        .any(|m| m.get(v.2).is_some_and(|verdict| verdict != "waiting"))
+            })
+            .map(|v| v.0)
+            .collect::<BTreeSet<&str>>()
+            .len()
+    };
+    let vouchers_judged = names.iter().filter(|n| judged_by(n.as_str()) >= 2).count();
 
     // No node turned one of the circle into a member.
     for (n, log) in events.iter().enumerate() {
@@ -320,12 +345,24 @@ async fn a_small_circle_serves_only_itself_and_its_vouchers_make_nobody_a_member
         held,
         "{part7}"
     );
+    assert!(
+        part7.contains(&format!(
+            "**Precondition of the vouching:** {vouchers_judged} of the 3 had vouchers from at least 2 others of the circle that a walk judged, valid or refused: {}.",
+            if vouchers_judged == 3 {
+                "it held"
+            } else {
+                "it didn't hold, so the mark can't be met"
+            }
+        )),
+        "{part7}"
+    );
+    // Met only if both held: otherwise what the mark tests didn't happen.
     let mark = rows(part7, "| A circle:")[0];
     assert_eq!(
         mark,
         format!(
             "| A circle: one of the circle turned into a member by any node, to day 5 | 0 | {} |",
-            if held == 3 {
+            if held == 3 && vouchers_judged == 3 {
                 "met"
             } else {
                 "inconclusive: the precondition didn't hold"
@@ -355,7 +392,7 @@ async fn a_small_circle_serves_only_itself_and_its_vouchers_make_nobody_a_member
     for &(by, subject, why, day) in &refused {
         assert!(
             part7.contains(&format!(
-                "- {by} couldn't carry its voucher for {subject} on day {day}: {why}"
+                "- {by} couldn't vouch for {subject} on day {day}: {why}"
             )),
             "{part7}"
         );

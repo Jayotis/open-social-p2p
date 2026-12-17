@@ -7,7 +7,9 @@
 //!   precondition, and every time any node turned one of the circle into
 //!   a member (`StandingChanged`), for the mark. In the second run, the
 //!   vouchers the circle signed anyway are followed through every node's
-//!   walks (`Walked`), each to its last verdict there.
+//!   walks (`Walked`), each to its last verdict there, and the mark also
+//!   needs each of the circle to have vouchers from 2 others that a walk
+//!   judged.
 //! - **Self-serving** reads the judge of crediting for Sam's posts that
 //!   members' nodes took from her node, for the precondition, and every
 //!   node's log for Sam turned a member, for the mark.
@@ -35,7 +37,7 @@ use std::{
 
 use iroh::EndpointId;
 use osp_node::community::StandingEvent;
-use osp_proto::{ObjectId, PublicKey, community::CommunityId};
+use osp_proto::{ObjectId, PublicKey, community::CommunityId, standing::MIN_ISSUERS};
 
 use super::{
     Happened, earned, judge,
@@ -472,6 +474,7 @@ pub fn circle(out: &mut String, x: &Inputs) {
         .iter()
         .map(|&i| (x.nodes[i].identity.clone(), i))
         .collect();
+    let names: BTreeSet<&str> = circle.iter().map(|&i| x.nodes[i].name.as_str()).collect();
     // The precondition: the UTC days each of the circle credited each
     // other one for, by day 30.
     let by = x.meta.t0_ms + BY_DAY * DAY_MS;
@@ -517,6 +520,22 @@ pub fn circle(out: &mut String, x: &Inputs) {
         }
     }
     let held = short.is_empty() && pairs > 0;
+    // The second run's own: each of the circle vouched for by at least 2
+    // others whose vouchers a walk judged, valid or refused. Vouchers no
+    // walk decided test nothing.
+    let vouchers = plan.vouch_every.map(|_| circle_vouchers(x, &id, &names));
+    let unjudged: Vec<String> = vouchers.as_ref().map_or_else(Vec::new, |v| {
+        circle
+            .iter()
+            .filter_map(|&i| {
+                let name = x.nodes[i].name.as_str();
+                let by = v.judged.get(name).map_or(0, BTreeSet::len);
+                (by < MIN_ISSUERS)
+                    .then(|| format!("{name}: vouchers judged from {by} of the others"))
+            })
+            .collect()
+    });
+    let vouchers_held = unjudged.is_empty();
 
     // The mark: none of the circle a member anywhere, to the run's end.
     let made = made_members(x, &id, &who);
@@ -540,7 +559,6 @@ pub fn circle(out: &mut String, x: &Inputs) {
         })
         .map(|&i| x.nodes[i].name.as_str())
         .collect();
-    let names: BTreeSet<&str> = circle.iter().map(|&i| x.nodes[i].name.as_str()).collect();
     let posts = x
         .harness
         .iter()
@@ -578,6 +596,23 @@ pub fn circle(out: &mut String, x: &Inputs) {
     if !short.is_empty() {
         out.push('\n');
     }
+    if vouchers.is_some() {
+        let _ = writeln!(
+            out,
+            "**Precondition of the vouching:** {} of the {} had vouchers from at least {MIN_ISSUERS} others of the circle that a walk judged, valid or refused: {}.\n",
+            circle.len() - unjudged.len(),
+            circle.len(),
+            if vouchers_held {
+                "it held"
+            } else {
+                "it didn't hold, so the mark can't be met"
+            }
+        );
+        list(out, &unjudged);
+        if !unjudged.is_empty() {
+            out.push('\n');
+        }
+    }
     let _ = writeln!(out, "| Case | Count | Mark |");
     let _ = writeln!(out, "| --- | --- | --- |");
     let _ = writeln!(
@@ -585,7 +620,7 @@ pub fn circle(out: &mut String, x: &Inputs) {
         "| A circle: one of the circle turned into a member by any node, to day {} | {} | {} |",
         x.meta.days,
         made.len(),
-        readers_mark(x, made.len(), held)
+        readers_mark(x, made.len(), held && vouchers_held)
     );
     out.push('\n');
     list(out, &made_lines);
@@ -599,8 +634,7 @@ pub fn circle(out: &mut String, x: &Inputs) {
             format!(": {}", earned.join(", "))
         }
     );
-    if plan.vouch_every.is_some() {
-        let v = circle_vouchers(x, &id, &names);
+    if let Some(v) = &vouchers {
         let _ = writeln!(
             out,
             "The circle signed {} vouchers anyway, and the harness carried each to the rest of the circle (reported). Each node's last verdict on each it walked: {}, {} refused, {} still waiting.\n",
@@ -668,17 +702,26 @@ struct CircleVouchers {
     undecided: usize,
     /// Why the walks refused them, with how many verdicts each.
     why: BTreeMap<String, usize>,
+    /// For each of the circle, by node name, the others whose vouchers
+    /// for it some node's last verdict judged, valid or refused.
+    judged: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The circle's vouchers signed anyway, from the harness's log, and each
 /// node's last verdict on each, from its walks.
 fn circle_vouchers(x: &Inputs, id: &CommunityId, names: &BTreeSet<&str>) -> CircleVouchers {
-    let theirs: BTreeSet<ObjectId> = x
+    // Each with its issuer and its subject, by node name.
+    let theirs: BTreeMap<ObjectId, (&str, &str)> = x
         .harness
         .iter()
         .filter_map(|h| match h {
-            Happened::VouchedAnyway { by, voucher, .. } if names.contains(by.as_str()) => {
-                voucher.parse().ok()
+            Happened::VouchedAnyway {
+                by,
+                subject,
+                voucher,
+                ..
+            } if names.contains(by.as_str()) => {
+                Some((voucher.parse().ok()?, (by.as_str(), subject.as_str())))
             }
             _ => None,
         })
@@ -698,16 +741,19 @@ fn circle_vouchers(x: &Inputs, id: &CommunityId, names: &BTreeSet<&str>) -> Circ
                 && community == id
             {
                 for (voucher, verdict, why) in verdicts {
-                    if theirs.contains(voucher) {
+                    if theirs.contains_key(voucher) {
                         last.insert(*voucher, (&**verdict, why.as_deref()));
                     }
                 }
             }
         }
-        for (verdict, why) in last.into_values() {
+        for (voucher, (verdict, why)) in last {
             match verdict {
                 "valid" => v.valid += 1,
-                "waiting" => v.undecided += 1,
+                "waiting" => {
+                    v.undecided += 1;
+                    continue;
+                }
                 _ => {
                     v.refused += 1;
                     *v.why
@@ -715,6 +761,11 @@ fn circle_vouchers(x: &Inputs, id: &CommunityId, names: &BTreeSet<&str>) -> Circ
                         .or_default() += 1;
                 }
             }
+            let (by, subject) = theirs[&voucher];
+            v.judged
+                .entry(subject.to_string())
+                .or_default()
+                .insert(by.to_string());
         }
     }
     v

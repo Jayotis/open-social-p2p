@@ -2967,9 +2967,10 @@ impl World {
     /// root. A node serves no voucher it hasn't found valid, so the harness
     /// carries each to the rest of the circle as if pulled from its
     /// signer's, and every walk has the chain. A renewal in the same 10-day
-    /// period as the voucher it renews is kept, by its signer's node too,
-    /// only if its ID is lower (one voucher a period): one its node didn't
-    /// keep isn't carried, and is noted as not done.
+    /// period as the voucher it renews is kept only if its ID is lower (one
+    /// voucher a period): its signer's node refuses one with a higher ID as
+    /// it's signed, and the harness notes that as not done and carries
+    /// nothing.
     async fn circle_vouch(&mut self) -> Result<()> {
         self.take_events()?;
         let now = osp_proto::clock::now_ms();
@@ -3012,28 +3013,33 @@ impl World {
                 {
                     Ok(voucher) => voucher,
                     Err(e) => {
-                        self.not_done("vouch for", m, Some(circle[b]), format!("{e:#}"))?;
+                        // A node keeps one voucher of an issuer's for a
+                        // subject a 10-day period, the lowest ID (ADR 0048,
+                        // "One voucher a period"): its signer's own node
+                        // refuses a renewal in its voucher's period with a
+                        // higher ID, as it's signed.
+                        let why = match self.vouched.get(&(m, subject)) {
+                            Some(&(last, at))
+                                if osp_proto::standing::period(at)
+                                    == osp_proto::standing::period(now) =>
+                            {
+                                format!(
+                                    "{e:#} (one voucher a period: its 10-day period has {last})"
+                                )
+                            }
+                            _ => format!("{e:#}"),
+                        };
+                        self.not_done("vouch for", m, Some(circle[b]), why)?;
                         continue;
                     }
                 };
                 let Some(obj) = node.community_record(&voucher)? else {
-                    // A node keeps one voucher of an issuer's for a subject
-                    // a 10-day period, the lowest ID (ADR 0048, "One voucher
-                    // a period"): a renewal in its voucher's period with a
-                    // higher ID is refused, by its signer's node too.
-                    let why = match self.vouched.get(&(m, subject)) {
-                        Some(&(last, at))
-                            if osp_proto::standing::period(at)
-                                == osp_proto::standing::period(now)
-                                && last < voucher =>
-                        {
-                            format!(
-                                "its own node refused {voucher}: one voucher a period, and the 10-day period already has {last}, with a lower ID"
-                            )
-                        }
-                        _ => format!("its node doesn't hold {voucher}"),
-                    };
-                    self.not_done("carry its voucher for", m, Some(circle[b]), why)?;
+                    self.not_done(
+                        "carry its voucher for",
+                        m,
+                        Some(circle[b]),
+                        format!("its node doesn't hold {voucher}"),
+                    )?;
                     continue;
                 };
                 // What its next renews, and the others' bases name: only
