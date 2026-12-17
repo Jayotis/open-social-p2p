@@ -14,12 +14,13 @@
 //! - `nodes/<name>/days.jsonl`: one line at the end of each test day, the
 //!   standing the node derives for every identity, a hash of its
 //!   membership-scope records and one of those nodes pass on, its
-//!   `CommunityDiag` for the day, its rounds and what its log cost, and
-//!   the membership withdrawals and returns it holds;
+//!   `CommunityDiag` for the day, its rounds and what its log cost, the
+//!   membership withdrawals and returns it holds, and in part 12 what its
+//!   subscription says of its room and the sponsorships it keeps;
 //! - `harness.jsonl`: what the harness did (foundings, joins, posts,
-//!   outages, returns, restarts, shutdowns, and part 10's recognitions,
-//!   acceptances, nominations, leaving and return), each with its test
-//!   time;
+//!   outages, returns, restarts, shutdowns, part 10's recognitions,
+//!   acceptances, nominations, leaving and return, and part 12's
+//!   sponsorships and their withdrawals), each with its test time;
 //! - `run.jsonl`: each test day's wall time and the process's CPU and
 //!   memory.
 //!
@@ -36,6 +37,8 @@
 //!   to come back, run from `part1` too; `part8_marks`, its marks. Part
 //!   6's is part 1's with three of Film's members serving through an
 //!   endpoint no profile binds, run from `part1` too; `part6_marks`, its
+//!   report. Part 12's is part 1's Film with a Writer signing sponsorships
+//!   past the issuing limits, run from `part1` too; `part12_marks`, its
 //!   report.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
@@ -45,6 +48,7 @@ pub mod earned;
 pub mod judge;
 pub mod part1;
 mod part10_marks;
+mod part12_marks;
 mod part1_marks;
 mod part6_marks;
 mod part8_marks;
@@ -174,6 +178,20 @@ pub enum Happened {
         contact: String,
         at_ms: i64,
     },
+    /// `by`'s node signed a sponsorship (part 12), of this many bytes as
+    /// signed.
+    Sponsored {
+        by: String,
+        sponsorship: String,
+        bytes: usize,
+        at_ms: i64,
+    },
+    /// `by`'s node signed a withdrawal of its sponsorship.
+    SponsorshipWithdrawn {
+        by: String,
+        sponsorship: String,
+        at_ms: i64,
+    },
     /// Something a part's plan had `node` do to `about`, that it couldn't.
     NotDone {
         what: String,
@@ -229,6 +247,39 @@ pub struct DayLine {
     /// from its last start.
     #[serde(default)]
     pub restarts: u32,
+    /// What its subscription says of its room, and the sponsorships it
+    /// keeps (part 12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Room>,
+}
+
+/// A node's room for its community at a day's end, as its subscription
+/// says it, and the sponsorships it keeps (part 12).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+    /// The subscription's state: `Active`, `Paused`, `Checking`, or `none`.
+    pub state: String,
+    /// It shows nothing until it has caught up again.
+    pub catching_up: bool,
+    /// What the node tells its owner about the subscription.
+    pub problems: Vec<String>,
+    /// Bytes of the community's files it holds, and how many files.
+    pub files_bytes: u64,
+    pub files: u64,
+    /// Bytes of the community's records it keeps, and of the essential
+    /// ones among them: those it never lets go for room.
+    pub records_bytes: u64,
+    pub essential_bytes: u64,
+    /// The community's share of the owner's budget.
+    pub share_bytes: u64,
+    /// Sponsorships and sponsorship withdrawals among its live records.
+    pub sponsorships: usize,
+    pub withdrawals: usize,
+    /// Withdrawals it holds whose sponsorship it doesn't: the
+    /// sponsorships' IDs.
+    pub unkept: Vec<String>,
+    /// Withdrawals it held at an earlier day's end and doesn't now.
+    pub lost: Vec<String>,
 }
 
 /// A membership withdrawal or a return from one, as a node holds it.
@@ -313,6 +364,10 @@ pub struct Records {
     pub kinds: BTreeMap<String, Held>,
     /// The membership withdrawals and returns among them.
     pub links: Vec<Link>,
+    /// The sponsorships among them, and each sponsorship withdrawal with
+    /// the sponsorship it names.
+    pub sponsorships: Vec<ObjectId>,
+    pub sponsorship_withdrawals: Vec<(ObjectId, ObjectId)>,
 }
 
 /// One hash of `ids`, sorted.
@@ -333,6 +388,8 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
     let mut shared: Vec<ObjectId> = Vec::new();
     let mut kinds: BTreeMap<String, Held> = BTreeMap::new();
     let mut links: Vec<Link> = Vec::new();
+    let mut sponsorships: Vec<ObjectId> = Vec::new();
+    let mut sponsorship_withdrawals: Vec<(ObjectId, ObjectId)> = Vec::new();
     for id in node.community_live(community)? {
         let Some(obj) = node.community_record(&id)? else {
             continue;
@@ -353,6 +410,13 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
                 actor: record.actor.to_string(),
                 published_ms: osp_proto::parse_rfc3339_ms(&record.published).unwrap_or(0),
             });
+        }
+        match &record.body {
+            CommunityBody::Sponsorship(_) => sponsorships.push(id),
+            CommunityBody::SponsorshipWithdrawal(w) => {
+                sponsorship_withdrawals.push((id, w.sponsorship));
+            }
+            _ => {}
         }
         let founding = record.community.is_none();
         let membership = matches!(record.body.scope(), KindScope::Is(Scope::Membership));
@@ -376,6 +440,8 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
         shared_hash: hash_of(&mut shared),
         kinds,
         links,
+        sponsorships,
+        sponsorship_withdrawals,
     })
 }
 

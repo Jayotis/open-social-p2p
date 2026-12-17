@@ -317,6 +317,17 @@ impl<'a> World<'a> {
                         online[i].push((from, *at_ms));
                     }
                 }
+                // A sponsorship the harness asked for is by its Writer (part
+                // 12). Its withdrawal's ID isn't the harness's to know: the
+                // node answers without it, so that record's author is the
+                // signer its receiver logged.
+                Happened::Sponsored {
+                    by, sponsorship, ..
+                } => {
+                    if let Some(a) = index(by).and_then(|i| identity[i]) {
+                        authors.insert(sponsorship.clone(), a);
+                    }
+                }
                 // A restart takes no test time: the node counts as online
                 // through it. Part 10's acts change nobody's time online:
                 // one who unsubscribed is still there.
@@ -327,6 +338,7 @@ impl<'a> World<'a> {
                 | Happened::Nominated { .. }
                 | Happened::Left { .. }
                 | Happened::Rejoined { .. }
+                | Happened::SponsorshipWithdrawn { .. }
                 | Happened::NotDone { .. } => {}
             }
             end_ms = end_ms.max(at_of(h));
@@ -426,6 +438,8 @@ fn at_of(h: &Happened) -> i64 {
         | Happened::Nominated { at_ms, .. }
         | Happened::Left { at_ms, .. }
         | Happened::Rejoined { at_ms, .. }
+        | Happened::Sponsored { at_ms, .. }
+        | Happened::SponsorshipWithdrawn { at_ms, .. }
         | Happened::NotDone { at_ms, .. } => *at_ms,
     }
 }
