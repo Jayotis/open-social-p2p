@@ -849,12 +849,19 @@ impl Core {
             };
             let records = self.db.community_record_bytes(&sub.community)?;
             let limit = sub.limit_mb.map(|mb| mb.saturating_mul(1 << 20));
+            // One resumed after a pause for room wants what its essential
+            // records took, until they're back (ADR 0047, amended
+            // 2026-12-17).
+            let coming_back = match sub.state {
+                SubscriptionState::Paused => 0,
+                _ => sub.room_needed.unwrap_or(0),
+            };
             // One that passed records over for room wants more than it
             // holds: as much as it may have.
             let want = if sub.behind {
                 limit.unwrap_or(quota)
             } else {
-                records.all + media_want + parts
+                (records.all + media_want + parts).max(coming_back)
             }
             .min(limit.unwrap_or(u64::MAX));
             rows.push((
@@ -1078,7 +1085,7 @@ impl Core {
                     .db
                     .paused_remains_bytes(c)?
                     .is_some_and(|b| b <= s.share);
-                self.db.pause_for_room(c, keep)?;
+                self.db.pause_for_room(c, keep, s.records.essential)?;
                 freed.extend(self.db.release_community(c)?);
                 info!(
                     community = %c.fmt_short(),

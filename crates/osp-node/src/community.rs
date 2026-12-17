@@ -59,6 +59,7 @@ use tracing::{debug, info};
 
 use crate::{
     busy::{PeerBusy, closed_busy, is_busy},
+    community_budget::{ROOM_RESUME_EVERY_MS, room_returned},
     community_copies::{known_holder, rank_sources},
     community_diag::{
         AnnounceCount, Ask, BusyPath, ConnKind, Connected, FailureCount, Fetch, Heard, PhaseKind,
@@ -636,6 +637,9 @@ impl Core {
         timer.lap(PhaseKind::Expire);
         // The owner's limits first, at once (§4.4).
         self.fit_community_room().await?;
+        // Then a subscription this node paused for room, if its room has
+        // returned (amended 2026-12-17).
+        self.resume_for_room(now_ms())?;
         timer.lap(PhaseKind::FitRoom);
         // Authors with no post here any more: their profiles go.
         self.db.prune_community_authors()?;
@@ -2008,14 +2012,17 @@ impl Core {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match self.subscription_state(community)? {
-            Some(SubscriptionState::Paused) => Ok(()),
+            // The owner's pause is hers to end: the node doesn't resume
+            // it, even one it had paused for room before she did (ADR
+            // 0047, amended 2026-12-17).
+            Some(SubscriptionState::Paused) => self.db.keep_room_pause(community),
             Some(SubscriptionState::Active) => {
                 self.db.move_subscription(
                     community,
                     SubscriptionState::Active,
                     SubscriptionState::Paused,
                 )?;
-                Ok(())
+                self.db.keep_room_pause(community)
             }
             Some(SubscriptionState::Checking) => {
                 bail!("the community is still being checked: unsubscribe instead")
@@ -2044,43 +2051,101 @@ impl Core {
                     )?;
                     return Ok(());
                 }
-                // Paused for room (§4.5): its founding record is checked
-                // again, pulled if it went, and it catches up before it
-                // shows anything. If it still doesn't fit, it's paused
-                // again.
-                self.db.clear_room_pause(community)?;
-                if !self.db.community_founded(community)? {
-                    self.db.move_subscription(
-                        community,
-                        SubscriptionState::Paused,
-                        SubscriptionState::Checking,
-                    )?;
-                    return Ok(());
-                }
-                self.db.move_subscription(
-                    community,
-                    SubscriptionState::Paused,
-                    SubscriptionState::Active,
-                )?;
-                self.refresh_rooms_now()?;
-                let declared = self
-                    .db
-                    .subscription(community)?
-                    .and_then(|s| s.declaration)
-                    .map(|d| self.db.community_stored(&d))
-                    .transpose()?
-                    .unwrap_or(false);
-                if !declared {
-                    let declared = self.sign_community(
-                        community,
-                        CommunityBody::Participation(Participation {}),
-                    )?;
-                    self.db.set_declaration(community, &declared)?;
-                }
-                Ok(())
+                self.resume_room_paused(community)
             }
             None => bail!("not subscribed to that community"),
         }
+    }
+
+    /// Resumes a subscription paused for room (§4.5), with `subscribing`
+    /// held: its founding record is checked again, pulled if it went, and
+    /// it catches up before it shows anything. If it still doesn't fit,
+    /// it's paused again.
+    fn resume_room_paused(&self, community: &CommunityId) -> Result<()> {
+        self.db.clear_room_pause(community)?;
+        if !self.db.community_founded(community)? {
+            self.db.move_subscription(
+                community,
+                SubscriptionState::Paused,
+                SubscriptionState::Checking,
+            )?;
+            return Ok(());
+        }
+        self.db.move_subscription(
+            community,
+            SubscriptionState::Paused,
+            SubscriptionState::Active,
+        )?;
+        self.refresh_rooms_now()?;
+        let declared = self
+            .db
+            .subscription(community)?
+            .and_then(|s| s.declaration)
+            .map(|d| self.db.community_stored(&d))
+            .transpose()?
+            .unwrap_or(false);
+        if !declared {
+            let declared =
+                self.sign_community(community, CommunityBody::Participation(Participation {}))?;
+            self.db.set_declaration(community, &declared)?;
+        }
+        Ok(())
+    }
+
+    /// Resumes a subscription this node paused for room, once its room has
+    /// returned (ADR 0047, amended 2026-12-17): the share it could have is
+    /// a quarter more than its essential records took when it was paused
+    /// ([`room_returned`]). Never one the owner paused. One a round, and
+    /// each once a day at most, so a share that comes and goes doesn't have
+    /// the node remove a community's records and fetch them again over and
+    /// over. One resumed is reckoned in the budget at what it needed until
+    /// it has caught up, so the next is judged with it. Not while the disk
+    /// is under its floor.
+    pub(crate) fn resume_for_room(&self, now: i64) -> Result<()> {
+        self.db.settle_room_needs()?;
+        if self.community_room.under_floor() {
+            return Ok(());
+        }
+        let budget = self.community_budget(now)?;
+        for sub in self.db.subscriptions()? {
+            let Some(needed) = sub.room_needed else {
+                continue;
+            };
+            if sub.state != SubscriptionState::Paused
+                || !sub.room_paused
+                || sub
+                    .room_resumed_ms
+                    .is_some_and(|at| now - at < ROOM_RESUME_EVERY_MS)
+            {
+                continue;
+            }
+            let community = sub.community;
+            let ceiling = budget.shares.get(&community).map_or(0, |s| s.ceiling);
+            if !room_returned(needed, ceiling) {
+                continue;
+            }
+            let _held = self
+                .subscribing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // The owner may have paused, resumed or left it meanwhile.
+            let still = self.db.subscription(&community)?.is_some_and(|s| {
+                s.state == SubscriptionState::Paused && s.room_paused && s.room_needed.is_some()
+            });
+            if !still {
+                continue;
+            }
+            self.db.note_room_resumed(&community, now)?;
+            self.resume_room_paused(&community)?;
+            info!(
+                community = %community.fmt_short(),
+                needed,
+                room = ceiling,
+                "paused for room, and its share has room again: resumed"
+            );
+            return Ok(());
+        }
+        Ok(())
     }
 
     /// Ends the subscription at once: no more pulling or serving, its peers

@@ -1871,6 +1871,17 @@ const MIGRATIONS: &[&str] = &[
     // The author's first spread went (the maintainer, 2026-12-15), and with
     // it the times her files were first posted.
     "DROP TABLE IF EXISTS community_first_posted;",
+    // ADR 0047, amended 2026-12-17: a subscription the node paused for room
+    // is resumed by the node once the room has returned. `room_needed` is
+    // what its essential records took when it was paused, in bytes: none
+    // when it isn't paused for room, or once the owner paused it herself,
+    // so the node leaves it paused. `room_resumed_ms` is when the node last
+    // resumed it, as it does so once a day at most. One paused for room
+    // before this is resumed at the first room.
+    "ALTER TABLE community_subscriptions ADD COLUMN room_needed INTEGER;
+    ALTER TABLE community_subscriptions ADD COLUMN room_resumed_ms INTEGER;
+    UPDATE community_subscriptions SET room_needed = 1
+        WHERE room_paused = 1 AND state = 'paused';",
 ];
 
 /// What the community store derives from `community_records` alone (ADR

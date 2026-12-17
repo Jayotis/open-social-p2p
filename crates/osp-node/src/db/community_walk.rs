@@ -1553,7 +1553,7 @@ pub(super) mod tests {
         // It isn't taken in again, nor anything as old.
         assert_eq!(receive_at(&db, &a, now).unwrap(), Received::Unneeded);
         // Pausing for room takes the whole chain in again later.
-        db.pause_for_room(&c, true).unwrap();
+        db.pause_for_room(&c, true, 1).unwrap();
         let sub = db.subscription(&c).unwrap().unwrap();
         assert_eq!(sub.history_from_ms, None);
     }

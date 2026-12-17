@@ -2339,7 +2339,7 @@ mod tests {
         receive(&db, &note(&alice, gardeners, "Beans"), T0).unwrap();
 
         let remains = db.paused_remains_bytes(&gardeners).unwrap();
-        db.pause_for_room(&gardeners, true).unwrap();
+        db.pause_for_room(&gardeners, true, 5000).unwrap();
         let sub = db.subscription(&gardeners).unwrap().unwrap();
         assert_eq!(sub.state, SubscriptionState::Paused);
         assert!(sub.room_paused);
@@ -2406,9 +2406,58 @@ mod tests {
             "a rebuild forgot the tombstone"
         );
 
-        db.pause_for_room(&gardeners, false).unwrap();
+        db.pause_for_room(&gardeners, false, 1).unwrap();
         assert_eq!(db.community_record_bytes(&gardeners).unwrap().all, 0);
         assert!(!db.community_founded(&gardeners).unwrap());
+    }
+
+    /// What a subscription paused for room needs is kept from the pause
+    /// that took it from active, for the node to resume it by (ADR 0047,
+    /// amended 2026-12-17). A second pass over it, with only its founding
+    /// record left, doesn't lower it. Once the owner pauses it herself the
+    /// node has nothing to resume it by, and another pass gives it nothing.
+    /// A subscription the owner paused before the node found it too large
+    /// is never the node's to resume.
+    #[test]
+    fn what_a_room_pause_needs_is_kept_only_for_a_pause_the_node_made() {
+        let (_dir, db) = open();
+        let alice = key(1);
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        receive(&db, &founded, T0).unwrap();
+        db.activate_subscription(&gardeners, T0).unwrap();
+        let shown = || {
+            let sub = db.subscription(&gardeners).unwrap().unwrap();
+            (sub.state, sub.room_paused, sub.room_needed)
+        };
+        assert_eq!(shown(), (SubscriptionState::Active, false, None));
+
+        db.pause_for_room(&gardeners, true, 5000).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, Some(5000)));
+        db.pause_for_room(&gardeners, true, 300).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, Some(5000)));
+
+        // The owner pauses it herself.
+        db.keep_room_pause(&gardeners).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, None));
+        db.pause_for_room(&gardeners, true, 300).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, None));
+
+        // Resumed by her, then paused by her before the node finds it too
+        // large.
+        db.clear_room_pause(&gardeners).unwrap();
+        for (from, to) in [
+            (SubscriptionState::Paused, SubscriptionState::Active),
+            (SubscriptionState::Active, SubscriptionState::Paused),
+        ] {
+            assert!(db.move_subscription(&gardeners, from, to).unwrap());
+        }
+        assert_eq!(shown(), (SubscriptionState::Paused, false, None));
+        db.pause_for_room(&gardeners, true, 7000).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, None));
+
+        db.note_room_resumed(&gardeners, T0 + 5).unwrap();
+        let sub = db.subscription(&gardeners).unwrap().unwrap();
+        assert_eq!(sub.room_resumed_ms, Some(T0 + 5));
     }
 
     /// Former subscriptions keep their founding record and the owner's own
