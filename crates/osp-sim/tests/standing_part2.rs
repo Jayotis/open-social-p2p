@@ -121,15 +121,17 @@ async fn a_small_part_2_shares_a_node_and_fixes_each_day_for_one_of_them() {
 
     // What the harness did, as its log has it.
     let harness: Vec<Happened> = read_lines(&dir.path().join("harness.jsonl")).unwrap();
-    let t0 = harness
+    // Day 0 starts at a UTC midnight, and the communities are founded in
+    // its first seconds, once their founding members' nodes are up.
+    let founded = harness
         .iter()
         .find_map(|h| match h {
             Happened::Founded { at_ms, .. } => Some(*at_ms),
             _ => None,
         })
         .expect("a community was founded");
-    assert_eq!(t0.rem_euclid(DAY_MS), 0, "day 0 starts at a UTC midnight");
-    let d0 = t0.div_euclid(DAY_MS);
+    let d0 = founded.div_euclid(DAY_MS);
+    let t0 = d0 * DAY_MS;
     let joined: Vec<(&str, i64)> = harness
         .iter()
         .filter_map(|h| match h {
