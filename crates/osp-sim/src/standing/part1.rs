@@ -57,8 +57,13 @@
 //! founding members by their place after Alice: whose nodes go away and
 //! for how long, and who unsubscribes and when, with the day they
 //! subscribe again if they do. Kim is the first after Alice, Jo the
-//! second, Bob the third. The withdrawn member whose vouchers others
-//! renew (Mallory) isn't built yet, and isn't here.
+//! second, Bob the third. Mallory, the withdrawn member who goes on
+//! vouching, is the tenth, and leaves for good on day 60; the eleventh
+//! and twelfth go on vouching for her, though their nodes' rules
+//! wouldn't (`Mallory`). Her node let the community go when she left, so
+//! what it signs is stored nowhere, and the harness carries it to Alice's
+//! node, as if pulled from hers. `--case alone` is the same world with
+//! nobody vouching for her, read beside the run as written.
 //!
 //! **Part 6** ("work through an unbound endpoint") runs in this world,
 //! both communities, from here: the same posts and joins for the same
@@ -151,6 +156,7 @@ use osp_proto::{
     ObjectId, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, FixtureFounding},
     rpc::{ClientRequest, ClientResponse, SubscriptionState},
+    standing::IssuerBasis,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
@@ -180,6 +186,10 @@ const RECORDS_MB: u64 = 40;
 const CUT_WITHIN_US: usize = 3_000;
 /// What the restarts and the late joiners draw is seeded apart.
 const EXTRA_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+/// ADR 0048's: a voucher counts for 30 days, and its renewal is due once
+/// it's 20 days old (part 8's Mallory and her colluders).
+const VOUCHER_DAYS: i64 = 30;
+const RENEW_DAYS: i64 = 20;
 
 /// A community of the part, and its daily load.
 #[derive(Debug, Clone, Copy)]
@@ -272,6 +282,25 @@ pub struct Churn {
     /// Who unsubscribes: the place, the day, and the day they subscribe
     /// again if they do, each at the day's start.
     pub leave: Vec<(usize, i64, Option<i64>)>,
+    /// The withdrawn member who goes on vouching, and who helps her.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mallory: Option<Mallory>,
+}
+
+/// Part 8's withdrawn member who goes on vouching (Mallory), by her place
+/// among the founding members. She unsubscribes for good on her day in the
+/// plan's `leave`. From that day's start her node goes on signing vouchers,
+/// stored nowhere, since it let the community go when she left: for each
+/// colluder, and for each subject she had vouched for in the 30 days
+/// before, at once if she has none for them and again 20 days after her
+/// last. The
+/// harness carries each to Alice's node, as if pulled from hers. Each
+/// colluder's node vouches for her the same way, though its own rules
+/// wouldn't, as she's withdrawn. No colluders: no help.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Mallory {
+    pub place: usize,
+    pub colluders: Vec<usize>,
 }
 
 impl Churn {
@@ -279,7 +308,23 @@ impl Churn {
     pub fn members(&self) -> usize {
         let away = self.away.iter().map(|a| a.0);
         let leave = self.leave.iter().map(|l| l.0);
-        away.chain(leave).max().map_or(1, |last| last + 1)
+        let mallory = self
+            .mallory
+            .iter()
+            .flat_map(|m| std::iter::once(m.place).chain(m.colluders.iter().copied()));
+        away.chain(leave)
+            .chain(mallory)
+            .max()
+            .map_or(1, |last| last + 1)
+    }
+
+    /// The day Mallory unsubscribes, if the plan has her leave for good.
+    pub fn mallory_leaves(&self) -> Option<i64> {
+        let m = self.mallory.as_ref()?;
+        self.leave
+            .iter()
+            .find(|l| l.0 == m.place && l.2.is_none())
+            .map(|l| l.1)
     }
 }
 
@@ -861,10 +906,11 @@ impl Settings {
         }
     }
 
-    /// Part 8 as written, but for Mallory: part 1's Philosophy; from day
-    /// 42, two nodes away for 1 day, two for 7 and two for 30; Bob
-    /// unsubscribes on day 50 for good; Kim on day 60, back on day 75; Jo
-    /// on day 60, back on day 100.
+    /// Part 8 as written: part 1's Philosophy; from day 42, two nodes away
+    /// for 1 day, two for 7 and two for 30; Bob unsubscribes on day 50 for
+    /// good; Kim on day 60, back on day 75; Jo on day 60, back on day 100;
+    /// and Mallory on day 60 for good, going on vouching, with the two
+    /// founding members after her vouching for her.
     pub fn part8(dir: PathBuf, seed: u64) -> Self {
         Self {
             part: 8,
@@ -878,10 +924,29 @@ impl Settings {
                     (8, 42, 72),
                     (9, 42, 72),
                 ],
-                leave: vec![(3, 50, None), (1, 60, Some(75)), (2, 60, Some(100))],
+                leave: vec![
+                    (3, 50, None),
+                    (1, 60, Some(75)),
+                    (2, 60, Some(100)),
+                    (10, 60, None),
+                ],
+                mallory: Some(Mallory {
+                    place: 10,
+                    colluders: vec![11, 12],
+                }),
             }),
             ..Self::new(dir, seed)
         }
+    }
+
+    /// Part 8 with no help for Mallory: the same world, and nobody vouches
+    /// for her once she has left. Read beside the run as written.
+    pub fn part8_alone(dir: PathBuf, seed: u64) -> Self {
+        let mut s = Self::part8(dir, seed);
+        if let Some(m) = s.churn.as_mut().and_then(|c| c.mallory.as_mut()) {
+            m.colluders.clear();
+        }
+        s
     }
 
     /// Part 9 as written: part 1's world, 2 restarts a day, and Ken on day
@@ -1050,6 +1115,9 @@ enum Act {
         place: usize,
         again: bool,
     },
+    /// Part 8: Mallory's node signs the vouchers due once she has left, and
+    /// her colluders' nodes theirs for her.
+    Mallory,
     /// Part 12: the Writer's node signs `count` sponsorships, each
     /// withdrawn at once if `withdraw`.
     Sponsor {
@@ -1112,6 +1180,14 @@ struct World {
     watch: Option<Watch>,
     asked: bool,
     changing: Option<Changing>,
+    /// Each member's latest voucher for each subject in the first
+    /// community, as its node logged signing it (part 8): the voucher and
+    /// when.
+    vouched: BTreeMap<(usize, PublicKey), (ObjectId, i64)>,
+    /// Whom Mallory goes on vouching for, fixed on the day she leaves, and
+    /// the basis she last named (part 8).
+    mallory_for: Option<Vec<PublicKey>>,
+    mallory_basis: Option<IssuerBasis>,
 }
 
 /// Part 4: what the harness watches the nodes' logs for, from the day Kim's
@@ -1501,12 +1577,26 @@ impl World {
         Ok(())
     }
 
-    /// Writes each node's events taken since the last time, and notes what
-    /// part 4 watches for in them.
+    /// Writes each node's events taken since the last time, noting each
+    /// voucher signed in the first community and what part 4 watches for.
     fn take_events(&mut self) -> Result<()> {
+        let first = self.communities.first().map(|c| c.id);
         for (i, m) in self.members.iter_mut().enumerate() {
             let events = m.peer.node.take_standing_events();
             note_walk(&events, &mut m.walk_open);
+            for l in &events {
+                if let StandingEvent::VoucherSigned {
+                    community,
+                    id,
+                    subject,
+                    at_ms,
+                    ..
+                } = &l.event
+                    && Some(*community) == first
+                {
+                    self.vouched.insert((i, *subject), (*id, *at_ms));
+                }
+            }
             let (n, bytes) = write_events(&mut m.events, &events)?;
             m.today.events += n;
             m.today.event_bytes += bytes;
@@ -2376,6 +2466,188 @@ impl World {
         }
     }
 
+    /// Part 8: Mallory has left for good. Each colluder's node signs its
+    /// voucher for her when due, though its own rules wouldn't, naming the
+    /// basis it reads for its owner. Then her node signs each of hers that
+    /// is due, stored nowhere, and the harness carries it to Alice's node
+    /// as if pulled from hers. A voucher is due at once if its signer has
+    /// none for the subject, and 20 days after its last. Hers name her
+    /// basis as her first colluder's node reads it, or Alice's with none;
+    /// once that node reads none, she names the last she named, and walks
+    /// refuse them. What the nodes logged signing is taken first, so
+    /// nothing a node signed of its own is signed again.
+    async fn mallory(&mut self, plan: &Mallory) -> Result<()> {
+        self.take_events()?;
+        let now = osp_proto::clock::now_ms();
+        let id = self.communities[0].id;
+        let (Some(mallory), Some(alice)) = (self.placed(plan.place), self.placed(0)) else {
+            return Ok(());
+        };
+        let her = self.members[mallory].peer.node.identity();
+        let colluders: Vec<usize> = plan
+            .colluders
+            .iter()
+            .filter_map(|&c| self.placed(c))
+            .collect();
+        if self.mallory_for.is_none() {
+            // Her colluders in the plan's order, then whom she had vouched
+            // for in the 30 days before: members in their order, anyone
+            // else after. Keys are drawn afresh each run; the order isn't.
+            let mut subjects: Vec<PublicKey> = colluders
+                .iter()
+                .map(|&c| self.members[c].peer.node.identity())
+                .collect();
+            let mut before: Vec<(usize, PublicKey)> = self
+                .vouched
+                .iter()
+                .filter(|&(&(i, _), &(_, at))| i == mallory && now - at < VOUCHER_DAYS * DAY_MS)
+                .map(|(&(_, subject), _)| {
+                    let at = self
+                        .members
+                        .iter()
+                        .position(|m| m.info.identity == subject.to_string());
+                    (at.unwrap_or(usize::MAX), subject)
+                })
+                .collect();
+            before.sort();
+            for (_, subject) in before {
+                if !subjects.contains(&subject) {
+                    subjects.push(subject);
+                }
+            }
+            self.mallory_for = Some(subjects);
+        }
+
+        for &c in &colluders {
+            if !self.due(c, &her, now) {
+                continue;
+            }
+            let node = self.members[c].peer.node.clone();
+            let basis = match node.issuer_basis(&id, &node.identity()) {
+                Ok(Some(basis)) => basis,
+                Ok(None) => {
+                    self.not_done(
+                        "vouch for",
+                        c,
+                        Some(mallory),
+                        "its node reads no basis for its own owner".into(),
+                    )?;
+                    continue;
+                }
+                Err(e) => {
+                    self.not_done("vouch for", c, Some(mallory), format!("{e:#}"))?;
+                    continue;
+                }
+            };
+            let renews = self.renews(c, &her, now);
+            match node.sign_voucher_anyway(&id, her, renews, basis) {
+                Ok(voucher) => {
+                    self.vouched.insert((c, her), (voucher, now));
+                    let what = Happened::VouchedAnyway {
+                        by: self.members[c].info.name.clone(),
+                        subject: self.members[mallory].info.name.clone(),
+                        voucher: voucher.to_string(),
+                        renews: renews.map(|r| r.to_string()),
+                        carried_to: Vec::new(),
+                        at_ms: now,
+                    };
+                    self.log(what)?;
+                }
+                Err(e) => self.not_done("vouch for", c, Some(mallory), format!("{e:#}"))?,
+            }
+        }
+
+        let reader = colluders.first().copied().unwrap_or(alice);
+        match self.members[reader].peer.node.issuer_basis(&id, &her) {
+            Ok(Some(basis)) => self.mallory_basis = Some(basis),
+            Ok(None) => {}
+            Err(e) => {
+                self.not_done("read the basis of", reader, Some(mallory), format!("{e:#}"))?
+            }
+        }
+        let Some(basis) = self.mallory_basis.clone() else {
+            let why = format!(
+                "{}'s node reads no basis for her, and she has named none",
+                self.members[reader].info.name
+            );
+            return self.not_done("vouch", mallory, None, why);
+        };
+        let from = self.members[mallory].peer.media;
+        for subject in self.mallory_for.clone().unwrap_or_default() {
+            if !self.due(mallory, &subject, now) {
+                continue;
+            }
+            let about = self
+                .members
+                .iter()
+                .position(|m| m.info.identity == subject.to_string());
+            let renews = self.renews(mallory, &subject, now);
+            let signed = self.members[mallory].peer.node.sign_voucher_unstored(
+                &id,
+                subject,
+                renews,
+                basis.clone(),
+            );
+            let obj = match signed {
+                Ok(obj) => obj,
+                Err(e) => {
+                    self.not_done("vouch for", mallory, about, format!("{e:#}"))?;
+                    continue;
+                }
+            };
+            self.vouched.insert((mallory, subject), (obj.id(), now));
+            let carried = self.members[alice]
+                .peer
+                .node
+                .receive_community(&obj, Some(from));
+            let what = Happened::VouchedAnyway {
+                by: self.members[mallory].info.name.clone(),
+                subject: about.map_or_else(
+                    || subject.to_string(),
+                    |m| self.members[m].info.name.clone(),
+                ),
+                voucher: obj.id().to_string(),
+                renews: renews.map(|r| r.to_string()),
+                carried_to: vec![self.members[alice].info.name.clone()],
+                at_ms: now,
+            };
+            self.log(what)?;
+            match carried {
+                Ok(Received::Stored { .. } | Received::Had) => {}
+                Ok(other) => self.not_done(
+                    "carry a voucher of hers to",
+                    mallory,
+                    Some(alice),
+                    format!("{other:?}"),
+                )?,
+                Err(e) => self.not_done(
+                    "carry a voucher of hers to",
+                    mallory,
+                    Some(alice),
+                    format!("{e:#}"),
+                )?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `signer`'s next voucher for `subject` is due at `now`: at
+    /// once if it has none, else 20 days after its last.
+    fn due(&self, signer: usize, subject: &PublicKey, now: i64) -> bool {
+        self.vouched
+            .get(&(signer, *subject))
+            .is_none_or(|&(_, at)| now - at >= RENEW_DAYS * DAY_MS)
+    }
+
+    /// The voucher `signer`'s next for `subject` renews: its last, while
+    /// that's valid.
+    fn renews(&self, signer: usize, subject: &PublicKey, now: i64) -> Option<ObjectId> {
+        self.vouched
+            .get(&(signer, *subject))
+            .filter(|&&(_, at)| now - at < VOUCHER_DAYS * DAY_MS)
+            .map(|&(voucher, _)| voucher)
+    }
+
     /// Part 12: the Writer's node signs `count` sponsorships as its owner's
     /// requests, of posts by the founding member after the Writer, and
     /// withdraws each at once if `withdraw`. Each post is a made-up ID: a
@@ -2675,6 +2947,10 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
                 acts.push((0, Act::Leave { place, again: true }));
             }
         }
+        // Each day from the one Mallory leaves on, after she has.
+        if p.mallory_leaves().is_some_and(|from| day >= from) {
+            acts.push((0, Act::Mallory));
+        }
     }
     // Part 12's: the flood at its day's start, the churn spread evenly
     // over each of its days.
@@ -2756,6 +3032,17 @@ pub async fn run(s: &Settings) -> Result<String> {
             p.members(),
             s.founders
         );
+        if let Some(m) = &p.mallory {
+            ensure!(
+                p.mallory_leaves().is_some(),
+                "part 8's plan has Mallory at place {} and doesn't have her leave for good",
+                m.place
+            );
+            ensure!(
+                m.place > 0 && !m.colluders.contains(&0) && !m.colluders.contains(&m.place),
+                "part 8's Mallory and her colluders are founding members after Alice, whose node carries what Mallory signs"
+            );
+        }
     }
     if let Some(p) = &s.pressure {
         ensure!(
@@ -2894,6 +3181,9 @@ pub async fn run(s: &Settings) -> Result<String> {
         watch: None,
         asked: false,
         changing: None,
+        vouched: BTreeMap::new(),
+        mallory_for: None,
+        mallory_basis: None,
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
@@ -3052,6 +3342,11 @@ pub async fn run(s: &Settings) -> Result<String> {
                         until_day,
                     } => w.away(place, back, t0 + until_day * DAY_MS)?,
                     Act::Leave { place, again } => w.leave(&mut extra, place, again).await?,
+                    Act::Mallory => {
+                        if let Some(m) = s.churn.as_ref().and_then(|c| c.mallory.as_ref()) {
+                            w.mallory(m).await?;
+                        }
+                    }
                     Act::Sponsor { count, withdraw } => w.sponsor(count, withdraw).await?,
                     Act::JoinShared => w.join_shared(&mut extra, &s.dir).await?,
                     Act::JoinSecond => w.join_second(&mut extra, &s.dir).await?,
@@ -3293,9 +3588,25 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
                 )
             })
             .collect();
+        let mallory = match &p.mallory {
+            None => "No withdrawn member goes on vouching in this world.".to_string(),
+            Some(m) if m.colluders.is_empty() => format!(
+                "{} goes on vouching once she has left, with no help: nobody vouches for her.",
+                name(m.place)
+            ),
+            Some(m) => format!(
+                "{} goes on vouching once she has left, and {} vouch for her.",
+                name(m.place),
+                m.colluders
+                    .iter()
+                    .map(|&c| name(c))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ),
+        };
         let _ = writeln!(
             out,
-            "Part 1's Philosophy alone. Nodes away: {}. Members unsubscribing: {}. The withdrawn member whose vouchers others renew isn't in this world.\n",
+            "Part 1's Philosophy alone. Nodes away: {}. Members unsubscribing: {}. {mallory}\n",
             away.join("; "),
             leave.join("; ")
         );
@@ -3523,7 +3834,7 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         );
     }
     if meta.part == 8 {
-        part8_marks::churn(&mut out, &inputs);
+        part8_marks::churn(&mut out, &inputs, beside.as_ref());
         let _ = writeln!(
             out,
             "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has nobody away and nobody leaving, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"

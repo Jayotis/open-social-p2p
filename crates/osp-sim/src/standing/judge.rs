@@ -345,7 +345,9 @@ impl<'a> World<'a> {
                 }
                 // A restart takes no test time: the node counts as online
                 // through it. Part 10's acts change nobody's time online:
-                // one who unsubscribed is still there.
+                // one who unsubscribed is still there. A voucher signed
+                // anyway (part 8) has its author from its signer's own log,
+                // as every voucher has.
                 Happened::NotPosted { .. }
                 | Happened::Restarted { .. }
                 | Happened::Recognized { .. }
@@ -358,6 +360,7 @@ impl<'a> World<'a> {
                 | Happened::Bound { .. }
                 | Happened::AskedAgain { .. }
                 | Happened::ChangedAnswer { .. }
+                | Happened::VouchedAnyway { .. }
                 | Happened::NotDone { .. } => {}
                 // A shared node's day's worker, as first read (part 2).
                 Happened::DayWorker {
@@ -504,6 +507,7 @@ fn at_of(h: &Happened) -> i64 {
         | Happened::Bound { at_ms, .. }
         | Happened::AskedAgain { at_ms, .. }
         | Happened::ChangedAnswer { at_ms, .. }
+        | Happened::VouchedAnyway { at_ms, .. }
         | Happened::NotDone { at_ms, .. } => *at_ms,
     }
 }
