@@ -10,9 +10,8 @@
 //!   source busy makes the file wait no longer.
 //! - Credible evidence that the file exists ends its wait early, once for
 //!   each source it came from: checked bytes of it this node received. A
-//!   busy answer, a claim or a hosting notification not checked, holders
-//!   the author's node names and the post itself don't count: they cost
-//!   nothing to fake. In ordinary distribution no piece check of a claim
+//!   busy answer, a claim not checked and the post itself don't count:
+//!   they cost nothing to fake. In ordinary distribution no piece check of a claim
 //!   runs, and a waiting file isn't fetched, so for now evidence comes only
 //!   from a fetch before the wait, and serves the short waits.
 //! - Short waits: while a new post's file is known to exist, a peer's "not
@@ -21,7 +20,7 @@
 //!   hasn't fetched the file yet is asked again soon.
 //! - A known source left out of a fetch only for its busy delay, still
 //!   going when the fetch ends, counts as busy (amended 2026-12-12): the
-//!   author's node, a host it named, a peer known to hold the file. The
+//!   author's node, or a peer known to hold the file. The
 //!   file's own wait isn't begun or lengthened; it waits only until the
 //!   first such delay ends, so a busy source doesn't let the node ask other
 //!   peers for the file every round. Leaving a source out doesn't touch
@@ -67,10 +66,9 @@ pub(crate) fn brought_nothing(seen: &Observed) -> bool {
 impl Core {
     /// The known sources of `blob` a fetch starting at `now` leaves out only
     /// for their busy delays (amended 2026-12-12): of the ready peers
-    /// waited for, `waited`, those `evidence` says hold it; the hosts an
-    /// author's node named for it and the nodes of its authors, each as a
-    /// fetch would offer it but for the delay: not this node's, none whose
-    /// latest word on the file is against it. A peer explored at random is
+    /// waited for, `waited`, those `evidence` says hold it; and the nodes of
+    /// its authors, each as a fetch would offer it but for the delay: not
+    /// this node's, none whose latest word on the file is against it. A peer explored at random is
     /// no known source.
     pub(crate) fn busy_left_out(
         &self,
@@ -94,7 +92,7 @@ impl Core {
             .and_then(|e| e.media.as_ref())
             .map(|m| m.endpoint.id());
         let unheld = self.db.unheld_peers(community, blob, now)?;
-        let mut known = self.db.named_hosts(community, blob, now)?;
+        let mut known = Vec::new();
         for author in self.db.blob_authors(community, blob)? {
             known.extend(self.author_endpoints(&author)?);
         }

@@ -2358,7 +2358,10 @@ impl std::fmt::Display for CheckFailedAt {
     }
 }
 
-/// What a failed `check_piece` says of the node.
+/// What a failed `check_piece` says of the node. Nothing in the node reads
+/// it since hosting notifications went (2026-12-17); piece checks stay
+/// (Doc 43), and their tests tell failures apart with it.
+#[allow(dead_code)]
 pub(crate) fn piece_failure(e: &anyhow::Error) -> PieceFailure {
     if crate::busy::is_busy(e) {
         return PieceFailure::Busy;

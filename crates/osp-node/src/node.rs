@@ -231,10 +231,6 @@ pub struct SimSettings {
     /// How much of the node's online time after subscribing its first fill
     /// may take, at most. 4.6's spec sets it.
     pub community_fill_for: Duration,
-    /// Whether a subscriber's node sends hosting notifications and asks a
-    /// busy author's node `who_hosts` (ADR 0047, part E). On, as built; off
-    /// for 4.6's control.
-    pub community_hosting_notes: bool,
     /// Whether holders announce new posts' files to some of their peers,
     /// a node that missed every announcement of one recovers a source by
     /// asking, and a new post's file is fetched only from sources known to
@@ -255,10 +251,6 @@ pub struct SimSettings {
     /// files the owner opened. Only the control of the correction's cost
     /// turns it on.
     pub community_fetch_from_media: bool,
-    /// The longest random wait before a hosting notification goes, after
-    /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
-    /// Tests set none.
-    pub community_hosting_delay: Duration,
     /// A partial-file host for the exploratory run (ADR 0047 §4.6): the
     /// node serves only this share of each file's chunks, a fixed random
     /// set of its own, and refuses any request that asks for another. It
@@ -368,11 +360,9 @@ impl Default for SimSettings {
             community_short_waits: crate::community_file_wait::SHORT_WAITS,
             community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
-            community_hosting_notes: true,
             community_announce: true,
             community_recover_early: true,
             community_fetch_from_media: false,
-            community_hosting_delay: Duration::from_secs(60 * 60),
             serve_share: None,
             false_claims: None,
             stranger_places: crate::strangers::MAX_CONNECTIONS,
@@ -591,9 +581,6 @@ pub(crate) struct Core {
     /// The community budget and what the owner is told of it (ADR 0047
     /// §4.4).
     pub community_room: crate::community_copies::Room,
-    /// Hosting notifications (ADR 0047, part E): an author's node's piece
-    /// checks this hour and the names it gave each asker today.
-    pub hosting: crate::community_hosting::HostingState,
     /// Holders' announcements (ADR 0047, amended 2026-12-13): the files
     /// taken this hour by sender, community and node, and the pulls
     /// brought forward.
@@ -1037,7 +1024,6 @@ impl Node {
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
-            hosting: Default::default(),
             announce: Default::default(),
             failed_rounds: Default::default(),
             author_turns: Default::default(),

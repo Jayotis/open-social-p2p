@@ -32,11 +32,7 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
     Node::init(&home, &config).unwrap();
     let mut sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_hosting_delay: Duration::ZERO,
         community_announce: true,
-        // No hosts named by a busy author's node (part E): what's tested
-        // is what the fetch and recovery do on their own.
-        community_hosting_notes: false,
         // Recovery at 30 minutes, as part 2 has it: peer recovery, on by
         // default since 2026-12-15, has its own test
         // (`community_recover_early`).

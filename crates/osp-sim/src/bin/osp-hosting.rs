@@ -156,10 +156,6 @@ enum Part {
         /// unless set.
         #[arg(long, default_value_t = SimSettings::default().community_file_copies_an_hour)]
         file_copies: usize,
-        /// Subscribers send no hosting notifications and ask no busy
-        /// author `who_hosts` (ADR 0047, part E): 4.6's control.
-        #[arg(long)]
-        no_notifications: bool,
         /// Owners open no files, as in the runs before stage 4's
         /// amendment.
         #[arg(long)]
@@ -219,10 +215,6 @@ enum Part {
         /// post. Nothing a node does changes.
         #[arg(long)]
         trace: bool,
-        /// Subscribers send no hosting notifications and ask no busy
-        /// author `who_hosts` (ADR 0047, part E).
-        #[arg(long)]
-        no_notifications: bool,
         #[command(flatten)]
         waits: WaitArgs,
         #[command(flatten)]
@@ -345,7 +337,6 @@ async fn main() -> Result<()> {
             clock_start,
             join_days,
             file_copies,
-            no_notifications,
             no_opens,
             spread,
             media,
@@ -364,7 +355,6 @@ async fn main() -> Result<()> {
                 clock_start,
                 join_days,
                 file_copies,
-                notifications: !no_notifications,
                 opens: !no_opens,
                 fails: None,
                 founders: None,
@@ -390,7 +380,6 @@ async fn main() -> Result<()> {
             clock_start,
             file_copies,
             trace,
-            no_notifications,
             waits,
             spread,
             media,
@@ -414,7 +403,6 @@ async fn main() -> Result<()> {
                     clock_start,
                     join_days: fails::JOIN_DAYS,
                     file_copies,
-                    notifications: !no_notifications,
                     opens: true,
                     fails: Some(case),
                     founders: None,
@@ -460,7 +448,6 @@ async fn main() -> Result<()> {
                     clock_start,
                     join_days: founders::JOIN_DAYS,
                     file_copies,
-                    notifications: true,
                     opens: true,
                     fails: None,
                     founders: Some(case),

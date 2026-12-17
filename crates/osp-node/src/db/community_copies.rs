@@ -352,36 +352,6 @@ impl Db {
         )? > 0)
     }
 
-    /// The author's node named `hosts` as holders of `blob` (ADR 0047, part
-    /// E): their waits for it end, and their strikes go (part F). Returns
-    /// how many were waiting.
-    pub(crate) fn end_unheld(
-        &self,
-        community: &CommunityId,
-        blob: &BlobHash,
-        hosts: &[EndpointId],
-        now: i64,
-    ) -> Result<usize> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        let (c, b) = (community.to_string(), blob.to_string());
-        let mut ended = 0;
-        {
-            let mut waiting = tx.prepare_cached(
-                "DELETE FROM community_unheld
-                 WHERE community = ?1 AND blob = ?2 AND peer = ?3 AND until_ms > ?4",
-            )?;
-            let mut end = tx.prepare_cached(UNHELD_END)?;
-            for h in hosts {
-                let h = h.to_string();
-                ended += waiting.execute(params![c, b, h, now])?;
-                end.execute(params![c, b, h])?;
-            }
-        }
-        tx.commit()?;
-        Ok(ended)
-    }
-
     /// An author is back: a post or profile of hers published at
     /// `back_ms` came. What was noted against her node's endpoints
     /// `endpoints` before then, for every file, goes: their waits end and
@@ -906,11 +876,9 @@ mod tests {
         assert_eq!(db.note_claims(&c, &peer(1), &[f], &[f], t + 1).unwrap(), 1);
         assert_eq!(waiting(&f, t + 1), HashSet::from([peer(2)]));
         assert_eq!(no(1, &f, t + 2), 1);
-        // So does a confirmation, and the author's node naming it.
+        // So does a confirmation.
         assert!(db.note_confirmed(&c, &f, &peer(1), t + 3).unwrap());
         assert_eq!(no(1, &f, t + 4), 1);
-        assert_eq!(db.end_unheld(&c, &f, &[peer(1)], t + 5).unwrap(), 1);
-        assert_eq!(no(1, &f, t + 6), 1);
         // The author back, with a post published after those words: her
         // node waits for no file. A word after her post stands.
         assert_eq!(no(3, &g, t + 8), 1);

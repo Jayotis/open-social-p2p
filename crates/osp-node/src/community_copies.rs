@@ -158,16 +158,12 @@ pub enum SourceTier {
     Explored = 2,
     /// Not a peer: the media endpoint of the node of an author of a post
     /// using the file, as the newest profile of theirs held names it (ADR
-    /// 0047 item 5). Asked after the peers and the named hosts.
+    /// 0047 item 5). Asked after the peers.
     Author = 3,
-    /// Not a peer: a host an author's node named when it was busy for the
-    /// file (ADR 0047, part E), for that file only. Asked after the peers,
-    /// before the authors' nodes.
-    Named = 4,
     /// It announced the file in the last 24 hours (ADR 0047, amended
     /// 2026-12-13). Asked after the confirmed and claimed, before any
-    /// explored peer, named host or author's node.
-    Announced = 5,
+    /// explored peer or author's node.
+    Announced = 4,
 }
 
 /// Whether `e` makes its peer a known holder of the file at `now`: one
@@ -266,7 +262,7 @@ pub enum PassedWhy {
     FileWaiting,
     /// Only peers waiting out a busy delay may send it (`Sourcing::Waiting`).
     SourcesBusy,
-    /// No ready peer, named host or author's node may (`Sourcing::None`).
+    /// No ready peer or author's node may (`Sourcing::None`).
     NoSource,
     /// The round's fetches were all taken by files before it; its sources
     /// weren't looked at.
@@ -344,25 +340,6 @@ pub enum CommunityDecision {
         blob: BlobHash,
         bytes: u64,
         wanted: Option<BlobHash>,
-        at_ms: i64,
-    },
-    /// Hosts an author's node named for a file it answered busy for (ADR
-    /// 0047, part E), from `author`, its media endpoint.
-    Named {
-        community: CommunityId,
-        blob: BlobHash,
-        author: EndpointId,
-        hosts: Vec<EndpointId>,
-        at_ms: i64,
-    },
-    /// A piece check of an announced copy of one of the owner's files (ADR
-    /// 0047, part E): passed, failed, or `None` when it couldn't reach the
-    /// announcer or found it busy.
-    AnnouncerChecked {
-        community: CommunityId,
-        blob: BlobHash,
-        announcer: EndpointId,
-        passed: Option<bool>,
         at_ms: i64,
     },
     /// A new post's file whose fetches failed, picked again (ADR 0047, part
@@ -918,11 +895,8 @@ impl Core {
             Ok(Sourcing::Now)
         } else if !waited.is_empty() && self.has_source(community, blob, waited, now)? {
             Ok(Sourcing::Waiting)
-        } else if !self.named_sources(community, blob, &[], now)?.is_empty()
-            || !self.author_sources(community, blob, &[], now)?.is_empty()
-        {
-            // No peer, but a host a busy author's node named (part E), or
-            // an author's node (ADR 0047 item 5).
+        } else if !self.author_sources(community, blob, &[], now)?.is_empty() {
+            // No peer, but an author's node (ADR 0047 item 5).
             Ok(Sourcing::Now)
         } else {
             Ok(Sourcing::None)
