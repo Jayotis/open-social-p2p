@@ -376,3 +376,74 @@ async fn the_authors_node_keeps_her_files_until_she_deletes_them() {
         Some(BlobClass::Own)
     );
 }
+
+/// A file imported for a note that isn't written yet is held for the
+/// community with no record naming it. Whatever is stored before the note
+/// comes, the note must hold its file as its author's own: here Alice takes
+/// back an earlier note in between, and a delete lets go of the community's
+/// holds that no live record uses.
+///
+/// File B, with nothing between its import and its note, is the control.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_between_the_import_and_the_note_leaves_the_file_its_authors_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(61);
+    let alices_node = start(dir.path(), &net, "Alice", Link::default()).await;
+
+    let alice = SecretKey::generate();
+    let (garden, gardeners) = founding(&alice, "Gardeners");
+    write(&alices_node, &garden);
+    let earlier = note(&alice, gardeners, "Peas", &[]);
+    write(&alices_node, &earlier);
+
+    let b = alices_node
+        .import_community_file(&gardeners, &some_file(dir.path(), "b", 1))
+        .await
+        .unwrap();
+    write(&alices_node, &note(&alice, gardeners, "Beans", &[b]));
+    assert_eq!(
+        alices_node.blob_class(&b.blob).unwrap(),
+        Some(BlobClass::Own),
+        "the control: a note written straight after its file's import"
+    );
+
+    let a = alices_node
+        .import_community_file(&gardeners, &some_file(dir.path(), "a", 1))
+        .await
+        .unwrap();
+    // Before the note naming A is written, a delete is stored.
+    write(
+        &alices_node,
+        &sign(
+            &alice,
+            Some(gardeners),
+            CommunityBody::Delete(CommunityDelete {
+                object: earlier.id(),
+            }),
+        ),
+    );
+    write(&alices_node, &note(&alice, gardeners, "Tomatoes", &[a]));
+    assert_eq!(
+        alices_node.blob_class(&a.blob).unwrap(),
+        Some(BlobClass::Own),
+        "a note written after a delete came in between holds its file as its author's own too"
+    );
+
+    // And it stays hers through a round with no room for copies.
+    alices_node
+        .subscribe_community(&gardeners, None)
+        .await
+        .unwrap();
+    alices_node.set_community_quota(1 << 20).await.unwrap();
+    alices_node.pull_communities().await.unwrap();
+    for f in [a, b] {
+        assert_eq!(
+            alices_node.community_file(&f.blob).await.unwrap(),
+            (true, vec![gardeners])
+        );
+        assert_eq!(
+            alices_node.blob_class(&f.blob).unwrap(),
+            Some(BlobClass::Own)
+        );
+    }
+}
