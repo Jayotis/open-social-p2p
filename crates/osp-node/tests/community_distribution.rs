@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use iroh::EndpointId;
 use osp_node::{
-    Config, Node, SimSettings,
+    BlobClass, Config, Node, SimSettings,
     community::{CommunityDecision, FetchWhy, Received},
     simnet::{Link, SimNet},
 };
@@ -402,6 +402,63 @@ async fn a_budget_full_of_copies_still_takes_new_posts_and_the_owners_own() {
     assert_eq!(
         let_go_for_records(&kim.take_community_decisions()),
         vec![one.blob, two.blob]
+    );
+}
+
+/// A post made in two steps, as the measured worlds make theirs, into a
+/// budget full of copies. Kim imports a file to post, then writes its
+/// note. Her note takes its room from copies, the least lately used first,
+/// and the file she just imported, never fetched and never opened, is the
+/// least lately used of all. The note mustn't let go of the file it names:
+/// its room comes from file 1.
+///
+/// The file "spare", posted the same way while there's room to spare, is
+/// the control.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_taking_its_room_from_copies_keeps_the_file_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(89);
+    let kim = start(dir.path(), &net, "Kim").await;
+    let gardeners = Gardeners::found_with(dir.path(), &net, &[kim.identity()]).await;
+    kim.set_community_quota(8 * MB).await.unwrap();
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    let one = gardeners.post(dir.path(), "one", 2).await;
+    kim.pull_communities().await.unwrap();
+    assert!(held(&kim, &one.blob).await, "file 1 didn't come");
+
+    let spare = kim
+        .import_community_file(&gardeners.id, &some_file(dir.path(), "spare", 1))
+        .await
+        .unwrap();
+    kim.post_community_note(&gardeners.id, "with room", vec![spare])
+        .expect("Kim's node refused her own note");
+    assert_eq!(
+        kim.blob_class(&spare.blob).unwrap(),
+        Some(BlobClass::Own),
+        "the control: a note written with room to spare"
+    );
+    kim.take_community_decisions();
+
+    // No room left: the note's room comes from copies.
+    let hers = kim
+        .import_community_file(&gardeners.id, &some_file(dir.path(), "hers", 1))
+        .await
+        .unwrap();
+    fill_budget(&kim, &gardeners.id).await;
+    let own = kim
+        .post_community_note(&gardeners.id, "with none", vec![hers])
+        .expect("Kim's node refused her own note");
+    assert!(kim.community_live(&gardeners.id).unwrap().contains(&own));
+    let let_go = let_go_for_records(&kim.take_community_decisions());
+    assert_eq!(
+        (kim.blob_class(&hers.blob).unwrap(), let_go),
+        (Some(BlobClass::Own), vec![one.blob]),
+        "the note's room comes from file 1, the copy used least lately, and never from \
+         the file it names (file 1 is {}, hers is {})",
+        one.blob,
+        hers.blob
     );
 }
 
