@@ -47,9 +47,16 @@ async fn a_small_part_10_makes_writers_and_judges_them() {
     // What the harness did, as its log has it.
     let harness: Vec<Happened> = read_lines(&dir.path().join("harness.jsonl")).unwrap();
     let count = |is: fn(&Happened) -> bool| harness.iter().filter(|h| is(h)).count();
+    // Everything planned was done. One thing may be late, and is logged
+    // with its reason: Alice's node acts as a member only once it has read
+    // a peer's membership list, and it knows no peer until a subscriber
+    // introduces itself, which one does after her node has served it a
+    // checked record: her first post, or the founding record checked again
+    // a day on. So if she posts nothing on day 0, the offers wait a few
+    // minutes into day 1.
     let not_done: Vec<&Happened> = harness
         .iter()
-        .filter(|h| matches!(h, Happened::NotDone { .. }))
+        .filter(|h| matches!(h, Happened::NotDone { what, .. } if what != "offer Writer yet to"))
         .collect();
     assert!(not_done.is_empty(), "{not_done:#?}\n{report}");
     assert_eq!(count(|h| matches!(h, Happened::Recognized { .. })), 2);
@@ -67,10 +74,13 @@ async fn a_small_part_10_makes_writers_and_judges_them() {
         "{:?}",
         harness.first()
     );
+    // Both offers within day 1's first hour, and both accepted.
     assert!(
-        report.contains(
-            "Writer offered to 2 of 2 planned, the last 0.0 hours into day 1, and accepted by 2"
-        ),
+        report.contains("Writer offered to 2 of 2 planned, the last 0."),
+        "{report}"
+    );
+    assert!(
+        report.contains(" hours into day 1, and accepted by 2, the last "),
         "{report}"
     );
     assert!(
