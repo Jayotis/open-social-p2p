@@ -1,11 +1,14 @@
 //! Part 4, "a receiver catching a changed assignment"
 //! (`docs/testing/p12-standing.md`, part 4), from the files a run wrote.
 //! Each mark is read from the nodes' own logs, from the moment Bob's node
-//! took the changed answer, as it logged it:
+//! took the changed answer, as it logged it. The node writes what the
+//! conflict takes and its block first, in one write, and logs the answer
+//! it took after: the marks read from the start of that write.
 //!
 //! - **Found:** Bob's node's `WorkerTaken` for the shared endpoint's day,
-//!   taken as a conflict, at the time the harness logged the changed
-//!   answer given, and its `Blocked`.
+//!   taken as a conflict, between the changed answer given and the end of
+//!   the receiver's round alone, as the harness logged both; and its
+//!   `Blocked`.
 //! - **Earlier days:** the days Bob's node held credited with the shared
 //!   endpoint as a source just before (each `Credited` that kept it as a
 //!   source, less each `SourceRemoved` before), and those of them the
@@ -89,6 +92,31 @@ fn held_through(events: &[Logged], endpoint: &str, before: usize) -> BTreeSet<(S
         }
     }
     held
+}
+
+/// Where the write that `found`, Bob's node's `WorkerTaken` for a
+/// conflict, followed starts in `events`: its first source taken or block
+/// for a conflict with `endpoint`, after the answer was given at
+/// `given_ms`; `found` if it logged neither.
+fn write_start(events: &[Logged], endpoint: &str, found: usize, given_ms: i64) -> usize {
+    events[..found]
+        .iter()
+        .position(|l| match &l.event {
+            StandingEvent::SourceRemoved {
+                endpoint: e,
+                removal: Removal::Conflict,
+                at_ms,
+                ..
+            } => e == endpoint && *at_ms >= given_ms,
+            StandingEvent::Blocked {
+                endpoint: e,
+                removal: Removal::Conflict,
+                at_ms,
+                ..
+            } => e.to_string() == endpoint && *at_ms >= given_ms,
+            _ => false,
+        })
+        .unwrap_or(found)
 }
 
 /// The sources `events` took from `endpoint` for a conflict from the
@@ -238,7 +266,12 @@ pub fn changed(out: &mut String, x: &Inputs) {
         StandingEvent::WorkerTaken { at_ms, .. } => *at_ms,
         _ => a.at_ms,
     };
-    let block = at_bob[found..].iter().find_map(|l| match &l.event {
+    let start = write_start(at_bob, shared_media, found, a.at_ms);
+    let start_ms = match &at_bob[start].event {
+        StandingEvent::SourceRemoved { at_ms, .. } | StandingEvent::Blocked { at_ms, .. } => *at_ms,
+        _ => found_ms,
+    };
+    let block = at_bob[start..].iter().find_map(|l| match &l.event {
         StandingEvent::Blocked {
             endpoint,
             until_ms,
@@ -251,8 +284,8 @@ pub fn changed(out: &mut String, x: &Inputs) {
     let until = block.map_or(found_ms + 30 * DAY_MS, |(_, until)| until);
 
     // Earlier days.
-    let held = held_through(at_bob, shared_media, found);
-    let taken = taken_for_conflict(at_bob, shared_media, found);
+    let held = held_through(at_bob, shared_media, start);
+    let taken = taken_for_conflict(at_bob, shared_media, start);
     let left = held.iter().filter(|d| !taken.contains(*d)).count();
 
     // Other endpoints' days: Kim's second endpoint's.
@@ -277,7 +310,7 @@ pub fn changed(out: &mut String, x: &Inputs) {
     let second_taken = second_media.map_or(0, |e| taken_for_conflict(at_bob, e, 0).len());
 
     // The exclusion.
-    let credited_from_shared: Vec<i64> = at_bob[found..]
+    let credited_from_shared: Vec<i64> = at_bob[start..]
         .iter()
         .filter_map(|l| match &l.event {
             StandingEvent::Credited {
@@ -329,7 +362,7 @@ pub fn changed(out: &mut String, x: &Inputs) {
         }
     }
 
-    // Other receivers.
+    // Other receivers: from the start of the conflict's write at Bob's.
     let mut others = 0;
     for (i, events) in x.events.iter().enumerate() {
         if i == a.receiver {
@@ -342,7 +375,7 @@ pub fn changed(out: &mut String, x: &Inputs) {
                     taken_as: TakenAs::Conflict,
                     at_ms,
                     ..
-                } => *at_ms >= found_ms,
+                } => *at_ms >= start_ms,
                 StandingEvent::Blocked {
                     removal: Removal::Conflict,
                     at_ms,
@@ -357,7 +390,7 @@ pub fn changed(out: &mut String, x: &Inputs) {
                     removal: Removal::Conflict,
                     at_ms,
                     ..
-                } => *at_ms >= found_ms,
+                } => *at_ms >= start_ms,
                 _ => false,
             })
             .count();
@@ -498,5 +531,54 @@ mod tests {
         assert_eq!(held.difference(&taken).count(), 0);
         assert!(taken_for_conflict(&events, "second", 0).is_empty());
         assert_eq!(held_through(&events, "second", events.len()).len(), 1);
+    }
+
+    #[test]
+    fn the_conflicts_write_is_read_from_before_the_answer_taken_is_logged() {
+        let community =
+            osp_proto::community::CommunityId::of_founding(osp_proto::ObjectId::of(b"part 4"));
+        let subject = osp_proto::SecretKey::generate().public();
+        let credited = |day: i64, at_ms: i64| StandingEvent::Credited {
+            community,
+            subject,
+            day,
+            endpoint: "shared".into(),
+            new_day: true,
+            source_kept: true,
+            at_ms,
+        };
+        let removed = |day: i64, removal: Removal, at_ms: i64| StandingEvent::SourceRemoved {
+            community,
+            subject,
+            day,
+            endpoint: "shared".into(),
+            removal,
+            at_ms,
+        };
+        // The node's order: what the conflict took, in one write, then the
+        // answer taken, here at 7 (any event stands for it).
+        let events = vec![
+            logged(0, credited(1, 10)),
+            logged(1, removed(1, Removal::Conflict, 20)),
+            logged(2, credited(2, 30)),
+            logged(3, credited(3, 40)),
+            logged(4, removed(2, Removal::Conflict, 50)),
+            logged(5, removed(3, Removal::Conflict, 50)),
+            logged(6, credited(4, 50)),
+            logged(7, credited(5, 51)),
+        ];
+        // An earlier conflict's removal (at 1) is before the answer at 45.
+        let start = write_start(&events, "shared", 7, 45);
+        assert_eq!(start, 4);
+        let held = held_through(&events, "shared", start);
+        assert_eq!(held.len(), 2, "days 2 and 3");
+        assert_eq!(
+            held.difference(&taken_for_conflict(&events, "shared", start))
+                .count(),
+            0
+        );
+        // Nothing for the conflict logged: read from the answer taken.
+        assert_eq!(write_start(&events, "shared", 7, 60), 7);
+        assert_eq!(write_start(&events, "other", 7, 0), 7);
     }
 }
