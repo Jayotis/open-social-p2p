@@ -1,0 +1,487 @@
+//! Part 4, "a receiver catching a changed assignment"
+//! (`docs/testing/p12-standing.md`, part 4), from the files a run wrote.
+//! Each mark is read from the nodes' own logs, from the moment Bob's node
+//! took the changed answer, as it logged it:
+//!
+//! - **Found:** Bob's node's `WorkerTaken` for the shared endpoint's day,
+//!   taken as a conflict, at the time the harness logged the changed
+//!   answer given, and its `Blocked`.
+//! - **Earlier days:** the days Bob's node held credited with the shared
+//!   endpoint as a source just before (each `Credited` that kept it as a
+//!   source, less each `SourceRemoved` before), and those of them the
+//!   conflict didn't take (`SourceRemoved` for a conflict, then).
+//! - **Other endpoints' days:** the days Bob's node credited through
+//!   Kim's second endpoint, and those a conflict took from it.
+//! - **The exclusion:** `Credited` from the shared endpoint at Bob's node
+//!   from the conflict to the end of its block, and after.
+//! - **Vouchers already signed:** for each voucher signed before the
+//!   conflict, at each node that had found it valid by then, any verdict
+//!   other than `valid` after it and before the voucher's 30 days are over
+//!   (`Walked`).
+//! - **Other receivers:** conflicts found, blocks and credits taken for a
+//!   conflict at any node but Bob's, from then on.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
+
+use osp_node::community::{Logged, Removal, StandingEvent, TakenAs};
+
+use super::{Happened, earned::VALID_MS, part1::Changed, part1_marks::Inputs};
+use crate::hosting::DAY_MS;
+
+/// What the harness logged of the changed answer.
+struct Answer<'a> {
+    /// The shared node and the receiver (Bob), by their place in `nodes`.
+    node: usize,
+    receiver: usize,
+    /// The UTC day asked about.
+    day: i64,
+    fixed: &'a str,
+    named: &'a str,
+    at_ms: i64,
+}
+
+/// "yes" or "**no**".
+fn met(ok: bool) -> &'static str {
+    if ok { "yes" } else { "**no**" }
+}
+
+/// The name a key goes by among those sharing a node, or its first
+/// characters.
+fn who(x: &Inputs, key: &str) -> String {
+    x.nodes
+        .iter()
+        .flat_map(|n| &n.household)
+        .find(|h| h.identity == key)
+        .map_or_else(|| key.chars().take(10).collect(), |h| h.name.clone())
+}
+
+/// The days `events` credited with `endpoint` as a source before the
+/// event at `before`, as subject and UTC day, less those taken from it
+/// before then.
+fn held_through(events: &[Logged], endpoint: &str, before: usize) -> BTreeSet<(String, i64)> {
+    let mut held = BTreeSet::new();
+    for l in &events[..before] {
+        match &l.event {
+            StandingEvent::Credited {
+                subject,
+                day,
+                endpoint: e,
+                source_kept: true,
+                ..
+            } if e == endpoint => {
+                held.insert((subject.to_string(), *day));
+            }
+            StandingEvent::SourceRemoved {
+                subject,
+                day,
+                endpoint: e,
+                ..
+            } if e == endpoint => {
+                held.remove(&(subject.to_string(), *day));
+            }
+            _ => {}
+        }
+    }
+    held
+}
+
+/// The sources `events` took from `endpoint` for a conflict from the
+/// event at `from` on.
+fn taken_for_conflict(events: &[Logged], endpoint: &str, from: usize) -> BTreeSet<(String, i64)> {
+    events[from..]
+        .iter()
+        .filter_map(|l| match &l.event {
+            StandingEvent::SourceRemoved {
+                subject,
+                day,
+                endpoint: e,
+                removal: Removal::Conflict,
+                ..
+            } if e == endpoint => Some((subject.to_string(), *day)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each voucher's verdicts at one node, in order: when, and whether
+/// `valid`.
+fn verdicts(events: &[Logged]) -> BTreeMap<osp_proto::ObjectId, Vec<(i64, bool)>> {
+    let mut out: BTreeMap<_, Vec<(i64, bool)>> = BTreeMap::new();
+    for l in events {
+        if let StandingEvent::Walked {
+            verdicts, at_ms, ..
+        } = &l.event
+        {
+            for (id, verdict, _) in verdicts {
+                out.entry(*id)
+                    .or_default()
+                    .push((*at_ms, &**verdict == "valid"));
+            }
+        }
+    }
+    out
+}
+
+/// Part 4's section of the report.
+pub fn changed(out: &mut String, x: &Inputs) {
+    let _ = writeln!(
+        out,
+        "\n## Part 4: a receiver catching a changed assignment\n"
+    );
+    let (Some(plan), Some(shared)) = (&x.meta.changed, &x.meta.shared) else {
+        let _ = writeln!(out, "**This run has no part 4 plan.**");
+        return;
+    };
+    let index = |name: &str| x.nodes.iter().position(|n| n.name == name);
+    let utc0 = osp_proto::work::day_of(x.meta.t0_ms);
+    let kim = shared
+        .names
+        .get(plan.identity)
+        .map_or("nobody", String::as_str);
+    let second = index(&Changed::second_node(kim));
+
+    // What the harness did.
+    let mut asked = None;
+    let mut answer = None;
+    let mut not_done = Vec::new();
+    for h in x.harness {
+        match h {
+            Happened::AskedAgain {
+                receiver, at_ms, ..
+            } => asked = Some((receiver.as_str(), *at_ms)),
+            Happened::ChangedAnswer {
+                node,
+                receiver,
+                day,
+                fixed,
+                named,
+                at_ms,
+            } => {
+                if let (Some(node), Some(receiver)) = (index(node), index(receiver)) {
+                    answer = Some(Answer {
+                        node,
+                        receiver,
+                        day: *day,
+                        fixed,
+                        named,
+                        at_ms: *at_ms,
+                    });
+                }
+            }
+            Happened::NotDone {
+                what, node, why, ..
+            } if what == "ask again" => {
+                not_done.push(format!("{node}'s node: {why}"));
+            }
+            _ => {}
+        }
+    }
+    let Some(a) = answer else {
+        let why = match asked {
+            None => format!(
+                "no receiver's node held the shared endpoint's assignment for day {} during that day, so nobody was asked again",
+                plan.day
+            ),
+            Some((receiver, at)) => format!(
+                "{receiver}'s node was set to ask again on day {:.2}, and the changed answer was never given{}",
+                x.day_of(at),
+                if not_done.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", not_done.join("; "))
+                }
+            ),
+        };
+        let _ = writeln!(out, "**Not done:** {why}. Nothing here is judged.");
+        return;
+    };
+    let name = |i: usize| x.nodes[i].name.as_str();
+    let bob = name(a.receiver);
+    let shared_media = x.nodes[a.node].media.as_str();
+    let second_media = second.map(|k| x.nodes[k].media.as_str());
+    let at_bob = &x.events[a.receiver];
+    let _ = writeln!(
+        out,
+        "On day {:.2}, {}'s endpoint answered {bob}'s question about day {} naming {}, where the day's worker it had fixed is {}.\n",
+        x.day_of(a.at_ms),
+        name(a.node),
+        a.day - utc0,
+        who(x, a.named),
+        who(x, a.fixed),
+    );
+
+    // Found: the conflict, as Bob's node took it.
+    let found = at_bob.iter().position(|l| {
+        matches!(&l.event, StandingEvent::WorkerTaken {
+            endpoint,
+            day,
+            taken_as: TakenAs::Conflict,
+            ..
+        } if endpoint.to_string() == shared_media && *day == a.day)
+    });
+    let Some(found) = found else {
+        let _ = writeln!(
+            out,
+            "| Case | Mark | Here | Met |\n| --- | --- | --- | --- |\n| Found | {bob}'s node records the conflict at the time the second answer is taken | it never did | **no** |"
+        );
+        return;
+    };
+    let found_ms = match &at_bob[found].event {
+        StandingEvent::WorkerTaken { at_ms, .. } => *at_ms,
+        _ => a.at_ms,
+    };
+    let block = at_bob[found..].iter().find_map(|l| match &l.event {
+        StandingEvent::Blocked {
+            endpoint,
+            until_ms,
+            removal: Removal::Conflict,
+            at_ms,
+            ..
+        } if endpoint.to_string() == shared_media => Some((*at_ms, *until_ms)),
+        _ => None,
+    });
+    let until = block.map_or(found_ms + 30 * DAY_MS, |(_, until)| until);
+
+    // Earlier days.
+    let held = held_through(at_bob, shared_media, found);
+    let taken = taken_for_conflict(at_bob, shared_media, found);
+    let left = held.iter().filter(|d| !taken.contains(*d)).count();
+
+    // Other endpoints' days: Kim's second endpoint's.
+    let through_second: BTreeSet<(String, i64)> = second_media
+        .map(|e| held_through(at_bob, e, at_bob.len()))
+        .unwrap_or_default();
+    let credited_second: BTreeSet<(String, i64)> = second_media.map_or_else(BTreeSet::new, |e| {
+        at_bob
+            .iter()
+            .filter_map(|l| match &l.event {
+                StandingEvent::Credited {
+                    subject,
+                    day,
+                    endpoint,
+                    source_kept: true,
+                    ..
+                } if endpoint == e => Some((subject.to_string(), *day)),
+                _ => None,
+            })
+            .collect()
+    });
+    let second_taken = second_media.map_or(0, |e| taken_for_conflict(at_bob, e, 0).len());
+
+    // The exclusion.
+    let credited_from_shared: Vec<i64> = at_bob[found..]
+        .iter()
+        .filter_map(|l| match &l.event {
+            StandingEvent::Credited {
+                endpoint, at_ms, ..
+            } if endpoint == shared_media => Some(*at_ms),
+            _ => None,
+        })
+        .collect();
+    let inside = credited_from_shared.iter().filter(|&&t| t < until).count();
+    let after: Vec<i64> = credited_from_shared
+        .iter()
+        .copied()
+        .filter(|&t| t >= until)
+        .collect();
+    let end_ms = x.day_at(x.meta.days);
+    let worked_after = at_bob
+        .iter()
+        .filter(|l| {
+            matches!(&l.event, StandingEvent::WorkNoted { endpoint, at_ms, .. }
+                if endpoint.to_string() == shared_media && *at_ms >= until)
+        })
+        .count();
+
+    // Vouchers already signed.
+    let signed: Vec<&super::earned::Voucher> = x
+        .rules
+        .vouchers
+        .values()
+        .filter(|v| v.published_ms < found_ms)
+        .collect();
+    let (mut valid_before, mut changed) = (0, 0);
+    for events in x.events {
+        let walked = verdicts(events);
+        for v in &signed {
+            let Some(seen) = walked.get(&v.id) else {
+                continue;
+            };
+            let before = seen.iter().take_while(|(t, _)| *t <= found_ms).last();
+            if before.is_some_and(|(_, valid)| *valid) {
+                valid_before += 1;
+                let expires = v.published_ms + VALID_MS;
+                if seen
+                    .iter()
+                    .any(|(t, valid)| *t > found_ms && *t < expires && !valid)
+                {
+                    changed += 1;
+                }
+            }
+        }
+    }
+
+    // Other receivers.
+    let mut others = 0;
+    for (i, events) in x.events.iter().enumerate() {
+        if i == a.receiver {
+            continue;
+        }
+        others += events
+            .iter()
+            .filter(|l| match &l.event {
+                StandingEvent::WorkerTaken {
+                    taken_as: TakenAs::Conflict,
+                    at_ms,
+                    ..
+                } => *at_ms >= found_ms,
+                StandingEvent::Blocked {
+                    removal: Removal::Conflict,
+                    at_ms,
+                    ..
+                }
+                | StandingEvent::SourceRemoved {
+                    removal: Removal::Conflict,
+                    at_ms,
+                    ..
+                }
+                | StandingEvent::Removed {
+                    removal: Removal::Conflict,
+                    at_ms,
+                    ..
+                } => *at_ms >= found_ms,
+                _ => false,
+            })
+            .count();
+    }
+
+    let _ = writeln!(out, "| Case | Mark | Here | Met |");
+    let _ = writeln!(out, "| --- | --- | --- | --- |");
+    let _ = writeln!(
+        out,
+        "| Found | {bob}'s node records the conflict at the time the second answer is taken | on day {:.2}, {} | {} |",
+        x.day_of(found_ms),
+        if found_ms == a.at_ms {
+            "when the answer was given".to_string()
+        } else {
+            format!("{} s from the answer", (found_ms - a.at_ms) / 1000)
+        },
+        met(found_ms == a.at_ms)
+    );
+    let _ = writeln!(
+        out,
+        "| Earlier days | Every day credited at {bob}'s node with the shared endpoint as a source loses it: **0** left | {left} of {} left | {} |",
+        held.len(),
+        met(left == 0)
+    );
+    let _ = writeln!(
+        out,
+        "| Other endpoints' days | Days at {bob}'s node credited through {kim}'s second endpoint stay: **0** removed | {} | {} |",
+        match second_media {
+            None => "her second endpoint never joined".to_string(),
+            Some(_) if credited_second.is_empty() => {
+                "none was credited through it here: nothing to keep".to_string()
+            }
+            Some(_) => format!(
+                "{second_taken} removed for a conflict, of {} credited; {} still held at the end",
+                credited_second.len(),
+                through_second.len()
+            ),
+        },
+        if credited_second.is_empty() {
+            "–"
+        } else {
+            met(second_taken == 0)
+        }
+    );
+    let _ = writeln!(
+        out,
+        "| The exclusion | Nothing from the shared endpoint credited at {bob}'s node until its block ends, 30 days from the conflict: **0** inside; and credited again after | {inside} inside, the block {}; after it, {} | {} |",
+        match block {
+            Some((at, until)) => format!("{:.1} days long", (until - at) as f64 / DAY_MS as f64),
+            None => "**not logged**".to_string(),
+        },
+        if until >= end_ms {
+            "the run ended first".to_string()
+        } else if let Some(&first) = after.first() {
+            format!(
+                "{} credited, the first on day {:.2}",
+                after.len(),
+                x.day_of(first)
+            )
+        } else {
+            format!("none credited, with {worked_after} items of its work noted")
+        },
+        met(inside == 0 && block.is_some())
+    );
+    let _ = writeln!(
+        out,
+        "| Vouchers already signed | Every voucher signed before the conflict stays valid to its expiry, at every node: **0** changed | {changed} of {valid_before} verdicts valid by then changed, at {} nodes, of {} vouchers | {} |",
+        x.events.len(),
+        signed.len(),
+        met(changed == 0)
+    );
+    let _ = writeln!(
+        out,
+        "| Other receivers | No other receiver's work rows, assignments or blocks change because of it: **0** | {others} conflicts, blocks or credits taken for a conflict elsewhere | {} |",
+        met(others == 0)
+    );
+    let _ = writeln!(
+        out,
+        "\n**How it's read.** The days are the run's, from day 0. A day credited counts once per subject and UTC day, as the node keeps it, and only where the shared endpoint was kept as one of its sources (at most 4). Credited again after the block is reported, not marked: it needs the shared endpoint to serve {bob}'s node again before the run ends. A voucher's verdicts are each node's own `Walked` ones; one not decided by the conflict isn't counted. Other receivers' later standing can change, since vouchers {bob}'s node no longer signs are legitimately missing; that's not read here."
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn logged(seq: u64, event: StandingEvent) -> Logged {
+        Logged { seq, event }
+    }
+
+    #[test]
+    fn what_was_held_through_an_endpoint_is_read_up_to_the_conflict() {
+        let community =
+            osp_proto::community::CommunityId::of_founding(osp_proto::ObjectId::of(b"part 4"));
+        let subject = osp_proto::SecretKey::generate().public();
+        let credited = |day: i64, endpoint: &str, at_ms: i64| StandingEvent::Credited {
+            community,
+            subject,
+            day,
+            endpoint: endpoint.into(),
+            new_day: true,
+            source_kept: true,
+            at_ms,
+        };
+        let removed =
+            |day: i64, endpoint: &str, removal: Removal, at_ms: i64| StandingEvent::SourceRemoved {
+                community,
+                subject,
+                day,
+                endpoint: endpoint.into(),
+                removal,
+                at_ms,
+            };
+        let events = vec![
+            logged(0, credited(1, "shared", 10)),
+            logged(1, credited(2, "shared", 20)),
+            logged(2, credited(2, "second", 21)),
+            logged(3, removed(1, "shared", Removal::Age, 30)),
+            logged(4, credited(3, "shared", 40)),
+            // The conflict, then what it took.
+            logged(5, removed(2, "shared", Removal::Conflict, 50)),
+            logged(6, removed(3, "shared", Removal::Conflict, 50)),
+        ];
+        let held = held_through(&events, "shared", 5);
+        let days: Vec<i64> = held.iter().map(|(_, d)| *d).collect();
+        assert_eq!(days, [2, 3], "day 1 went for its age before");
+        let taken = taken_for_conflict(&events, "shared", 5);
+        assert_eq!(held.difference(&taken).count(), 0);
+        assert!(taken_for_conflict(&events, "second", 0).is_empty());
+        assert_eq!(held_through(&events, "second", events.len()).len(), 1);
+    }
+}

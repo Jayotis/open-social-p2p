@@ -19,8 +19,8 @@ struct Cli {
 enum Command {
     /// Runs one part on one seed.
     Part {
-        /// The part, 1 to 12. Only parts 1, 2, 3, 6, 8, 9, 10 and 12 are
-        /// built so far, and part 7's third case.
+        /// The part, 1 to 12. Only parts 1, 2, 3, 4, 6, 8, 9, 10 and 12
+        /// are built so far, and part 7's third case.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -114,7 +114,8 @@ async fn main() -> Result<()> {
             // world, with three profiles binding no media endpoint; part 12
             // in its Film, with a Writer signing sponsorships past the
             // issuing limits; part 2 in three quiet communities, with one
-            // more node shared by three identities.
+            // more node shared by three identities; part 4 in part 3's
+            // honest shared world, with one answer changed.
             let whole = match number {
                 1 => part1::Settings::new(dir, seed),
                 2 => part1::Settings::part2(dir, seed),
@@ -124,6 +125,7 @@ async fn main() -> Result<()> {
                         "part 3 runs one way at a time: --case honest, least-named, per-key, one-machine or apart; the oracle-assisted sixth isn't built"
                     ),
                 },
+                4 => part1::Settings::part4(dir, seed),
                 7 => match case.as_deref() {
                     Some("oscar") => part1::Settings::part7_oscar(dir, seed),
                     Some("five") => part1::Settings::part7_five(dir, seed),

@@ -355,6 +355,9 @@ impl<'a> World<'a> {
                 | Happened::Rejoined { .. }
                 | Happened::SponsorshipWithdrawn { .. }
                 | Happened::Carried { .. }
+                | Happened::Bound { .. }
+                | Happened::AskedAgain { .. }
+                | Happened::ChangedAnswer { .. }
                 | Happened::NotDone { .. } => {}
                 // A shared node's day's worker, as first read (part 2).
                 Happened::DayWorker {
@@ -498,6 +501,9 @@ fn at_of(h: &Happened) -> i64 {
         | Happened::SponsorshipWithdrawn { at_ms, .. }
         | Happened::Carried { at_ms, .. }
         | Happened::DayWorker { at_ms, .. }
+        | Happened::Bound { at_ms, .. }
+        | Happened::AskedAgain { at_ms, .. }
+        | Happened::ChangedAnswer { at_ms, .. }
         | Happened::NotDone { at_ms, .. } => *at_ms,
     }
 }

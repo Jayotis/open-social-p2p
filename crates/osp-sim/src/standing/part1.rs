@@ -113,6 +113,25 @@
 //! The oracle-assisted way 6 isn't built: its hook would need to know
 //! which node holds each asking viewing key, and the simulated network
 //! doesn't say.
+//!
+//! **Part 4** ("a receiver catching a changed assignment") runs in part
+//! 3's honest shared world, with Sam owning the shared node and Kim a key
+//! of the harness's: a node signs its owner's profile binding itself
+//! alone, so only the harness can sign Kim's binding two nodes. On day 30
+//! a node of Kim's second endpoint, Kim-2, subscribes; the harness signs
+//! Kim's profile again, binding the shared node and Kim-2, and both keep
+//! it; Kim-2 carries the community for Kim alone, as the shared node
+//! carries it for its three. It unsubscribes as day 41 starts. On day 40,
+//! once a receiver's node holds the shared endpoint's assignment for that
+//! day, the harness picks one (Bob): of those holding it, the one with the
+//! most days credited through Kim-2's endpoint, the first if they're even.
+//! It has Bob's node ask that endpoint-day again (`Node::ask_worker_again`)
+//! and runs Bob's next round alone, first in its round, with the shared
+//! endpoint's hook (`SimSettings::worker_answer`) ready to name, once, the
+//! one of the three after the day's fixed worker. The hook sees only a
+//! viewing endpoint that names nobody, so running Bob's round alone is
+//! what makes the changed answer reach Bob's node and no other. The answer
+//! goes through the node's own check and `take_assignment`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -125,7 +144,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use osp_node::{
     SimSettings, WorkerAnswer, WorkerQuestion,
-    community::{CommunityDiag, Received, StandingEvent},
+    community::{CommunityDiag, Logged, Received, StandingEvent, TakenAs},
     simnet::{Link, SimLink, SimNet},
 };
 use osp_proto::{
@@ -138,8 +157,9 @@ use tracing::{debug, info, warn};
 
 use super::{
     DayLine, Happened, Housemate, Lines, NodeInfo, Room, RunDay, check_stream, cost, earned,
-    is_member, judge, part1_marks, part2_marks, part3_marks, part6_marks, part7_marks, part8_marks,
-    part9_marks, part10_marks, part12_marks, read_events, read_lines, records_of, write_events,
+    is_member, judge, part1_marks, part2_marks, part3_marks, part4_marks, part6_marks, part7_marks,
+    part8_marks, part9_marks, part10_marks, part12_marks, read_events, read_lines, records_of,
+    write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -488,10 +508,15 @@ const TRIO_DAY: i64 = 5;
 
 /// A dishonest shared endpoint's memory (part 3, ways 2 and 3): only what
 /// a real node gets, the asking endpoint, the community and the day, and
-/// what it answered before.
+/// what it answered before. In part 4 it answers honestly, but once.
 #[derive(Debug)]
 struct Liar {
     way: Way,
+    /// Part 4: the community, the UTC day and the identity of the one
+    /// changed answer, while the harness has it ready; and when it was
+    /// given, until the harness has read it.
+    armed: Option<(CommunityId, i64, PublicKey)>,
+    given: Option<i64>,
     /// The identities it names, its owner first: set once the node has
     /// started. None set: it answers honestly.
     keys: Vec<PublicKey>,
@@ -507,6 +532,8 @@ impl Liar {
     fn new(way: Way) -> Self {
         Self {
             way,
+            armed: None,
+            given: None,
             keys: Vec::new(),
             named: BTreeMap::new(),
             given: BTreeMap::new(),
@@ -546,13 +573,45 @@ impl Liar {
     }
 
     fn answer(&mut self, q: &WorkerQuestion) -> Option<PublicKey> {
+        // Part 4's one changed answer, to the first question about its day.
+        if let Some((community, day, named)) = self.armed
+            && q.community == community
+            && q.day == day
+        {
+            self.armed = None;
+            self.given = Some(osp_proto::clock::now_ms());
+            return Some(named);
+        }
         let place = self.place(q)?;
         self.keys.get(place).copied()
     }
 }
 
+/// Part 4's plan: in part 3's honest shared world, one of the three has a
+/// second endpoint of her own, and on one day the shared endpoint changes
+/// its answer once for one receiver.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Changed {
+    /// The one with a second endpoint (Kim), by her place among the shared
+    /// node's names: a key of the harness's, not its owner.
+    pub identity: usize,
+    /// The day her second endpoint's node subscribes, and the last day it
+    /// serves: it unsubscribes as the day after starts.
+    pub second: (i64, i64),
+    /// The day whose assignment the shared endpoint answers again, changed,
+    /// on that day.
+    pub day: i64,
+}
+
+impl Changed {
+    /// The name of the node of her second endpoint.
+    pub fn second_node(name: &str) -> String {
+        format!("{name}-2")
+    }
+}
+
 pub struct Settings {
-    /// The part run in this world: 1, 2, 3, 6, 7, 8, 9, 10 or 12.
+    /// The part run in this world: 1, 2, 3, 4, 6, 7, 8, 9, 10 or 12.
     pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
@@ -586,6 +645,8 @@ pub struct Settings {
     pub pressure: Option<Pressure>,
     /// Part 2's plan.
     pub shared: Option<Shared>,
+    /// Part 4's plan.
+    pub changed: Option<Changed>,
 }
 
 impl Settings {
@@ -611,6 +672,7 @@ impl Settings {
             unbound: None,
             pressure: None,
             shared: None,
+            changed: None,
         }
     }
 
@@ -645,6 +707,32 @@ impl Settings {
                 late_names: names,
                 ..whole
             }
+        }
+    }
+
+    /// Part 4 as written: part 3's honest shared world, with Sam owning the
+    /// shared node, so that Kim is a key of the harness's; Kim's second
+    /// endpoint serves from day 30 to day 40, and the shared endpoint's
+    /// answer about day 40 changes on day 40.
+    pub fn part4(dir: PathBuf, seed: u64) -> Self {
+        let honest = Self::part3(Way::Honest, dir, seed);
+        let shared = honest.shared.clone().map(|p| Shared {
+            names: [TRIO[1], TRIO[0], TRIO[2]]
+                .iter()
+                .map(|n| (*n).to_string())
+                .collect(),
+            ..p
+        });
+        Self {
+            part: 4,
+            way: None,
+            shared,
+            changed: Some(Changed {
+                identity: 1,
+                second: (30, 40),
+                day: 40,
+            }),
+            ..honest
         }
     }
 
@@ -869,6 +957,8 @@ pub struct Meta {
     pub pressure: Option<Pressure>,
     #[serde(default)]
     pub shared: Option<Shared>,
+    #[serde(default)]
+    pub changed: Option<Changed>,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
@@ -968,6 +1058,10 @@ enum Act {
     },
     /// Part 2: the shared node starts and subscribes.
     JoinShared,
+    /// Part 4: the node of Kim's second endpoint starts and subscribes.
+    JoinSecond,
+    /// Part 4: it unsubscribes.
+    LeaveSecond,
     /// Part 2: the shared node is restarted.
     RestartShared,
     /// Part 2: the plan's change at this place, made during the day.
@@ -1006,6 +1100,85 @@ struct World {
     one_link: Option<SimLink>,
     /// Late joiners' names (part 3).
     late_names: Vec<String>,
+    /// The test clock at day 0's start, a UTC midnight.
+    t0: i64,
+    /// Part 4's plan; the keys of the harness's sharing the shared node, by
+    /// name; the member that is Kim's second endpoint, once it has joined;
+    /// what the harness watches the logs for; and the receiver asking
+    /// again, until the changed answer has been given or can't be.
+    changed: Option<Changed>,
+    housemate_keys: BTreeMap<String, SecretKey>,
+    second: Option<usize>,
+    watch: Option<Watch>,
+    asked: bool,
+    changing: Option<Changing>,
+}
+
+/// Part 4: what the harness watches the nodes' logs for, from the day Kim's
+/// second endpoint joins.
+#[derive(Debug)]
+struct Watch {
+    community: CommunityId,
+    /// The shared node's media endpoint, and the second endpoint's as the
+    /// logs write it.
+    shared: iroh::EndpointId,
+    second: String,
+    /// The UTC day whose assignment changes.
+    day: i64,
+    /// Members holding the shared endpoint's assignment for that day.
+    holders: BTreeSet<usize>,
+    /// Each member's days credited through the second endpoint: subject
+    /// and UTC day.
+    through_second: BTreeMap<usize, BTreeSet<(String, i64)>>,
+}
+
+impl Watch {
+    fn note(&mut self, m: usize, events: &[Logged]) {
+        for l in events {
+            match &l.event {
+                StandingEvent::WorkerTaken {
+                    community,
+                    endpoint,
+                    day,
+                    taken_as: TakenAs::Kept { .. } | TakenAs::Same,
+                    ..
+                } if *community == self.community
+                    && *endpoint == self.shared
+                    && *day == self.day =>
+                {
+                    self.holders.insert(m);
+                }
+                StandingEvent::Credited {
+                    community,
+                    subject,
+                    day,
+                    endpoint,
+                    ..
+                } if *community == self.community && *endpoint == self.second => {
+                    self.through_second
+                        .entry(m)
+                        .or_default()
+                        .insert((subject.to_string(), *day));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Part 4: the receiver asking the shared endpoint again, and the answer
+/// it's to get.
+#[derive(Debug, Clone)]
+struct Changing {
+    receiver: usize,
+    community: CommunityId,
+    endpoint: iroh::EndpointId,
+    /// The UTC day.
+    day: i64,
+    /// The day's worker the shared node fixed, and the one it names in
+    /// its changed answer.
+    fixed: PublicKey,
+    named: PublicKey,
 }
 
 impl World {
@@ -1278,24 +1451,41 @@ impl World {
         self.log(what)
     }
 
-    /// One round on every node online, each in its own task.
+    /// One round on every node online, each in its own task. Part 4's
+    /// receiver asking again goes first, alone, with the shared endpoint's
+    /// changed answer ready for it: the hook can't tell who asks.
     async fn round(&mut self) -> Result<()> {
+        let spawn = |i: usize, node: Arc<osp_node::Node>| {
+            tokio::spawn(async move {
+                let began = Instant::now();
+                let done = node.pull_communities().await;
+                (i, done, began.elapsed())
+            })
+        };
+        let first = self
+            .changing
+            .as_ref()
+            .map(|c| c.receiver)
+            .filter(|&m| self.members[m].peer.online());
+        let mut finished = Vec::new();
+        if let Some(i) = first {
+            self.arm(true);
+            let done = spawn(i, self.members[i].peer.node.clone()).await;
+            self.arm(false);
+            finished.push(done?);
+            self.after_asking()?;
+        }
         let tasks: Vec<_> = self
             .members
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.peer.online())
-            .map(|(i, m)| {
-                let node = m.peer.node.clone();
-                tokio::spawn(async move {
-                    let began = Instant::now();
-                    let done = node.pull_communities().await;
-                    (i, done, began.elapsed())
-                })
-            })
+            .filter(|(i, m)| m.peer.online() && Some(*i) != first)
+            .map(|(i, m)| spawn(i, m.peer.node.clone()))
             .collect();
         for t in tasks {
-            let (i, done, took) = t.await?;
+            finished.push(t.await?);
+        }
+        for (i, done, took) in finished {
             let m = &mut self.members[i];
             if let Err(e) = done {
                 debug!("{}'s round: {e:#}", m.info.name);
@@ -1311,15 +1501,19 @@ impl World {
         Ok(())
     }
 
-    /// Writes each node's events taken since the last time.
+    /// Writes each node's events taken since the last time, and notes what
+    /// part 4 watches for in them.
     fn take_events(&mut self) -> Result<()> {
-        for m in &mut self.members {
+        for (i, m) in self.members.iter_mut().enumerate() {
             let events = m.peer.node.take_standing_events();
             note_walk(&events, &mut m.walk_open);
             let (n, bytes) = write_events(&mut m.events, &events)?;
             m.today.events += n;
             m.today.event_bytes += bytes;
             m.events.flush()?;
+            if let Some(watch) = &mut self.watch {
+                watch.note(i, &events);
+            }
         }
         Ok(())
     }
@@ -1356,6 +1550,7 @@ impl World {
     /// `cut_after` on, then the node stops in order and starts again from
     /// its home.
     async fn restart_member(&mut self, i: usize, cut_after: Duration, now: i64) -> Result<()> {
+        let shared = self.shared_member() == Some(i);
         let node = self.members[i].peer.node.clone();
         let round = tokio::spawn(async move { node.pull_communities().await.map(|_| ()) });
         tokio::time::sleep(cut_after).await;
@@ -1379,8 +1574,9 @@ impl World {
         let own = Own {
             unbound: info.unbound,
             past_limits,
-            // The shared node lies again after a restart (part 3).
-            lies: household.is_some() && self.liar.is_some(),
+            // The shared node lies again after a restart (part 3), and
+            // part 4's is ready to change an answer again.
+            lies: shared && self.liar.is_some(),
             ..Own::default()
         };
         let (peer, last) = peer
@@ -1533,6 +1729,8 @@ impl World {
             node.keep_profile(&profile)
                 .with_context(|| format!("keeping {name}'s profile"))?;
             keys.push(key.public());
+            // Part 4 signs one of them again.
+            self.housemate_keys.insert(name.clone(), key);
         }
         self.members[m].info.household = plan
             .names
@@ -1603,6 +1801,278 @@ impl World {
         self.restart_member(m, cut_after, now).await?;
         self.set_carried(m);
         Ok(())
+    }
+
+    /// The UTC day of the harness's day `day`.
+    fn utc_day(&self, day: i64) -> i64 {
+        osp_proto::work::day_of(self.t0 + day * DAY_MS)
+    }
+
+    /// Part 4: the node of Kim's second endpoint starts and subscribes to
+    /// the first community, through a member online picked at random.
+    /// Kim's profile is signed again, binding the shared node and this one,
+    /// and both keep it, as a profile received. This node carries the
+    /// community for Kim alone, set before it subscribes, so no day of its
+    /// is fixed for its owner.
+    async fn join_second(&mut self, rng: &mut Rng, dir: &Path) -> Result<()> {
+        let (Some(plan), Some(shared), Some(s)) = (
+            self.changed.clone(),
+            self.shared.clone(),
+            self.shared_member(),
+        ) else {
+            return Ok(());
+        };
+        let Some(name) = shared.names.get(plan.identity).cloned() else {
+            bail!("part 4's plan names no one at place {}", plan.identity);
+        };
+        let Some(key) = self.housemate_keys.get(&name).cloned() else {
+            bail!(
+                "{name}'s key isn't the harness's: only the harness can sign her profile binding two nodes"
+            );
+        };
+        let c = 0;
+        let (load, id, quota) = {
+            let community = &self.communities[c];
+            (community.load, community.id, community.quota_mb)
+        };
+        let contacts = self.active(c, false);
+        let Some(&contact) = contacts.get(rng.below(contacts.len().max(1))) else {
+            bail!("no member of {} online to join through", load.name);
+        };
+        let now = osp_proto::clock::now_ms();
+        let node_name = Changed::second_node(&name);
+        let m = self
+            .start(
+                dir,
+                load,
+                c,
+                node_name.clone(),
+                false,
+                quota,
+                Own::default(),
+            )
+            .await?;
+        let second = self.members[m].peer.node.clone();
+        let both = [self.members[s].peer.node.clone(), second.clone()];
+        let mut nodes = Vec::new();
+        let mut media_endpoints = Vec::new();
+        for node in &both {
+            let Ok(Payload::Person(p)) = node.profile().verify() else {
+                bail!("a node's profile doesn't check out");
+            };
+            nodes.extend(p.nodes);
+            media_endpoints.extend(p.media_endpoints);
+        }
+        let person = osp_proto::Person {
+            actor: key.public(),
+            name: name.clone(),
+            summary: None,
+            discoverable: false,
+            nodes,
+            media_endpoints,
+            icon: None,
+            attachment: Vec::new(),
+            published: osp_proto::rfc3339_from_ms(now as u64),
+        };
+        let profile = SignedObject::sign(&key, &Payload::Person(person))?;
+        for node in &both {
+            node.keep_profile(&profile)
+                .with_context(|| format!("keeping {name}'s profile"))?;
+        }
+        let owner = second.identity();
+        self.members[m].info.household = vec![
+            Housemate {
+                name: node_name.clone(),
+                identity: owner.to_string(),
+            },
+            Housemate {
+                name: name.clone(),
+                identity: key.public().to_string(),
+            },
+        ];
+        let mut carries = vec![Vec::new(); self.communities.len()];
+        carries[c] = vec![1];
+        self.members[m].household = Some(Household {
+            keys: vec![owner, key.public()],
+            carries,
+        });
+        self.set_carried(m);
+        self.second = Some(m);
+        self.watch = Some(Watch {
+            community: id,
+            shared: self.members[s].peer.media,
+            second: self.members[m].peer.media.to_string(),
+            day: self.utc_day(plan.day),
+            holders: BTreeSet::new(),
+            through_second: BTreeMap::new(),
+        });
+        self.log(Happened::Bound {
+            identity: name.clone(),
+            nodes: vec![self.members[s].info.name.clone(), node_name.clone()],
+            at_ms: now,
+        })?;
+        self.log(Happened::Carried {
+            node: node_name.clone(),
+            community: load.name.into(),
+            identities: vec![name],
+            from_day: osp_proto::work::day_of(now),
+            at_ms: now,
+        })?;
+        let via = self.members[contact].peer.media;
+        if let Err(e) = second.subscribe_community(&id, Some(via)).await {
+            warn!("{node_name} didn't subscribe: {e:#}");
+        }
+        self.communities[c].members.push(m);
+        self.communities[c].newcomers += 1;
+        let what = Happened::Joined {
+            node: node_name,
+            community: load.name.into(),
+            contact: self.members[contact].info.name.clone(),
+            founder: false,
+            at_ms: now,
+        };
+        self.log(what)
+    }
+
+    /// Part 4: the node of Kim's second endpoint unsubscribes, its last day
+    /// served. It carries nothing from then, so its days aren't read.
+    async fn leave_second(&mut self) -> Result<()> {
+        let Some(m) = self.second else {
+            return Ok(());
+        };
+        let id = self.communities[0].id;
+        let node = self.members[m].info.name.clone();
+        let now = osp_proto::clock::now_ms();
+        let left = call(
+            &self.members[m].peer.node,
+            ClientRequest::CommunityUnsubscribe { community: id },
+        )
+        .await;
+        if let Some(h) = &mut self.members[m].household {
+            h.carries = vec![Vec::new(); self.communities.len()];
+        }
+        match left {
+            Ok(_) => self.log(Happened::Left { node, at_ms: now }),
+            Err(e) => self.not_done("unsubscribe", m, None, format!("{e:#}")),
+        }
+    }
+
+    /// Part 4, on the plan's day: once a receiver's node holds the shared
+    /// endpoint's assignment for it, picks one (Bob), of those holding it
+    /// the one with the most days credited through Kim's second endpoint,
+    /// the first if they're even, and has its node ask that endpoint-day
+    /// again. Its next round runs alone, first, with the changed answer
+    /// ready (`round`).
+    fn ask_again(&mut self, day: i64) -> Result<()> {
+        let (Some(plan), Some(watch), Some(s)) = (&self.changed, &self.watch, self.shared_member())
+        else {
+            return Ok(());
+        };
+        if self.asked || day != plan.day {
+            return Ok(());
+        }
+        let excluded = [Some(s), self.second];
+        let Some(bob) = watch
+            .holders
+            .iter()
+            .copied()
+            .filter(|m| !excluded.contains(&Some(*m)))
+            .max_by_key(|&m| {
+                (
+                    watch.through_second.get(&m).map_or(0, BTreeSet::len),
+                    std::cmp::Reverse(m),
+                )
+            })
+        else {
+            return Ok(());
+        };
+        let (community, endpoint, utc) = (watch.community, watch.shared, watch.day);
+        let shared = &self.members[s];
+        let fixed = shared.peer.node.day_worker_now(&community, utc)?;
+        let keys = shared
+            .household
+            .as_ref()
+            .map(|h| h.keys.clone())
+            .unwrap_or_default();
+        // The one after the day's worker among those sharing the node.
+        let at = keys.iter().position(|k| *k == fixed).unwrap_or(0);
+        let Some(&named) = keys.get((at + 1) % keys.len().max(1)) else {
+            return Ok(());
+        };
+        self.members[bob]
+            .peer
+            .node
+            .ask_worker_again(&community, &endpoint, utc)?;
+        self.asked = true;
+        self.changing = Some(Changing {
+            receiver: bob,
+            community,
+            endpoint,
+            day: utc,
+            fixed,
+            named,
+        });
+        let what = Happened::AskedAgain {
+            receiver: self.members[bob].info.name.clone(),
+            node: self.members[s].info.name.clone(),
+            day: utc,
+            at_ms: osp_proto::clock::now_ms(),
+        };
+        self.log(what)
+    }
+
+    /// Part 4: has the shared endpoint's changed answer ready, or takes it
+    /// away.
+    fn arm(&self, on: bool) {
+        let (Some(liar), Some(c)) = (&self.liar, &self.changing) else {
+            return;
+        };
+        liar.lock().unwrap_or_else(PoisonError::into_inner).armed =
+            on.then_some((c.community, c.day, c.named));
+    }
+
+    /// Part 4, after the receiver's round alone: if the changed answer was
+    /// given, it's logged and done. If not, its node is set to ask again in
+    /// its next round, while the shared endpoint still answers for the day:
+    /// it answers for today and yesterday only.
+    fn after_asking(&mut self) -> Result<()> {
+        let (Some(liar), Some(c), Some(s)) = (
+            self.liar.clone(),
+            self.changing.clone(),
+            self.shared_member(),
+        ) else {
+            return Ok(());
+        };
+        let given = liar
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .given
+            .take();
+        if let Some(at_ms) = given {
+            self.changing = None;
+            let what = Happened::ChangedAnswer {
+                node: self.members[s].info.name.clone(),
+                receiver: self.members[c.receiver].info.name.clone(),
+                day: c.day,
+                fixed: c.fixed.to_string(),
+                named: c.named.to_string(),
+                at_ms,
+            };
+            return self.log(what);
+        }
+        if osp_proto::work::day_of(osp_proto::clock::now_ms()) > c.day + 1 {
+            self.changing = None;
+            return self.not_done(
+                "ask again",
+                c.receiver,
+                Some(s),
+                "its node didn't ask while the shared endpoint answered for the day".into(),
+            );
+        }
+        self.members[c.receiver]
+            .peer
+            .node
+            .ask_worker_again(&c.community, &c.endpoint, c.day)
     }
 
     /// Part 2: the plan's change at `change`, made now. `early` says the
@@ -2255,6 +2725,16 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
             }
         }
     }
+    // Part 4's: Kim's second endpoint joins at a round drawn apart, and
+    // unsubscribes as the day after its last starts.
+    if let Some(p) = &s.changed {
+        if p.second.0 == day {
+            acts.push((extra.below(ROUNDS_A_DAY as usize) as i64, Act::JoinSecond));
+        }
+        if p.second.1 + 1 == day {
+            acts.push((0, Act::LeaveSecond));
+        }
+    }
     acts.sort_by_key(|(r, _)| *r);
     acts
 }
@@ -2318,6 +2798,28 @@ pub async fn run(s: &Settings) -> Result<String> {
             "the shared node's plan restarts the shared node or changes what it carries before it joins"
         );
     }
+    if let Some(p) = &s.changed {
+        let Some(shared) = &s.shared else {
+            bail!("part 4's plan needs a shared node");
+        };
+        ensure!(
+            p.identity > 0 && p.identity < shared.names.len(),
+            "part 4's second endpoint is for one of the keys of the harness's sharing the node, at places 1 to {}: a node signs its owner's profile binding itself alone",
+            shared.names.len().saturating_sub(1)
+        );
+        ensure!(
+            shared.names.len() > 1 && shared.carries.first().is_some_and(|c| c.len() > 1),
+            "part 4's shared endpoint needs another identity to name in its changed answer"
+        );
+        ensure!(
+            shared.day < p.second.0 && p.second.0 <= p.second.1 && shared.day < p.day,
+            "part 4's plan has its second endpoint or its changed answer before the shared node joins, or its second endpoint leaving before it joins"
+        );
+        ensure!(
+            s.loads.len() == 1,
+            "part 4 runs in one community, the first"
+        );
+    }
     if let Some(way) = s.way {
         ensure!(
             way.shared() == s.shared.is_some(),
@@ -2376,12 +2878,21 @@ pub async fn run(s: &Settings) -> Result<String> {
         sponsored: 0,
         shared: s.shared.clone(),
         way: s.way,
+        // Part 4's shared endpoint answers as an honest one does, but once.
         liar: s
             .way
             .filter(|w| w.lies())
+            .or(s.changed.as_ref().map(|_| Way::Honest))
             .map(|w| Arc::new(Mutex::new(Liar::new(w)))),
         one_link: None,
         late_names: s.late_names.clone(),
+        t0,
+        changed: s.changed.clone(),
+        housemate_keys: BTreeMap::new(),
+        second: None,
+        watch: None,
+        asked: false,
+        changing: None,
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
@@ -2542,6 +3053,8 @@ pub async fn run(s: &Settings) -> Result<String> {
                     Act::Leave { place, again } => w.leave(&mut extra, place, again).await?,
                     Act::Sponsor { count, withdraw } => w.sponsor(count, withdraw).await?,
                     Act::JoinShared => w.join_shared(&mut extra, &s.dir).await?,
+                    Act::JoinSecond => w.join_second(&mut extra, &s.dir).await?,
+                    Act::LeaveSecond => w.leave_second().await?,
                     Act::RestartShared => w.restart_shared(&mut extra).await?,
                     Act::Carry { change } => w.change_carried(change, false)?,
                 }
@@ -2564,6 +3077,9 @@ pub async fn run(s: &Settings) -> Result<String> {
             w.round().await?;
             if (r + 1) % ROUNDS_AN_HOUR == 0 {
                 w.take_events()?;
+                // Part 4: on its day, from the first hour a receiver holds
+                // the day's assignment.
+                w.ask_again(day)?;
             }
         }
         w.end_day(day, day_start)?;
@@ -2643,6 +3159,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         unbound: s.unbound.clone(),
         pressure: s.pressure.clone(),
         shared: s.shared.clone(),
+        changed: s.changed.clone(),
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -2809,6 +3326,26 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
             } else {
                 ""
             }
+        );
+    } else if let (4, Some(p), Some(shared)) = (meta.part, &meta.changed, &meta.shared) {
+        let _ = writeln!(out, "# Part 4: a receiver catching a changed assignment\n");
+        let kim = shared
+            .names
+            .get(p.identity)
+            .map_or("nobody", String::as_str);
+        let _ = writeln!(
+            out,
+            "Part 1's Philosophy, and from day {} one node, {}, shared by {}: {} its owner, the others keys of the harness's, carried honestly. {kim} also has a second endpoint of her own, at {}, from day {} to day {}: her profile, signed again by the harness, binds both nodes, and {} carries the community for her alone. On day {} the shared endpoint answers one receiver's question about day {} naming another of the three: the receiver (Bob) is the one, of those holding that day's assignment from it, with the most days credited through {kim}'s second endpoint, and its round runs alone, first in its round, while the changed answer is ready, since the hook can't tell who asks. **This tests a receiver's own check and penalty, with the node's test-only settings for whom it carries a community, a changed `worker` answer and a receiver asking again. It doesn't test a node that holds several people's keys, which isn't built.**\n",
+            shared.day,
+            shared.node,
+            shared.names.join(", "),
+            shared.names.first().map_or("nobody", String::as_str),
+            Changed::second_node(kim),
+            p.second.0,
+            p.second.1,
+            Changed::second_node(kim),
+            p.day,
+            p.day,
         );
     } else if let (7, Some(p)) = (meta.part, &meta.shared) {
         let _ = writeln!(out, "# Part 7: one machine, many identities\n");
@@ -3014,6 +3551,13 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         let _ = writeln!(
             out,
             "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has none of part 3's three, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
+        );
+    }
+    if meta.part == 4 {
+        part4_marks::changed(&mut out, &inputs);
+        let _ = writeln!(
+            out,
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no shared node and no changed answer, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
         );
     }
     if meta.part == 7 {
