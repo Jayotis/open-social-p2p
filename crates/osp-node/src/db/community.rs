@@ -1713,8 +1713,9 @@ mod tests {
             receive(&db, obj, T0).unwrap();
         }
         let mut wanted: Vec<_> = db
-            .wanted_by_scarcity(&gardeners, T0, 5, 10)
+            .lacked_files(&gardeners, T0)
             .unwrap()
+            .1
             .into_iter()
             .map(|f| (f.blob, f.size))
             .collect();
@@ -1731,11 +1732,7 @@ mod tests {
             .unwrap();
         db.put_blob(&only_here.blob, BlobHold::community(&gardeners), 1_000)
             .unwrap();
-        assert!(
-            db.wanted_by_scarcity(&gardeners, T0, 5, 10)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(db.lacked_files(&gardeners, T0).unwrap().1.is_empty());
         let one_row: i64 = db
             .conn()
             .query_row(

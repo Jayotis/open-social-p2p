@@ -23,6 +23,7 @@ mod community_file_wait;
 mod community_fill;
 mod community_first_spread;
 mod community_hosting;
+mod community_lacked;
 mod community_sponsorship;
 mod community_traffic;
 mod community_vouching;
@@ -58,7 +59,6 @@ mod profiles;
 mod relays;
 mod replies;
 mod replying;
-mod scarcity;
 #[cfg(feature = "sim")]
 pub mod simnet;
 mod sky;

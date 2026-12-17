@@ -85,7 +85,7 @@ impl Core {
             .filter(|p| evidence.get(*p).is_some_and(|e| known_holder(e, now)))
             .copied()
             .collect();
-        if self.sim.community_counting || !self.busy.any_waiting(now) {
+        if !self.busy.any_waiting(now) {
             return Ok(out);
         }
         let own = self

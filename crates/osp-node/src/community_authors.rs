@@ -22,10 +22,6 @@
 //! endpoints after its peers (`SourceTier::Author`), under the same words
 //! against a source any peer is under. If an author's node can't be
 //! reached there, the peers are asked for a newer profile, once due.
-//!
-//! While copies are counted (`SimSettings::community_counting`, stage 9b's
-//! preservation), nothing is asked and no author is offered: the runs that
-//! measured counting stay as they were.
 
 use anyhow::{Result, bail, ensure};
 use iroh::{EndpointAddr, EndpointId, PublicKey};
@@ -104,12 +100,8 @@ impl Core {
     /// After a round's pulls of `community`: asks one of its reachable
     /// peers, at random among those not waited for as busy, about the
     /// authors due, from this node's community media endpoint, and keeps
-    /// the profiles that check out. Nothing while copies are counted, or
-    /// without a media endpoint.
+    /// the profiles that check out. Nothing without a media endpoint.
     pub(crate) async fn ask_profiles(&self, community: &CommunityId) -> Result<()> {
-        if self.sim.community_counting {
-            return Ok(());
-        }
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
         };
@@ -251,9 +243,6 @@ impl Core {
         peers: &[EndpointId],
         now: i64,
     ) -> Result<Vec<(EndpointId, PublicKey)>> {
-        if self.sim.community_counting {
-            return Ok(Vec::new());
-        }
         let authors = self.db.blob_authors(community, blob)?;
         if authors.is_empty() {
             return Ok(Vec::new());

@@ -96,9 +96,10 @@ pub(super) const FULL_DAY_H: f64 = 24.0 - 1.0 / 60.0;
 pub(super) const TARGET: usize = 3;
 /// A community's potential peers when full (ADR 0047 §4.2).
 const POTENTIAL_FULL: usize = 32;
-/// Distinct causes of unreachable checks of a peer online kept a day; the
-/// rest are counted together.
-const MAX_CAUSES: usize = 32;
+/// What runs write as the files a node's plan held room for: the node's
+/// 8, a setting that went with copy counting. Written still, so runs
+/// compare by the same label.
+const PLAN_ROOM_FILES: usize = 8;
 /// Every this many subscribers, one node's home is measured on disk.
 const DISK_SAMPLE_EVERY: usize = 100;
 /// Sampled fetches an hour, holders tried for each, and the wait for each.
@@ -146,9 +147,6 @@ pub struct Settings {
     /// The day by whose start every subscriber has joined: 3 as built; 2
     /// ends the joining a day earlier (ADR 0051, the hour-72 transition).
     pub join_days: i64,
-    /// Files a node's plan may hold room for at once, while copies are let
-    /// go for them: the node's own (8) unless set.
-    pub room_files: usize,
     /// Most whole copies of one file a node sends an hour: the node's own
     /// (none) unless set.
     pub file_copies: usize,
@@ -1239,7 +1237,6 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: s.decision_record || s.trace,
         record_passed: s.trace,
         own_community_rounds: false,
-        community_room_files: s.room_files,
         community_file_copies_an_hour: s.file_copies,
         community_hosting_notes: s.notifications,
         ..s.spread.apply(s.waits.apply(SimSettings::default()))
@@ -1306,7 +1303,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         // counting. Written as before, so runs compare by the same label.
         scarcity: "a".into(),
         join_days: s.join_days,
-        room_files: s.room_files,
+        room_files: PLAN_ROOM_FILES,
         file_copies: s.file_copies,
         counting: false,
         notifications: s.notifications,
@@ -1382,7 +1379,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut intros = Intros::default();
     // Each node's reachable peers at the last hour's end, by number.
     let mut last_reachable: Vec<Vec<usize>> = Vec::new();
-    let mut follow = Follow::new(false);
+    let mut follow = Follow::default();
     let mut first_known_seen: HashSet<(usize, usize)> = HashSet::new();
     // Each file's holders whose copies its author's node checked and
     // passed, as its decisions tell (`PostLife`).
@@ -1819,9 +1816,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                             format!("{tier:?}"),
                         ));
                     }
-                    follow.decision(by, hour, &d, &by_blob, &saved.files, || {
-                        p.node.community_lacked(&community)
-                    })?;
+                    follow.decision(by, hour, &d, &by_blob);
                     uses.note(&d, by, &index, &mut decisions);
                     if let Some(seen) = saved.fails.as_mut() {
                         seen.decision(by, &d, &by_blob, t0);
@@ -1835,7 +1830,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                         serde_json::to_writer(&mut *out, &l)?;
                         out.write_all(b"\n")?;
                     }
-                    tally(&mut decisions, d, &index, &peers);
+                    tally(&mut decisions, d);
                 }
                 for (from, taken) in p.node.take_community_introductions() {
                     let newcomer = index
@@ -2067,11 +2062,13 @@ pub async fn run(s: &Settings) -> Result<String> {
         // each node online's check allowance, its estimate of each file it
         // lacks against the file's holders online, and whether it
         // introduces itself. They change nothing a node does.
+        // No node makes estimating checks since copy counting went: each
+        // has spent none of the day's, written so the hours read as before.
         let mut checks_today = Vec::new();
         let mut estimate = Estimates::default();
         let (mut introducing, mut introducing_settled) = (0, 0);
         for (n, p) in peers.iter().enumerate().filter(|(_, p)| p.online()) {
-            checks_today.push(p.node.community_checks_today()?);
+            checks_today.push((0, 0));
             let confirmed: HashMap<usize, usize> = p
                 .node
                 .community_confirmed_copies(&community)?
@@ -2613,62 +2610,13 @@ fn upload(t: &CommunityTraffic) -> u64 {
         + t.hosting_bytes
 }
 
-fn tally(
-    d: &mut Decisions,
-    decision: CommunityDecision,
-    index: &HashMap<EndpointId, usize>,
-    peers: &[Peer],
-) {
+/// Counts one of a node's decisions. The estimating checks, the copies
+/// picked to go and those let go after checks went with copy counting:
+/// their counts stay in `Decisions`, empty, for the runs saved with them.
+fn tally(d: &mut Decisions, decision: CommunityDecision) {
     match decision {
         CommunityDecision::Have { .. } => d.haves += 1,
-        CommunityDecision::Check {
-            peer,
-            failed,
-            stopped,
-            cause,
-            closed,
-            ..
-        } => {
-            d.checks += 1;
-            if failed.is_some() {
-                d.checks_failed += 1;
-            }
-            let online = index.get(&peer).is_some_and(|&n| peers[n].online());
-            // Every unreachable check of a peer online, however it
-            // stopped: by where, below. (Named `timed_out` when it was
-            // thought to count timeouts.)
-            if online && failed.as_deref() == Some("Unreachable") {
-                d.checks_timed_out_online += 1;
-            }
-            if let Some(stopped) = stopped {
-                let by = if online {
-                    &mut d.checks_online_stopped
-                } else {
-                    &mut d.checks_away_stopped
-                };
-                *by.entry(stopped).or_default() += 1;
-            }
-            if let Some(closed) = closed {
-                let by = if online {
-                    &mut d.checks_online_closed
-                } else {
-                    &mut d.checks_away_closed
-                };
-                *by.entry(closed).or_default() += 1;
-            }
-            if let (true, Some(cause)) = (online, cause) {
-                let cause: String = cause.chars().take(80).collect();
-                let causes = &mut d.checks_online_causes;
-                if causes.len() < MAX_CAUSES || causes.contains_key(&cause) {
-                    *causes.entry(cause).or_default() += 1;
-                } else {
-                    *causes.entry("(others)".into()).or_default() += 1;
-                }
-            }
-        }
         CommunityDecision::Fetch { .. } => d.fetches += 1,
-        CommunityDecision::Pick { .. } => d.picks += 1,
-        CommunityDecision::Retire { went: true, .. } => d.retired += 1,
         CommunityDecision::AtOnce { .. } => d.at_once += 1,
         CommunityDecision::Attempt { outcome, .. } => {
             d.attempts += 1;
@@ -4894,7 +4842,6 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         perf_hours: Vec::new(),
         clock_start: None,
         join_days: saved.join_days,
-        room_files: saved.room_files,
         file_copies: saved.file_copies,
         notifications: saved.notifications,
         opens: saved.opens,
@@ -4932,7 +4879,6 @@ mod tests {
             perf_hours: Vec::new(),
             clock_start: None,
             join_days,
-            room_files: 1,
             file_copies: 0,
             notifications: true,
             opens: true,

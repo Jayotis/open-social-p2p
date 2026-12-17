@@ -189,27 +189,9 @@ pub struct SimSettings {
     /// How often the emerging groups pass runs (ADR 0046 §3.3), and how
     /// long after the node starts the first does. Tests shorten it.
     pub groups_every: Duration,
-    /// Copies of a community's file confirmed elsewhere that the node aims
-    /// for, and longest a copy waits before it's checked again and let go
-    /// (ADR 0047 §4.4, choice 2). The exploratory run (§4.6) varies them;
-    /// tests shorten the wait.
-    pub community_copies: usize,
-    pub community_release_delay: Duration,
-    /// Wanted files a community's plan may hold room for at once, while
-    /// copies are let go for them: 8 as built, as many as copies may wait
-    /// (ADR 0047 §4.4, amended 2026-12-09). Tests and the simulator may set
-    /// fewer.
-    pub community_room_files: usize,
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.
     pub community_disk_floor: u64,
-    /// How long a copy stays after the node told a peer it holds it, or
-    /// after the node started. None by default (ADR 0047 §4.4, amended
-    /// 2026-12-10): every `have` answer naming the copy starts it again, so
-    /// a node asked often could seldom let anything go. Tests of the
-    /// mechanism set 11 minutes, a minute past the 10 in which a peer takes
-    /// "not held" for a lie (ADR 0051).
-    pub community_claim_hold: Duration,
     /// Most whole copies of one community file the node sends an hour, to
     /// nodes other than its owner's followers and devices; past them it
     /// answers busy, so later fetchers copy from the first copies. 0, as
@@ -221,15 +203,6 @@ pub struct SimSettings {
     /// up to 8 copies of one an hour in the node's first hour holding it.
     /// A variant the small worlds try; off, as built.
     pub community_holder_first_spread: bool,
-    /// Whether the node counts copies of its communities' files: the timed
-    /// `have` survey, the estimating checks, fetching the scarcest first and
-    /// the checked, delayed releases (ADR 0047 §4.4 as first built). Off by
-    /// default since ADR 0047's amendment of 2026-12-10: ordinary
-    /// subscribers fetch new posts and let go of what was used least lately
-    /// (`community_distribution`), and counting comes back for preservation
-    /// (stage 9b). Tests of the counting, and the simulator's runs of it,
-    /// turn it on.
-    pub community_counting: bool,
     /// How long after it's published a community post's files count as new,
     /// fetched as their records arrive (ADR 0047, amended 2026-12-10).
     pub community_new_for: Duration,
@@ -294,10 +267,6 @@ pub struct SimSettings {
     /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
     /// Tests set none.
     pub community_hosting_delay: Duration,
-    /// Which of ADR 0051's exploratory scarcity variants the node runs:
-    /// A, as built, unless the exploratory runs set another. A sim setting
-    /// until the maintainer chooses one.
-    pub scarcity: crate::scarcity::Scarcity,
     /// A partial-file host for the exploratory run (ADR 0047 §4.6): the
     /// node serves only this share of each file's chunks, a fixed random
     /// set of its own, and refuses any request that asks for another. It
@@ -395,14 +364,9 @@ impl Default for SimSettings {
             hosting_after_listed: directory::HOSTING_AFTER_LISTED,
             new_name_for: directory::NEW_NAME_FOR,
             groups_every: crate::groups::PASS_EVERY,
-            community_copies: crate::community_copies::TARGET_COPIES,
-            community_release_delay: crate::community_copies::RELEASE_DELAY,
-            community_room_files: crate::community_copies::ROOM_FILES,
             community_disk_floor: health::LOW_DISK_BYTES,
-            community_claim_hold: Duration::ZERO,
             community_file_copies_an_hour: 0,
             community_holder_first_spread: false,
-            community_counting: false,
             community_new_for: crate::community_distribution::NEW_FOR,
             community_part_stall: crate::community_distribution::PART_STALL,
             community_cycle_sources: crate::community_file_wait::CYCLE_SOURCES,
@@ -418,7 +382,6 @@ impl Default for SimSettings {
             community_author_assist: false,
             community_fetch_from_media: false,
             community_hosting_delay: Duration::from_secs(60 * 60),
-            scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             false_claims: None,
             stranger_places: crate::strangers::MAX_CONNECTIONS,

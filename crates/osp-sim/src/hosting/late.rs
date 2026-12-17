@@ -4,11 +4,11 @@
 //! at each subscriber that had joined before it was posted (a pair), is
 //! followed to a copy: its record seen, a known holder ready, eligible (B
 //! to E), its room held (`NoRoom`), planned to be fetched (`Fetch`), held.
-//! Releases are counted with what had become, when a copy picked to make
-//! room ended its wait unneeded, of the file the room was last held for.
-//! Each copy let go is kept with its file and hour, so the report can say
-//! whether letting go left a file under the target: several nodes letting
-//! go of one file at once, each counting the others' copies.
+//!
+//! The runs it was made for counted copies and let them go after checks.
+//! Nodes no longer do either (removed after stage 4.6): nothing is
+//! eligible, picked to go or let go after checks any more, so a run made
+//! now leaves those columns empty; runs saved then still read.
 //!
 //! Nothing here changes what a node does: the harness reads the node's own
 //! decisions, and at each hour's end what it knows of the files it lacks
@@ -19,13 +19,12 @@ use std::{
     fmt::Write as _,
 };
 
-use anyhow::Result;
 use osp_node::community::{CommunityDecision, FileState, LackedSeen};
 use osp_proto::BlobHash;
 use serde::{Deserialize, Serialize};
 
 use super::growth::{ALICE, File, Hour, TARGET};
-use super::{Bits, HOUR_MS, Key, quantile, show};
+use super::{Bits, Key, quantile, show};
 
 /// Files posted from this day on are followed.
 pub const FROM_DAY: i64 = 2;
@@ -105,26 +104,13 @@ pub struct Late {
 pub struct Follow {
     /// By (file, node).
     pairs: HashMap<(usize, usize), LatePair>,
-    /// Each node's file its room was last held for: the first held in the
-    /// node's latest round that held room, by the round's time.
-    room_for: HashMap<usize, usize>,
-    room_at: HashMap<usize, i64>,
     let_go: Vec<LetGo>,
     day: LateDay,
     aged: Vec<f64>,
     waits: Vec<f64>,
-    /// The nodes run variant B to E.
-    states: bool,
 }
 
 impl Follow {
-    pub fn new(states: bool) -> Self {
-        Self {
-            states,
-            ..Self::default()
-        }
-    }
-
     /// File `f`, posted at `hour`, followed at each subscriber of `1..nodes`.
     pub fn posted(&mut self, f: usize, hour: i64, nodes: usize) {
         if hour / 24 < FROM_DAY {
@@ -142,72 +128,26 @@ impl Follow {
         }
     }
 
-    /// One of node `n`'s decisions at `hour`. `lacked` reads what the node
-    /// knows now of the files it lacks: called only when a release ends
-    /// unneeded.
+    /// One of node `n`'s decisions at `hour`.
     pub fn decision(
         &mut self,
         n: usize,
         hour: i64,
         d: &CommunityDecision,
         by_blob: &HashMap<BlobHash, usize>,
-        files: &[File],
-        lacked: impl FnOnce() -> Result<Vec<LackedSeen>>,
-    ) -> Result<()> {
-        match d {
-            CommunityDecision::NoRoom { blob, at_ms, .. } => {
-                if let Some(&f) = by_blob.get(blob) {
-                    // A round records the files holding room first, in
-                    // order, then those passed over: the first is the
-                    // one the free room is held for.
-                    if self.room_at.insert(n, *at_ms) != Some(*at_ms) {
-                        self.room_for.insert(n, f);
-                    }
-                    if let Some(p) = self.pairs.get_mut(&(f, n)) {
-                        p.room.get_or_insert(hour);
-                    }
-                }
+    ) {
+        let (blob, room) = match d {
+            CommunityDecision::NoRoom { blob, .. } => (blob, true),
+            CommunityDecision::Fetch { blob, .. } => (blob, false),
+            _ => return,
+        };
+        if let Some(p) = by_blob.get(blob).and_then(|&f| self.pairs.get_mut(&(f, n))) {
+            if room {
+                p.room.get_or_insert(hour);
+            } else {
+                p.planned.get_or_insert(hour);
             }
-            CommunityDecision::Fetch { blob, .. } => {
-                if let Some(p) = by_blob.get(blob).and_then(|&f| self.pairs.get_mut(&(f, n))) {
-                    p.planned.get_or_insert(hour);
-                }
-            }
-            CommunityDecision::Pick { at_ms, due_ms, .. } => {
-                self.day.picked += 1;
-                self.waits.push((due_ms - at_ms) as f64 / HOUR_MS as f64);
-            }
-            CommunityDecision::Retire {
-                blob, went: true, ..
-            } => {
-                self.day.let_go += 1;
-                if let Some(&file) = by_blob.get(blob) {
-                    self.let_go.push(LetGo {
-                        file,
-                        node: n,
-                        hour,
-                    });
-                }
-            }
-            CommunityDecision::Retire { went: false, .. } => self.day.kept += 1,
-            CommunityDecision::Unneeded { .. } => {
-                let why = match self.room_for.get(&n) {
-                    None => "no file waited for room".to_string(),
-                    Some(&f) => {
-                        let seen = lacked()?.into_iter().find(|l| l.blob == files[f].blob);
-                        let late = files[f].posted_hour / 24 >= FROM_DAY;
-                        format!(
-                            "{}: {}",
-                            if late { "late file" } else { "older file" },
-                            release_why(seen.as_ref(), self.states)
-                        )
-                    }
-                };
-                *self.day.unneeded.entry(why).or_default() += 1;
-            }
-            _ => {}
         }
-        Ok(())
     }
 
     /// Hour `hour`'s end: the files each node held (`held`), and for each
@@ -338,20 +278,6 @@ fn state_name(s: FileState) -> &'static str {
         FileState::Investigate => "investigate",
         FileState::Copy => "copy",
         FileState::Unknown => "unknown",
-    }
-}
-
-/// What had become of the file a node's room was last held for, when a
-/// copy picked to make room ended its wait unneeded: `seen` is the node's
-/// view of it then, none if it no longer lacked it. A known holder and
-/// eligibility matter only under B to E (`states`).
-fn release_why(seen: Option<&LackedSeen>, states: bool) -> &'static str {
-    match seen {
-        None => "it came",
-        Some(l) if l.confirmed >= TARGET => "counted at the target",
-        Some(l) if states && !l.holder => "no known holder",
-        Some(l) if states && !l.eligible => "not eligible",
-        Some(_) => "still wanted",
     }
 }
 
@@ -699,33 +625,16 @@ mod tests {
         );
     }
 
-    /// A release ended unneeded is put down to what had become of the file
-    /// the room was held for; holders and eligibility only count under B
-    /// to E.
-    #[test]
-    fn releases_are_put_down_to_the_file_they_made_room_for() {
-        assert_eq!(release_why(None, true), "it came");
-        let s = seen(1, false, true, 3);
-        assert_eq!(release_why(Some(&s), true), "counted at the target");
-        let s = seen(1, false, true, 1);
-        assert_eq!(release_why(Some(&s), true), "no known holder");
-        assert_eq!(release_why(Some(&s), false), "still wanted");
-        let s = seen(1, true, false, 1);
-        assert_eq!(release_why(Some(&s), true), "not eligible");
-        let s = seen(1, true, true, 1);
-        assert_eq!(release_why(Some(&s), true), "still wanted");
-    }
-
     /// A pair is followed from its posting: its record seen, a holder, its
-    /// room held, the holder gone while it waits, a cancelled release; and
-    /// it's counted at its furthest step. Files posted before `FROM_DAY`
+    /// room held, the holder gone while it waits; and it's counted at its
+    /// furthest step. Files posted before `FROM_DAY`
     /// and Alice aren't followed.
     #[test]
     fn a_late_file_is_followed_step_by_step() {
         let files = vec![file(1, 10), file(2, 50)];
         let by_blob: HashMap<BlobHash, usize> =
             files.iter().enumerate().map(|(i, f)| (f.blob, i)).collect();
-        let mut follow = Follow::new(true);
+        let mut follow = Follow::default();
         follow.posted(0, 10, 3);
         follow.posted(1, 50, 3);
         assert_eq!(follow.pairs().len(), 2, "file 1 at nodes 1 and 2");
@@ -739,47 +648,12 @@ mod tests {
             blob: blob(2),
             at_ms: 0,
         };
-        follow
-            .decision(1, 51, &no_room, &by_blob, &files, || Ok(vec![]))
-            .unwrap();
+        follow.decision(1, 51, &no_room, &by_blob);
         // Hour 52: the claim is gone.
         let lacked = HashMap::from([(1, vec![seen(2, false, true, 0)])]);
         follow.hour_end(52, &held, &lacked, &files);
-        let unneeded = CommunityDecision::Unneeded {
-            community: osp_proto::community::CommunityId::from_bytes([9; 32]),
-            blob: blob(1),
-            at_ms: 0,
-        };
-        follow
-            .decision(1, 53, &unneeded, &by_blob, &files, || {
-                Ok(vec![seen(2, false, true, 0)])
-            })
-            .unwrap();
-        // Node 2, with no room held, cancels one too.
-        follow
-            .decision(2, 53, &unneeded, &by_blob, &files, || Ok(vec![]))
-            .unwrap();
-        // A copy picked to go, given 10 hours' wait.
-        let pick = CommunityDecision::Pick {
-            community: osp_proto::community::CommunityId::from_bytes([9; 32]),
-            blob: blob(1),
-            copies: 4,
-            newest_ms: None,
-            at_ms: 0,
-            due_ms: 10 * HOUR_MS,
-        };
-        follow
-            .decision(1, 53, &pick, &by_blob, &files, || Ok(vec![]))
-            .unwrap();
         let day = follow.day_end(2);
-        assert_eq!((day.picked, day.waits), (1, Some([10.0, 10.0])));
-        assert_eq!(
-            day.unneeded,
-            BTreeMap::from([
-                ("late file: no known holder".to_string(), 1),
-                ("no file waited for room".to_string(), 1)
-            ])
-        );
+        assert_eq!((day.picked, day.waits), (0, None));
         assert_eq!(day.aged_ahead, Some([0.0, 0.0, 0.0]));
         let pairs = follow.pairs();
         let p = &pairs[0];

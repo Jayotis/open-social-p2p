@@ -3119,11 +3119,10 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     }
     let mb = |b: u64| b.div_ceil(1 << 20);
     line.push_str(&format!(
-        "\n    records {} MB, files {} ({} MB, {} under the target), share {} MB",
+        "\n    records {} MB, files {} ({} MB), share {} MB",
         mb(sub.records_bytes),
         sub.files,
         mb(sub.held_bytes),
-        sub.files_under_target,
         mb(sub.share_bytes)
     ));
     if let Some(limit) = sub.limit_mb {

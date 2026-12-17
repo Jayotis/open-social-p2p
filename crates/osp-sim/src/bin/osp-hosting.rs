@@ -157,11 +157,6 @@ enum Part {
         /// planned, 2 to end the joining a day earlier.
         #[arg(long, default_value_t = 3)]
         join_days: i64,
-        /// Files a node's plan may hold room for at once, while copies are
-        /// let go for them: the node's own (8) unless set; 1 as before the
-        /// amendment of 2026-12-09.
-        #[arg(long, default_value_t = SimSettings::default().community_room_files)]
-        room_files: usize,
         /// Most whole copies of one file a node sends an hour, so later
         /// fetchers copy from the first copies: the node's own (0, none)
         /// unless set.
@@ -355,7 +350,6 @@ async fn main() -> Result<()> {
             perf_hours,
             clock_start,
             join_days,
-            room_files,
             file_copies,
             no_notifications,
             no_opens,
@@ -375,7 +369,6 @@ async fn main() -> Result<()> {
                 perf_hours,
                 clock_start,
                 join_days,
-                room_files,
                 file_copies,
                 notifications: !no_notifications,
                 opens: !no_opens,
@@ -426,7 +419,6 @@ async fn main() -> Result<()> {
                     perf_hours: Vec::new(),
                     clock_start,
                     join_days: fails::JOIN_DAYS,
-                    room_files: SimSettings::default().community_room_files,
                     file_copies,
                     notifications: !no_notifications,
                     opens: true,
@@ -473,7 +465,6 @@ async fn main() -> Result<()> {
                     perf_hours: Vec::new(),
                     clock_start,
                     join_days: founders::JOIN_DAYS,
-                    room_files: SimSettings::default().community_room_files,
                     file_copies,
                     notifications: true,
                     opens: true,

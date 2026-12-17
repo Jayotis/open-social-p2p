@@ -181,7 +181,7 @@ impl AnnounceState {
 impl Core {
     /// Whether holders announce, and announced sources are taken.
     pub(crate) fn announcing(&self) -> bool {
-        self.sim.community_announce && !self.sim.community_counting
+        self.sim.community_announce
     }
 
     /// How long a post's files count as new, in ms.

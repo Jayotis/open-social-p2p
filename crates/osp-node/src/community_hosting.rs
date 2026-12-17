@@ -265,10 +265,7 @@ impl Core {
             diag.hosting(C::Unbound, 1);
             return Ok(CommunityResponse::Hosting { kept: false });
         }
-        if self.sim.community_counting
-            || !self.db.subscription_active(community)?
-            || !self.owns_file(community, blob)?
-        {
+        if !self.db.subscription_active(community)? || !self.owns_file(community, blob)? {
             diag.hosting(C::NotOwn, 1);
             return Ok(CommunityResponse::Hosting { kept: false });
         }
@@ -297,7 +294,6 @@ impl Core {
     ) -> Result<CommunityResponse> {
         let diag = &self.community_diag;
         if !bound_media(from, asker)
-            || self.sim.community_counting
             || !self.db.subscription_active(community)?
             || !self.owns_file(community, blob)?
         {
@@ -384,7 +380,7 @@ impl Core {
         blob: &BlobHash,
         prompt: bool,
     ) -> Result<()> {
-        if self.sim.community_counting || !self.sim.community_hosting_notes {
+        if !self.sim.community_hosting_notes {
             return Ok(());
         }
         let own = self.signer.identity();
@@ -413,9 +409,7 @@ impl Core {
     /// Whether the author's help (part 5) is on for this node's fetches and
     /// answers.
     pub(crate) fn assisting(&self) -> bool {
-        self.sim.community_author_assist
-            && self.sim.community_hosting_notes
-            && !self.sim.community_counting
+        self.sim.community_author_assist && self.sim.community_hosting_notes
     }
 
     /// Whether `blob` is a file the author's help (part 5) covers at
@@ -601,10 +595,10 @@ impl Core {
     }
 
     /// One round of part E for `community`, as a subscriber: the
-    /// notifications due, then `who_hosts` due. Neither while copies are
-    /// counted, nor with notifications off.
+    /// notifications due, then `who_hosts` due. Neither with
+    /// notifications off.
     pub(crate) async fn hosting_round(&self, community: &CommunityId) -> Result<()> {
-        if self.sim.community_counting || !self.sim.community_hosting_notes {
+        if !self.sim.community_hosting_notes {
             return Ok(());
         }
         let Some(binding) = self
@@ -749,11 +743,8 @@ impl Core {
     /// checks a piece of announced copies not yet checked, within the
     /// hour's allowance, the oldest first. A copy that passes may be named;
     /// one that fails is dropped; one out of reach or busy is checked again
-    /// an hour later. Nothing while copies are counted.
+    /// an hour later.
     pub(crate) async fn check_announcers(&self) -> Result<()> {
-        if self.sim.community_counting {
-            return Ok(());
-        }
         let diag = &self.community_diag;
         let now = now_ms();
         let (expired, unchecked) = self.db.expire_announcers(now)?;
@@ -827,7 +818,7 @@ impl Core {
         blob: &BlobHash,
         seen: &Observed,
     ) -> Result<()> {
-        if self.sim.community_counting || !self.sim.community_hosting_notes {
+        if !self.sim.community_hosting_notes {
             return Ok(());
         }
         let busy: Vec<EndpointId> = seen
@@ -865,9 +856,6 @@ impl Core {
         peers: &[EndpointId],
         now: i64,
     ) -> Result<Vec<EndpointId>> {
-        if self.sim.community_counting {
-            return Ok(Vec::new());
-        }
         let own = self
             .endpoints
             .as_ref()

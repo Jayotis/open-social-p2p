@@ -59,12 +59,8 @@ const FILL_LOOKAHEAD: usize = 64;
 
 impl Core {
     /// Begins `community`'s first fill as its subscription becomes active,
-    /// unless this subscription had one. Nodes that count copies survey on
-    /// a timer instead.
+    /// unless this subscription had one.
     pub(crate) fn begin_fill(&self, community: &CommunityId) -> Result<()> {
-        if self.sim.community_counting {
-            return Ok(());
-        }
         if self
             .db
             .begin_fill(community, now_ms(), self.db.online_ms()?)?

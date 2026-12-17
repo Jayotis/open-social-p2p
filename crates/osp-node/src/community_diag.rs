@@ -22,13 +22,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     community_copies::{Ranked, SourceTier},
     db::{
-        community_copies::Spent,
         community_distribution::Why,
         community_fill::{Coverage, FillEnd},
         community_peers::Referral,
     },
     introductions::{Answer, Change, Due},
-    store::{AttemptCounts, CheckFailedAt, CheckStage, DownloadFailure, Outcome},
+    store::{AttemptCounts, DownloadFailure, Outcome},
 };
 
 /// Counts by what became of a referral or an introduction.
@@ -1090,35 +1089,6 @@ pub(crate) enum ProfileTaken {
     Refused,
 }
 
-/// Each count of `ScarcityCounts`, in its order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScarcityCount {
-    Enough,
-    Investigate,
-    ToCopy,
-    Unknown,
-    Eligible,
-    EligibleNoHolder,
-    Aged,
-    Early,
-    DeferralsBegun,
-    EligibleToCopy,
-    EligibleWaited,
-    ClosedConfirmed,
-    ClosedHeld,
-    ClosedGone,
-    ChecksInvestigate,
-    ChecksExpiring,
-    ChecksOther,
-    NotHosting,
-    NotHostingFresh,
-    Partial,
-    UnreachableKept,
-}
-
-/// Kinds of `ScarcityCount`.
-const SCARCITY_COUNTS: usize = ScarcityCount::UnreachableKept as usize + 1;
-
 /// What a busy answer, or a wait for a busy peer, came in, for `Diag::busy`
 /// and `Diag::busy_skipped`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1352,7 +1322,6 @@ pub(crate) struct Diag {
     /// Failed fetches by their best source, then by the sources offered.
     failed_best: [AtomicU64; SOURCE_KINDS],
     failed_by_sources: [AtomicU64; 5],
-    piece_checks: [AtomicU64; 9],
     /// `Selection`'s counts, in its order, then its attempts by tier.
     selection: [AtomicU64; 17],
     selection_attempts: [[AtomicU64; Outcome::COUNT]; 6],
@@ -1366,12 +1335,9 @@ pub(crate) struct Diag {
     /// `Busy`'s counts, in its order, and its most.
     busy: [AtomicU64; 23],
     most_strangers: AtomicU64,
-    /// `IntroductionsSent`'s, `CheckAllowance`'s and `Eligible`'s counts,
-    /// each in its order.
+    /// `IntroductionsSent`'s and `Eligible`'s counts, each in its order.
     intros_sent: [AtomicU64; 11],
-    allowance: [AtomicU64; 8],
     eligible: [AtomicU64; 9],
-    scarcity: [AtomicU64; SCARCITY_COUNTS],
     /// `Distribution`'s counts, in its order.
     distribution: [AtomicU64; 19],
     /// `Fills`' counts, in its order.
@@ -1400,24 +1366,20 @@ const MAX_SERVED_KEPT: usize = 4096;
 const SOURCE_KINDS: usize = 5;
 /// Most pairs of peer and file `Diag::evidence` keeps.
 const MAX_EVIDENCE: usize = 1 << 16;
-/// How recent a claim is "lately": the least time between two `have`s.
-const LATELY_MS: i64 = crate::db::community_copies::HAVE_EVERY_MS;
-
 /// What was last heard of a peer's copy of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Heard {
-    Claimed,
     Confirmed,
     SaidNo,
-    /// A piece check that couldn't reach it: what it holds is unknown.
-    Unanswered,
 }
 
 /// What a fetching node knew of a source's copy when the fetch started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SourceKnown {
     Confirmed = 0,
-    ClaimedLately = 1,
+    /// A copy confirmed longer ago than a confirmation counts. 1 was a
+    /// claim heard lately, which only the survey of copies noted: its
+    /// place in the counts stays, empty.
     ClaimedEarlier = 2,
     SaidNo = 3,
     Unknown = 4,
@@ -1917,11 +1879,6 @@ impl Diag {
         bump(&self.busy[16]);
     }
 
-    /// A busy piece check of a copy confirmed then.
-    pub(crate) fn confirmation_kept(&self) {
-        bump(&self.busy[17]);
-    }
-
     /// A stranger's connection closed as busy, all their places taken.
     pub(crate) fn refused_connection(&self) {
         bump(&self.busy[19]);
@@ -2021,18 +1978,9 @@ impl Diag {
     }
 
     /// Notes what was heard of `peer`'s copy of `blob` at `at_ms`.
-    /// A claim keeps a confirmation still counted, as the node's table
-    /// does; an unanswered check turns a confirmation back into a claim.
     pub(crate) fn heard(&self, peer: &EndpointId, blob: &BlobHash, what: Heard, at_ms: i64) {
-        let confirmed_for = crate::db::community_copies::CONFIRMED_FOR_MS;
         let k = key(peer, blob);
         let mut e = lock(&self.evidence);
-        let (at_ms, what) = match (e.get(&k), what) {
-            (Some((t, Heard::Confirmed)), Heard::Claimed) if *t >= at_ms - confirmed_for => return,
-            (Some((t, Heard::Confirmed)), Heard::Unanswered) => (*t, Heard::Claimed),
-            (_, Heard::Unanswered) => return,
-            _ => (at_ms, what),
-        };
         if e.len() >= MAX_EVIDENCE && !e.contains_key(&k) {
             bump(&self.evidence_dropped);
             return;
@@ -2047,7 +1995,6 @@ impl Diag {
             None => SourceKnown::Unknown,
             Some((_, Heard::SaidNo)) => SourceKnown::SaidNo,
             Some((at, Heard::Confirmed)) if *at >= now - confirmed_for => SourceKnown::Confirmed,
-            Some((at, Heard::Claimed)) if *at >= now - LATELY_MS => SourceKnown::ClaimedLately,
             Some(_) => SourceKnown::ClaimedEarlier,
         }
     }
@@ -2080,43 +2027,6 @@ impl Diag {
                 _ => 4,
             }],
         );
-    }
-
-    /// A piece check of a community copy: `None` if it passed, otherwise
-    /// what its failure says, and where it stopped.
-    pub(crate) fn piece_check(
-        &self,
-        failure: Option<crate::store::PieceFailure>,
-        at: Option<CheckFailedAt>,
-    ) {
-        use crate::store::PieceFailure as F;
-        let i = match (failure, at) {
-            (None, _) => 0,
-            (Some(F::BadData), _) => 1,
-            (Some(F::NotHeld), _) => 2,
-            (Some(F::Busy), _) => 3,
-            (
-                Some(F::Unreachable),
-                Some(CheckFailedAt {
-                    stage,
-                    timed_out: true,
-                    ..
-                }),
-            ) => match stage {
-                CheckStage::Connecting => 4,
-                CheckStage::Asking => 5,
-                CheckStage::Answering => 6,
-            },
-            (
-                Some(F::Unreachable),
-                Some(CheckFailedAt {
-                    stage: CheckStage::Connecting,
-                    ..
-                }),
-            ) => 7,
-            (Some(F::Unreachable), _) => 8,
-        };
-        bump(&self.piece_checks[i]);
     }
 
     /// A file passed over when picking: no reachable peer ready may be a
@@ -2279,32 +2189,6 @@ impl Diag {
         );
     }
 
-    /// A round's look for claims to check: `files_due` files with a claim
-    /// due a check, `at_two` of them with their 2 had today, and whether
-    /// the node's 600 were spent, which leaves every one of them out.
-    pub(crate) fn allowance_round(&self, files_due: u64, at_two: u64, node_spent: bool) {
-        bump(&self.allowance[0]);
-        self.allowance[2].fetch_add(files_due, Relaxed);
-        if node_spent {
-            bump(&self.allowance[1]);
-            self.allowance[3].fetch_add(files_due, Relaxed);
-        } else {
-            self.allowance[4].fetch_add(at_two, Relaxed);
-        }
-    }
-
-    /// A chosen check taken from the allowance, or refused as the node's
-    /// or the file's was spent.
-    pub(crate) fn allowance_take(&self, refused: Option<Spent>) {
-        bump(
-            &self.allowance[match refused {
-                None => 5,
-                Some(Spent::Node) => 6,
-                Some(Spent::File) => 7,
-            }],
-        );
-    }
-
     /// A download's attempts, each by the tier of its source.
     pub(crate) fn selection_attempts(&self, attempts: &[(SourceTier, Outcome)]) {
         for (t, o) in attempts {
@@ -2313,13 +2197,6 @@ impl Diag {
     }
 
     /// `n` words against copies, or their ends.
-    /// `n` more of `what` (ADR 0051's variants).
-    pub(crate) fn scarcity(&self, what: ScarcityCount, n: u64) {
-        if n > 0 {
-            self.scarcity[what as usize].fetch_add(n, Relaxed);
-        }
-    }
-
     pub(crate) fn noted(&self, what: Noted, n: u64) {
         if n > 0 {
             self.selection[8 + what as usize].fetch_add(n, Relaxed);
@@ -2505,20 +2382,9 @@ impl Diag {
                     evidence_dropped: self.evidence_dropped.load(Relaxed),
                 }
             },
-            piece_checks: {
-                let c = load(&self.piece_checks);
-                PieceChecks {
-                    passed: c[0],
-                    bad_data: c[1],
-                    not_held: c[2],
-                    busy: c[3],
-                    timed_out_connecting: c[4],
-                    timed_out_asking: c[5],
-                    timed_out_answering: c[6],
-                    failed_connecting: c[7],
-                    failed_later: c[8],
-                }
-            },
+            // Nothing counts these since copy counting went: the sections
+            // stay, empty, so saved runs and reports read as before.
+            piece_checks: PieceChecks::default(),
             selection: {
                 let c = load(&self.selection);
                 let by = |t: usize| outcomes(&load(&self.selection_attempts[t]));
@@ -2635,19 +2501,7 @@ impl Diag {
                     resumed: i[10],
                 }
             },
-            allowance: {
-                let a = load(&self.allowance);
-                CheckAllowance {
-                    rounds: a[0],
-                    rounds_node_spent: a[1],
-                    files_due: a[2],
-                    left_node: a[3],
-                    left_file: a[4],
-                    taken: a[5],
-                    refused_node: a[6],
-                    refused_file: a[7],
-                }
-            },
+            allowance: CheckAllowance::default(),
             eligible: {
                 let e = load(&self.eligible);
                 Eligible {
@@ -2662,32 +2516,7 @@ impl Diag {
                     all_16: e[8],
                 }
             },
-            scarcity: {
-                let c = load(&self.scarcity);
-                ScarcityCounts {
-                    enough: c[0],
-                    investigate: c[1],
-                    to_copy: c[2],
-                    unknown: c[3],
-                    eligible: c[4],
-                    eligible_no_holder: c[5],
-                    aged: c[6],
-                    early: c[7],
-                    deferrals_begun: c[8],
-                    eligible_to_copy: c[9],
-                    eligible_waited: c[10],
-                    closed_confirmed: c[11],
-                    closed_held: c[12],
-                    closed_gone: c[13],
-                    checks_investigate: c[14],
-                    checks_expiring: c[15],
-                    checks_other: c[16],
-                    not_hosting: c[17],
-                    not_hosting_fresh: c[18],
-                    partial: c[19],
-                    unreachable_kept: c[20],
-                }
-            },
+            scarcity: ScarcityCounts::default(),
             distribution: {
                 let d = load(&self.distribution);
                 Distribution {
@@ -3208,33 +3037,27 @@ mod tests {
     fn a_source_is_known_by_the_latest_heard_of_its_copy() {
         let d = Diag::default();
         let (p, b) = (peer(1), blob(9));
-        let hour = LATELY_MS;
+        let hour = 60 * 60 * 1000;
         let week = crate::db::community_copies::CONFIRMED_FOR_MS;
         assert_eq!(d.known(&p, &b, 0), SourceKnown::Unknown);
-        d.heard(&p, &b, Heard::Claimed, 10 * hour);
-        assert_eq!(d.known(&p, &b, 10 * hour), SourceKnown::ClaimedLately);
-        assert_eq!(d.known(&p, &b, 12 * hour), SourceKnown::ClaimedEarlier);
         d.heard(&p, &b, Heard::Confirmed, 12 * hour);
-        // A claim keeps the confirmation, as the node's table does.
-        d.heard(&p, &b, Heard::Claimed, 13 * hour);
         assert_eq!(d.known(&p, &b, 13 * hour), SourceKnown::Confirmed);
+        // Past its week it's as an old claim.
         assert_eq!(
             d.known(&p, &b, 12 * hour + week + 1),
             SourceKnown::ClaimedEarlier
         );
-        // An unanswered check makes it a claim again; a no is a no.
-        d.heard(&p, &b, Heard::Unanswered, 14 * hour);
-        assert_eq!(d.known(&p, &b, 14 * hour), SourceKnown::ClaimedEarlier);
+        // A no is a no, until a checked download says otherwise.
         d.heard(&p, &b, Heard::SaidNo, 15 * hour);
         assert_eq!(d.known(&p, &b, 15 * hour), SourceKnown::SaidNo);
-        // Unanswered says nothing of a copy never heard of.
-        d.heard(&peer(2), &b, Heard::Unanswered, 0);
+        d.heard(&p, &b, Heard::Confirmed, 16 * hour);
+        assert_eq!(d.known(&p, &b, 16 * hour), SourceKnown::Confirmed);
+        // Nothing was heard of another peer's copy.
         assert_eq!(d.known(&peer(2), &b, 0), SourceKnown::Unknown);
     }
 
     #[test]
-    fn fetch_sources_and_piece_checks_are_counted() {
-        use crate::store::PieceFailure as F;
+    fn fetch_sources_are_counted() {
         let d = Diag::default();
         d.fetch_sources(
             false,
@@ -3251,23 +3074,6 @@ mod tests {
             Some(SourceKnown::Confirmed),
             9,
         );
-        d.piece_check(None, None);
-        d.piece_check(
-            Some(F::Unreachable),
-            Some(CheckFailedAt {
-                stage: CheckStage::Asking,
-                timed_out: true,
-                closure: None,
-            }),
-        );
-        d.piece_check(
-            Some(F::Unreachable),
-            Some(CheckFailedAt {
-                stage: CheckStage::Connecting,
-                timed_out: false,
-                closure: None,
-            }),
-        );
         let now = d.now();
         let f = now.fetch_sources;
         assert_eq!(f.of_failed.claimed_earlier.not_hosting, 1);
@@ -3276,11 +3082,6 @@ mod tests {
         assert_eq!(f.failed_best.claimed_earlier, 1);
         assert_eq!(f.failed_best.confirmed, 0);
         assert_eq!(f.failed_by_sources.two_or_three, 1);
-        let c = now.piece_checks;
-        assert_eq!(
-            (c.passed, c.timed_out_asking, c.failed_connecting),
-            (1, 1, 1)
-        );
         assert_eq!(now.since(&now), CommunityDiag::default());
     }
 
