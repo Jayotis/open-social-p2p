@@ -249,14 +249,6 @@ pub struct SimSettings {
     /// 2026-12-15; off for the comparison's controls and for tests of what
     /// the fetch does without it.
     pub community_recover_early: bool,
-    /// The author's help, a variant (ADR 0047, amended 2026-12-13, second,
-    /// part 5): for new posts' files, an author's node checks announced
-    /// copies in order of need and names one checked holder to a node
-    /// about to ask it for the file, never the same name twice to one
-    /// asker in a day; that node asks `who_hosts` first and tells it of its
-    /// copy at once. It needs `community_hosting_notes`. Off, as built;
-    /// the comparison's runs turn it on.
-    pub community_author_assist: bool,
     /// Fetches community files from the node's own media endpoint, as
     /// before the route's correction (ADR 0047, 2026-12-14), rather than
     /// from viewing endpoints: automatic distribution's apart from the
@@ -379,7 +371,6 @@ impl Default for SimSettings {
             community_hosting_notes: true,
             community_announce: true,
             community_recover_early: true,
-            community_author_assist: false,
             community_fetch_from_media: false,
             community_hosting_delay: Duration::from_secs(60 * 60),
             serve_share: None,

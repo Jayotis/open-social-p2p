@@ -23,7 +23,7 @@ use std::{
 
 pub use crate::community_copies::{CommunityDecision, PassedWhy, SourceTier};
 pub use crate::community_diag::{
-    Announcements, AskOutcomes, Assist, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources,
+    Announcements, AskOutcomes, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources,
     CommunityDiag, Distribution, Exclusion, Failures, FetchAttempts, FetchFailures, FetchSources,
     Fills, Hosting, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch,
     TryFailure,
@@ -145,7 +145,7 @@ const INACTIVE_CHECK: Duration = Duration::from_secs(1);
 const MAX_ATTEMPTS: usize = 3;
 /// How often subscribed communities are pulled. Stage 4 measures the
 /// cadence.
-pub(crate) const PULL_EVERY: Duration = Duration::from_secs(3 * 60);
+const PULL_EVERY: Duration = Duration::from_secs(3 * 60);
 
 /// Answers `osp/community/0` on the media endpoint.
 #[derive(Clone)]
@@ -970,8 +970,6 @@ impl Core {
         let hold = BlobHold::community(community);
         let mut fetches = Vec::new();
         let diag = &self.community_diag;
-        // The author's help's `who_hosts` left this round (part 5).
-        let mut assist_left = crate::community_hosting::WHO_HOSTS_A_ROUND;
         for (f, room_for) in self
             .files_to_distribute(community, budget, MAX_FILES_AT_ONCE)
             .await?
@@ -988,7 +986,7 @@ impl Core {
                 self.drop_part(&blob);
                 self.db.note_community_fetched(community, &blob, now_ms())?;
                 self.note_came(community, &blob)?;
-                self.queue_hosting(community, &blob, false)?;
+                self.queue_hosting(community, &blob)?;
                 self.queue_announce(community, &blob)?;
                 diag.fetch(Fetch::AlreadyHeld);
                 log.push(|| crate::standing_events::StandingEvent::FileAsked {
@@ -1054,27 +1052,7 @@ impl Core {
             // part E), then the nodes of the file's authors, as their
             // profiles name them (item 5): asked after every peer.
             let ranked_peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
-            let mut named = self.named_sources(community, &blob, &ranked_peers, now)?;
-            // The author's help (amended 2026-12-13, second, part 5): a new
-            // post's file that would go to its authors' nodes alone, wanted
-            // by automatic distribution, is asked about first, and a holder
-            // named goes before them in this fetch. Not one with another
-            // known source waited for as busy: it waits for that, as before.
-            let assisted = self.assisted_file(community, &blob, now)?;
-            if assisted
-                && ranked_peers.is_empty()
-                && named.is_empty()
-                && !authors_of.is_empty()
-                && left_out.iter().all(|p| authors_of.contains(p))
-            {
-                if let Err(e) = self
-                    .ask_before_author(community, &blob, &authors_of, &mut assist_left, now)
-                    .await
-                {
-                    debug!("who_hosts before the author: {e:#}");
-                }
-                named = self.named_sources(community, &blob, &ranked_peers, now)?;
-            }
+            let named = self.named_sources(community, &blob, &ranked_peers, now)?;
             tiers.extend(named.iter().map(|e| (*e, SourceTier::Named)));
             let offered: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             let authors = self.author_sources(community, &blob, &offered, now)?;
@@ -1164,10 +1142,8 @@ impl Core {
                         debug!("noting a fetch's authors' nodes: {e:#}");
                     }
                     // An author's node busy for it is asked who else holds
-                    // it, once its wait ends (part E); with the author's
-                    // help, the next round's fetch asks it at once.
+                    // it, once its wait ends (part E).
                     if seen.result.is_err()
-                        && !assisted
                         && let Err(e) = self.note_busy_authors(community, &blob, &seen)
                     {
                         debug!("noting busy authors' nodes: {e:#}");
@@ -1175,28 +1151,18 @@ impl Core {
                     match seen.result {
                         Ok(_) => {
                             self.drop_part(&blob);
-                            let came_why = match self.db.note_community_fetched(community, &blob, now_ms()) {
+                            match self.db.note_community_fetched(community, &blob, now_ms()) {
                                 // Transfers by cause (ADR 0047, amended
                                 // 2026-12-10).
-                                Ok(why) => {
-                                    diag.distribution_done(why, size);
-                                    Some(why)
-                                }
-                                Err(e) => {
-                                    debug!("noting a community file's coming: {e:#}");
-                                    None
-                                }
-                            };
+                                Ok(why) => diag.distribution_done(why, size),
+                                Err(e) => debug!("noting a community file's coming: {e:#}"),
+                            }
                             if let Err(e) = self.note_came(community, &blob) {
                                 debug!("noting a failed file's coming: {e:#}");
                             }
                             // Its authors' nodes told, after a random wait
-                            // (ADR 0047, part E); with the author's help, at
-                            // once for a new post's file that came by
-                            // automatic distribution (part 5).
-                            let prompt = assisted
-                                && came_why == Some(crate::db::community_distribution::Why::New);
-                            if let Err(e) = self.queue_hosting(community, &blob, prompt) {
+                            // (ADR 0047, part E).
+                            if let Err(e) = self.queue_hosting(community, &blob) {
                                 debug!("queueing a hosting notification: {e:#}");
                             }
                             // Announced once to some of its peers (ADR

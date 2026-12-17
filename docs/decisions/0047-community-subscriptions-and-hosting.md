@@ -22,7 +22,7 @@ The table says what holds today of each part. *In force* means the code on main 
 | [2026-12-13, second](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), parts 1 and 2 | Announcements from unknown senders are dropped. The authors' nodes are asked last. | In force |
 | The same, parts 3 and 6 | Simulated worlds without routine outages, and with finite upload | In force, for testing |
 | The same, [part 4](#part-4-recovery-sooner-a-variant-peer-recovery) | Peer recovery | In force: on by default since 2026-12-15 |
-| The same, [part 5](#part-5-the-authors-help-a-variant-part-e-as-an-experiment) | The author's help | Off. Kept or removed after the runs on two more seeds at 250 subscribers |
+| The same, [part 5](#part-5-the-authors-help-a-variant-part-e-as-an-experiment) | The author's help | Removed 2026-12-17: the retention criterion set beforehand wasn't met ([Doc 43](../43-p12-community-distribution-as-built.md#removed)) |
 | The same, [the route](#as-built-the-route-community-files-are-fetched-by-2026-12-14) (2026-12-14) | Community files are fetched from viewing endpoints | In force. Its small cost under an upload cap is unexplained |
 | [2026-12-13: holders announce](#amendment-2026-12-13-holders-announce-inside-the-community) | Holders tell their peers once. Recovery questions and notes. The limits on announcements. | In force, but for the three rows below |
 | The same, item 6 | An unknown sender's announcement counts as an introduction | Superseded the same day: dropped (second amendment, part 1) |
