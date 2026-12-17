@@ -207,6 +207,8 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 **Decided in the spec:** community replies are text only to start (leaning: 4,000 bytes, as in ADR 0028); oldest-first sibling order by default; the receipt rules.
 
+**[ADR 0049](decisions/0049-community-threads-and-replies.md), accepted 2026-12-16,** is that spec. It puts foundations (6.0a to 6.0i) ahead of 6.1, amends decision 35 (a new subscriber replies with emoji at once, and with text once one member's node has vouched for theirs), and hands one thing on to stage 12.2.
+
 ## Stage 7 — governance history and certification (Docs 32, 33; ADR 0050)
 
 Needs trial 1b's go.
@@ -296,7 +298,7 @@ Needs trial 1a's go (given 2026-11-30, through OSP's own wrapper).
 ## Stage 12 — lifecycle, core part (Docs 29, 40; ADR 0055)
 
 - **12.1 Lifecycle indicators.** Active, quiet, limited governance and possibly dormant, as local observations with honest freshness.
-- **12.2 History retention.** Essential history is kept first, inside the budget. A member who leaves can choose to keep it.
+- **12.2 History retention.** Essential history is kept first, inside the budget. A member who leaves can choose to keep it. Handed on from [ADR 0049](decisions/0049-community-threads-and-replies.md#stated-limits): before any public release, a node that let a delete's tombstone go for room must not take the deleted text back from a peer that's out of date.
 - **12.3 Forks and specialization.** Both are ordinary founding: tests, plus an optional lineage field. Related communities are found locally.
 - **12.4 Limited governance, judged action by action.**
 
