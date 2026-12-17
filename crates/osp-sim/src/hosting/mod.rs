@@ -93,6 +93,8 @@ pub struct Peer {
     away: bool,
     /// Test-clock spans online: each start, and its end once it went away.
     spans: Vec<(i64, Option<i64>)>,
+    /// Its place on the network, which all its endpoints go through.
+    link: SimLink,
 }
 
 impl Peer {
@@ -200,7 +202,7 @@ impl Peer {
         settings: SimSettings,
     ) -> Result<Self> {
         let settings = SimSettings {
-            network: Some(link),
+            network: Some(link.clone()),
             ..settings
         };
         let node = Node::spawn_sim(&home, settings).await?;
@@ -213,7 +215,16 @@ impl Peer {
             net: net.clone(),
             away: false,
             spans: vec![(osp_proto::clock::now_ms(), None)],
+            link,
         })
+    }
+
+    /// Its place on the network: whether an endpoint is one of its node's
+    /// own, a viewing endpoint among them, is `SimLink::carries`. For part
+    /// 3's oracle-assisted way of stage 5's measured run, whose harness
+    /// tells a dishonest endpoint which node asks.
+    pub fn link(&self) -> &SimLink {
+        &self.link
     }
 
     pub fn online(&self) -> bool {
@@ -287,6 +298,7 @@ impl Peer {
             net,
             away,
             spans,
+            link: _,
         } = self;
         let Ok(node) = Arc::try_unwrap(node) else {
             bail!("{name}'s node is still in use");
@@ -330,8 +342,9 @@ impl Parked {
             away,
             spans,
         } = self;
+        let link = net.link(Link::default());
         let settings = SimSettings {
-            network: Some(net.link(Link::default())),
+            network: Some(link.clone()),
             ..settings
         };
         let node = Node::spawn_sim(&home, settings).await?;
@@ -347,6 +360,7 @@ impl Parked {
             net,
             away,
             spans,
+            link,
         })
     }
 }
