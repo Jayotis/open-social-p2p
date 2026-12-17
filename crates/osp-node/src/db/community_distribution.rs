@@ -680,7 +680,7 @@ mod tests {
         // author's own.
         db.note_community_served(&blob(1), now + 10).unwrap();
         let post = osp_proto::ObjectId::from_bytes([9; 32]);
-        db.hold_own_post_files(&post, &[blob(4)]).unwrap();
+        db.hold_own_post_files(&post, &c, &[blob(4)]).unwrap();
         let order: Vec<BlobHash> = db
             .turnover_order(&c, u64::MAX)
             .unwrap()
@@ -717,7 +717,7 @@ mod tests {
         // lately used, it still goes last. File 4 is the author's own.
         db.note_community_opened(&c, &blob(1), now - 10).unwrap();
         let post = osp_proto::ObjectId::from_bytes([9; 32]);
-        db.hold_own_post_files(&post, &[blob(4)]).unwrap();
+        db.hold_own_post_files(&post, &c, &[blob(4)]).unwrap();
         let order: Vec<(BlobHash, bool)> = db
             .turnover_order(&c, u64::MAX)
             .unwrap()

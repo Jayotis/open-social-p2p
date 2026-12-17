@@ -427,7 +427,7 @@ impl Core {
         if blobs.is_empty() {
             return Ok(());
         }
-        for blob in self.db.hold_own_post_files(&id, &blobs)? {
+        for blob in self.db.hold_own_post_files(&id, &community, &blobs)? {
             self.record(|| {
                 Ok(CommunityDecision::OwnKept {
                     community,
@@ -626,12 +626,22 @@ impl Core {
                 self.check_founding(&community, peer).await?;
             }
         }
-        let freed = std::mem::take(
+        let mut freed = std::mem::take(
             &mut *self
                 .letting_go
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        // Files imported to post a day ago that no post took (ADR 0047,
+        // amended 2026-12-17).
+        let unposted = self.db.expire_to_post(now_ms())?;
+        if !unposted.is_empty() {
+            info!(
+                "{} files imported to post a day ago were never posted: let go",
+                unposted.len()
+            );
+        }
+        freed.extend(unposted);
         self.store.let_go(&freed).await;
         timer.lap(PhaseKind::Expire);
         // The owner's limits first, at once (§4.4).
@@ -2986,19 +2996,22 @@ impl Node {
         self.core.pull_communities().await
     }
 
-    /// Copies a local file into the store, held for `community` as its
-    /// author's node holds the files of a community post (ADR 0047 §4.3),
-    /// and returns the reference a `fixture_note` names it by.
+    /// Copies a local file into the store to post in `community`, and
+    /// returns the reference a `fixture_note` names it by. The file is its
+    /// owner's from here (ADR 0047, amended 2026-12-17), so nothing that
+    /// makes room takes it before its post is written, and it's held for
+    /// the community as the files of its posts are (§4.3). If no post
+    /// written through this node names it within a day, it's let go.
     #[cfg(feature = "community-fixtures")]
     pub async fn import_community_file(
         &self,
         community: &CommunityId,
         path: &std::path::Path,
     ) -> Result<osp_proto::community::CommunityMedia> {
-        let (blob, size) = self
-            .core
-            .store
-            .import(path, BlobHold::community(community))
+        let store = &self.core.store;
+        let (blob, size) = store.import(path, BlobHold::to_post(community)).await?;
+        store
+            .hold_if_complete(&blob, BlobHold::community(community))
             .await?;
         Ok(osp_proto::community::CommunityMedia { blob, size })
     }

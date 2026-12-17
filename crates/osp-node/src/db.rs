@@ -2069,6 +2069,12 @@ pub enum BlobClass {
     Distribute,
     /// Media I chose to host by resharing. Served to anyone.
     Replica,
+    /// A file I imported to post in a community, until its post is written
+    /// (ADR 0047, amended 2026-12-17), one hold per file and community.
+    /// Mine from the import: nothing that makes room lets it go. Not served
+    /// for being this. It becomes `Own` with its post, and goes after a day
+    /// if no post of mine names it.
+    ToPost,
     /// Media of my own posts. Served to anyone; never evicted.
     Own,
 }
@@ -2081,6 +2087,7 @@ impl BlobClass {
             BlobClass::Community => "community",
             BlobClass::Distribute => "distribute",
             BlobClass::Replica => "replica",
+            BlobClass::ToPost => "to_post",
             BlobClass::Own => "own",
         }
     }
@@ -2092,6 +2099,7 @@ impl BlobClass {
             "community" => BlobClass::Community,
             "distribute" => BlobClass::Distribute,
             "replica" => BlobClass::Replica,
+            "to_post" => BlobClass::ToPost,
             "own" => BlobClass::Own,
             other => anyhow::bail!("unknown blob class {other}"),
         })
@@ -2147,6 +2155,15 @@ impl BlobHold {
     pub fn community(community: &osp_proto::CommunityId) -> Self {
         Self {
             class: BlobClass::Community,
+            post: Some(community.founding()),
+        }
+    }
+
+    /// Holding a file its owner imported to post in `community`, until the
+    /// post is written.
+    pub fn to_post(community: &osp_proto::CommunityId) -> Self {
+        Self {
+            class: BlobClass::ToPost,
             post: Some(community.founding()),
         }
     }
@@ -6138,8 +6155,12 @@ fn add_hold(tx: &Connection, hash: &str, hold: BlobHold) -> Result<()> {
             params![hash],
         )?;
     }
+    // A hold already there stays as it is, but for a file imported to post
+    // once more, whose day starts again.
     tx.execute(
-        "INSERT OR IGNORE INTO holds (hash, kind, post, added_ms) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO holds (hash, kind, post, added_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(hash, kind, post) DO UPDATE SET added_ms = excluded.added_ms
+         WHERE holds.kind = 'to_post'",
         params![hash, hold.class.as_str(), hold.post_key(), now_ms()],
     )?;
     Ok(())

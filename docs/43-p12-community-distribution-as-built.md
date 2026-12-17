@@ -114,6 +114,7 @@ Records are [ADR 0045](decisions/0045-community-records-and-sync.md)'s: signed, 
 
 - **A community hold** keeps a file for one community while a live record of that community names it. A file used by two communities is on disk once, with two holds.
 - **The author's own files** sit under an own-post hold too. Turnover, a lower budget and the disk floor never take them; only the author's signed delete does. They don't use the community budget, and they stay when she pauses or unsubscribes.
+- **A file imported to post** is its owner's from the import, under a *to post* hold that the same rules pass over ([ADR 0047, amended 2026-12-17](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import)). When the note naming it is stored, the own-post hold takes its place. If no note takes it within a day, the hold goes, with the community's hold unless a live record uses the file.
 - **What's served.** A node serves the files it holds for a community with an active subscription, to anyone who asks by hash. A paused or ended subscription's files stop being served at once.
 - **Every asker is a stranger.** Fetches come from viewing endpoints, so a serving node can't tell a partner's or a follower's fetch from anyone's. They all share the half of its transfer places kept for strangers.
 - **A private cache isn't hosting.** What a node keeps from private viewing is served to its owner's devices only. It's never announced, never named, and never answers a `have`.
