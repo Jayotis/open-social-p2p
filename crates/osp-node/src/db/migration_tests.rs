@@ -159,6 +159,33 @@ fn a_new_database_has_the_recorded_schema() {
     );
 }
 
+/// The migrations alone leave the whole schema, before anything else
+/// `Db::open` does: the tag index is there, and SQLite, which checks every
+/// trigger and view of the database before it renames or drops a column,
+/// does both. Before the tag index was made by a migration it refused:
+/// two triggers named a table that wasn't there yet.
+#[test]
+fn the_migrations_alone_leave_a_whole_schema() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), MIGRATIONS.len() as i64);
+    let tag_index: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'post_tags')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(tag_index, "the migrations made no tag index");
+    conn.execute_batch(
+        "ALTER TABLE followers ADD COLUMN probe INTEGER;
+         ALTER TABLE followers RENAME COLUMN probe TO probed;
+         ALTER TABLE followers DROP COLUMN probed;",
+    )
+    .expect("a trigger or a view names something the migrations didn't make");
+}
+
 #[test]
 fn a_database_a_newer_build_updated_is_refused_unchanged() {
     let dir = tempfile::tempdir().unwrap();

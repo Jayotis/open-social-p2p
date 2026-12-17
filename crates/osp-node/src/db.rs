@@ -1871,6 +1871,15 @@ const MIGRATIONS: &[&str] = &[
     // The author's first spread went (the maintainer, 2026-12-15), and with
     // it the times her files were first posted.
     "DROP TABLE IF EXISTS community_first_posted;",
+    // The tag index, `post_tags` (ADR 0046), which the node built after
+    // its migrations until now. Two triggers above name it
+    // (`tags_due_on_reshare`, `tags_due_on_unshare`), and SQLite checks
+    // every trigger before it drops or renames a column or renames a
+    // table: a new database, not yet having the index, refused such a
+    // migration ("no such table: main.post_tags"). From here on the
+    // migrations leave the whole schema, and a later one may change a
+    // column. The work is this migration's step in `migrate`.
+    tags::TAG_INDEX_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -6478,26 +6487,34 @@ fn refuse_newer(conn: &Connection) -> Result<()> {
 }
 
 fn migrate(conn: &Connection) -> Result<()> {
-    run_migrations(conn, MIGRATIONS, |tx, version| {
-        // `declared_sizes` has had all its columns since 9, and every
-        // database gets there in the same call.
-        if version == 9 {
-            backfill_declared_sizes(tx)?;
-        }
-        if version == 17 {
-            backfill_refs(tx)?;
-        }
-        if version == 32 {
-            profiles::backfill_icons(tx)?;
-        }
-        if version == 35 {
-            backfill_declared_posts(tx)?;
-        }
-        if version == 72 {
-            community_standing::backfill_recognitions(tx)?;
-        }
-        Ok(())
-    })
+    run_migrations(conn, MIGRATIONS, migration_step)
+}
+
+/// What migration `version` does once its SQL ran, in its transaction.
+fn migration_step(tx: &rusqlite::Transaction<'_>, version: i64) -> Result<()> {
+    // `declared_sizes` has had all its columns since 9, and every
+    // database gets there in the same call.
+    if version == 9 {
+        backfill_declared_sizes(tx)?;
+    }
+    if version == 17 {
+        backfill_refs(tx)?;
+    }
+    if version == 32 {
+        profiles::backfill_icons(tx)?;
+    }
+    if version == 35 {
+        backfill_declared_posts(tx)?;
+    }
+    if version == 72 {
+        community_standing::backfill_recognitions(tx)?;
+    }
+    // Found by what it is, not by its number: a database without the tag
+    // index gets it, built from the posts stored.
+    if MIGRATIONS.get(version as usize - 1) == Some(&tags::TAG_INDEX_STEP) {
+        tags::make_tag_index(tx)?;
+    }
+    Ok(())
 }
 
 /// Runs the migrations of `list` the database hasn't had, each with what
@@ -9732,6 +9749,84 @@ pub(crate) mod tests {
         drop(db);
         let db = Db::open(&path).unwrap();
         assert_eq!(tag_rows(&db), kept);
+    }
+
+    /// Runs the migration that makes the tag index again, alone, on a
+    /// database every migration has run on: found by what it is, so the
+    /// migrations after it, if any, aren't run a second time.
+    fn run_the_tag_index_migration(conn: &Connection) {
+        let version = MIGRATIONS
+            .iter()
+            .position(|m| *m == tags::TAG_INDEX_STEP)
+            .expect("the migration that makes the tag index")
+            + 1;
+        conn.pragma_update(None, "user_version", version as i64 - 1)
+            .unwrap();
+        run_migrations(conn, &MIGRATIONS[..version], migration_step).unwrap();
+        conn.pragma_update(None, "user_version", MIGRATIONS.len() as i64)
+            .unwrap();
+    }
+
+    /// A database from before the tag index gets it from the migration
+    /// that makes it, not from the repair at open: built from the posts
+    /// stored, it holds what an index kept as posts came and went holds,
+    /// every tag in it is marked to look at, and the triggers that name it
+    /// work.
+    #[test]
+    fn the_tag_index_migration_builds_it_from_the_posts_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let (alice, jimmy, kim) = (
+            SecretKey::generate(),
+            SecretKey::generate(),
+            SecretKey::generate(),
+        );
+        let ore = store_note(&db, &alice, "@-gold @-tin ore", EARLIER);
+        store_note(&db, &alice, "no tag in this one", EARLIER);
+        let gone = store_note(&db, &jimmy, "@-gold gone", EARLIER);
+        let (delete, d) = signed_delete(&jimmy, gone);
+        db.apply_delete(&delete, &d, false, &alice.public())
+            .unwrap();
+        keep_opened_note(&db, &kim, "@-gold opened only", now_ms());
+        let kept = tag_rows(&db);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+
+        // As before the index: no table, nothing marked.
+        db.conn().execute_batch("DROP TABLE post_tags").unwrap();
+        clear_due(&db);
+        run_the_tag_index_migration(&db.conn());
+        assert_eq!(tag_rows(&db), kept);
+        assert_eq!(due(&db), ["gold", "tin"]);
+
+        // A reshare of the tagged post marks its tags, by the trigger.
+        clear_due(&db);
+        reshare_on(&db, &jimmy, ore, alice.public(), now_ms());
+        assert_eq!(due(&db), ["gold", "tin"]);
+    }
+
+    /// A database that has the tag index keeps it as it is through that
+    /// migration: a row only this index has stays, and nothing is marked
+    /// to look at again.
+    #[test]
+    fn the_tag_index_migration_leaves_an_index_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let alice = SecretKey::generate();
+        store_note(&db, &alice, "@-gold @-tin ore", EARLIER);
+        // Built again from the posts stored, this row would be gone.
+        db.conn()
+            .execute(
+                "INSERT INTO post_tags (tag, post, actor, published_ms, shown)
+                 VALUES ('only-here', 'a post', 'an actor', 1, 'Only-Here')",
+                [],
+            )
+            .unwrap();
+        let kept = tag_rows(&db);
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        clear_due(&db);
+        run_the_tag_index_migration(&db.conn());
+        assert_eq!(tag_rows(&db), kept);
+        assert!(due(&db).is_empty());
     }
 
     /// `key` reshares `post` (by `author`), signed `ms`.
