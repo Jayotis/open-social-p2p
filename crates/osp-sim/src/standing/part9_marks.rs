@@ -13,8 +13,11 @@
 //! verdicts. The vouchers' own facts (subject, issuer, date, basis) are the
 //! signed records', as [`Rules`] read them.
 //!
-//! **Same evidence** is the same membership-scope records at a day's end:
-//! one hash of their IDs in each node's day line.
+//! **Same evidence** is the same membership-scope records nodes pass on,
+//! at a day's end: one hash of their IDs in each node's day line. A
+//! subscriber's declaration and its withdrawal aren't in it. A node keeps
+//! those only from its own owner and serves them to nobody, so no two
+//! subscribers' nodes hold the same of them, and they grant nothing.
 //!
 //! Convergence is counted by voucher, since a voucher's verdict is what a
 //! view waits for: from when the node held it and every voucher its basis
@@ -306,7 +309,7 @@ impl Restarts {
     }
 }
 
-/// A difference between settled nodes holding the same records.
+/// A difference between settled nodes holding the same evidence.
 #[derive(Debug)]
 struct Difference {
     day: i64,
@@ -326,6 +329,11 @@ struct SameView {
     differences: Vec<Difference>,
     /// Each node and day that took part in a comparison.
     took_part: BTreeSet<(usize, i64)>,
+    /// Nodes online at a day's end, over the days.
+    online: usize,
+    /// Of those, the ones no other node of the community held the same
+    /// evidence as: compared with nobody.
+    alone: usize,
 }
 
 fn same_view(x: &Inputs, walks: &[Walks]) -> SameView {
@@ -333,76 +341,98 @@ fn same_view(x: &Inputs, walks: &[Walks]) -> SameView {
     for name in x.communities {
         let nodes = x.of(name);
         for day in 0..x.meta.days {
-            // The nodes online at the day's end, by the records they hold.
-            let mut groups: BTreeMap<&str, Vec<(usize, &DayLine)>> = BTreeMap::new();
-            for &n in &nodes {
-                let line = x
-                    .days
-                    .get(&x.nodes[n].name)
-                    .and_then(|d| d.iter().find(|l| l.day == day));
-                if let Some(line) = line
-                    && line.online
-                {
-                    groups
-                        .entry(line.scope_hash.as_str())
-                        .or_default()
-                        .push((n, line));
-                }
+            let lines: Vec<(usize, &DayLine)> = nodes
+                .iter()
+                .filter_map(|&n| {
+                    let line = x
+                        .days
+                        .get(&x.nodes[n].name)?
+                        .iter()
+                        .find(|l| l.day == day)?;
+                    line.online.then_some((n, line))
+                })
+                .collect();
+            s.day(day, name, &lines, |n, t| {
+                walks[n].pending_subjects(x.rules, t)
+            });
+        }
+    }
+    s
+}
+
+impl SameView {
+    /// One community's day's end: its nodes online, each with its line,
+    /// put together by the evidence they hold, and each such group's
+    /// settled views of each identity compared. `waiting(node, t)` is whom
+    /// the node holds an undecided voucher for at `t`.
+    fn day(
+        &mut self,
+        day: i64,
+        community: &'static str,
+        lines: &[(usize, &DayLine)],
+        waiting: impl Fn(usize, i64) -> BTreeSet<String>,
+    ) {
+        let mut groups: BTreeMap<&str, Vec<(usize, &DayLine)>> = BTreeMap::new();
+        for &(n, line) in lines {
+            groups
+                .entry(line.shared_hash.as_str())
+                .or_default()
+                .push((n, line));
+        }
+        for group in groups.into_values() {
+            self.online += group.len();
+            if group.len() < 2 {
+                self.alone += 1;
+                continue;
             }
-            for group in groups.into_values() {
-                if group.len() < 2 {
-                    continue;
-                }
-                let waiting: Vec<BTreeSet<String>> = group
-                    .iter()
-                    .map(|(n, line)| walks[*n].pending_subjects(x.rules, line.at_ms))
-                    .collect();
-                let identities: BTreeSet<&String> =
-                    group.iter().flat_map(|(_, l)| l.standing.keys()).collect();
-                for id in identities {
-                    let mut views: BTreeMap<View, Vec<usize>> = BTreeMap::new();
-                    for (k, (n, line)) in group.iter().enumerate() {
-                        let view = match line.standing.get(id) {
-                            None => no_row(),
-                            Some(text) => match Row::read(text) {
-                                None => {
-                                    s.unread += 1;
-                                    continue;
-                                }
-                                Some(row) if row.pending() => {
-                                    s.pending += 1;
-                                    continue;
-                                }
-                                Some(row) => row.view(),
-                            },
-                        };
-                        if waiting[k].contains(id) {
-                            s.pending += 1;
-                            continue;
-                        }
-                        views.entry(view).or_default().push(*n);
-                    }
-                    let settled: usize = views.values().map(Vec::len).sum();
-                    if settled < 2 {
+            let waiting: Vec<BTreeSet<String>> = group
+                .iter()
+                .map(|(n, line)| waiting(*n, line.at_ms))
+                .collect();
+            let identities: BTreeSet<&String> =
+                group.iter().flat_map(|(_, l)| l.standing.keys()).collect();
+            for id in identities {
+                let mut views: BTreeMap<View, Vec<usize>> = BTreeMap::new();
+                for (k, (n, line)) in group.iter().enumerate() {
+                    let view = match line.standing.get(id) {
+                        None => no_row(),
+                        Some(text) => match Row::read(text) {
+                            None => {
+                                self.unread += 1;
+                                continue;
+                            }
+                            Some(row) if row.pending() => {
+                                self.pending += 1;
+                                continue;
+                            }
+                            Some(row) => row.view(),
+                        },
+                    };
+                    if waiting[k].contains(id) {
+                        self.pending += 1;
                         continue;
                     }
-                    s.compared += settled * (settled - 1) / 2;
-                    for &n in views.values().flatten() {
-                        s.took_part.insert((n, day));
-                    }
-                    if views.len() > 1 {
-                        s.differences.push(Difference {
-                            day,
-                            community: name,
-                            identity: id.clone(),
-                            views: views.into_iter().collect(),
-                        });
-                    }
+                    views.entry(view).or_default().push(*n);
+                }
+                let settled: usize = views.values().map(Vec::len).sum();
+                if settled < 2 {
+                    continue;
+                }
+                self.compared += settled * (settled - 1) / 2;
+                for &n in views.values().flatten() {
+                    self.took_part.insert((n, day));
+                }
+                if views.len() > 1 {
+                    self.differences.push(Difference {
+                        day,
+                        community,
+                        identity: id.clone(),
+                        views: views.into_iter().collect(),
+                    });
                 }
             }
         }
     }
-    s
 }
 
 /// A row that gave what the node couldn't establish, or took it away for
@@ -898,7 +928,7 @@ pub fn same_answer(out: &mut String, x: &Inputs) {
     );
     let _ = writeln!(
         out,
-        "A node's view of someone is **pending** while its row says so, or while it holds a voucher for them, dated so that it would count, that its walk hasn't decided; **settled** otherwise. Two nodes hold the **same evidence** when their membership-scope records are the same at a day's end. What each node held and decided is rebuilt from its own log, and the vouchers' facts are the signed records'.\n"
+        "A node's view of someone is **pending** while its row says so, or while it holds a voucher for them, dated so that it would count, that its walk hasn't decided; **settled** otherwise. Two nodes hold the **same evidence** when the membership-scope records nodes pass on are the same at both at a day's end; a subscriber's own declaration isn't one of them, since it stays on its node and grants nothing. What each node held and decided is rebuilt from its own log, and the vouchers' facts are the signed records'.\n"
     );
 
     // What happened.
@@ -967,9 +997,11 @@ pub fn same_answer(out: &mut String, x: &Inputs) {
     let _ = writeln!(out, "| --- | --- | --- | --- |");
     let _ = writeln!(
         out,
-        "| Same view (settled) | {} pairs of settled views of one identity, at nodes with the same records at a day's end; {} views pending, left out{} | {} differences | {} |",
+        "| Same view (settled) | {} pairs of settled views of one identity, at nodes with the same evidence at a day's end; {} views pending, left out; of {} nodes online at a day's end, {} held evidence no other did{} | {} differences | {} |",
         same.compared,
         same.pending,
+        same.online,
+        same.alone,
         if same.unread > 0 {
             format!("; {} rows couldn't be read", same.unread)
         } else {
@@ -1342,6 +1374,63 @@ mod tests {
             no_row()
         );
         assert_eq!(Row::read("reader member"), None);
+    }
+
+    /// A node's day line: the evidence it holds and its rows.
+    fn line(evidence: &str, rows: &[(&str, &str)]) -> DayLine {
+        DayLine {
+            online: true,
+            at_ms: T0 + DAY_MS,
+            shared_hash: evidence.into(),
+            standing: rows
+                .iter()
+                .map(|(who, row)| ((*who).to_string(), (*row).to_string()))
+                .collect(),
+            ..DayLine::default()
+        }
+    }
+
+    #[test]
+    fn views_are_compared_among_nodes_holding_the_same_evidence() {
+        let member = "reader member Some(100) None false None";
+        let later = "reader member Some(200) None false None";
+        let pending = "subscriber pending None None false None";
+        let nobody = |_: usize, _: i64| BTreeSet::<String>::new();
+
+        // Kim and Bob hold the same evidence and agree on both people; Jo
+        // holds other evidence, so her different view isn't a difference.
+        let kim = line("e1", &[("ann", member), ("ben", member)]);
+        let bob = line("e1", &[("ann", member), ("ben", member)]);
+        let jo = line("e2", &[("ann", later)]);
+        let mut s = SameView::default();
+        s.day(0, "Gardeners", &[(0, &kim), (1, &bob), (2, &jo)], nobody);
+        assert_eq!((s.compared, s.differences.len()), (2, 0));
+        assert_eq!((s.online, s.alone, s.pending), (3, 1, 0));
+        assert_eq!(s.took_part, BTreeSet::from([(0, 0), (1, 0)]));
+
+        // The same evidence and another answer is a difference: a later
+        // end at Bob, and a row Bob lacks.
+        let bob = line("e1", &[("ann", later)]);
+        let mut s = SameView::default();
+        s.day(3, "Gardeners", &[(0, &kim), (1, &bob)], nobody);
+        assert_eq!(s.compared, 2);
+        let differ: Vec<&str> = s.differences.iter().map(|d| d.identity.as_str()).collect();
+        assert_eq!(differ, ["ann", "ben"]);
+        assert_eq!(s.differences[0].day, 3);
+
+        // A view pending isn't compared, by its row or by a voucher the
+        // node's walk hasn't decided.
+        let bob = line("e1", &[("ann", pending), ("ben", later)]);
+        let mut s = SameView::default();
+        s.day(0, "Gardeners", &[(0, &kim), (1, &bob)], |n, _| {
+            if n == 0 {
+                BTreeSet::from(["ben".to_string()])
+            } else {
+                BTreeSet::new()
+            }
+        });
+        assert_eq!((s.compared, s.pending, s.differences.len()), (0, 2, 0));
+        assert!(s.took_part.is_empty());
     }
 
     #[test]

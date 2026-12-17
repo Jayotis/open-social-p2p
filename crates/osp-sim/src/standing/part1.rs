@@ -555,6 +555,8 @@ impl World {
                 standing: node.community_standing_rows(&id)?,
                 scope_records: held.scope_records,
                 scope_hash: held.scope_hash,
+                shared_records: held.shared_records,
+                shared_hash: held.shared_hash,
                 kinds: held.kinds,
                 diag: diag.since(&m.diag_at),
                 disk_bytes: dir_bytes(&m.peer.home),
@@ -986,7 +988,7 @@ fn report(dir: &Path) -> Result<String> {
     let _ = writeln!(out, "\n## What the nodes derived (not a mark)\n");
     let _ = writeln!(
         out,
-        "Each day's end: members a Reader or above at their own node, of those started; and how many different sets of membership-scope records the community's nodes online held.\n"
+        "Each day's end: members a Reader or above at their own node, of those started; and how many different sets of the membership-scope records nodes pass on the community's nodes online held. A subscriber's own declaration isn't in them: it stays on its node, so every node's whole set differs from every other's.\n"
     );
     let _ = writeln!(
         out,
@@ -1007,7 +1009,7 @@ fn report(dir: &Path) -> Result<String> {
                     readers += 1;
                 }
                 if line.online {
-                    sets.insert(line.scope_hash.clone());
+                    sets.insert(line.shared_hash.clone());
                 }
             }
             cells.push(format!("{readers} of {started}"));
