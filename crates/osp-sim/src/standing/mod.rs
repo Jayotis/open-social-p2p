@@ -49,6 +49,9 @@
 //!   Part 7's third case is part 1's Philosophy and one node binding five
 //!   identities, read beside the same Philosophy with five nodes of their
 //!   own, both run from `part1`; `part7_marks`, its mark and report.
+//!   Part 3's is part 1's Philosophy with Kim, Sam and Jo carried one of
+//!   five ways, a run each, from `part1`; `part3_marks`, its report, with
+//!   the other ways' runs beside it.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 //! - `derive`: part 11's last measure, run apart from the worlds: a
@@ -64,6 +67,7 @@ mod part10_marks;
 mod part12_marks;
 mod part1_marks;
 mod part2_marks;
+mod part3_marks;
 mod part6_marks;
 mod part7_marks;
 mod part8_marks;
