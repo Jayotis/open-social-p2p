@@ -167,17 +167,14 @@ pub struct SimSettings {
     /// How long things take among machines (ADR 0015's step 3). The
     /// simulator and tests run them faster.
     pub meeting: MeetingTimes,
-    /// How long a viewing endpoint takes new requests, and longest it lives
-    /// (ADR 0024). Tests shorten them.
+    /// How long a viewing endpoint takes new requests (ADR 0024). Tests
+    /// shorten it.
     pub viewing_reuse: Duration,
-    pub viewing_life: Duration,
     /// How often a directory checks again a listed resharer's copy (ADR
     /// 0025). Tests shorten it.
     pub reshare_recheck_every: Duration,
     /// Most hosting reshares of one post a directory lists. Tests lower it.
     pub max_hosting_reshares: usize,
-    /// Most of those from people listed for less than `new_name_for`.
-    pub max_new_name_hosts: usize,
     /// How long someone is listed before a hosting reshare of theirs can be
     /// marked, and how long they count as a new name (ADR 0025). Tests
     /// shorten them.
@@ -224,12 +221,9 @@ pub struct SimSettings {
     /// Starting values the small worlds choose.
     pub community_short_wait: Duration,
     pub community_short_waits: u32,
-    /// A newcomer's first fill (ADR 0047, amended 2026-12-10): how many
-    /// peers are asked about a file before what they said counts. A file
-    /// asked of fewer is unknown, not scarce. 4.6's spec sets it.
-    pub community_fill_peers: usize,
-    /// How much of the node's online time after subscribing its first fill
-    /// may take, at most. 4.6's spec sets it.
+    /// A newcomer's first fill (ADR 0047, amended 2026-12-10): how much of
+    /// the node's online time after subscribing it may take, at most. 4.6's
+    /// spec sets it.
     pub community_fill_for: Duration,
     /// Whether a subscriber's node sends hosting notifications and asks a
     /// busy author's node `who_hosts` (ADR 0047, part E). On, as built; off
@@ -357,10 +351,8 @@ impl Default for SimSettings {
             greets_back_per_hour: directory::MAX_GREETS_BACK_PER_HOUR,
             meeting: MeetingTimes::default(),
             viewing_reuse: viewing::REUSE_FOR,
-            viewing_life: viewing::MAX_LIFE,
             reshare_recheck_every: directory::RESHARE_RECHECK_EVERY,
             max_hosting_reshares: directory::MAX_HOSTING_RESHARES,
-            max_new_name_hosts: directory::MAX_NEW_NAME_HOSTS,
             hosting_after_listed: directory::HOSTING_AFTER_LISTED,
             new_name_for: directory::NEW_NAME_FOR,
             groups_every: crate::groups::PASS_EVERY,
@@ -374,7 +366,6 @@ impl Default for SimSettings {
             community_file_wait_cap: crate::community_file_wait::FILE_WAIT_CAP,
             community_short_wait: crate::community_file_wait::SHORT_WAIT,
             community_short_waits: crate::community_file_wait::SHORT_WAITS,
-            community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
             community_hosting_notes: true,
             community_announce: true,
@@ -1039,7 +1030,7 @@ impl Node {
             busy: Default::default(),
             introductions: Default::default(),
             hops: tokio::sync::watch::Sender::new(hops),
-            viewing: Viewing::new(sim.viewing_reuse, sim.viewing_life).counting(viewing_traffic),
+            viewing: Viewing::new(sim.viewing_reuse, viewing::MAX_LIFE).counting(viewing_traffic),
             gathering: tokio::sync::Mutex::new(()),
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),

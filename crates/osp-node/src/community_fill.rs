@@ -7,7 +7,7 @@
 //! `have` turns the timed survey had), about up to 256 files each: files
 //! not yet asked of that peer, those already asked of the most peers
 //! first, so files become known a few at a time. A file counts once
-//! `SimSettings::community_fill_peers` peers were asked about it; before
+//! `FILL_PEERS` peers were asked about it; before
 //! that it's unknown, not scarce, and isn't fetched for the fill. A node
 //! with fewer peers asks each of them, each hourly, and its files stay
 //! unknown until new peers join its circle and are asked in turn. The
@@ -47,8 +47,8 @@ use crate::{
     node::Core,
 };
 
-/// Peers a file is asked of before what they said counts (provisional;
-/// 4.6's spec sets it).
+/// Peers a file is asked of before what they said counts: a file asked of
+/// fewer is unknown, not scarce (provisional; 4.6's spec sets it).
 pub(crate) const FILL_PEERS: usize = 3;
 /// Most online time a first fill takes (provisional; 4.6's spec sets it).
 pub(crate) const FILL_FOR: Duration = Duration::from_secs(48 * 60 * 60);
@@ -74,7 +74,7 @@ impl Core {
     /// The fill's need, and the earliest publishing time of a new post.
     fn fill_bounds(&self) -> (usize, i64) {
         (
-            self.sim.community_fill_peers.max(1),
+            FILL_PEERS,
             now_ms() - self.sim.community_new_for.as_millis() as i64,
         )
     }
