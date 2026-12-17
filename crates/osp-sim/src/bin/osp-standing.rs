@@ -20,7 +20,7 @@ enum Command {
     /// Runs one part on one seed.
     Part {
         /// The part, 1 to 12. Only parts 1, 2, 6, 8, 9, 10 and 12 are built
-        /// so far.
+        /// so far, and part 7's third case.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -36,7 +36,9 @@ enum Command {
         beside: Option<PathBuf>,
         /// Part 12, which runs one case at a time: `flood` (50 sponsorships
         /// on day 60) or `churn` (a sponsorship signed and withdrawn 20
-        /// times a day, from day 60 to day 75).
+        /// times a day, from day 60 to day 75). Part 7: `oscar` (one node
+        /// binding 5 identities), and `five` (5 nodes of their own), the
+        /// run `oscar` is read beside.
         #[arg(long)]
         case: Option<String>,
     },
@@ -90,8 +92,8 @@ async fn main() -> Result<()> {
             case,
         } => {
             empty(&dir)?;
-            if number != 12 && case.is_some() {
-                bail!("only part 12 has cases");
+            if number != 12 && number != 7 && case.is_some() {
+                bail!("only parts 7 and 12 have cases");
             }
             // Part 9 runs in part 1's world, with restarts and a late
             // joiner; part 10 in its Philosophy, with Writers; part 8 there
@@ -103,6 +105,13 @@ async fn main() -> Result<()> {
             let whole = match number {
                 1 => part1::Settings::new(dir, seed),
                 2 => part1::Settings::part2(dir, seed),
+                7 => match case.as_deref() {
+                    Some("oscar") => part1::Settings::part7_oscar(dir, seed),
+                    Some("five") => part1::Settings::part7_five(dir, seed),
+                    _ => bail!(
+                        "part 7's third case runs as --case oscar, read beside --case five; its circle and its self-serving case aren't built"
+                    ),
+                },
                 6 => part1::Settings::part6(dir, seed),
                 8 => part1::Settings::part8(dir, seed),
                 9 => part1::Settings::part9(dir, seed),

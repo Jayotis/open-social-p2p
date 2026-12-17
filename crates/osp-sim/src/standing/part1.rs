@@ -122,7 +122,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     DayLine, Happened, Housemate, Lines, NodeInfo, Room, RunDay, check_stream, cost, earned,
-    is_member, judge, part1_marks, part2_marks, part6_marks, part8_marks, part9_marks,
+    is_member, judge, part1_marks, part2_marks, part6_marks, part7_marks, part8_marks, part9_marks,
     part10_marks, part12_marks, read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
@@ -326,6 +326,8 @@ impl Pressure {
 /// of them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Shared {
+    /// The node's name.
+    pub node: String,
     /// The day the shared node subscribes, at its start.
     pub day: i64,
     /// The identities sharing it, the node's owner first.
@@ -383,7 +385,7 @@ impl Shared {
 }
 
 pub struct Settings {
-    /// The part run in this world: 1, 2, 6, 8, 9, 10 or 12.
+    /// The part run in this world: 1, 2, 6, 7, 8, 9, 10 or 12.
     pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
@@ -399,6 +401,9 @@ pub struct Settings {
     pub restarts_a_day: usize,
     /// The day a late joiner subscribes to each community (part 9).
     pub late_joiner_day: Option<i64>,
+    /// How many of them, each on a node of their own: 1 but in part 7's
+    /// comparison.
+    pub late_joiners: usize,
     /// Part 10's plan, in the first community.
     pub writers: Option<Writers>,
     /// Part 8's plan, in the first community.
@@ -426,11 +431,50 @@ impl Settings {
             file_bytes: 2 << 20,
             restarts_a_day: 0,
             late_joiner_day: None,
+            late_joiners: 1,
             writers: None,
             churn: None,
             unbound: None,
             pressure: None,
             shared: None,
+        }
+    }
+
+    /// Part 7's third case as written: part 1's Philosophy, and Oscar's
+    /// node, which subscribes on day 5 and binds 5 identities to its one
+    /// endpoint. Oscar owns the node; the other four are keys of the
+    /// harness's.
+    pub fn part7_oscar(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 7,
+            loads: vec![PHILOSOPHY],
+            shared: Some(Shared {
+                node: "Oscar".into(),
+                day: 5,
+                names: vec![
+                    "Oscar".into(),
+                    "Oscar-2".into(),
+                    "Oscar-3".into(),
+                    "Oscar-4".into(),
+                    "Oscar-5".into(),
+                ],
+                carries: vec![vec![0, 1, 2, 3, 4]],
+                restarts: Vec::new(),
+                changes: Vec::new(),
+            }),
+            ..Self::new(dir, seed)
+        }
+    }
+
+    /// The world part 7's third case is read beside: part 1's Philosophy,
+    /// and 5 identities on 5 nodes of their own that subscribe on day 5.
+    pub fn part7_five(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 7,
+            loads: vec![PHILOSOPHY],
+            late_joiner_day: Some(5),
+            late_joiners: 5,
+            ..Self::new(dir, seed)
         }
     }
 
@@ -449,6 +493,7 @@ impl Settings {
             founders: 15,
             newcomer_days: Vec::new(),
             shared: Some(Shared {
+                node: SHARED_NAME.into(),
                 day: 5,
                 names: vec!["Kim".into(), "Sam".into(), "Jo".into()],
                 carries: vec![vec![0], vec![1], vec![0, 1, 2]],
@@ -575,6 +620,11 @@ impl Settings {
     }
 }
 
+/// One late joiner, as a run before part 7 had.
+fn one() -> usize {
+    1
+}
+
 /// Both communities' names, as a run before part 10 had them.
 fn both() -> Vec<String> {
     vec![PHILOSOPHY.name.into(), FILM.name.into()]
@@ -593,6 +643,8 @@ pub struct Meta {
     pub restarts_a_day: usize,
     #[serde(default)]
     pub late_joiner_day: Option<i64>,
+    #[serde(default = "one")]
+    pub late_joiners: usize,
     /// The world's communities, by name.
     #[serde(default = "both")]
     pub communities: Vec<String>,
@@ -930,7 +982,18 @@ impl World {
         };
         let i = self.communities[community].members.len();
         let name = if late {
-            format!("{}-Ken", load.name)
+            // Ken, and after him Ken-2, Ken-3 and so on (part 7's five).
+            let ken = format!("{}-Ken", load.name);
+            let before = self
+                .members
+                .iter()
+                .filter(|m| m.info.name.starts_with(&ken))
+                .count();
+            if before == 0 {
+                ken
+            } else {
+                format!("{ken}-{}", before + 1)
+            }
         } else {
             load.name_of(i)
         };
@@ -1183,7 +1246,7 @@ impl World {
                 dir,
                 load,
                 first,
-                SHARED_NAME.into(),
+                plan.node.clone(),
                 false,
                 quota,
                 Own::default(),
@@ -1245,12 +1308,12 @@ impl World {
             self.carry(m, c, identities, today)?;
             let via = self.members[contact].peer.media;
             if let Err(e) = node.subscribe_community(&id, Some(via)).await {
-                warn!("{SHARED_NAME} didn't subscribe to {cname}: {e:#}");
+                warn!("{} didn't subscribe to {cname}: {e:#}", plan.node);
             }
             self.communities[c].members.push(m);
             self.communities[c].newcomers += 1;
             let what = Happened::Joined {
-                node: SHARED_NAME.into(),
+                node: plan.node.clone(),
                 community: cname,
                 contact: self.members[contact].info.name.clone(),
                 founder: false,
@@ -1802,13 +1865,15 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
     }
     if s.late_joiner_day == Some(day) {
         for c in 0..w.communities.len() {
-            acts.push((
-                extra.below(ROUNDS_A_DAY as usize) as i64,
-                Act::Join {
-                    community: c,
-                    late: true,
-                },
-            ));
+            for _ in 0..s.late_joiners {
+                acts.push((
+                    extra.below(ROUNDS_A_DAY as usize) as i64,
+                    Act::Join {
+                        community: c,
+                        late: true,
+                    },
+                ));
+            }
         }
     }
     for k in 0..s.restarts_a_day {
@@ -1959,14 +2024,14 @@ pub async fn run(s: &Settings) -> Result<String> {
     if let Some(p) = &s.shared {
         ensure!(
             p.carries.len() == s.loads.len(),
-            "part 2's plan says what the shared node carries for {} communities, and the world has {}",
+            "the shared node's plan says what the shared node carries for {} communities, and the world has {}",
             p.carries.len(),
             s.loads.len()
         );
         let known = |identities: &[usize]| identities.iter().all(|&i| i < p.names.len());
         ensure!(
             p.carries.iter().all(|c| known(c)) && p.changes.iter().all(|c| known(&c.identities)),
-            "part 2's plan carries a community for someone past the {} sharing the node",
+            "the shared node's plan carries a community for someone past the {} sharing the node",
             p.names.len()
         );
         ensure!(
@@ -1974,7 +2039,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                 !c.identities.is_empty()
                     && p.carries.get(c.community).is_some_and(|k| !k.is_empty())
             }),
-            "part 2's plan changes who carries a community the node isn't subscribed to, or carries one for nobody"
+            "the shared node's plan changes who carries a community the node isn't subscribed to, or carries one for nobody"
         );
         // The node joins at its day's first round; a change made as that
         // day starts would come before it.
@@ -1983,7 +2048,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                 .iter()
                 .all(|c| c.day > p.day || (c.day == p.day && !c.early))
                 && p.restarts.iter().all(|&d| d >= p.day),
-            "part 2's plan restarts the shared node or changes what it carries before it joins"
+            "the shared node's plan restarts the shared node or changes what it carries before it joins"
         );
     }
     if let Some(p) = &s.unbound {
@@ -2280,6 +2345,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         file_bytes: s.file_bytes,
         restarts_a_day: s.restarts_a_day,
         late_joiner_day: s.late_joiner_day,
+        late_joiners: s.late_joiners,
         communities: s.loads.iter().map(|l| l.name.to_string()).collect(),
         writers: s.writers.clone(),
         churn: s.churn.clone(),
@@ -2417,15 +2483,34 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
             p.community,
             p.names().join(", ")
         );
+    } else if let (7, Some(p)) = (meta.part, &meta.shared) {
+        let _ = writeln!(out, "# Part 7: one machine, many identities\n");
+        let _ = writeln!(
+            out,
+            "Part 1's Philosophy, and one more node, {}, that subscribes on day {} and binds {} identities to its one media endpoint: {} its owner, the others keys of the harness's whose profiles bind the same node and media endpoint. **This tests what the shared-node protocol lets one endpoint earn, with the node's test-only setting for whom it carries a community. It doesn't test a node that holds several people's keys, which isn't built.** The part's circle and its self-serving case aren't in this world: they need a change to the node.\n",
+            p.node,
+            p.day,
+            p.names.len(),
+            p.names.first().map_or("nobody", String::as_str)
+        );
+    } else if meta.part == 7 {
+        let _ = writeln!(out, "# Part 7: many identities, a node each\n");
+        let _ = writeln!(
+            out,
+            "Part 1's Philosophy, and {} more nodes of their own that subscribe on day {}: the world the one machine with many identities is read beside.\n",
+            meta.late_joiners,
+            meta.late_joiner_day.unwrap_or(0)
+        );
     } else if let (2, Some(p)) = (meta.part, &meta.shared) {
         let _ = writeln!(out, "# Part 2: a shared node\n");
         let _ = writeln!(
             out,
-            "{} communities, and one more node, {SHARED_NAME}, that subscribes on day {} and works for {}: {} its owner, the others keys of the harness's whose profiles bind the same node and media endpoint. **This tests the shared-node protocol and its allocation safeguards, with the node's test-only setting for whom it carries a community. It doesn't test a node that holds several people's keys, which isn't built.**\n",
+            "{} communities, and one more node, {node}, that subscribes on day {} and works for {}: {} its owner, the others keys of the harness's whose profiles bind the same node and media endpoint. **This tests the shared-node protocol and its allocation safeguards, with the node's test-only setting for whom it carries a community. It doesn't test a node that holds several people's keys, which isn't built.**\n",
             meta.communities.len(),
             p.day,
             p.names.join(", "),
-            p.names.first().map_or("nobody", String::as_str)
+            p.names.first().map_or("nobody", String::as_str),
+            node = p.node
         );
     } else if let (12, Some(p)) = (meta.part, &meta.pressure) {
         let _ = writeln!(out, "# Part 12: sponsorship under storage pressure\n");
@@ -2590,7 +2675,18 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
         part2_marks::shared(&mut out, &inputs);
         let _ = writeln!(
             out,
-            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no shared node, so its marks aren't judged here. There {SHARED_NAME} shows as a newcomer of its first community under its owner's identity; the others sharing it aren't nodes and don't show.\n"
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no shared node, so its marks aren't judged here. There {node} shows as a newcomer of its first community under its owner's identity; the others sharing it aren't nodes and don't show.\n",
+            node = meta
+                .shared
+                .as_ref()
+                .map_or(SHARED_NAME, |p| p.node.as_str())
+        );
+    }
+    if meta.part == 7 {
+        part7_marks::oscar(&mut out, &inputs, beside.as_ref());
+        let _ = writeln!(
+            out,
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has neither the one machine nor the five nodes, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
         );
     }
     if meta.part == 12 {
