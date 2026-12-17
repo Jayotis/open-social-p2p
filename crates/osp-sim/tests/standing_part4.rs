@@ -9,7 +9,7 @@
 //! endpoint serves anyone on day 3, so that a receiver holds its
 //! assignment to be asked again, depends on the run. If it does, the
 //! changed answer reaches that receiver's node alone, which takes it as a
-//! conflict at the time it was given: every day it held through the
+//! conflict in the round it was given: every day it held through the
 //! shared endpoint goes, nothing from it is credited there after, and no
 //! other node finds a conflict. If it doesn't, the report says the case
 //! wasn't done. The report is the same made again from the files. It
@@ -111,11 +111,19 @@ async fn a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_th
             fixed,
             named,
             at_ms,
+            round_end_ms,
             ..
-        } => Some((receiver.clone(), *day, fixed.clone(), named.clone(), *at_ms)),
+        } => Some((
+            receiver.clone(),
+            *day,
+            fixed.clone(),
+            named.clone(),
+            *at_ms,
+            *round_end_ms,
+        )),
         _ => None,
     });
-    let Some((receiver, day, fixed, named, at_ms)) = changed else {
+    let Some((receiver, day, fixed, named, at_ms, round_end_ms)) = changed else {
         assert!(report.contains("**Not done:**"), "{report}");
         return;
     };
@@ -131,7 +139,9 @@ async fn a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_th
     assert_ne!(receiver, "Kim-2");
 
     // At the receiver's node: the day's worker first, then the conflict,
-    // when the changed answer was given.
+    // in the round the changed answer was given. The endpoint gives it and
+    // the receiver takes it each reading the clock, so not at the same
+    // millisecond.
     let media = &nodes[shared].media;
     let bob = node(&receiver);
     let taken: Vec<(String, TakenAs, i64)> = events[bob]
@@ -157,9 +167,9 @@ async fn a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_th
         "{taken:?}"
     );
     assert!(
-        taken
-            .iter()
-            .any(|(w, t, at)| *w == named && *t == TakenAs::Conflict && *at == at_ms),
+        taken.iter().any(|(w, t, at)| *w == named
+            && *t == TakenAs::Conflict
+            && (at_ms..=round_end_ms).contains(at)),
         "{taken:?}"
     );
     // No other node took the changed answer, or found any conflict.

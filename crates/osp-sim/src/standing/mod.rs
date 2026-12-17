@@ -262,7 +262,8 @@ pub enum Happened {
     },
     /// Part 4: `node`'s endpoint answered `receiver`'s question about the
     /// UTC day `day` naming `named`, as a key, where the day's worker it had
-    /// fixed is `fixed`.
+    /// fixed is `fixed`: at `at_ms`, in the receiver's round alone, which
+    /// ended at `round_end_ms`.
     ChangedAnswer {
         node: String,
         receiver: String,
@@ -270,6 +271,7 @@ pub enum Happened {
         fixed: String,
         named: String,
         at_ms: i64,
+        round_end_ms: i64,
     },
     /// Something a part's plan had `node` do to `about`, that it couldn't.
     NotDone {

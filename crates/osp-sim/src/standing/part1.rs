@@ -2057,6 +2057,7 @@ impl World {
                 fixed: c.fixed.to_string(),
                 named: c.named.to_string(),
                 at_ms,
+                round_end_ms: osp_proto::clock::now_ms(),
             };
             return self.log(what);
         }

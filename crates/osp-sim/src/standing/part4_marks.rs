@@ -40,7 +40,10 @@ struct Answer<'a> {
     day: i64,
     fixed: &'a str,
     named: &'a str,
+    /// When the shared endpoint gave it, and when the receiver's round
+    /// alone, the one it was given in, ended.
     at_ms: i64,
+    round_end_ms: i64,
 }
 
 /// "yes" or "**no**".
@@ -159,6 +162,7 @@ pub fn changed(out: &mut String, x: &Inputs) {
                 fixed,
                 named,
                 at_ms,
+                round_end_ms,
             } => {
                 if let (Some(node), Some(receiver)) = (index(node), index(receiver)) {
                     answer = Some(Answer {
@@ -168,6 +172,7 @@ pub fn changed(out: &mut String, x: &Inputs) {
                         fixed,
                         named,
                         at_ms: *at_ms,
+                        round_end_ms: *round_end_ms,
                     });
                 }
             }
@@ -358,18 +363,28 @@ pub fn changed(out: &mut String, x: &Inputs) {
             .count();
     }
 
+    // "At the time the second answer is taken": the endpoint gives it and
+    // Bob's node takes it, each reading the clock itself, so it's met if
+    // the conflict is recorded in the round the answer was given.
+    let in_round = (a.at_ms..=a.round_end_ms).contains(&found_ms);
     let _ = writeln!(out, "| Case | Mark | Here | Met |");
     let _ = writeln!(out, "| --- | --- | --- | --- |");
     let _ = writeln!(
         out,
         "| Found | {bob}'s node records the conflict at the time the second answer is taken | on day {:.2}, {} | {} |",
         x.day_of(found_ms),
-        if found_ms == a.at_ms {
-            "when the answer was given".to_string()
+        if in_round {
+            format!(
+                "in the round the answer was given, {} ms after it",
+                found_ms - a.at_ms
+            )
         } else {
-            format!("{} s from the answer", (found_ms - a.at_ms) / 1000)
+            format!(
+                "{} s from the answer, outside the round it was given",
+                (found_ms - a.at_ms) / 1000
+            )
         },
-        met(found_ms == a.at_ms)
+        met(in_round)
     );
     let _ = writeln!(
         out,
