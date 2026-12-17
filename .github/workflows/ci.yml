@@ -166,14 +166,15 @@ jobs:
 
   standing-worlds:
     # The small worlds of stage 5's measured run (`osp-sim`'s `standing*`
-    # test programs): each runs real nodes for days of test clock, 1 to 19
+    # test programs): each runs real nodes for days of test clock, 1 to 22
     # minutes on a shard beside the other tests (2026-12-17), and together
-    # they made the slowest shard 20 to 30 minutes. Here on 2 runners of
+    # they made the slowest shard 20 to 30 minutes. Here on 3 runners of
     # their own, the same tests the shards ran before; the shards leave them
-    # out. The second runner takes the five named, 5 to 17 minutes each on
-    # one runner together (2026-12-17); the first part 6's, the longest at
-    # 21, beside every other, so a new program lands there with cores to
-    # spare. (Split by count, nextest put all of them on the first runner.)
+    # out. Four worlds at once on one runner slow each other (five took 21
+    # minutes, 2026-12-17), so each runner gets about the same minutes: the
+    # second parts 2, 6 and 10, the third part 7's three worlds and part 8,
+    # and the first every other, so a new program lands there. (Split by
+    # count, nextest put all of them on the first runner.)
     name: standing-worlds (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -187,17 +188,17 @@ jobs:
             worlds: >-
               binary_id(/^osp-sim::standing/)
               and not (binary_id(=osp-sim::standing_part2)
-              | binary_id(=osp-sim::standing_part7)
-              | binary_id(=osp-sim::standing_part8)
-              | binary_id(=osp-sim::standing_part9)
-              | binary_id(=osp-sim::standing_part10))
+              | binary_id(=osp-sim::standing_part6)
+              | binary_id(=osp-sim::standing_part10)
+              | binary_id(/^osp-sim::standing_part[78]/))
           - shard: 2
             worlds: >-
               binary_id(=osp-sim::standing_part2)
-              | binary_id(=osp-sim::standing_part7)
-              | binary_id(=osp-sim::standing_part8)
-              | binary_id(=osp-sim::standing_part9)
+              | binary_id(=osp-sim::standing_part6)
               | binary_id(=osp-sim::standing_part10)
+          - shard: 3
+            worlds: >-
+              binary_id(/^osp-sim::standing_part[78]/)
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
