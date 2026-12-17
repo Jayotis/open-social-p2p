@@ -273,17 +273,6 @@ The node's own values. Those marked provisional were starting values the runs we
 
 Everything here is compiled into the node and reached only through a test setting (`SimSettings`). None of it runs on a node as shipped.
 
-### Kept from the design tried first
-
-Stage 4 was first built as scarcity first: every subscriber counted every file's copies and kept the scarce ones. The amendment of 2026-12-10 moved that purpose to stage 9b. The maintainer approved its removal on 2026-12-16, for after stage 4.6's acceptance ([below](#consolidation-decisions)). Until then the code stays:
-
-- the timed survey of copies, the estimating piece checks and fetching the scarcest first;
-- checked, delayed releases and the target of 3 confirmed copies;
-- the scarcity variants B to E of [ADR 0051](decisions/0051-scarcity-investigate-copy-release.md), none chosen;
-- the claim hold.
-
-Stage 9b isn't committed to bringing any of it back: preservation's design is decided on its own when that stage comes (the maintainer, 2026-12-10; in the [build plan](42-p12-build-plan.md#stage-9b--community-preservation-added-2026-12-10-a-new-adr) since 2026-12-16).
-
 ### Experiments, not decided
 
 | Mechanism | What it does | Status |
@@ -298,7 +287,19 @@ Switches that turn a kept mechanism off, or bring back what it replaced, so a ru
 
 ### Removed
 
-The author's first spread (a copy schedule and a share of her node's places for her newest files) was built on 2026-12-13 and removed on 2026-12-15: uncapped it changed nothing, and capped it traded delivery for her part.
+**The design tried first.** Stage 4 was first built as scarcity first: every subscriber counted every file's copies and kept the scarce ones. The amendment of 2026-12-10 moved that purpose to stage 9b, and the maintainer approved the code's removal on 2026-12-16, for after stage 4.6's acceptance ([below](#consolidation-decisions)). Gone from the node:
+
+- the timed survey of copies, the estimating piece checks and fetching the scarcest first;
+- checked, delayed releases and the target of 3 confirmed copies;
+- the scarcity variants B to E of [ADR 0051](decisions/0051-scarcity-investigate-copy-release.md), none chosen;
+- the claim hold;
+- the count of "files under the target" in the list of subscriptions.
+
+What ordinary distribution also uses stayed: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The code as it was is kept under the tag `archive/pre-consolidation`, with the simulator worlds and tests that ran it, so the runs in [the results](testing/p12-hosting.md) that name its settings can be made again from there.
+
+Stage 9b isn't committed to bringing any of it back: preservation's design is decided on its own when that stage comes (the maintainer, 2026-12-10; in the [build plan](42-p12-build-plan.md#stage-9b--community-preservation-added-2026-12-10-a-new-adr) since 2026-12-16).
+
+**The author's first spread** (a copy schedule and a share of her node's places for her newest files) was built on 2026-12-13 and removed on 2026-12-15: uncapped it changed nothing, and capped it traded delivery for her part.
 
 ## Not in stage 4
 
@@ -332,7 +333,7 @@ Stage 4.6 is to close with a smaller implementation, not another investigation. 
 
 | What | Decision | Waits on |
 | --- | --- | --- |
-| The [design tried first](#kept-from-the-design-tried-first): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Stage 4.6's acceptance |
+| The [design tried first](#removed): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Stage 4.6's acceptance |
 | The per-file upload limit, and a holder's own first spread | Removed, unless the run at 1,000 shows a need for a per-file limit. The tests that use the limit only to make a node busy keep what they check, by another way. | The review of that run |
 | The [controls for comparisons](#controls-for-comparisons): holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | Removed once the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept. | Those results' acceptance |
 | The author's help | **Open.** It stays only for a meaningful operational benefit, one that justifies what it adds in protocol, database, verification and privacy. A marginal improvement isn't enough ([below](#what-settles-each-conditional-removal)). | The two further seeds at 250 |
