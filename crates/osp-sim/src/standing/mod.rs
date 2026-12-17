@@ -48,8 +48,12 @@
 //!   three identities, run from `part1` too; `part2_marks`, its marks.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
+//! - `derive`: part 11's last measure, run apart from the worlds: a
+//!   generated chain of vouchers, one node that keeps up with it and one
+//!   that derives it from the first's records.
 
 mod cost;
+pub mod derive;
 pub mod earned;
 pub mod judge;
 pub mod part1;

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use osp_sim::standing::part1;
+use osp_sim::standing::{derive, part1};
 
 #[derive(Parser)]
 #[command(version)]
@@ -47,6 +47,21 @@ enum Command {
         /// Part 6: the directory of a part 1 run on the same seed.
         #[arg(long)]
         beside: Option<PathBuf>,
+    },
+    /// Part 11's last measure, run apart from the worlds, on the machine
+    /// the times are wanted for: generates a community's chain of
+    /// vouchers, has one node keep up with it and a second derive it from
+    /// the first's records.
+    Derive {
+        #[arg(long)]
+        seed: u64,
+        /// An empty directory for the two nodes' homes and the report.
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 1000)]
+        members: usize,
+        #[arg(long, default_value_t = 120)]
+        days: i64,
     },
 }
 
@@ -110,6 +125,20 @@ async fn main() -> Result<()> {
         }
         Command::Table { dir, beside } => {
             println!("{}", part1::table_beside(&dir, beside.as_deref())?);
+        }
+        Command::Derive {
+            seed,
+            dir,
+            members,
+            days,
+        } => {
+            empty(&dir)?;
+            let plan = derive::Plan {
+                members,
+                days,
+                ..derive::Plan::new(seed)
+            };
+            println!("{}", derive::run(&dir, &plan).await?.report);
         }
     }
     Ok(())
