@@ -273,6 +273,23 @@ pub enum Happened {
         at_ms: i64,
         round_end_ms: i64,
     },
+    /// A membership voucher `by`'s node signed though its own rules
+    /// wouldn't (part 8): a withdrawn member's (Mallory's) once she has
+    /// left, or a colluder's for her. `subject` is a member's node name, or
+    /// a key; `renews`, the signer's last voucher for them while it was
+    /// valid. `carried_to`: the nodes the harness gave it to, as if pulled
+    /// from `by`'s node, which no longer carries the community; empty when
+    /// `by`'s node stored it itself.
+    VouchedAnyway {
+        by: String,
+        subject: String,
+        voucher: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renews: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        carried_to: Vec<String>,
+        at_ms: i64,
+    },
     /// Something a part's plan had `node` do to `about`, that it couldn't.
     NotDone {
         what: String,

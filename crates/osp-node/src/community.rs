@@ -1980,6 +1980,21 @@ impl Core {
         Ok(())
     }
 
+    /// Signs a record in `community` with the node's identity, dated now,
+    /// and stores nothing.
+    pub(crate) fn sign_community_record(
+        &self,
+        community: &CommunityId,
+        body: CommunityBody,
+    ) -> Result<SignedObject> {
+        self.signer.sign(&Payload::Community(CommunityRecord {
+            actor: self.signer.identity(),
+            published: rfc3339_from_ms(now_ms() as u64),
+            community: Some(*community),
+            body,
+        }))
+    }
+
     /// Signs a record in `community` with the node's identity and stores it
     /// through the checking path.
     pub(crate) fn sign_community(
@@ -1987,12 +2002,7 @@ impl Core {
         community: &CommunityId,
         body: CommunityBody,
     ) -> Result<ObjectId> {
-        let obj = self.signer.sign(&Payload::Community(CommunityRecord {
-            actor: self.signer.identity(),
-            published: rfc3339_from_ms(now_ms() as u64),
-            community: Some(*community),
-            body,
-        }))?;
+        let obj = self.sign_community_record(community, body)?;
         match self.receive_community(&obj, None)? {
             Received::Stored { .. } | Received::Had => Ok(obj.id()),
             Received::NoRoom { .. } => bail!(NO_ROOM_FOR_OWN),

@@ -31,7 +31,9 @@ enum Command {
         #[arg(long, default_value_t = 120)]
         days: i64,
         /// Part 6: the directory of a part 1 run on the same seed, read as
-        /// the same members with their work served directly.
+        /// the same members with their work served directly. Part 7: a
+        /// run of `--case five`. Part 8: a run of the same seed whose
+        /// Mallory had other help.
         #[arg(long)]
         beside: Option<PathBuf>,
         /// Part 12, which runs one case at a time: `flood` (50 sponsorships
@@ -39,7 +41,9 @@ enum Command {
         /// times a day, from day 60 to day 75). Part 7: `oscar` (one node
         /// binding 5 identities), and `five` (5 nodes of their own), the
         /// run `oscar` is read beside. Part 3, one way a run: `honest`,
-        /// `least-named`, `per-key`, `one-machine` or `apart`.
+        /// `least-named`, `per-key`, `one-machine` or `apart`. Part 8:
+        /// `alone`, nobody vouching for Mallory once she has left, read
+        /// beside the run as written, which has two colluders.
         #[arg(long)]
         case: Option<String>,
         /// Part 3: the directories of runs of its other ways on the same
@@ -102,15 +106,16 @@ async fn main() -> Result<()> {
             ways,
         } => {
             empty(&dir)?;
-            if ![3, 7, 12].contains(&number) && case.is_some() {
-                bail!("only parts 3, 7 and 12 have cases");
+            if ![3, 7, 8, 12].contains(&number) && case.is_some() {
+                bail!("only parts 3, 7, 8 and 12 have cases");
             }
             if number != 3 && !ways.is_empty() {
                 bail!("only part 3 sets other runs' ways beside it");
             }
             // Part 9 runs in part 1's world, with restarts and a late
             // joiner; part 10 in its Philosophy, with Writers; part 8 there
-            // too, with nodes away and members leaving; part 6 in part 1's
+            // too, with nodes away, members leaving and Mallory going on
+            // vouching once she has left; part 6 in part 1's
             // world, with three profiles binding no media endpoint; part 12
             // in its Film, with a Writer signing sponsorships past the
             // issuing limits; part 2 in three quiet communities, with one
@@ -134,7 +139,13 @@ async fn main() -> Result<()> {
                     ),
                 },
                 6 => part1::Settings::part6(dir, seed),
-                8 => part1::Settings::part8(dir, seed),
+                8 => match case.as_deref() {
+                    None => part1::Settings::part8(dir, seed),
+                    Some("alone") => part1::Settings::part8_alone(dir, seed),
+                    Some(other) => bail!(
+                        "part 8 runs as written, with Mallory's two colluders, or as --case alone, with no help for her; not {other}"
+                    ),
+                },
                 9 => part1::Settings::part9(dir, seed),
                 10 => part1::Settings::part10(dir, seed),
                 12 => match case.as_deref() {

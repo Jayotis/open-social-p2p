@@ -1,7 +1,8 @@
 //! `osp-sim`'s settings for the measured run of ADR 0048 §5.6, on the
 //! simulated network: an endpoint no profile binds (part 6), worker
 //! questions turned off (part 5), and a voucher signed whatever the rules
-//! say (parts 7 and 8). Each goes through the node's real paths, and the
+//! say (parts 7 and 8), stored, or carried elsewhere from a node that has
+//! left the community. Each goes through the node's real paths, and the
 //! standing event log shows what became of it.
 
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, SecretKey, SignedObject,
     community::FixtureNote,
     rpc::{ClientRequest, ClientResponse},
-    standing::IssuerBasis,
+    standing::{IssuerBasis, Status},
 };
 
 fn home(root: &Path, name: &str) -> PathBuf {
@@ -192,7 +193,22 @@ async fn a_voucher_signed_anyway_is_refused_by_the_walk() {
     let voucher = kims_node
         .sign_voucher_anyway(&c, jimmy.public(), None, IssuerBasis::Founding)
         .unwrap();
-    kims_node.take_standing_events();
+    // Logged as the node's own vouchers are, the signed record first.
+    let signed = kims_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
+    let evidence = signed
+        .iter()
+        .position(|e| matches!(e, StandingEvent::Evidence { id, .. } if *id == voucher));
+    let said = signed
+        .iter()
+        .position(|e| matches!(e, StandingEvent::VoucherSigned { id, .. } if *id == voucher));
+    assert!(
+        matches!((evidence, said), (Some(e), Some(s)) if e < s),
+        "{signed:?}"
+    );
     kims_node.walk_community_vouchers(&c).unwrap();
     let log = kims_node
         .take_standing_events()
@@ -202,6 +218,93 @@ async fn a_voucher_signed_anyway_is_refused_by_the_walk() {
     assert!(
         log.iter().any(|e| matches!(e, StandingEvent::Walked { verdicts, .. }
             if verdicts.iter().any(|(id, v, why)| *id == voucher && *v == "refused" && why.is_some()))),
+        "{log:?}"
+    );
+}
+
+/// Kim, a founding member, leaves Gardeners, and her node lets go of all
+/// it held of it. It signs a voucher for Sam all the same, stored nowhere,
+/// on the basis Alice's node reads for Kim: her founding standing, which
+/// her leaving doesn't touch (ADR 0048 §5.2, rule 5). Alice's node takes
+/// it as from Kim's endpoint, as the harness carries it in part 8, and its
+/// walk finds it valid, though Kim is withdrawn there. Kim's own node,
+/// holding nothing of Gardeners, reads no basis for her, and logs the
+/// voucher as signed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_members_voucher_signed_unstored_counts_where_it_is_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(107);
+    let alices_node = start(dir.path(), &net, "Alice", SimSettings::default()).await;
+    let kims_node = start(dir.path(), &net, "Kim", SimSettings::default()).await;
+    let kim = kims_node.identity();
+    let ClientResponse::Community { id: c } = alices_node
+        .handle(ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![alices_node.identity(), kim],
+        })
+        .await
+    else {
+        panic!("no community made");
+    };
+    kims_node
+        .subscribe_community(&c, Some(media(&alices_node).await))
+        .await
+        .unwrap();
+    kims_node.pull_communities().await.unwrap();
+
+    let left = kims_node
+        .handle(ClientRequest::CommunityUnsubscribe { community: c })
+        .await;
+    assert!(matches!(left, ClientResponse::Ok), "{left:?}");
+    kims_node.deliver_withdrawals_now().await.unwrap();
+    kims_node.remove_former_now(&c).unwrap();
+    assert!(matches!(
+        alices_node.community_standing_now(&c, &kim).unwrap().status,
+        Status::Withdrawn { .. }
+    ));
+    assert_eq!(kims_node.issuer_basis(&c, &kim).unwrap(), None);
+    let basis = alices_node.issuer_basis(&c, &kim).unwrap();
+    assert_eq!(basis, Some(IssuerBasis::Founding));
+
+    kims_node.take_standing_events();
+    let sam = SecretKey::generate();
+    let obj = kims_node
+        .sign_voucher_unstored(&c, sam.public(), None, basis.unwrap())
+        .unwrap();
+    assert!(kims_node.community_record(&obj.id()).unwrap().is_none());
+    let signed = kims_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
+    assert!(
+        signed.iter().any(
+            |e| matches!(e, StandingEvent::VoucherSigned { id, subject, .. } if *id == obj.id() && *subject == sam.public())
+        ),
+        "{signed:?}"
+    );
+
+    alices_node.take_standing_events();
+    assert!(matches!(
+        alices_node
+            .receive_community(&obj, Some(media(&kims_node).await))
+            .unwrap(),
+        Received::Stored { .. }
+    ));
+    alices_node.walk_community_vouchers(&c).unwrap();
+    let log = alices_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
+    assert!(
+        log.iter().any(|e| matches!(e, StandingEvent::Came { id, request: None, came_as: CameAs::Stored { .. }, .. } if *id == obj.id())),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|e| matches!(e, StandingEvent::Walked { verdicts, .. }
+            if verdicts.iter().any(|(id, v, _)| *id == obj.id() && *v == "valid"))),
         "{log:?}"
     );
 }
