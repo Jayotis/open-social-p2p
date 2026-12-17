@@ -1,0 +1,37 @@
+name: Upgrade fixture
+
+# Makes the populated databases the cleanup's upgrade test opens, by the
+# code as it is before the cleanup, and keeps them as an artifact. Runs
+# only on this branch.
+on:
+  push:
+    branches: ['fixture/**']
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-test
+          save-if: false
+      - name: Write the fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixture"
+          OSP_FIXTURE_OUT="$RUNNER_TEMP/fixture" cargo test -p osp-node --test make_upgrade_fixture -- --nocapture
+          git rev-parse HEAD > "$RUNNER_TEMP/fixture/made-at.txt"
+          ls -la "$RUNNER_TEMP/fixture"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-fixture
+          path: ${{ runner.temp }}/fixture
+          if-no-files-found: error
