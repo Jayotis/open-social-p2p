@@ -398,7 +398,8 @@ fn a_database_from_before_the_cleanup_opens_with_all_it_held() {
 
 /// The database at `path`, opened by this build since `before` was read
 /// from it: at this build's version, without the tables the cleanup
-/// dropped, every other table holding the rows it held, and sound.
+/// dropped, every other table holding the rows it held, with a new
+/// database's schema, and sound.
 fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<String>>) {
     let conn = open_raw(path);
     assert_eq!(version(&conn), MIGRATIONS.len() as i64, "{who}");
@@ -414,6 +415,18 @@ fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<S
             "{who}: what {table} held changed"
         );
     }
+    // Its schema is a new database's: the migrations leave the same
+    // tables, columns, indexes and triggers from wherever they began.
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("fresh.db");
+    drop(Db::open(&fresh).unwrap());
+    let (new, updated) = (describe(&open_raw(&fresh)), describe(&conn));
+    assert!(
+        new == updated,
+        "{who}: the updated database's schema isn't a new one's (recorded: the new one's; \
+         now: the updated one's).\n{}",
+        differences(&new, &updated)
+    );
     let sound: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
