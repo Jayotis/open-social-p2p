@@ -19,7 +19,8 @@ struct Cli {
 enum Command {
     /// Runs one part on one seed.
     Part {
-        /// The part, 1 to 12. Only parts 1, 6, 8, 9 and 10 are built so far.
+        /// The part, 1 to 12. Only parts 1, 6, 8, 9, 10 and 12 are built so
+        /// far.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -33,6 +34,11 @@ enum Command {
         /// the same members with their work served directly.
         #[arg(long)]
         beside: Option<PathBuf>,
+        /// Part 12, which runs one case at a time: `flood` (50 sponsorships
+        /// on day 60) or `churn` (a sponsorship signed and withdrawn 20
+        /// times a day, from day 60 to day 75).
+        #[arg(long)]
+        case: Option<String>,
     },
     /// The report again, from the logs a run under `--dir` wrote.
     Table {
@@ -66,18 +72,29 @@ async fn main() -> Result<()> {
             dir,
             days,
             beside,
+            case,
         } => {
             empty(&dir)?;
+            if number != 12 && case.is_some() {
+                bail!("only part 12 has cases");
+            }
             // Part 9 runs in part 1's world, with restarts and a late
             // joiner; part 10 in its Philosophy, with Writers; part 8 there
             // too, with nodes away and members leaving; part 6 in part 1's
-            // world, with three profiles binding no media endpoint.
+            // world, with three profiles binding no media endpoint; part 12
+            // in its Film, with a Writer signing sponsorships past the
+            // issuing limits.
             let whole = match number {
                 1 => part1::Settings::new(dir, seed),
                 6 => part1::Settings::part6(dir, seed),
                 8 => part1::Settings::part8(dir, seed),
                 9 => part1::Settings::part9(dir, seed),
                 10 => part1::Settings::part10(dir, seed),
+                12 => match case.as_deref() {
+                    Some("flood") => part1::Settings::part12_flood(dir, seed),
+                    Some("churn") => part1::Settings::part12_churn(dir, seed),
+                    _ => bail!("part 12 runs one case at a time: --case flood, or --case churn"),
+                },
                 _ => bail!("part {number} isn't built yet"),
             };
             let s = part1::Settings { days, ..whole };

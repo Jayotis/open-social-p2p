@@ -69,6 +69,19 @@
 //! bound in none. Everything such a node serves its community goes through
 //! that endpoint, so none of its work can be credited. No host circuit
 //! runs: simnet carries none.
+//!
+//! **Part 12** ("sponsorship under storage pressure") runs in this world's
+//! Film alone, from here. The harness signs the founding record itself, as
+//! in part 10, naming Alice the founder and one founding member a Writer.
+//! That Writer's node runs with the issuing limits off
+//! (`SimSettings::ignore_sponsoring_limits`) and signs sponsorships as its
+//! owner's requests: a flood on one day, or a sponsorship signed and
+//! withdrawn many times a day for a stretch. The two are run apart, so
+//! what each costs can be told apart. Each sponsored post is a made-up ID
+//! by the founding member after the Writer: a sponsored post lives outside
+//! the community, and no node reads it. Each day's line then says what
+//! every node's subscription says of its room, and the sponsorships and
+//! withdrawals it keeps.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -84,7 +97,7 @@ use osp_node::{
     simnet::SimNet,
 };
 use osp_proto::{
-    Payload, SecretKey, SignedObject,
+    ObjectId, Payload, SecretKey, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, FixtureFounding},
     rpc::{ClientRequest, ClientResponse, SubscriptionState},
 };
@@ -92,9 +105,9 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, cost, earned, is_member, judge,
-    part1_marks, part6_marks, part8_marks, part9_marks, part10_marks, read_events, read_lines,
-    records_of, write_events,
+    DayLine, Happened, Lines, NodeInfo, Room, RunDay, check_stream, cost, earned, is_member, judge,
+    part1_marks, part6_marks, part8_marks, part9_marks, part10_marks, part12_marks, read_events,
+    read_lines, records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -225,8 +238,61 @@ impl Unbound {
     }
 }
 
+/// Part 12's plan, in the world's first community: a Writer by the
+/// founding record, whose node signs sponsorships with the issuing limits
+/// off.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pressure {
+    /// The Writer's place among the founding members, Alice at 0. The
+    /// posts sponsored are the next founding member's.
+    pub writer: usize,
+    /// The flood: the day, and how many sponsorships the Writer signs at
+    /// its start.
+    pub flood: Option<(i64, usize)>,
+    /// The churn: from the first day's start to the second's, the Writer
+    /// signs a sponsorship and withdraws it at once, this many times a
+    /// day.
+    pub churn: Option<(i64, i64, usize)>,
+}
+
+impl Pressure {
+    /// The first day the plan acts on.
+    pub fn first_day(&self) -> Option<i64> {
+        [self.flood.map(|f| f.0), self.churn.map(|c| c.0)]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The day after the last it acts on.
+    pub fn end_day(&self) -> Option<i64> {
+        [self.flood.map(|f| f.0 + 1), self.churn.map(|c| c.1)]
+            .into_iter()
+            .flatten()
+            .max()
+    }
+
+    /// Sponsorships and withdrawals the plan has signed by the end of
+    /// `days` days.
+    pub fn planned(&self, days: i64) -> (usize, usize) {
+        let flood = self.flood.filter(|f| f.0 < days).map_or(0, |f| f.1);
+        let churn = self.churn.map_or(0, |(from, to, a_day)| {
+            (to.min(days) - from).max(0) as usize * a_day
+        });
+        (flood + churn, churn)
+    }
+
+    /// The Writer's node and the node of the member whose posts are
+    /// sponsored, as the world names them in `community`.
+    pub fn names(&self, community: &str) -> (String, String) {
+        let load = [PHILOSOPHY, FILM].into_iter().find(|l| l.name == community);
+        let name = |i: usize| load.map_or_else(|| format!("{community}-{i:02}"), |l| l.name_of(i));
+        (name(self.writer), name(self.writer + 1))
+    }
+}
+
 pub struct Settings {
-    /// The part run in this world: 1, 6, 8, 9 or 10.
+    /// The part run in this world: 1, 6, 8, 9, 10 or 12.
     pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
@@ -248,6 +314,8 @@ pub struct Settings {
     pub churn: Option<Churn>,
     /// Part 6's plan.
     pub unbound: Option<Unbound>,
+    /// Part 12's plan, in the first community.
+    pub pressure: Option<Pressure>,
 }
 
 impl Settings {
@@ -268,6 +336,38 @@ impl Settings {
             writers: None,
             churn: None,
             unbound: None,
+            pressure: None,
+        }
+    }
+
+    /// Part 12's flood as written: part 1's Film; Mallory, a Writer, the
+    /// first founding member after Alice, signs 50 sponsorships on day 60.
+    pub fn part12_flood(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 12,
+            loads: vec![FILM],
+            pressure: Some(Pressure {
+                writer: 1,
+                flood: Some((60, 50)),
+                churn: None,
+            }),
+            ..Self::new(dir, seed)
+        }
+    }
+
+    /// Part 12's churn as written: part 1's Film; Kim, a Writer, the first
+    /// founding member after Alice, signs a sponsorship and withdraws it 20
+    /// times a day from day 60 to day 75.
+    pub fn part12_churn(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 12,
+            loads: vec![FILM],
+            pressure: Some(Pressure {
+                writer: 1,
+                flood: None,
+                churn: Some((60, 75, 20)),
+            }),
+            ..Self::new(dir, seed)
         }
     }
 
@@ -370,11 +470,22 @@ pub struct Meta {
     pub churn: Option<Churn>,
     #[serde(default)]
     pub unbound: Option<Unbound>,
+    #[serde(default)]
+    pub pressure: Option<Pressure>,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
     pub commit: Option<String>,
     pub wall_secs: u64,
+}
+
+/// What sets a node's settings apart from the world's.
+#[derive(Debug, Clone, Copy, Default)]
+struct Own {
+    /// Its profile binds no media endpoint (part 6).
+    unbound: bool,
+    /// It signs sponsorships with the issuing limits off (part 12).
+    past_limits: bool,
 }
 
 struct Member {
@@ -388,6 +499,11 @@ struct Member {
     /// Its last batch of walking vouchers left more to walk, by the events
     /// taken so far.
     walk_open: bool,
+    /// Its node signs sponsorships with the issuing limits off (part 12).
+    past_limits: bool,
+    /// The sponsorship withdrawals it held at any day's end so far (part
+    /// 12).
+    withdrawals_seen: BTreeSet<ObjectId>,
 }
 
 struct Community {
@@ -431,6 +547,12 @@ enum Act {
         place: usize,
         again: bool,
     },
+    /// Part 12: the Writer's node signs `count` sponsorships, each
+    /// withdrawn at once if `withdraw`.
+    Sponsor {
+        count: usize,
+        withdraw: bool,
+    },
 }
 
 struct World {
@@ -450,16 +572,27 @@ struct World {
     accepting: Vec<usize>,
     /// Part 6's plan.
     unbound: Option<Unbound>,
+    /// Part 12's plan, and the sponsorships asked for so far.
+    pressure: Option<Pressure>,
+    sponsored: usize,
 }
 
 impl World {
-    /// A node's settings: the world's, and for one of part 6's members a
-    /// profile that binds no media endpoint.
-    fn settings_for(&self, unbound: bool) -> SimSettings {
+    /// A node's settings: the world's, for one of part 6's members a
+    /// profile that binds no media endpoint, and for part 12's Writer the
+    /// issuing limits on sponsorships off.
+    fn settings_for(&self, own: Own) -> SimSettings {
         SimSettings {
-            bind_media_endpoint: !unbound,
+            bind_media_endpoint: !own.unbound,
+            ignore_sponsoring_limits: own.past_limits,
             ..self.settings.clone()
         }
+    }
+
+    /// Whether part 12's plan makes the founding member at `place` of the
+    /// world's community `community` its Writer.
+    fn past_limits_at(&self, community: usize, place: usize) -> bool {
+        community == 0 && self.pressure.as_ref().is_some_and(|p| p.writer == place)
     }
 
     /// Whether part 6's plan names the member at `place` of `load`'s
@@ -470,8 +603,8 @@ impl World {
             .is_some_and(|p| p.community == load.name && p.places.contains(&place))
     }
 
-    /// Starts the node of `community`'s member `name`, with its logs: with
-    /// a profile that binds no media endpoint if `unbound`.
+    /// Starts the node of `community`'s member `name`, with its logs, and
+    /// with what sets its settings apart.
     #[allow(clippy::too_many_arguments)]
     async fn start(
         &mut self,
@@ -481,14 +614,15 @@ impl World {
         name: String,
         founder: bool,
         quota_mb: u64,
-        unbound: bool,
+        own: Own,
     ) -> Result<usize> {
+        let unbound = own.unbound;
         let peer = Peer::start(
             &self.homes,
             &self.net,
             &name,
             quota_mb,
-            self.settings_for(unbound),
+            self.settings_for(own),
         )
         .await
         .with_context(|| format!("starting {name}"))?;
@@ -520,6 +654,8 @@ impl World {
             today: DayLine::default(),
             diag_at: CommunityDiag::default(),
             walk_open: false,
+            past_limits: own.past_limits,
+            withdrawals_seen: BTreeSet::new(),
         });
         Ok(self.members.len() - 1)
     }
@@ -640,9 +776,12 @@ impl World {
         } else {
             load.name_of(i)
         };
-        let unbound = !late && self.unbound_at(load, i);
+        let own = Own {
+            unbound: !late && self.unbound_at(load, i),
+            past_limits: false,
+        };
         let m = self
-            .start(dir, load, community, name, false, quota, unbound)
+            .start(dir, load, community, name, false, quota, own)
             .await?;
         self.communities[community].members.push(m);
         self.communities[community].newcomers += 1;
@@ -751,10 +890,16 @@ impl World {
             days,
             mut today,
             mut walk_open,
+            past_limits,
+            withdrawals_seen,
             ..
         } = self.members.remove(i);
+        let own = Own {
+            unbound: info.unbound,
+            past_limits,
+        };
         let (peer, last) = peer
-            .restart(self.settings_for(info.unbound))
+            .restart(self.settings_for(own))
             .await
             .with_context(|| format!("restarting {}", info.name))?;
         note_walk(&last, &mut walk_open);
@@ -782,6 +927,8 @@ impl World {
                 today,
                 diag_at: CommunityDiag::default(),
                 walk_open,
+                past_limits,
+                withdrawals_seen,
             },
         );
         self.log(what)
@@ -1063,13 +1210,142 @@ impl World {
         }
     }
 
+    /// Part 12: the Writer's node signs `count` sponsorships as its owner's
+    /// requests, of posts by the founding member after the Writer, and
+    /// withdraws each at once if `withdraw`. Each post is a made-up ID: a
+    /// sponsored post lives outside the community, and no node reads it.
+    async fn sponsor(&mut self, count: usize, withdraw: bool) -> Result<()> {
+        let Some(plan) = self.pressure.clone() else {
+            return Ok(());
+        };
+        let (Some(writer), Some(author)) = (self.placed(plan.writer), self.placed(plan.writer + 1))
+        else {
+            return Ok(());
+        };
+        let community = self.communities[0].id;
+        let about = self.members[author].peer.node.identity();
+        let node = self.members[writer].peer.node.clone();
+        let by = self.members[writer].info.name.clone();
+        for _ in 0..count {
+            self.sponsored += 1;
+            let post =
+                ObjectId::of(format!("part 12, sponsored post {}", self.sponsored).as_bytes());
+            let now = osp_proto::clock::now_ms();
+            let asked = call(
+                &node,
+                ClientRequest::CommunitySponsor {
+                    community,
+                    post,
+                    author: about,
+                },
+            )
+            .await;
+            let sponsorship = match asked {
+                Ok(ClientResponse::Sponsored { sponsorship }) => sponsorship,
+                Ok(other) => {
+                    let why = format!("its node answered {other:?}");
+                    self.not_done("sponsor a post of", writer, Some(author), why)?;
+                    continue;
+                }
+                Err(e) => {
+                    self.not_done("sponsor a post of", writer, Some(author), format!("{e:#}"))?;
+                    continue;
+                }
+            };
+            let bytes = node
+                .community_record(&sponsorship)?
+                .map_or(0, |obj| obj.payload_bytes().len());
+            self.log(Happened::Sponsored {
+                by: by.clone(),
+                sponsorship: sponsorship.to_string(),
+                bytes,
+                at_ms: now,
+            })?;
+            if !withdraw {
+                continue;
+            }
+            let asked = call(
+                &node,
+                ClientRequest::CommunityWithdrawSponsorship {
+                    community,
+                    sponsorship,
+                },
+            )
+            .await;
+            match asked {
+                Ok(_) => self.log(Happened::SponsorshipWithdrawn {
+                    by: by.clone(),
+                    sponsorship: sponsorship.to_string(),
+                    at_ms: now,
+                })?,
+                Err(e) => self.not_done(
+                    "withdraw a sponsorship of a post of",
+                    writer,
+                    Some(author),
+                    format!("{e:#}"),
+                )?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Part 12: what `m`'s subscription says of its room now, and the
+    /// sponsorships and withdrawals among `held`. Withdrawals it held at an
+    /// earlier day's end and doesn't now are listed as lost.
+    fn room_of(m: &mut Member, id: &CommunityId, held: &super::Records) -> Result<Room> {
+        let node = &m.peer.node;
+        let subscription = node
+            .community_subscriptions()?
+            .into_iter()
+            .find(|s| s.community == *id);
+        let (records_bytes, essential_bytes) = node.community_record_bytes(id)?;
+        let sponsorships: BTreeSet<ObjectId> = held.sponsorships.iter().copied().collect();
+        let now: BTreeSet<ObjectId> = held.sponsorship_withdrawals.iter().map(|w| w.0).collect();
+        let lost = m
+            .withdrawals_seen
+            .difference(&now)
+            .map(ObjectId::to_string)
+            .collect();
+        m.withdrawals_seen.extend(now.iter().copied());
+        let mut room = Room {
+            state: "none".into(),
+            records_bytes,
+            essential_bytes,
+            sponsorships: sponsorships.len(),
+            withdrawals: now.len(),
+            unkept: held
+                .sponsorship_withdrawals
+                .iter()
+                .filter(|w| !sponsorships.contains(&w.1))
+                .map(|w| w.1.to_string())
+                .collect(),
+            lost,
+            ..Room::default()
+        };
+        if let Some(s) = subscription {
+            room.state = format!("{:?}", s.state);
+            room.catching_up = s.catch_up.is_some();
+            room.problems = s.problems;
+            room.files_bytes = s.held_bytes;
+            room.files = s.files;
+            room.share_bytes = s.share_bytes;
+        }
+        Ok(room)
+    }
+
     /// Each node's line for the end of `day`.
     fn end_day(&mut self, day: i64, day_start: i64) -> Result<()> {
         let now = osp_proto::clock::now_ms();
+        let pressure = self.pressure.is_some();
         for m in &mut self.members {
             let id = self.communities[m.community].id;
+            let held = records_of(&m.peer.node, &id)?;
+            let room = if pressure {
+                Some(Self::room_of(m, &id, &held)?)
+            } else {
+                None
+            };
             let node = &m.peer.node;
-            let held = records_of(node, &id)?;
             let diag = node.community_diag();
             let line = DayLine {
                 day,
@@ -1083,6 +1359,7 @@ impl World {
                 shared_hash: held.shared_hash,
                 kinds: held.kinds,
                 links: held.links,
+                room,
                 diag: diag.since(&m.diag_at),
                 disk_bytes: dir_bytes(&m.peer.home),
                 ..std::mem::take(&mut m.today)
@@ -1202,6 +1479,34 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
             }
         }
     }
+    // Part 12's: the flood at its day's start, the churn spread evenly
+    // over each of its days.
+    if let Some(p) = &s.pressure {
+        if let Some((at, count)) = p.flood
+            && day == at
+        {
+            acts.push((
+                0,
+                Act::Sponsor {
+                    count,
+                    withdraw: false,
+                },
+            ));
+        }
+        if let Some((from, to, a_day)) = p.churn
+            && (from..to).contains(&day)
+        {
+            for k in 0..a_day {
+                acts.push((
+                    k as i64 * ROUNDS_A_DAY / a_day as i64,
+                    Act::Sponsor {
+                        count: 1,
+                        withdraw: true,
+                    },
+                ));
+            }
+        }
+    }
     acts.sort_by_key(|(r, _)| *r);
     acts
 }
@@ -1221,6 +1526,18 @@ pub async fn run(s: &Settings) -> Result<String> {
             "part 8's plan names {} founding members, and each community has {}",
             p.members(),
             s.founders
+        );
+    }
+    if let Some(p) = &s.pressure {
+        ensure!(
+            s.founders >= p.writer + 2,
+            "part 12's plan needs the Writer at place {} and a founding member after them, and each community has {}",
+            p.writer,
+            s.founders
+        );
+        ensure!(
+            s.writers.is_none(),
+            "parts 10 and 12 each sign the first community's founding record their own way"
         );
     }
     if let Some(p) = &s.unbound {
@@ -1262,6 +1579,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         offer_refused: None,
         accepting: Vec::new(),
         unbound: s.unbound.clone(),
+        pressure: s.pressure.clone(),
+        sponsored: 0,
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
@@ -1271,9 +1590,12 @@ pub async fn run(s: &Settings) -> Result<String> {
         let quota_mb = load.quota_mb(s.file_bytes);
         let mut founders = Vec::new();
         for i in 0..s.founders {
-            let unbound = w.unbound_at(load, i);
+            let own = Own {
+                unbound: w.unbound_at(load, i),
+                past_limits: w.past_limits_at(c, i),
+            };
             founders.push(
-                w.start(&s.dir, load, c, load.name_of(i), true, quota_mb, unbound)
+                w.start(&s.dir, load, c, load.name_of(i), true, quota_mb, own)
                     .await?,
             );
         }
@@ -1282,11 +1604,17 @@ pub async fn run(s: &Settings) -> Result<String> {
             .iter()
             .map(|&m| w.members[m].peer.node.identity())
             .collect();
-        let (id, by, record) = if s.writers.is_some() && c == 0 {
+        let (id, by, record) = if (s.writers.is_some() || s.pressure.is_some()) && c == 0 {
             // Part 10: only a founder by the founding record can recognize
             // a Writer, and the node's fixture command names none. So the
             // harness signs the founding record, with a key of its own,
-            // naming Alice, and her node takes it as its owner's.
+            // naming Alice, and her node takes it as its owner's. Part 12's
+            // names its Writer there too, standing in for a recognition.
+            let writers: Vec<_> = s
+                .pressure
+                .as_ref()
+                .map(|p| vec![members[p.writer]])
+                .unwrap_or_default();
             let key = SecretKey::generate();
             let founding = SignedObject::sign(
                 &key,
@@ -1299,7 +1627,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                         founders: vec![members[0]],
                         members,
                         rules: String::new(),
-                        writers: Vec::new(),
+                        writers,
                         restricted: Vec::new(),
                     }),
                 }),
@@ -1410,6 +1738,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                         until_day,
                     } => w.away(place, back, t0 + until_day * DAY_MS)?,
                     Act::Leave { place, again } => w.leave(&mut extra, place, again).await?,
+                    Act::Sponsor { count, withdraw } => w.sponsor(count, withdraw).await?,
                 }
             }
             w.offer().await?;
@@ -1493,6 +1822,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         writers: s.writers.clone(),
         churn: s.churn.clone(),
         unbound: s.unbound.clone(),
+        pressure: s.pressure.clone(),
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -1623,6 +1953,14 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
             "Part 1's two communities. In {}, the profiles of {} bind no media endpoint, as a host circuit's endpoint is bound in none. A real host circuit wasn't run.\n",
             p.community,
             p.names().join(", ")
+        );
+    } else if let (12, Some(p)) = (meta.part, &meta.pressure) {
+        let _ = writeln!(out, "# Part 12: sponsorship under storage pressure\n");
+        let community = meta.communities.first().map_or(FILM.name, String::as_str);
+        let (writer, _) = p.names(community);
+        let _ = writeln!(
+            out,
+            "Part 1's {community} alone, its founding record naming Alice the founder and {writer} a Writer, whose node signs sponsorships with the issuing limits off.\n"
         );
     } else {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
@@ -1773,6 +2111,16 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
         let _ = writeln!(
             out,
             "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has nobody away and nobody leaving, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
+        );
+    }
+    if meta.part == 12 {
+        let quota = loads
+            .first()
+            .map_or(0, |l| l.quota_mb(meta.file_bytes) << 20);
+        part12_marks::pressure(&mut out, &inputs, quota);
+        let _ = writeln!(
+            out,
+            "**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no sponsorships and a founding record naming no Writer, so its marks aren't judged here. Philosophy isn't in this world.\n"
         );
     }
     crediting(&mut out, &meta, &nodes, &world, &judged, &incomplete);
