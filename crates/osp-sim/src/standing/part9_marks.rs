@@ -58,7 +58,7 @@ const LISTED: usize = 10;
 pub(super) struct Row {
     pub(super) level: String,
     pub(super) status: String,
-    status_ms: Option<i64>,
+    pub(super) status_ms: Option<i64>,
     office: Option<String>,
     link_pending: bool,
 }

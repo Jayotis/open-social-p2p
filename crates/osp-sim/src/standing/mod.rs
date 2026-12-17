@@ -13,7 +13,8 @@
 //! - `nodes/<name>/days.jsonl`: one line at the end of each test day, the
 //!   standing the node derives for every identity, a hash of its
 //!   membership-scope records and one of those nodes pass on, its
-//!   `CommunityDiag` for the day, its rounds and what its log cost;
+//!   `CommunityDiag` for the day, its rounds and what its log cost, and
+//!   the membership withdrawals and returns it holds;
 //! - `harness.jsonl`: what the harness did (foundings, joins, posts,
 //!   outages, returns, restarts, shutdowns, and part 10's recognitions,
 //!   acceptances, nominations, leaving and return), each with its test
@@ -29,7 +30,9 @@
 //!   Part 9's world is part 1's with restarts and a late joiner, run from
 //!   `part1` too; `part9_marks`, its marks. Part 10's is part 1's
 //!   Philosophy with Writers recognized and nominated, one away and one
-//!   leaving, run from `part1` too; `part10_marks`, its marks.
+//!   leaving, run from `part1` too; `part10_marks`, its marks. Part 8's is
+//!   part 1's Philosophy with nodes going away and members leaving, some
+//!   to come back, run from `part1` too; `part8_marks`, its marks.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 
@@ -39,6 +42,7 @@ pub mod judge;
 pub mod part1;
 mod part10_marks;
 mod part1_marks;
+mod part8_marks;
 mod part9_marks;
 
 use std::{
@@ -197,6 +201,10 @@ pub struct DayLine {
     /// The community's live records it holds, by kind.
     #[serde(default)]
     pub kinds: BTreeMap<String, Held>,
+    /// The membership withdrawals and returns among them, each with whose
+    /// it is and when it was signed (part 8).
+    #[serde(default)]
+    pub links: Vec<Link>,
     /// What its community rounds did that day.
     pub diag: CommunityDiag,
     /// Its rounds that day, and their wall time, together and the longest.
@@ -212,6 +220,17 @@ pub struct DayLine {
     /// from its last start.
     #[serde(default)]
     pub restarts: u32,
+}
+
+/// A membership withdrawal or a return from one, as a node holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub id: String,
+    /// `membership_withdrawal` or `membership_reactivation`.
+    pub kind: String,
+    /// Whose it is.
+    pub actor: String,
+    pub published_ms: i64,
 }
 
 /// A node's live records of one kind: how many, and their signed bytes.
@@ -283,6 +302,8 @@ pub struct Records {
     pub shared_hash: String,
     /// Every live record, by kind.
     pub kinds: BTreeMap<String, Held>,
+    /// The membership withdrawals and returns among them.
+    pub links: Vec<Link>,
 }
 
 /// One hash of `ids`, sorted.
@@ -302,6 +323,7 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
     let mut ids: Vec<ObjectId> = Vec::new();
     let mut shared: Vec<ObjectId> = Vec::new();
     let mut kinds: BTreeMap<String, Held> = BTreeMap::new();
+    let mut links: Vec<Link> = Vec::new();
     for id in node.community_live(community)? {
         let Some(obj) = node.community_record(&id)? else {
             continue;
@@ -312,6 +334,17 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
         let held = kinds.entry(record.body.kind().to_string()).or_default();
         held.records += 1;
         held.bytes += obj.payload_bytes().len() as u64;
+        if matches!(
+            record.body,
+            CommunityBody::MembershipWithdrawal(_) | CommunityBody::MembershipReactivation(_)
+        ) {
+            links.push(Link {
+                id: id.to_string(),
+                kind: record.body.kind().to_string(),
+                actor: record.actor.to_string(),
+                published_ms: osp_proto::parse_rfc3339_ms(&record.published).unwrap_or(0),
+            });
+        }
         let founding = record.community.is_none();
         let membership = matches!(record.body.scope(), KindScope::Is(Scope::Membership));
         if founding || membership {
@@ -333,6 +366,7 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
         shared_records: shared.len(),
         shared_hash: hash_of(&mut shared),
         kinds,
+        links,
     })
 }
 

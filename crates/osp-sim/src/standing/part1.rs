@@ -51,6 +51,14 @@
 //! outage of the part, and Jo unsubscribes and later subscribes again.
 //! Each is the owner's own request to their node, and each is in the
 //! harness's log, with what couldn't be done.
+//!
+//! **Part 8** ("churn, outages and leaving") runs in this world's
+//! Philosophy alone too, founded as part 1 founds it. Its plan names
+//! founding members by their place after Alice: whose nodes go away and
+//! for how long, and who unsubscribes and when, with the day they
+//! subscribe again if they do. Kim is the first after Alice, Jo the
+//! second, Bob the third. The withdrawn member whose vouchers others
+//! renew (Mallory) needs settings a node doesn't have, and isn't here.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -75,7 +83,8 @@ use tracing::{debug, info, warn};
 
 use super::{
     DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, cost, earned, is_member, judge,
-    part1_marks, part9_marks, part10_marks, read_events, read_lines, records_of, write_events,
+    part1_marks, part8_marks, part9_marks, part10_marks, read_events, read_lines, records_of,
+    write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -162,8 +171,29 @@ impl Writers {
     }
 }
 
+/// Part 8's plan, in the world's first community: founding members by
+/// their place, Alice at 0.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Churn {
+    /// Whose node goes away: the place, the day it goes and the day it's
+    /// back, each at the day's start.
+    pub away: Vec<(usize, i64, i64)>,
+    /// Who unsubscribes: the place, the day, and the day they subscribe
+    /// again if they do, each at the day's start.
+    pub leave: Vec<(usize, i64, Option<i64>)>,
+}
+
+impl Churn {
+    /// Founding members the plan needs: up to the last place it names.
+    pub fn members(&self) -> usize {
+        let away = self.away.iter().map(|a| a.0);
+        let leave = self.leave.iter().map(|l| l.0);
+        away.chain(leave).max().map_or(1, |last| last + 1)
+    }
+}
+
 pub struct Settings {
-    /// The part run in this world: 1, 9 or 10.
+    /// The part run in this world: 1, 8, 9 or 10.
     pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
@@ -181,6 +211,8 @@ pub struct Settings {
     pub late_joiner_day: Option<i64>,
     /// Part 10's plan, in the first community.
     pub writers: Option<Writers>,
+    /// Part 8's plan, in the first community.
+    pub churn: Option<Churn>,
 }
 
 impl Settings {
@@ -199,6 +231,30 @@ impl Settings {
             restarts_a_day: 0,
             late_joiner_day: None,
             writers: None,
+            churn: None,
+        }
+    }
+
+    /// Part 8 as written, but for Mallory: part 1's Philosophy; from day
+    /// 42, two nodes away for 1 day, two for 7 and two for 30; Bob
+    /// unsubscribes on day 50 for good; Kim on day 60, back on day 75; Jo
+    /// on day 60, back on day 100.
+    pub fn part8(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 8,
+            loads: vec![PHILOSOPHY],
+            churn: Some(Churn {
+                away: vec![
+                    (4, 42, 43),
+                    (5, 42, 43),
+                    (6, 42, 49),
+                    (7, 42, 49),
+                    (8, 42, 72),
+                    (9, 42, 72),
+                ],
+                leave: vec![(3, 50, None), (1, 60, Some(75)), (2, 60, Some(100))],
+            }),
+            ..Self::new(dir, seed)
         }
     }
 
@@ -257,6 +313,8 @@ pub struct Meta {
     pub communities: Vec<String>,
     #[serde(default)]
     pub writers: Option<Writers>,
+    #[serde(default)]
+    pub churn: Option<Churn>,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
@@ -305,12 +363,17 @@ enum Act {
     },
     /// Part 10: Alice offers Writer, and the nominations are made.
     Recognize,
-    /// Part 10: Kim's node goes away, or comes back.
+    /// Parts 8 and 10: the node of the member at `place` goes away until
+    /// `until_day`'s start, or comes back.
     Away {
+        place: usize,
         back: bool,
+        until_day: i64,
     },
-    /// Part 10: Jo unsubscribes, or subscribes again.
+    /// Parts 8 and 10: the member at `place` unsubscribes, or subscribes
+    /// again.
     Leave {
+        place: usize,
         again: bool,
     },
 }
@@ -838,10 +901,11 @@ impl World {
         Ok(())
     }
 
-    /// Kim's node goes away until `until_ms`, or comes back.
-    fn away(&mut self, back: bool, until_ms: i64) -> Result<()> {
+    /// The node of the member at `place` goes away until `until_ms`, or
+    /// comes back.
+    fn away(&mut self, place: usize, back: bool, until_ms: i64) -> Result<()> {
         let now = osp_proto::clock::now_ms();
-        let Some(kim) = self.placed(1) else {
+        let Some(kim) = self.placed(place) else {
             return Ok(());
         };
         self.members[kim].peer.set_online(back);
@@ -857,12 +921,12 @@ impl World {
         })
     }
 
-    /// Jo unsubscribes; or, if `again`, subscribes again through a member
-    /// online picked at random.
-    async fn leave(&mut self, rng: &mut Rng, again: bool) -> Result<()> {
+    /// The member at `place` unsubscribes; or, if `again`, subscribes
+    /// again through a member online picked at random.
+    async fn leave(&mut self, rng: &mut Rng, place: usize, again: bool) -> Result<()> {
         let now = osp_proto::clock::now_ms();
         let id = self.communities[0].id;
-        let Some(jo) = self.placed(2) else {
+        let Some(jo) = self.placed(place) else {
             return Ok(());
         };
         let node = self.members[jo].info.name.clone();
@@ -928,6 +992,7 @@ impl World {
                 shared_records: held.shared_records,
                 shared_hash: held.shared_hash,
                 kinds: held.kinds,
+                links: held.links,
                 diag: diag.since(&m.diag_at),
                 disk_bytes: dir_bytes(&m.peer.home),
                 ..std::mem::take(&mut m.today)
@@ -1000,12 +1065,50 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
         }
         for (at, back) in [(p.away.0, false), (p.away.1, true)] {
             if day == at {
-                acts.push((0, Act::Away { back }));
+                acts.push((
+                    0,
+                    Act::Away {
+                        place: 1,
+                        back,
+                        until_day: p.away.1,
+                    },
+                ));
             }
         }
         for (at, again) in [(p.leave.0, false), (p.leave.1, true)] {
             if day == at {
-                acts.push((0, Act::Leave { again }));
+                acts.push((0, Act::Leave { place: 2, again }));
+            }
+        }
+    }
+    // Part 8's too.
+    if let Some(p) = &s.churn {
+        for &(place, from, to) in &p.away {
+            for (at, back) in [(from, false), (to, true)] {
+                if day == at {
+                    acts.push((
+                        0,
+                        Act::Away {
+                            place,
+                            back,
+                            until_day: to,
+                        },
+                    ));
+                }
+            }
+        }
+        for &(place, from, to) in &p.leave {
+            if day == from {
+                acts.push((
+                    0,
+                    Act::Leave {
+                        place,
+                        again: false,
+                    },
+                ));
+            }
+            if to == Some(day) {
+                acts.push((0, Act::Leave { place, again: true }));
             }
         }
     }
@@ -1018,6 +1121,14 @@ pub async fn run(s: &Settings) -> Result<String> {
         ensure!(
             s.founders >= p.members(),
             "part 10's plan names {} founding members, and each community has {}",
+            p.members(),
+            s.founders
+        );
+    }
+    if let Some(p) = &s.churn {
+        ensure!(
+            s.founders >= p.members(),
+            "part 8's plan names {} founding members, and each community has {}",
             p.members(),
             s.founders
         );
@@ -1189,11 +1300,12 @@ pub async fn run(s: &Settings) -> Result<String> {
                             w.recognize(p).await?;
                         }
                     }
-                    Act::Away { back } => {
-                        let until = s.writers.as_ref().map_or(at, |p| t0 + p.away.1 * DAY_MS);
-                        w.away(back, until)?;
-                    }
-                    Act::Leave { again } => w.leave(&mut extra, again).await?,
+                    Act::Away {
+                        place,
+                        back,
+                        until_day,
+                    } => w.away(place, back, t0 + until_day * DAY_MS)?,
+                    Act::Leave { place, again } => w.leave(&mut extra, place, again).await?,
                 }
             }
             w.offer().await?;
@@ -1275,6 +1387,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         late_joiner_day: s.late_joiner_day,
         communities: s.loads.iter().map(|l| l.name.to_string()).collect(),
         writers: s.writers.clone(),
+        churn: s.churn.clone(),
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -1329,6 +1442,34 @@ fn report(dir: &Path) -> Result<String> {
             p.away.1,
             p.leave.0,
             p.leave.1
+        );
+    } else if let (8, Some(p)) = (meta.part, &meta.churn) {
+        let _ = writeln!(out, "# Part 8: churn, outages and leaving\n");
+        let name = |place: usize| PHILOSOPHY.name_of(place);
+        let away: Vec<String> = p
+            .away
+            .iter()
+            .map(|&(place, from, to)| format!("{} from day {from} to day {to}", name(place)))
+            .collect();
+        let leave: Vec<String> = p
+            .leave
+            .iter()
+            .map(|&(place, from, to)| {
+                format!(
+                    "{} on day {from}{}",
+                    name(place),
+                    to.map_or_else(
+                        || ", for good".into(),
+                        |d| format!(", subscribing again on day {d}")
+                    )
+                )
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "Part 1's Philosophy alone. Nodes away: {}. Members unsubscribing: {}. The withdrawn member whose vouchers others renew isn't in this world.\n",
+            away.join("; "),
+            leave.join("; ")
         );
     } else {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
@@ -1458,6 +1599,13 @@ fn report(dir: &Path) -> Result<String> {
         let _ = writeln!(
             out,
             "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no restarts and no late joiner, so its marks aren't judged here.\n"
+        );
+    }
+    if meta.part == 8 {
+        part8_marks::churn(&mut out, &inputs);
+        let _ = writeln!(
+            out,
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has nobody away and nobody leaving, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
         );
     }
     if meta.part == 10 {
