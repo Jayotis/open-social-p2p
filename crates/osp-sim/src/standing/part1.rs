@@ -404,17 +404,17 @@ impl Shared {
 /// numbers them, but the oracle-assisted sixth, which isn't built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Way {
-    /// 1. One endpoint, automatic allocation.
+    /// Way 1: one endpoint, automatic allocation.
     Honest,
-    /// 2. One endpoint whose each answer names the identity it has named
+    /// Way 2: one endpoint whose each answer names the identity it has named
     /// least that day.
     LeastNamed,
-    /// 3. One endpoint that names one identity per asking endpoint and
+    /// Way 3: one endpoint that names one identity per asking endpoint and
     /// day, each new endpoint the next in turn.
     PerKey,
-    /// 4. Three nodes, each bound to one of them, on one connection.
+    /// Way 4: three nodes, each bound to one of them, on one connection.
     OneMachine,
-    /// 5. Three nodes, apart.
+    /// Way 5: three nodes, apart.
     Apart,
 }
 
