@@ -357,7 +357,7 @@ impl Core {
     fn host_rules(&self) -> HostRules {
         HostRules {
             most: self.sim.max_hosting_reshares,
-            most_new: self.sim.max_new_name_hosts,
+            most_new: MAX_NEW_NAME_HOSTS,
             after_listed_ms: self.sim.hosting_after_listed.as_millis() as i64,
             new_for_ms: self.sim.new_name_for.as_millis() as i64,
         }
