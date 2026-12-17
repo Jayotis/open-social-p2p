@@ -46,6 +46,9 @@
 //!   past the issuing limits, run from `part1` too; `part12_marks`, its
 //!   report. Part 2's is three quiet communities and one node shared by
 //!   three identities, run from `part1` too; `part2_marks`, its marks.
+//!   Part 7's third case is part 1's Philosophy and one node binding five
+//!   identities, read beside the same Philosophy with five nodes of their
+//!   own, both run from `part1`; `part7_marks`, its mark and report.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 //! - `derive`: part 11's last measure, run apart from the worlds: a
@@ -62,6 +65,7 @@ mod part12_marks;
 mod part1_marks;
 mod part2_marks;
 mod part6_marks;
+mod part7_marks;
 mod part8_marks;
 mod part9_marks;
 

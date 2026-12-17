@@ -50,6 +50,7 @@ async fn a_small_part_2_shares_a_node_and_fixes_each_day_for_one_of_them() {
         founders: 3,
         file_bytes: 64 * 1024,
         shared: Some(part1::Shared {
+            node: "Shared".into(),
             day: 1,
             names: vec!["Kim".into(), "Sam".into(), "Jo".into()],
             carries: vec![vec![0], vec![0, 1, 2]],
