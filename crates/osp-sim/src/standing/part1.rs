@@ -45,8 +45,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, earned, is_member, judge,
-    part1_marks, read_events, read_lines, scope_of, write_events,
+    DayLine, Happened, Lines, NodeInfo, RunDay, check_stream, cost, earned, is_member, judge,
+    part1_marks, read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -398,7 +398,7 @@ impl World {
         for m in &mut self.members {
             let id = self.communities[m.community].id;
             let node = &m.peer.node;
-            let (scope_records, scope_hash) = scope_of(node, &id)?;
+            let held = records_of(node, &id)?;
             let diag = node.community_diag();
             let line = DayLine {
                 day,
@@ -406,8 +406,9 @@ impl World {
                 online: m.peer.online(),
                 online_ms: m.peer.online_between(day_start, now),
                 standing: node.community_standing_rows(&id)?,
-                scope_records,
-                scope_hash,
+                scope_records: held.scope_records,
+                scope_hash: held.scope_hash,
+                kinds: held.kinds,
                 diag: diag.since(&m.diag_at),
                 disk_bytes: dir_bytes(&m.peer.home),
                 ..std::mem::take(&mut m.today)
@@ -658,7 +659,7 @@ fn report(dir: &Path) -> Result<String> {
     );
     let _ = writeln!(
         out,
-        "**Judged by the harness:** the crediting (whether each credited day is allowed, and which allowed days were missed), and standing (when it was earned by the signed records, when each node recognized it, and whether any node recognized standing the rules don't give), with the part's marks built on them. Not judged yet: records made for standing other than vouchers.\n"
+        "**Judged by the harness:** the crediting (whether each credited day is allowed, and which allowed days were missed), and standing (when it was earned by the signed records, when each node recognized it, and whether any node recognized standing the rules don't give), with the part's marks built on them. The measures of parts 5 and 11 that these files hold are under \"Cost\".\n"
     );
 
     // The streams.
@@ -745,20 +746,26 @@ fn report(dir: &Path) -> Result<String> {
     crediting(&mut out, &meta, &nodes, &world, &judged, &incomplete);
     let rules = earned::Rules::new(&nodes, &harness, &events);
     let views = earned::Views::new(&events);
-    part1_marks::standing(
+    let inputs = part1_marks::Inputs {
+        meta: &meta,
+        nodes: &nodes,
+        harness: &harness,
+        days: &days,
+        world: &world,
+        judged: &judged,
+        rules: &rules,
+        views: &views,
+        incomplete: &incomplete,
+        communities: &[PHILOSOPHY.name, FILM.name],
+    };
+    part1_marks::standing(&mut out, &inputs);
+    cost::cost(
         &mut out,
-        &part1_marks::Inputs {
-            meta: &meta,
-            nodes: &nodes,
-            harness: &harness,
-            days: &days,
-            world: &world,
-            judged: &judged,
-            rules: &rules,
-            views: &views,
-            incomplete: &incomplete,
-            communities: &[PHILOSOPHY.name, FILM.name],
-        },
+        &inputs,
+        &[
+            PHILOSOPHY.quota_mb(meta.file_bytes),
+            FILM.quota_mb(meta.file_bytes),
+        ],
     );
 
     // What the nodes derived: each member's own view, and agreement.
