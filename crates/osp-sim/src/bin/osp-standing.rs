@@ -19,8 +19,8 @@ struct Cli {
 enum Command {
     /// Runs one part on one seed.
     Part {
-        /// The part, 1 to 12. Only parts 1, 6, 8, 9, 10 and 12 are built so
-        /// far.
+        /// The part, 1 to 12. Only parts 1, 2, 6, 8, 9, 10 and 12 are built
+        /// so far.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -83,9 +83,11 @@ async fn main() -> Result<()> {
             // too, with nodes away and members leaving; part 6 in part 1's
             // world, with three profiles binding no media endpoint; part 12
             // in its Film, with a Writer signing sponsorships past the
-            // issuing limits.
+            // issuing limits; part 2 in three quiet communities, with one
+            // more node shared by three identities.
             let whole = match number {
                 1 => part1::Settings::new(dir, seed),
+                2 => part1::Settings::part2(dir, seed),
                 6 => part1::Settings::part6(dir, seed),
                 8 => part1::Settings::part8(dir, seed),
                 9 => part1::Settings::part9(dir, seed),
