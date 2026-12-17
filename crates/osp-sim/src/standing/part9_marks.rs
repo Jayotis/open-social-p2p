@@ -393,7 +393,7 @@ fn same_view(x: &Inputs, walks: &[Walks]) -> SameView {
                     if views.len() > 1 {
                         s.differences.push(Difference {
                             day,
-                            community: *name,
+                            community: name,
                             identity: id.clone(),
                             views: views.into_iter().collect(),
                         });
