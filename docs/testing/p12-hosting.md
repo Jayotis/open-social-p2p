@@ -1559,17 +1559,17 @@ The tests are in `crates/osp-node/tests/` unless a source file is named.
 | New files stay (95% hold all 60 at once after 24 hours) | none | **Not shown** |
 | Turnover keeps its rule | `community_distribution`: `turnover_lets_go_of_the_copy_used_least_lately`, `only_opening_protects_a_copy_from_a_file_wanted_before`, `an_automatic_copy_never_takes_the_room_of_an_opened_file_within_half`, `a_fetch_nobody_sends_lets_nothing_go`, `a_fetch_that_stops_frees_no_more_than_what_came_needed`; `community_opened_bound` (10 days) | **Shown** for the rule as amended on 2026-12-11 and 12: only the owner opening a file protects it, within half the room. Not counted at scale: no run checks every turnover decision against the mark's "zero means zero" |
 | Least wanted first (reported) | part 1's runs report what last kept each copy turnover let go | **Reported** in part 1's runs at 50 to 1,000 subscribers, not under the 60-file burst |
-| Disk pressure | `community_holds`: `the_authors_node_keeps_her_files_until_she_deletes_them` (below the floor, Kim's copies go and Alice's own stay). Under the floor, the node fetches nothing for its communities (`community_distribution.rs`, `files_to_distribute`) | **Shown** for "community copies only, never own posts". "Fetches nothing until back over the floor" is shown only by how the code is built: no test checks it |
+| Disk pressure | `community_holds`: `the_authors_node_keeps_her_files_until_she_deletes_them` (below the floor, Kim's copies go and Alice's own stay). Under the floor, the node fetches nothing for its communities (`community_distribution.rs`, `files_to_distribute`) | **Shown** for "community copies only, never own posts". "Fetches nothing until back over the floor" was shown only by how the code is built when this was written; a test checks it since ([below](#the-maintainers-dispositions-2026-12-16)) |
 
 #### Part 6: owners' limits (aim 4)
 
 | Mark | Tests | Shown? |
 | --- | --- | --- |
 | A lowered budget | `community_budget`: `a_lowered_budget_removes_records_and_a_raised_one_brings_them_back`; `community_holds`: `the_authors_node_keeps_…` (with a 1 MB budget, Kim's copies go) | **Shown** for records and for copies, each in its own test |
-| A community's limit (1 MiB, and 0 means 0) | `shares_by_need_count_holds_and_a_cap_on_one_community_holds` (a 1 MB limit lets the hold go at once, and the other community keeps the file) | **Partly.** 1 MiB is shown. **A limit of 0 on one community isn't tested:** a budget of 0 for the whole node is (`a_zero_or_full_budget_…`), which is a different setting |
+| A community's limit (1 MiB, and 0 means 0) | `shares_by_need_count_holds_and_a_cap_on_one_community_holds` (a 1 MB limit lets the hold go at once, and the other community keeps the file) | **Partly.** 1 MiB is shown. **A limit of 0 on one community isn't tested:** a budget of 0 for the whole node is (`a_zero_or_full_budget_…`), which is a different setting. Tested since ([below](#the-maintainers-dispositions-2026-12-16)) |
 | Records filling a share | `records_filling_a_share_leave_room_only_for_essential_ones`, `essential_records_that_dont_fit_pause_the_community_until_it_catches_up` | **Shown:** ordinary records stop, deletes still come within the reserve, and a community full of essential records is paused with only its founding record kept, showing nothing until it has caught up. Not at 500 records an hour |
 | Pause | `community_holds`: `a_communitys_files_stop_with_its_subscription_and_go_with_their_records` (A stops at once when paused; B, held for another community, comes whole); `db/community.rs`: `a_community_file_is_served_only_while_its_subscription_is_active`; `community_sync`: `a_subscription_goes_through_every_state` (paused, Kim's node pulls nothing and Jimmy's gets no record from it) | **Shown** for files, for records, and for sending nothing. A first fill's `have` question to a paused node isn't tested on its own |
-| Over and over (200 times) | `a_thousand_subscriptions_leave_bounded_remains`: 1,000 subscriptions leave the remains of at most 100; one community left 50 times leaves no more record bytes | **Partly.** Record bytes are shown. Not shown: records waiting, peer entries, the database file's growth (at most 1 MiB), and other subscribers' peer tables (at most one entry for her node). The test's community has no peers |
+| Over and over (200 times) | `a_thousand_subscriptions_leave_bounded_remains`: 1,000 subscriptions leave the remains of at most 100; one community left 50 times leaves no more record bytes | **Partly.** Record bytes are shown. Not shown: records waiting, peer entries, the database file's growth (at most 1 MiB), and other subscribers' peer tables (at most one entry for her node). The test's community has no peers. Tested with a peer since ([below](#the-maintainers-dispositions-2026-12-16)) |
 
 #### Part 9: a newcomer to a large catalogue (aim 2)
 
@@ -1599,15 +1599,15 @@ The tests are in `crates/osp-node/tests/` unless a source file is named.
 
 #### The maintainer's dispositions (2026-12-16)
 
-The maintainer accepted this section the same day, and decided each gap. Nothing here turns a mark into a passed one: a mark is met only where a test or a run shows it, and every other mark keeps the standing written beside it.
+The maintainer accepted this section the same day, and decided each gap: three short node tests, and three deferrals. Nothing here turns a mark into a passed one: a mark is met only where a test or a run shows it, and every other mark keeps the standing written beside it.
 
-**Three short node tests, to be completed before stage 4.6 closes.** Until each is merged and passes, its mark stays as the tables above have it.
+**Three short node tests,** asked for before stage 4.6 closes, and written the same day. They're in `crates/osp-node/tests/`.
 
-| Part | Mark | The test | Standing until it passes |
+| Part | Mark | The test | What it shows |
 | --- | --- | --- | --- |
-| 6 | A community's limit: 0 means 0 | A limit of 0 on one community, with another community beside it | Partly shown (1 MiB only) |
-| 6 | Over and over | Subscribing and unsubscribing again and again, in a community with peers: records waiting, peer entries, the database file, and the other subscribers' peer tables | Partly shown (record bytes only) |
-| 4 | Disk pressure: nothing fetched under the floor | Under the floor the node fetches nothing for its communities, and once back over it, it fetches again as it should | Shown only by how the code is built |
+| 6 | A community's limit: 0 means 0 | `community_budget`: `a_limit_of_zero_on_one_community_keeps_nothing_of_it` | **Shown.** With Gardeners limited to 0, at once and after a round: none of its records, no tombstone and no file is charged to Kim's node, and its subscription stays, paused, with the limit. Birds, beside it, keeps its records and the file both name. Once the limit is lifted and the subscription resumed, Gardeners catches up, and a note its author took back doesn't show |
+| 6 | Over and over | `community_over_and_over`: `two_hundred_subscriptions_with_a_peer_leave_nothing_that_builds_up` | **Shown with one other subscriber.** 200 cycles a minute apart, through Alice's node. After the last as after the first: the same number of records kept, tombstones, records waiting and peer entries, and a database at most 1 MiB larger. Between the 100th cycle and the last, no community table gains or loses a row. Alice's node has one peer entry for Kim's node and none for another endpoint of hers. Not shown: more than one other subscriber's table |
+| 4 | Disk pressure: nothing fetched under the floor | `community_distribution`: `under_the_disk_floor_nothing_is_fetched_until_the_disk_is_back_over_it` | **Shown.** Under the floor no fetch is tried: not a new post's file, not one posted meanwhile, not one Kim opens. Records still come. Back over the floor, all three files come within three rounds. With part 4's other test, the mark's "community copies only, never own posts, and fetch nothing" is shown at node size; "files left with no copy" stays a report no run has made |
 
 **Deferred from stage 4.6.** None is counted as passed, and none is dropped.
 
@@ -1630,6 +1630,7 @@ The maintainer accepted this section the same day, and decided each gap. Nothing
 
 - part 2, turns: whether a node's daily tries (256, with 8 kept for first tries) can run out for some of 20 communities;
 - part 4, turnover keeps its rule: no run counts every turnover decision at scale;
+- part 4, disk pressure: the files left with no copy when 10 of 50 subscribers are under the floor (reported), which needs part 4's world;
 - part 6, records filling a share: not at 500 records an hour;
 - part 6, pause: a first fill's `have` question to a paused node, on its own;
 - part 9, within the allowance: "at most 3 questions a round" being held to, since Kim's 3 peers are all she could ask.

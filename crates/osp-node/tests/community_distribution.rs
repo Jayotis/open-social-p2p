@@ -610,3 +610,70 @@ async fn a_fetch_that_stops_frees_no_more_than_what_came_needed() {
     );
     assert_eq!(turned_over(&decisions), Vec::<BlobHash>::new());
 }
+
+/// Under the disk floor Kim's node fetches nothing for its communities
+/// (the measured run's part 4, "disk pressure"): not a new post's file, not
+/// the file of a post made while it's under the floor, not one Kim opens.
+/// No fetch is even tried, so nothing is left waiting as failed. Records
+/// still come. Back over the floor, all three files come within three
+/// rounds, each for its own reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn under_the_disk_floor_nothing_is_fetched_until_the_disk_is_back_over_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(94);
+    let gardeners = Gardeners::found(dir.path(), &net).await;
+    let ten_days_ago = osp_proto::clock::now_ms() - 10 * DAY_MS;
+    let old = gardeners.post_at(dir.path(), "old", 1, ten_days_ago).await;
+    let first = gardeners.post(dir.path(), "first", 1).await;
+
+    // Kim's disk is under its floor from before she subscribes.
+    let kim = start(dir.path(), &net, "Kim").await;
+    kim.set_community_disk_floor(u64::MAX);
+    kim.subscribe_community(&gardeners.id, Some(media(&gardeners.node).await))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
+    let second = gardeners.post(dir.path(), "second", 1).await;
+    let said = gardeners.say("posted while Kim's disk is full");
+    kim.open_community_file(&gardeners.id, &old.blob).unwrap();
+    for _ in 0..3 {
+        kim.pull_communities().await.unwrap();
+    }
+    for (name, file) in [("old", old), ("first", first), ("second", second)] {
+        assert!(
+            !held(&kim, &file.blob).await,
+            "{name} came under the disk floor"
+        );
+    }
+    let tried = fetched(&kim.take_community_decisions());
+    assert!(
+        tried.is_empty(),
+        "a fetch was tried under the disk floor: {tried:?}"
+    );
+    let d = kim.community_diag().distribution;
+    assert_eq!((d.new_picked, d.opened_picked, d.fill_picked), (0, 0, 0));
+    assert!(
+        kim.community_stored(&said.id()).unwrap(),
+        "records stopped coming under the disk floor"
+    );
+
+    // Back over the floor: everything comes, and nothing waited as failed.
+    kim.set_community_disk_floor(0);
+    for _ in 0..3 {
+        kim.pull_communities().await.unwrap();
+    }
+    for (name, file) in [("old", old), ("first", first), ("second", second)] {
+        assert!(
+            held(&kim, &file.blob).await,
+            "{name} didn't come once the disk was back over its floor"
+        );
+    }
+    let got = fetched(&kim.take_community_decisions());
+    for wanted in [
+        (old.blob, FetchWhy::Opened),
+        (first.blob, FetchWhy::New),
+        (second.blob, FetchWhy::New),
+    ] {
+        assert!(got.contains(&wanted), "{wanted:?} not in {got:?}");
+    }
+}
