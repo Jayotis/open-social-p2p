@@ -187,6 +187,50 @@ impl Peer {
             Err(_) => bail!("{}'s node is still in use", self.name),
         }
     }
+
+    /// Stops the node in order and starts it again from the same home, as
+    /// a restart does: the same identity and endpoints, and nothing it
+    /// kept only in memory. Hands back the standing events the stopped
+    /// session hadn't given yet, its `Stopped` the last.
+    pub async fn restart(
+        self,
+        settings: SimSettings,
+    ) -> Result<(Self, Vec<osp_node::community::Logged>)> {
+        let Self {
+            name,
+            node,
+            media,
+            home,
+            net,
+            away,
+            spans,
+        } = self;
+        let Ok(node) = Arc::try_unwrap(node) else {
+            bail!("{name}'s node is still in use");
+        };
+        let events = node.shutdown_taking_events().await?;
+        let settings = SimSettings {
+            network: Some(net.link(Link::default())),
+            ..settings
+        };
+        let node = Node::spawn_sim(&home, settings).await?;
+        let again = node.media_addr().await.context("no media endpoint")?.id;
+        if again != media {
+            bail!("{name} came back with another media endpoint");
+        }
+        Ok((
+            Self {
+                name,
+                node: Arc::new(node),
+                media,
+                home,
+                net,
+                away,
+                spans,
+            },
+            events,
+        ))
+    }
 }
 
 /// A set of node indexes, for any number of nodes.

@@ -15,7 +15,7 @@
 //!   membership-scope records, its `CommunityDiag` for the day, its rounds
 //!   and what its log cost;
 //! - `harness.jsonl`: what the harness did (foundings, joins, posts,
-//!   outages, returns, shutdowns), each with its test time;
+//!   outages, returns, restarts, shutdowns), each with its test time;
 //! - `run.jsonl`: each test day's wall time and the process's CPU and
 //!   memory.
 //!
@@ -24,6 +24,8 @@
 //!
 //! - `part1`: a quiet community and a busy one; `part1_marks`, its marks
 //!   on standing; `cost`, the measures of parts 5 and 11 its files hold.
+//!   Part 9's world is part 1's with restarts and a late joiner, run from
+//!   `part1` too; `part9_marks`, its marks.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 
@@ -32,6 +34,7 @@ pub mod earned;
 pub mod judge;
 pub mod part1;
 mod part1_marks;
+mod part9_marks;
 
 use std::{
     collections::BTreeMap,
@@ -115,6 +118,15 @@ pub enum Happened {
         node: String,
         at_ms: i64,
     },
+    /// A node stopped in order and started again from its home (part 9):
+    /// whether a round of its own was cut short by it, and whether its
+    /// last batch of walking vouchers had left more to walk.
+    Restarted {
+        node: String,
+        cut_round: bool,
+        walk_open: bool,
+        at_ms: i64,
+    },
 }
 
 /// One node's end of a test day, as `days.jsonl` lists it.
@@ -147,6 +159,10 @@ pub struct DayLine {
     pub event_bytes: u64,
     /// Its home on disk at the day's end.
     pub disk_bytes: u64,
+    /// Times the harness restarted it that day (part 9). Its `diag` counts
+    /// from its last start.
+    #[serde(default)]
+    pub restarts: u32,
 }
 
 /// A node's live records of one kind: how many, and their signed bytes.
