@@ -82,6 +82,22 @@
 //! the community, and no node reads it. Each day's line then says what
 //! every node's subscription says of its room, and the sponsorships and
 //! withdrawals it keeps.
+//!
+//! **Part 2** ("a shared node") runs from here too: three quiet
+//! communities, Philosophy, Gardening and Cooking, and one more node that
+//! subscribes to all three on day 5 and works for three identities, Kim its
+//! owner, Sam and Jo. The node holds one owner's keys, as every node does:
+//! Sam and Jo are keys of the harness's, each with a profile binding the
+//! node and media endpoint Kim's binds, which the node keeps as a profile
+//! received (`Node::keep_profile`). Who it carries each community for is
+//! the node's test-only setting (`Node::set_day_worker_candidates`), which
+//! the harness sets when it subscribes, again after each restart (it's kept
+//! in memory only), and changes twice. Everything past that is the node's
+//! own: fixing each day's worker, answering `worker`, and at the receivers
+//! the check, the credit and the vouchers. At each day's end the harness
+//! reads the day's workers the node has fixed for that day and the next
+//! two, and notes them: the judge takes the shared endpoint's identity for
+//! a day from the first of those readings.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -97,7 +113,7 @@ use osp_node::{
     simnet::SimNet,
 };
 use osp_proto::{
-    ObjectId, Payload, SecretKey, SignedObject,
+    ObjectId, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, FixtureFounding},
     rpc::{ClientRequest, ClientResponse, SubscriptionState},
 };
@@ -105,9 +121,9 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    DayLine, Happened, Lines, NodeInfo, Room, RunDay, check_stream, cost, earned, is_member, judge,
-    part1_marks, part6_marks, part8_marks, part9_marks, part10_marks, part12_marks, read_events,
-    read_lines, records_of, write_events,
+    DayLine, Happened, Housemate, Lines, NodeInfo, Room, RunDay, check_stream, cost, earned,
+    is_member, judge, part1_marks, part2_marks, part6_marks, part8_marks, part9_marks,
+    part10_marks, part12_marks, read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, file_bytes,
@@ -147,6 +163,22 @@ pub const FILM: Load = Load {
     text_posts: 4,
     file_posts: 6,
 };
+
+/// Part 2's other two communities, as quiet as Philosophy.
+pub const GARDENING: Load = Load {
+    name: "Gardening",
+    text_posts: 4,
+    file_posts: 0,
+};
+pub const COOKING: Load = Load {
+    name: "Cooking",
+    text_posts: 4,
+    file_posts: 0,
+};
+/// Every community a world here can have, in the order reports give them.
+const LOADS: [Load; 4] = [PHILOSOPHY, FILM, GARDENING, COOKING];
+/// The shared node's name (part 2).
+const SHARED_NAME: &str = "Shared";
 
 impl Load {
     /// A member's community budget: about 30 days of the files, and room
@@ -228,9 +260,7 @@ pub struct Unbound {
 impl Unbound {
     /// The names of the plan's members, as the world names them.
     pub fn names(&self) -> Vec<String> {
-        let load = [PHILOSOPHY, FILM]
-            .into_iter()
-            .find(|l| l.name == self.community);
+        let load = LOADS.into_iter().find(|l| l.name == self.community);
         self.places
             .iter()
             .map(|&i| load.map_or_else(|| format!("{}-{i:02}", self.community), |l| l.name_of(i)))
@@ -285,14 +315,75 @@ impl Pressure {
     /// The Writer's node and the node of the member whose posts are
     /// sponsored, as the world names them in `community`.
     pub fn names(&self, community: &str) -> (String, String) {
-        let load = [PHILOSOPHY, FILM].into_iter().find(|l| l.name == community);
+        let load = LOADS.into_iter().find(|l| l.name == community);
         let name = |i: usize| load.map_or_else(|| format!("{community}-{i:02}"), |l| l.name_of(i));
         (name(self.writer), name(self.writer + 1))
     }
 }
 
+/// Part 2's plan: one more node, shared by several identities, that
+/// subscribes to the world's communities and is carried in each for some
+/// of them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Shared {
+    /// The day the shared node subscribes, at its start.
+    pub day: i64,
+    /// The identities sharing it, the node's owner first.
+    pub names: Vec<String>,
+    /// For each community of the world, in order: the identities the node
+    /// carries it for, by their place in `names`. None: not subscribed.
+    pub carries: Vec<Vec<usize>>,
+    /// The days the node is restarted.
+    pub restarts: Vec<i64>,
+    /// Changes of who a community is carried for.
+    pub changes: Vec<Change>,
+}
+
+/// A change of who the shared node carries a community for (part 2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Change {
+    pub day: i64,
+    /// Made as the day starts, before the node's first round of it and so
+    /// before tomorrow's worker is fixed; or during the day, after.
+    pub early: bool,
+    /// The community, by its place in the world.
+    pub community: usize,
+    /// The identities from then on, by their place in `names`.
+    pub identities: Vec<usize>,
+}
+
+impl Shared {
+    /// The first UTC day a change made now applies to, `today` being the
+    /// UTC day now: a node's round fixes its day's and the next day's
+    /// workers, and the first round of a day runs as the day starts. So
+    /// during a day tomorrow is fixed already; as a day starts, before
+    /// that round, it isn't.
+    pub fn applies_from(today: i64, early: bool) -> i64 {
+        if early { today + 1 } else { today + 2 }
+    }
+
+    /// The identities carried for the community at `place` on the test day
+    /// `day`, by their place in `names`: the plan's, with each change from
+    /// the test day it applies to.
+    pub fn carried_on(&self, place: usize, day: i64) -> Vec<usize> {
+        let mut now = self.carries.get(place).cloned().unwrap_or_default();
+        let mut changes: Vec<&Change> = self
+            .changes
+            .iter()
+            .filter(|c| c.community == place)
+            .collect();
+        changes.sort_by_key(|c| c.day);
+        for c in changes {
+            if Self::applies_from(c.day, c.early) <= day {
+                now.clone_from(&c.identities);
+            }
+        }
+        now
+    }
+}
+
 pub struct Settings {
-    /// The part run in this world: 1, 6, 8, 9, 10 or 12.
+    /// The part run in this world: 1, 2, 6, 8, 9, 10 or 12.
     pub part: u32,
     pub dir: PathBuf,
     pub seed: u64,
@@ -316,6 +407,8 @@ pub struct Settings {
     pub unbound: Option<Unbound>,
     /// Part 12's plan, in the first community.
     pub pressure: Option<Pressure>,
+    /// Part 2's plan.
+    pub shared: Option<Shared>,
 }
 
 impl Settings {
@@ -337,6 +430,45 @@ impl Settings {
             churn: None,
             unbound: None,
             pressure: None,
+            shared: None,
+        }
+    }
+
+    /// Part 2 as written: three quiet communities of 15 members each, and
+    /// one more node that subscribes to all three on day 5 for Kim, Sam and
+    /// Jo. Kim carries Philosophy, Sam Gardening, and all three Cooking.
+    /// The node is restarted on days 30 and 61. The part says when its two
+    /// changes of allocation are made and not what they change: here Jo is
+    /// added to Gardening's on day 60, during the day, and taken off as day
+    /// 90 starts. Cooking's three are left as they are, since the part
+    /// marks each of them staying a Reader there.
+    pub fn part2(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 2,
+            loads: vec![PHILOSOPHY, GARDENING, COOKING],
+            founders: 15,
+            newcomer_days: Vec::new(),
+            shared: Some(Shared {
+                day: 5,
+                names: vec!["Kim".into(), "Sam".into(), "Jo".into()],
+                carries: vec![vec![0], vec![1], vec![0, 1, 2]],
+                restarts: vec![30, 61],
+                changes: vec![
+                    Change {
+                        day: 60,
+                        early: false,
+                        community: 1,
+                        identities: vec![1, 2],
+                    },
+                    Change {
+                        day: 90,
+                        early: true,
+                        community: 1,
+                        identities: vec![1],
+                    },
+                ],
+            }),
+            ..Self::new(dir, seed)
         }
     }
 
@@ -472,6 +604,8 @@ pub struct Meta {
     pub unbound: Option<Unbound>,
     #[serde(default)]
     pub pressure: Option<Pressure>,
+    #[serde(default)]
+    pub shared: Option<Shared>,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
@@ -504,6 +638,18 @@ struct Member {
     /// The sponsorship withdrawals it held at any day's end so far (part
     /// 12).
     withdrawals_seen: BTreeSet<ObjectId>,
+    /// For the shared node (part 2): who shares it and what it carries.
+    household: Option<Household>,
+}
+
+/// A shared node's identities and what it carries (part 2).
+#[derive(Debug, Clone)]
+struct Household {
+    /// The identities sharing the node, its owner first.
+    keys: Vec<PublicKey>,
+    /// The identities it carries each community of the world for, by
+    /// their place in `keys`, as last set. None: not subscribed.
+    carries: Vec<Vec<usize>>,
 }
 
 struct Community {
@@ -553,6 +699,14 @@ enum Act {
         count: usize,
         withdraw: bool,
     },
+    /// Part 2: the shared node starts and subscribes.
+    JoinShared,
+    /// Part 2: the shared node is restarted.
+    RestartShared,
+    /// Part 2: the plan's change at this place, made during the day.
+    Carry {
+        change: usize,
+    },
 }
 
 struct World {
@@ -575,6 +729,8 @@ struct World {
     /// Part 12's plan, and the sponsorships asked for so far.
     pressure: Option<Pressure>,
     sponsored: usize,
+    /// Part 2's plan.
+    shared: Option<Shared>,
 }
 
 impl World {
@@ -644,6 +800,7 @@ impl World {
             founder,
             joined_ms: osp_proto::clock::now_ms(),
             unbound,
+            household: Vec::new(),
         };
         self.members.push(Member {
             peer,
@@ -656,6 +813,7 @@ impl World {
             walk_open: false,
             past_limits: own.past_limits,
             withdrawals_seen: BTreeSet::new(),
+            household: None,
         });
         Ok(self.members.len() - 1)
     }
@@ -874,9 +1032,16 @@ impl World {
         let Some(&i) = from.get(rng.below(from.len().max(1))) else {
             return Ok(());
         };
+        let cut_after = Duration::from_micros(200 + rng.below(CUT_WITHIN_US) as u64);
+        self.restart_member(i, cut_after, now).await
+    }
+
+    /// Restarts the node at `i`: a round of its own is begun and cut
+    /// `cut_after` on, then the node stops in order and starts again from
+    /// its home.
+    async fn restart_member(&mut self, i: usize, cut_after: Duration, now: i64) -> Result<()> {
         let node = self.members[i].peer.node.clone();
         let round = tokio::spawn(async move { node.pull_communities().await.map(|_| ()) });
-        let cut_after = Duration::from_micros(200 + rng.below(CUT_WITHIN_US) as u64);
         tokio::time::sleep(cut_after).await;
         round.abort();
         // Cancelled, the task has let go of the node: only the harness
@@ -892,6 +1057,7 @@ impl World {
             mut walk_open,
             past_limits,
             withdrawals_seen,
+            household,
             ..
         } = self.members.remove(i);
         let own = Own {
@@ -929,9 +1095,208 @@ impl World {
                 walk_open,
                 past_limits,
                 withdrawals_seen,
+                household,
             },
         );
         self.log(what)
+    }
+
+    /// The shared node, once it has joined (part 2).
+    fn shared_member(&self) -> Option<usize> {
+        self.members.iter().position(|m| m.household.is_some())
+    }
+
+    /// Part 2: gives the shared node at `m` who it carries each community
+    /// for, as last set. The node keeps it in memory only.
+    fn set_carried(&self, m: usize) {
+        let member = &self.members[m];
+        let Some(h) = &member.household else {
+            return;
+        };
+        for (c, identities) in h.carries.iter().enumerate() {
+            if !identities.is_empty() {
+                let keys = identities.iter().map(|&i| h.keys[i]).collect();
+                member
+                    .peer
+                    .node
+                    .set_day_worker_candidates(self.communities[c].id, keys);
+            }
+        }
+    }
+
+    /// Part 2: from now the shared node at `m` carries the community at
+    /// `community` for `identities`, which applies from the UTC day
+    /// `from_day`: the first whose worker the node hasn't fixed.
+    fn carry(
+        &mut self,
+        m: usize,
+        community: usize,
+        identities: &[usize],
+        from_day: i64,
+    ) -> Result<()> {
+        let names = self.shared.as_ref().map(|p| p.names.clone());
+        let cname = self.communities[community].load.name.to_string();
+        let member = &mut self.members[m];
+        let (Some(h), Some(names)) = (member.household.as_mut(), names) else {
+            return Ok(());
+        };
+        h.carries[community] = identities.to_vec();
+        let what = Happened::Carried {
+            node: member.info.name.clone(),
+            community: cname,
+            identities: identities.iter().map(|&i| names[i].clone()).collect(),
+            from_day,
+            at_ms: osp_proto::clock::now_ms(),
+        };
+        self.set_carried(m);
+        self.log(what)
+    }
+
+    /// Part 2: the shared node starts and subscribes to each community its
+    /// plan carries, through a member's contact picked at random. Its
+    /// community budget is one for all of them: a member's, times the
+    /// communities it carries. The others sharing it are keys of the
+    /// harness's, each with a profile binding the node and media endpoint
+    /// its owner's binds, which the node keeps as a profile received.
+    async fn join_shared(&mut self, rng: &mut Rng, dir: &Path) -> Result<()> {
+        let Some(plan) = self.shared.clone() else {
+            return Ok(());
+        };
+        let Some(first) = plan.carries.iter().position(|c| !c.is_empty()) else {
+            return Ok(());
+        };
+        let load = self.communities[first].load;
+        // One budget for every community it carries: what a member's own
+        // node has for the largest of them, for each.
+        let carried = plan.carries.iter().filter(|c| !c.is_empty()).count() as u64;
+        let quota = carried
+            * self
+                .communities
+                .iter()
+                .zip(&plan.carries)
+                .filter(|(_, c)| !c.is_empty())
+                .map(|(community, _)| community.quota_mb)
+                .max()
+                .unwrap_or(0);
+        let m = self
+            .start(
+                dir,
+                load,
+                first,
+                SHARED_NAME.into(),
+                false,
+                quota,
+                Own::default(),
+            )
+            .await?;
+        let node = self.members[m].peer.node.clone();
+        let Ok(Payload::Person(owner)) = node.profile().verify() else {
+            bail!("the shared node's profile doesn't check out");
+        };
+        let mut keys = vec![node.identity()];
+        for name in plan.names.iter().skip(1) {
+            let key = SecretKey::generate();
+            let person = osp_proto::Person {
+                actor: key.public(),
+                name: name.clone(),
+                summary: None,
+                discoverable: false,
+                nodes: owner.nodes.clone(),
+                media_endpoints: owner.media_endpoints.clone(),
+                icon: None,
+                attachment: Vec::new(),
+                published: osp_proto::rfc3339_from_ms(osp_proto::clock::now_ms() as u64),
+            };
+            let profile = SignedObject::sign(&key, &Payload::Person(person))?;
+            node.keep_profile(&profile)
+                .with_context(|| format!("keeping {name}'s profile"))?;
+            keys.push(key.public());
+        }
+        self.members[m].info.household = plan
+            .names
+            .iter()
+            .zip(&keys)
+            .map(|(name, key)| Housemate {
+                name: name.clone(),
+                identity: key.to_string(),
+            })
+            .collect();
+        self.members[m].household = Some(Household {
+            keys,
+            carries: vec![Vec::new(); self.communities.len()],
+        });
+        // It has run no round and carries nothing yet: no day's worker is
+        // fixed, so what it carries applies from today.
+        let today = osp_proto::work::day_of(osp_proto::clock::now_ms());
+        for (c, identities) in plan.carries.iter().enumerate() {
+            if identities.is_empty() {
+                continue;
+            }
+            let now = osp_proto::clock::now_ms();
+            let (id, cname) = {
+                let community = &self.communities[c];
+                (community.id, community.load.name.to_string())
+            };
+            let contacts = self.active(c, false);
+            let Some(&contact) = contacts.get(rng.below(contacts.len().max(1))) else {
+                bail!("no member of {cname} online to join through");
+            };
+            // Set before it subscribes, so no day can be fixed first.
+            self.carry(m, c, identities, today)?;
+            let via = self.members[contact].peer.media;
+            if let Err(e) = node.subscribe_community(&id, Some(via)).await {
+                warn!("{SHARED_NAME} didn't subscribe to {cname}: {e:#}");
+            }
+            self.communities[c].members.push(m);
+            self.communities[c].newcomers += 1;
+            let what = Happened::Joined {
+                node: SHARED_NAME.into(),
+                community: cname,
+                contact: self.members[contact].info.name.clone(),
+                founder: false,
+                at_ms: now,
+            };
+            self.log(what)?;
+        }
+        Ok(())
+    }
+
+    /// Part 2: the shared node is restarted, and given again who it
+    /// carries each community for before any round of its own.
+    async fn restart_shared(&mut self, rng: &mut Rng) -> Result<()> {
+        let Some(m) = self.shared_member() else {
+            return Ok(());
+        };
+        let now = osp_proto::clock::now_ms();
+        self.take_events()?;
+        let cut_after = Duration::from_micros(200 + rng.below(CUT_WITHIN_US) as u64);
+        self.restart_member(m, cut_after, now).await?;
+        self.set_carried(m);
+        Ok(())
+    }
+
+    /// Part 2: the plan's change at `change`, made now. `early` says the
+    /// day has just started and the node's first round of it hasn't run.
+    ///
+    /// The days the change is to leave alone, today's and for a change
+    /// during the day tomorrow's too, are fixed by then by the node's own
+    /// rounds. The harness reads them first all the same, which fixes any
+    /// that isn't by the node's rule with what it carried until now: a node
+    /// that subscribed minutes ago may not have run that round yet.
+    fn change_carried(&mut self, change: usize, early: bool) -> Result<()> {
+        let (Some(m), Some(plan)) = (self.shared_member(), self.shared.clone()) else {
+            return Ok(());
+        };
+        let Some(c) = plan.changes.get(change) else {
+            return Ok(());
+        };
+        let today = osp_proto::work::day_of(osp_proto::clock::now_ms());
+        let from_day = Shared::applies_from(today, early);
+        let id = self.communities[c.community].id;
+        for day in today..from_day {
+            self.members[m].peer.node.day_worker_now(&id, day)?;
+        }
+        self.carry(m, c.community, &c.identities, from_day)
     }
 
     /// The first community's founding member at place `i`: Alice at 0.
@@ -1346,6 +1711,34 @@ impl World {
                 None
             };
             let node = &m.peer.node;
+            // Part 2: the shared node's rows for those sharing it, in each
+            // community it carries; and the day's workers it has fixed for
+            // the day ending and the two after, read after its last round
+            // of the day, which ran as the next day started.
+            let mut carried = BTreeMap::new();
+            if let Some(h) = &m.household {
+                let sharing: BTreeSet<String> = h.keys.iter().map(|k| k.to_string()).collect();
+                let tomorrow = osp_proto::work::day_of(now);
+                for (c, identities) in h.carries.iter().enumerate() {
+                    if identities.is_empty() {
+                        continue;
+                    }
+                    let community = &self.communities[c];
+                    let mut rows = node.community_standing_rows(&community.id)?;
+                    rows.retain(|identity, _| sharing.contains(identity));
+                    carried.insert(community.load.name.to_string(), rows);
+                    for utc_day in [tomorrow - 1, tomorrow, tomorrow + 1] {
+                        let worker = node.day_worker_now(&community.id, utc_day)?;
+                        self.harness.put(&Happened::DayWorker {
+                            node: m.info.name.clone(),
+                            community: community.load.name.into(),
+                            day: utc_day,
+                            worker: worker.to_string(),
+                            at_ms: now,
+                        })?;
+                    }
+                }
+            }
             let diag = node.community_diag();
             let line = DayLine {
                 day,
@@ -1360,6 +1753,7 @@ impl World {
                 kinds: held.kinds,
                 links: held.links,
                 room,
+                carried,
                 diag: diag.since(&m.diag_at),
                 disk_bytes: dir_bytes(&m.peer.home),
                 ..std::mem::take(&mut m.today)
@@ -1507,6 +1901,28 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
             }
         }
     }
+    // Part 2's: the shared node joins as its day starts, is restarted at
+    // a round drawn apart, and has what it carries changed during a day. A
+    // change made as a day starts is the run loop's.
+    if let Some(p) = &s.shared {
+        if p.day == day {
+            acts.push((0, Act::JoinShared));
+        }
+        if p.restarts.contains(&day) {
+            acts.push((
+                extra.below(ROUNDS_A_DAY as usize) as i64,
+                Act::RestartShared,
+            ));
+        }
+        for (change, c) in p.changes.iter().enumerate() {
+            if c.day == day && !c.early {
+                acts.push((
+                    extra.below(ROUNDS_A_DAY as usize) as i64,
+                    Act::Carry { change },
+                ));
+            }
+        }
+    }
     acts.sort_by_key(|(r, _)| *r);
     acts
 }
@@ -1538,6 +1954,36 @@ pub async fn run(s: &Settings) -> Result<String> {
         ensure!(
             s.writers.is_none(),
             "parts 10 and 12 each sign the first community's founding record their own way"
+        );
+    }
+    if let Some(p) = &s.shared {
+        ensure!(
+            p.carries.len() == s.loads.len(),
+            "part 2's plan says what the shared node carries for {} communities, and the world has {}",
+            p.carries.len(),
+            s.loads.len()
+        );
+        let known = |identities: &[usize]| identities.iter().all(|&i| i < p.names.len());
+        ensure!(
+            p.carries.iter().all(|c| known(c)) && p.changes.iter().all(|c| known(&c.identities)),
+            "part 2's plan carries a community for someone past the {} sharing the node",
+            p.names.len()
+        );
+        ensure!(
+            p.changes.iter().all(|c| {
+                !c.identities.is_empty()
+                    && p.carries.get(c.community).is_some_and(|k| !k.is_empty())
+            }),
+            "part 2's plan changes who carries a community the node isn't subscribed to, or carries one for nobody"
+        );
+        // The node joins at its day's first round; a change made as that
+        // day starts would come before it.
+        ensure!(
+            p.changes
+                .iter()
+                .all(|c| c.day > p.day || (c.day == p.day && !c.early))
+                && p.restarts.iter().all(|&d| d >= p.day),
+            "part 2's plan restarts the shared node or changes what it carries before it joins"
         );
     }
     if let Some(p) = &s.unbound {
@@ -1581,6 +2027,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         unbound: s.unbound.clone(),
         pressure: s.pressure.clone(),
         sponsored: 0,
+        shared: s.shared.clone(),
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
@@ -1739,11 +2186,26 @@ pub async fn run(s: &Settings) -> Result<String> {
                     } => w.away(place, back, t0 + until_day * DAY_MS)?,
                     Act::Leave { place, again } => w.leave(&mut extra, place, again).await?,
                     Act::Sponsor { count, withdraw } => w.sponsor(count, withdraw).await?,
+                    Act::JoinShared => w.join_shared(&mut extra, &s.dir).await?,
+                    Act::RestartShared => w.restart_shared(&mut extra).await?,
+                    Act::Carry { change } => w.change_carried(change, false)?,
                 }
             }
             w.offer().await?;
             w.accept_offers().await?;
             clock_to(at + ROUND_MS);
+            // Part 2: the next day has just started and no node's first
+            // round of it has run. A change of what the shared node carries
+            // made now comes before tomorrow's worker is fixed.
+            if r + 1 == ROUNDS_A_DAY
+                && let Some(p) = &s.shared
+            {
+                for (change, c) in p.changes.iter().enumerate() {
+                    if c.early && c.day == day + 1 {
+                        w.change_carried(change, true)?;
+                    }
+                }
+            }
             w.round().await?;
             if (r + 1) % ROUNDS_AN_HOUR == 0 {
                 w.take_events()?;
@@ -1823,6 +2285,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         churn: s.churn.clone(),
         unbound: s.unbound.clone(),
         pressure: s.pressure.clone(),
+        shared: s.shared.clone(),
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -1954,6 +2417,16 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
             p.community,
             p.names().join(", ")
         );
+    } else if let (2, Some(p)) = (meta.part, &meta.shared) {
+        let _ = writeln!(out, "# Part 2: a shared node\n");
+        let _ = writeln!(
+            out,
+            "{} communities, and one more node, {SHARED_NAME}, that subscribes on day {} and works for {}: {} its owner, the others keys of the harness's whose profiles bind the same node and media endpoint. **This tests the shared-node protocol and its allocation safeguards, with the node's test-only setting for whom it carries a community. It doesn't test a node that holds several people's keys, which isn't built.**\n",
+            meta.communities.len(),
+            p.day,
+            p.names.join(", "),
+            p.names.first().map_or("nobody", String::as_str)
+        );
     } else if let (12, Some(p)) = (meta.part, &meta.pressure) {
         let _ = writeln!(out, "# Part 12: sponsorship under storage pressure\n");
         let community = meta.communities.first().map_or(FILM.name, String::as_str);
@@ -1966,7 +2439,7 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
     }
     // The world's communities, in part 1's order.
-    let loads: Vec<Load> = [PHILOSOPHY, FILM]
+    let loads: Vec<Load> = LOADS
         .into_iter()
         .filter(|l| meta.communities.iter().any(|c| c == l.name))
         .collect();
@@ -2111,6 +2584,13 @@ fn report(dir: &Path, beside: Option<&Path>) -> Result<String> {
         let _ = writeln!(
             out,
             "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has nobody away and nobody leaving, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
+        );
+    }
+    if meta.part == 2 {
+        part2_marks::shared(&mut out, &inputs);
+        let _ = writeln!(
+            out,
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has no shared node, so its marks aren't judged here. There {SHARED_NAME} shows as a newcomer of its first community under its owner's identity; the others sharing it aren't nodes and don't show.\n"
         );
     }
     if meta.part == 12 {

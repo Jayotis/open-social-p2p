@@ -23,6 +23,7 @@ test(=vouching::tests::a_small_run_goes_through)
 | test(=a_small_part_8_has_members_leave_and_come_back)
 | test(=a_small_part_6_credits_nobody_for_work_through_an_unbound_endpoint)
 | test(=a_small_part_12_signs_sponsorships_past_the_limits_and_every_node_keeps_them)
+| test(=a_small_part_2_shares_a_node_and_fixes_each_day_for_one_of_them)
 """
 
 # 40 to 100 s.

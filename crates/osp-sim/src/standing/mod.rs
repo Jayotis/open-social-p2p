@@ -6,8 +6,9 @@
 //! **Every mark is judged from files.** A run writes, under its directory:
 //!
 //! - `nodes.json`: each node's name, community, identity and endpoint, so
-//!   the judge can map endpoints and identities to nodes, and whether the
-//!   harness had its profile bind no media endpoint (part 6);
+//!   the judge can map endpoints and identities to nodes, whether the
+//!   harness had its profile bind no media endpoint (part 6), and for a
+//!   shared node the identities sharing it (part 2);
 //! - `nodes/<name>/events.jsonl`: the node's standing event log
 //!   (`osp_node::community::Logged`), one event a line, taken each hour and
 //!   at shutdown;
@@ -16,11 +17,15 @@
 //!   membership-scope records and one of those nodes pass on, its
 //!   `CommunityDiag` for the day, its rounds and what its log cost, the
 //!   membership withdrawals and returns it holds, and in part 12 what its
-//!   subscription says of its room and the sponsorships it keeps;
+//!   subscription says of its room and the sponsorships it keeps, and in
+//!   part 2 the shared node's rows for the identities sharing it, in each
+//!   community it carries;
 //! - `harness.jsonl`: what the harness did (foundings, joins, posts,
 //!   outages, returns, restarts, shutdowns, part 10's recognitions,
-//!   acceptances, nominations, leaving and return, and part 12's
-//!   sponsorships and their withdrawals), each with its test time;
+//!   acceptances, nominations, leaving and return, part 12's
+//!   sponsorships and their withdrawals, and part 2's changes of who a
+//!   shared node carries a community for and the day's workers it had
+//!   fixed), each with its test time;
 //! - `run.jsonl`: each test day's wall time and the process's CPU and
 //!   memory.
 //!
@@ -39,7 +44,8 @@
 //!   endpoint no profile binds, run from `part1` too; `part6_marks`, its
 //!   report. Part 12's is part 1's Film with a Writer signing sponsorships
 //!   past the issuing limits, run from `part1` too; `part12_marks`, its
-//!   report.
+//!   report. Part 2's is three quiet communities and one node shared by
+//!   three identities, run from `part1` too; `part2_marks`, its marks.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
 
@@ -50,6 +56,7 @@ pub mod part1;
 mod part10_marks;
 mod part12_marks;
 mod part1_marks;
+mod part2_marks;
 mod part6_marks;
 mod part8_marks;
 mod part9_marks;
@@ -88,6 +95,17 @@ pub struct NodeInfo {
     /// work can be credited to nobody.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unbound: bool,
+    /// For a shared node (part 2): the identities sharing it, its owner
+    /// first. Empty for a node with its owner alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub household: Vec<Housemate>,
+}
+
+/// One of the identities sharing a node (part 2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Housemate {
+    pub name: String,
+    pub identity: String,
 }
 
 /// Something the harness did, as `harness.jsonl` lists it.
@@ -192,6 +210,26 @@ pub enum Happened {
         sponsorship: String,
         at_ms: i64,
     },
+    /// The harness set who the shared node `node` carries `community` for
+    /// (part 2): the identities by name, in force from the first UTC day
+    /// whose worker the node hadn't fixed yet, `from_day`.
+    Carried {
+        node: String,
+        community: String,
+        identities: Vec<String>,
+        from_day: i64,
+        at_ms: i64,
+    },
+    /// The day's worker the shared node `node` had fixed for `community`
+    /// on the UTC day `day`, as the harness read it at a day's end (part
+    /// 2): the identity, as a key.
+    DayWorker {
+        node: String,
+        community: String,
+        day: i64,
+        worker: String,
+        at_ms: i64,
+    },
     /// Something a part's plan had `node` do to `about`, that it couldn't.
     NotDone {
         what: String,
@@ -251,6 +289,10 @@ pub struct DayLine {
     /// keeps (part 12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<Room>,
+    /// For a shared node (part 2): in each community it carries, by name,
+    /// the rows it derives for the identities sharing it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub carried: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// A node's room for its community at a day's end, as its subscription
