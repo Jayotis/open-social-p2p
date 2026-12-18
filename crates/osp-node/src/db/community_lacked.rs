@@ -1,10 +1,9 @@
 //! What a node knows of the files it lacks, as the simulator's late-files
-//! follow reads it (`Node::community_lacked`), and when each peer was last
-//! out of reach. Nothing a node does reads either: both are kept from the
-//! copy-counting design tried first (ADR 0051), removed after stage 4.6.
+//! follow reads it (`Node::community_lacked`). Nothing a node does reads
+//! it: it's kept from the copy-counting design tried first (ADR 0051),
+//! removed after stage 4.6.
 
 use anyhow::Result;
-use iroh::EndpointId;
 use osp_proto::{BlobHash, community::CommunityId};
 use rusqlite::params;
 
@@ -14,24 +13,19 @@ use super::{
     community_peers::RETRY_AFTER_MS,
 };
 
-/// A peer a pull, `have` or download couldn't reach, not as busy, in this
-/// long: its confirmations aren't counted meanwhile.
-pub(crate) const AWAY_FOR_MS: i64 = 60 * 60 * 1000;
-
 /// What Kim's node knows at one moment of a community file it lacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Known {
     pub blob: BlobHash,
     pub size: u64,
-    /// Peers whose copy was confirmed in the last 7 days, less those out
-    /// of reach lately (`AWAY_FOR_MS`).
+    /// Peers whose copy was confirmed in the last 7 days.
     pub confirmed: usize,
     /// Peers that claimed it in the last 2 hours whose copy isn't confirmed.
     pub claimed: usize,
     /// Peers whose word on it, yes or no, is within the last 2 hours.
     pub heard: usize,
     /// A known holder is ready: confirmed, or claimed in the last 2 hours,
-    /// not out of reach lately, and no word against it since.
+    /// and no word against it since.
     pub holder: bool,
     /// The file is on this node's disk already, held for something else.
     pub stored: bool,
@@ -53,35 +47,9 @@ pub enum FileState {
 }
 
 impl Db {
-    /// `peer` answered something for `community`, busy or not: it isn't
-    /// out of reach.
-    pub(crate) fn note_reached(&self, community: &CommunityId, peer: &EndpointId) -> Result<()> {
-        self.conn().execute(
-            "UPDATE community_peers SET unreached_ms = NULL
-             WHERE community = ?1 AND peer = ?2 AND unreached_ms IS NOT NULL",
-            params![community.to_string(), peer.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// A pull, `have` or download for `community` couldn't reach
-    /// `peer` at `now`, not as busy.
-    pub(crate) fn note_unreached(
-        &self,
-        community: &CommunityId,
-        peer: &EndpointId,
-        now: i64,
-    ) -> Result<()> {
-        self.conn().execute(
-            "UPDATE community_peers SET unreached_ms = ?3 WHERE community = ?1 AND peer = ?2",
-            params![community.to_string(), peer.to_string(), now],
-        )?;
-        Ok(())
-    }
-
     /// Every file a live record of `community` uses that this node doesn't
     /// hold for it, with what it knows of each at `now`; and how many
-    /// reachable peers are ready, not out of reach lately.
+    /// reachable peers are ready.
     pub(crate) fn lacked_files(
         &self,
         community: &CommunityId,
@@ -90,23 +58,18 @@ impl Db {
         let conn = self.conn();
         let c = community.to_string();
         let ready_since = now - RETRY_AFTER_MS;
-        let away_since = now - AWAY_FOR_MS;
         let ready: i64 = conn.query_row(
             "SELECT COUNT(*) FROM community_peers
              WHERE community = ?1 AND kind = 'reachable'
-               AND (failed_ms IS NULL OR failed_ms <= ?2)
-               AND (unreached_ms IS NULL OR unreached_ms < ?3)",
-            params![c, ready_since, away_since],
+               AND (failed_ms IS NULL OR failed_ms <= ?2)",
+            params![c, ready_since],
             |r| r.get(0),
         )?;
         let mut stmt = conn.prepare_cached(
             "WITH ready AS (
                  SELECT peer FROM community_peers
                  WHERE community = ?1 AND kind = 'reachable'
-                   AND (failed_ms IS NULL OR failed_ms <= ?2)
-                   AND (unreached_ms IS NULL OR unreached_ms < ?3)),
-             away AS (
-                 SELECT peer FROM community_peers WHERE community = ?1 AND unreached_ms >= ?3),
+                   AND (failed_ms IS NULL OR failed_ms <= ?2)),
              lacked AS (
                  SELECT m.blob, MAX(m.size) AS size, MIN(l.published_ms) AS posted
                  FROM community_media m LEFT JOIN community_live l ON l.id = m.record
@@ -117,22 +80,22 @@ impl Db {
                  GROUP BY m.blob),
              copies AS (
                  SELECT k.blob,
-                     SUM(k.confirmed_ms >= ?4 AND k.peer NOT IN away) AS confirmed,
-                     SUM((k.confirmed_ms IS NULL OR k.confirmed_ms < ?4)
-                         AND k.claimed_ms >= ?5) AS claimed,
-                     MAX((k.confirmed_ms >= ?4 OR k.claimed_ms >= ?5)
+                     SUM(k.confirmed_ms >= ?3) AS confirmed,
+                     SUM((k.confirmed_ms IS NULL OR k.confirmed_ms < ?3)
+                         AND k.claimed_ms >= ?4) AS claimed,
+                     MAX((k.confirmed_ms >= ?3 OR k.claimed_ms >= ?4)
                          AND k.peer IN ready
                          AND NOT EXISTS (SELECT 1 FROM community_unheld u
                                          WHERE u.community = ?1 AND u.blob = k.blob
-                                           AND u.peer = k.peer AND u.until_ms > ?6)) AS holder
+                                           AND u.peer = k.peer AND u.until_ms > ?5)) AS holder
                  FROM community_copies k WHERE k.community = ?1 GROUP BY k.blob),
              heard AS (
                  SELECT blob, COUNT(*) AS n FROM (
                      SELECT blob, peer FROM community_copies
-                     WHERE community = ?1 AND claimed_ms >= ?5
+                     WHERE community = ?1 AND claimed_ms >= ?4
                      UNION
                      SELECT blob, peer FROM community_unheld
-                     WHERE community = ?1 AND at_ms >= ?5 AND unreachable = 0)
+                     WHERE community = ?1 AND at_ms >= ?4 AND unreachable = 0)
                  GROUP BY blob)
              SELECT lacked.blob, lacked.size, lacked.posted,
                     COALESCE(copies.confirmed, 0), COALESCE(copies.claimed, 0),
@@ -147,7 +110,6 @@ impl Db {
                 params![
                     c,
                     ready_since,
-                    away_since,
                     now - CONFIRMED_FOR_MS,
                     now - CLAIM_FRESH_MS,
                     now
@@ -190,6 +152,7 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
+    use iroh::EndpointId;
     use tempfile::TempDir;
 
     use super::*;
@@ -242,11 +205,11 @@ mod tests {
             .unwrap();
     }
 
-    /// What the node knows of a file it lacks: confirmations of peers out
-    /// of reach lately aren't counted, claims count only unconfirmed and
-    /// fresh, both yes and no are heard, and a holder must be ready.
+    /// What the node knows of a file it lacks: confirmations count, claims
+    /// only unconfirmed and fresh, both yes and no are heard, and a holder
+    /// must be ready.
     #[test]
-    fn known_counts_confirmations_now_and_claims_apart() {
+    fn known_counts_confirmations_and_claims_apart() {
         let (_dir, db) = temp_db();
         let c = CommunityId::from_bytes([1; 32]);
         let f = blob(1);
@@ -254,24 +217,21 @@ mod tests {
         for p in 1..=6 {
             add_reachable(&db, &c, &peer(p));
         }
-        // 1 and 2 confirmed; 2 is out of reach lately.
+        // 1 and 2 confirmed; 2 didn't answer 10 minutes ago.
         db.note_confirmed(&c, &f, &peer(1), T0 - DAY_MS).unwrap();
         db.note_confirmed(&c, &f, &peer(2), T0 - DAY_MS).unwrap();
-        db.note_unreached(&c, &peer(2), T0 - 10 * MIN).unwrap();
+        db.note_unanswered(&c, &peer(2), T0 - 10 * MIN).unwrap();
         // 3 claims it now; 4 claimed it 3 hours ago; 5 says no.
         db.note_claims(&c, &peer(3), &[f], &[f], T0).unwrap();
         db.note_claims(&c, &peer(4), &[f], &[f], T0 - 3 * HOUR)
             .unwrap();
         db.note_claims(&c, &peer(5), &[f], &[], T0).unwrap();
         let (ready, known) = db.lacked_files(&c, T0).unwrap();
-        assert_eq!(ready, 5, "peer 2 is out of reach");
+        assert_eq!(ready, 5, "peer 2 isn't ready");
         let k = known[0];
-        assert_eq!((k.confirmed, k.claimed, k.heard), (1, 1, 2));
+        assert_eq!((k.confirmed, k.claimed, k.heard), (2, 1, 2));
         assert!(k.holder && !k.stored);
         assert_eq!(k.posted_ms, Some(T0 - DAY_MS));
-        // Reached again, 2 counts.
-        db.note_reached(&c, &peer(2)).unwrap();
-        assert_eq!(db.lacked_files(&c, T0).unwrap().1[0].confirmed, 2);
         // A word against the only claimer ends it as a holder.
         let g = blob(2);
         add_media(&db, &c, &g, 100, T0);

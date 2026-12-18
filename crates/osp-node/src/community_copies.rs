@@ -43,7 +43,6 @@ use osp_proto::{
 use tracing::{debug, info};
 
 use crate::{
-    busy::is_busy,
     community_distribution::FetchWhy,
     config::StorageConfig,
     db::{
@@ -870,11 +869,6 @@ impl Core {
             Ok(_) => Err(anyhow::anyhow!("it answered `have` with something else")),
             Err(e) => Err(e),
         };
-        self.note_reach(
-            community,
-            &peer,
-            held.as_ref().map_or_else(is_busy, |_| true),
-        );
         self.record(|| {
             Ok(CommunityDecision::Have {
                 community: *community,

@@ -10,6 +10,12 @@
 //! eligible, picked to go or let go after checks any more, so a run made
 //! now leaves those columns empty; runs saved then still read.
 //!
+//! Nodes also stopped noting whether each peer was reached lately. Reports
+//! made before left a peer out of reach in the last hour out of "a known
+//! holder" and of the confirmed copies; reports made since count a
+//! confirmed copy for its 7 days, as the node still knows of it. The
+//! section says so in each report.
+//!
 //! Nothing here changes what a node does: the harness reads the node's own
 //! decisions, and at each hour's end what it knows of the files it lacks
 //! (`community_lacked`, which moves nothing on).
@@ -328,7 +334,7 @@ pub fn section(out: &mut String, late: &Late, files: &[File], hours: &[Hour], st
     }
     let _ = writeln!(
         out,
-        "Each file posted from day {FROM_DAY} on, at each subscriber that had joined before it was posted (a pair), counted once at the furthest step it reached by the run's end: held at an hour's end; planned to be fetched; its room held by the node's plan; eligible (B to E) with a known holder ready at the same hour's end; counted at the target; a known holder ready at an hour's end; its record seen. Read from the nodes' decisions and, at the hours' ends, what each subscriber online knew of the files it lacked: nothing here changes what a node does. A node away isn't read until it's back.\n"
+        "Each file posted from day {FROM_DAY} on, at each subscriber that had joined before it was posted (a pair), counted once at the furthest step it reached by the run's end: held at an hour's end; planned to be fetched; its room held by the node's plan; eligible (B to E) with a known holder ready at the same hour's end; counted at the target; a known holder ready at an hour's end; its record seen. Read from the nodes' decisions and, at the hours' ends, what each subscriber online knew of the files it lacked: nothing here changes what a node does. A node away isn't read until it's back. A known holder and the confirmed copies count every peer whose copy the node confirmed in the last 7 days; reports made before stage 4's cleanup left out the peers it hadn't reached in the last hour, so theirs can read slightly lower.\n"
     );
     let posted_day = |p: &LatePair| files[p.file].posted_hour / 24;
     let last_day = late.pairs.iter().map(posted_day).max().unwrap_or(FROM_DAY);

@@ -901,13 +901,11 @@ impl Core {
                         answered = true;
                         answered_by.push(peer);
                         self.note_not_busy(&peer);
-                        self.note_reach(community, &peer, true);
                         diag.announce(AnnounceCount::PullsForwardAnswered, 1);
                     }
                     Err(e) => {
                         pulled.failed += 1;
                         let busy = is_busy(&e);
-                        self.note_reach(community, &peer, busy);
                         if busy {
                             self.note_busy(peer, BusyPath::Pull);
                         } else {
@@ -976,7 +974,6 @@ impl Core {
                                 answered_by.push(peer);
                             }
                             self.note_not_busy(&peer);
-                            self.note_reach(community, &peer, true);
                             if is_try && !served {
                                 self.try_failed(community, &peer, false)?;
                             }
@@ -987,7 +984,6 @@ impl Core {
                             // Busy isn't unanswered: the peer waits out its
                             // delay instead of the hour (§4.2, busy peers).
                             let busy = is_busy(&e);
-                            self.note_reach(community, &peer, busy);
                             if busy {
                                 let path = if is_try {
                                     BusyPath::Try
@@ -1397,16 +1393,6 @@ impl Core {
                 | Outcome::Stopped
                 | Outcome::NoRoom => self.note_not_busy(n),
                 Outcome::Unreachable | Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
-            }
-            match o {
-                Outcome::Unreachable => self.note_reach(community, n, false),
-                Outcome::Completed
-                | Outcome::NotHosting
-                | Outcome::BadData
-                | Outcome::Stopped
-                | Outcome::NoRoom
-                | Outcome::Busy => self.note_reach(community, n, true),
-                Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
             }
             // An attempt that failed otherwise, on a connection kept from
             // before that no longer answers say, didn't reach it either:
