@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use osp_node::{SimSettings, community::Scarcity};
-use osp_sim::hosting::{self, fails, faults, founders, grid, growth, scale};
+use osp_sim::hosting::{self, fails, founders, growth};
 
 #[derive(Parser)]
 #[command(version)]
@@ -121,55 +121,6 @@ impl MediaArgs {
 
 #[derive(Subcommand)]
 enum Part {
-    /// Part 1a, one cell: a target and a delay.
-    Cell {
-        /// An empty directory for the nodes' homes and the report.
-        #[arg(long)]
-        dir: PathBuf,
-        #[arg(long, default_value_t = 47)]
-        seed: u64,
-        #[arg(long, default_value_t = 5)]
-        target: usize,
-        /// The longest delay before a picked copy is checked again, in hours.
-        #[arg(long, default_value_t = 24)]
-        delay: u64,
-        /// Fewer days, to try the harness.
-        #[arg(long, default_value_t = 10)]
-        days: i64,
-        /// ADR 0051's scarcity variant: a (as built), b, c, d, e or de.
-        #[arg(long, default_value = "a")]
-        scarcity: Scarcity,
-    },
-    /// Part 1a, the grid: targets 3, 5 and 8 and delays of 6, 24 and 72
-    /// hours, each cell in its own directory under `--dir`.
-    Grid {
-        #[arg(long)]
-        dir: PathBuf,
-        #[arg(long, default_value_t = 47)]
-        seed: u64,
-        #[arg(long, default_value_t = 10)]
-        days: i64,
-        #[arg(long, default_value = "a")]
-        scarcity: Scarcity,
-    },
-    /// Part 1b: Kim's estimates with 3,000 files.
-    Scale {
-        #[arg(long)]
-        dir: PathBuf,
-        #[arg(long, default_value_t = 48)]
-        seed: u64,
-        #[arg(long, default_value_t = 5)]
-        target: usize,
-        #[arg(long, default_value_t = 24)]
-        delay: u64,
-        #[arg(long, default_value_t = 10)]
-        days: i64,
-        #[arg(long, default_value = "a")]
-        scarcity: Scarcity,
-        /// When the test clock starts, as with `growth`.
-        #[arg(long, value_parser = clock_start)]
-        clock_start: Option<i64>,
-    },
     /// The measured run's part 1: one community growing to 1,000
     /// subscribers. With `--trial-hours`, a trial that says how long the
     /// run would take.
@@ -349,58 +300,11 @@ enum Part {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// ADR 0051's fault world: part 1a's world with dishonest claims, busy
-    /// holders, files really scarce, departures and tight budgets.
-    Faults {
-        #[arg(long)]
-        dir: PathBuf,
-        #[arg(long, default_value_t = 51)]
-        seed: u64,
-        #[arg(long, default_value_t = 7)]
-        days: i64,
-        /// Each ordinary subscriber's budget.
-        #[arg(long, default_value_t = 20)]
-        quota_mb: u64,
-        #[arg(long, default_value = "a")]
-        scarcity: Scarcity,
-        /// When the test clock starts, as with `growth`.
-        #[arg(long, value_parser = clock_start)]
-        clock_start: Option<i64>,
-        /// Files a node's plan may hold room for at once, as with `growth`.
-        #[arg(long, default_value_t = SimSettings::default().community_room_files)]
-        room_files: usize,
-        /// Most whole copies of one file a node sends an hour, so later
-        /// fetchers copy from the first copies: the node's own (0, none)
-        /// unless set.
-        #[arg(long, default_value_t = SimSettings::default().community_file_copies_an_hour)]
-        file_copies: usize,
-    },
-    /// The fault world's report again, from what a run under `--dir` saved.
-    FaultsTable {
-        #[arg(long)]
-        dir: PathBuf,
-        /// A new or empty directory to write the report in. Without it the
-        /// report is only printed: a finished run's own files are never
-        /// rewritten.
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
     /// Every run's headline numbers under `--dir` (to two levels down), side
     /// by side, a table for each world.
     Compare {
         #[arg(long)]
         dir: PathBuf,
-    },
-    /// The tables and the decision for every cell found under `--dir`, one
-    /// level down.
-    Table {
-        #[arg(long)]
-        dir: PathBuf,
-        /// A new or empty directory to write the report in. Without it the
-        /// report is only printed: a finished run's own files are never
-        /// rewritten.
-        #[arg(long)]
-        out: Option<PathBuf>,
     },
 }
 
@@ -410,15 +314,6 @@ fn empty(dir: &Path) -> Result<()> {
         bail!("{} isn't empty", dir.display());
     }
     Ok(())
-}
-
-fn table(dir: &Path) -> Result<String> {
-    let cells = grid::summaries(dir)?;
-    Ok(format!(
-        "# Part 1a: target and delay\n\n{}\n## The decision\n\n{}",
-        grid::report(&cells),
-        grid::decide(&cells)
-    ))
 }
 
 /// A report made again from what a finished run saved: printed, and
@@ -455,73 +350,6 @@ async fn main() -> Result<()> {
         )
         .init();
     match Cli::parse().part {
-        Part::Cell {
-            dir,
-            seed,
-            target,
-            delay,
-            days,
-            scarcity,
-        } => {
-            empty(&dir)?;
-            let s = grid::Settings {
-                dir,
-                seed,
-                target,
-                delay_hours: delay,
-                days,
-                scarcity,
-            };
-            let summary = grid::run(&s).await?;
-            println!("{}", grid::report(&[summary]));
-        }
-        Part::Grid {
-            dir,
-            seed,
-            days,
-            scarcity,
-        } => {
-            empty(&dir)?;
-            for target in [3, 5, 8] {
-                for delay in [6, 24, 72] {
-                    let cell = dir.join(format!("t{target}-d{delay}-s{seed}"));
-                    empty(&cell)?;
-                    let s = grid::Settings {
-                        dir: cell,
-                        seed,
-                        target,
-                        delay_hours: delay,
-                        days,
-                        scarcity,
-                    };
-                    grid::run(&s).await?;
-                }
-            }
-            let text = table(&dir)?;
-            std::fs::write(dir.join("report.md"), &text)?;
-            println!("{text}");
-        }
-        Part::Scale {
-            dir,
-            seed,
-            target,
-            delay,
-            days,
-            scarcity,
-            clock_start,
-        } => {
-            empty(&dir)?;
-            let s = scale::Settings {
-                dir,
-                seed,
-                target,
-                delay_hours: delay,
-                days,
-                scarcity,
-                clock_start,
-            };
-            println!("{}", scale::report(&scale::run(&s).await?));
-        }
         Part::Growth {
             dir,
             seed,
@@ -680,39 +508,11 @@ async fn main() -> Result<()> {
         Part::FoundersTable { dir, out } => {
             regenerated(&dir, out.as_deref(), &founders::report_dir(&dir)?, None)?;
         }
-        Part::Faults {
-            dir,
-            seed,
-            days,
-            quota_mb,
-            scarcity,
-            clock_start,
-            room_files,
-            file_copies,
-        } => {
-            empty(&dir)?;
-            let s = faults::Settings {
-                dir,
-                seed,
-                days,
-                quota_mb,
-                scarcity,
-                clock_start,
-                room_files,
-                file_copies,
-            };
-            println!("{}", faults::run(&s).await?);
-        }
-        Part::FaultsTable { dir, out } => {
-            let (text, key) = faults::table(&dir)?;
-            regenerated(&dir, out.as_deref(), &text, Some(&key))?;
-        }
         Part::Compare { dir } => {
             let text = hosting::compare(&dir)?;
             std::fs::write(dir.join("compare.md"), &text)?;
             println!("{text}");
         }
-        Part::Table { dir, out } => regenerated(&dir, out.as_deref(), &table(&dir)?, None)?,
     }
     Ok(())
 }
