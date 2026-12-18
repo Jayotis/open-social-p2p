@@ -701,6 +701,18 @@ pub struct Announcements {
     pub recovery_early: u64,
     pub recovery_early_files: u64,
     pub recovery_early_held: u64,
+    /// The files the owner opened that no peer but their authors' nodes
+    /// was known to hold (amended 2026-12-17), as the asker: questions
+    /// sent from the viewing endpoints for opened files, and those with no
+    /// answer; files named in them, those the peer said it holds (each
+    /// then a claimed source of it) and those it said it doesn't; rounds
+    /// with such files and no peer that could be asked.
+    pub opened_questions: u64,
+    pub opened_failed: u64,
+    pub opened_files_asked: u64,
+    pub opened_held: u64,
+    pub opened_not_held: u64,
+    pub opened_unasked: u64,
     /// As the peer asked: files noted for an established peer that asked
     /// about them, notes pushed out by the bounds, and peers told first
     /// in an announcement because of a note.
@@ -753,6 +765,12 @@ pub(crate) enum AnnounceCount {
     RecoveryEarly,
     RecoveryEarlyFiles,
     RecoveryEarlyHeld,
+    OpenedQuestions,
+    OpenedFailed,
+    OpenedFilesAsked,
+    OpenedHeld,
+    OpenedNotHeld,
+    OpenedUnasked,
     NotesKept,
     NotesDropped,
     NotedFirst,
@@ -2464,6 +2482,12 @@ impl Diag {
                     recovery_early: n(C::RecoveryEarly),
                     recovery_early_files: n(C::RecoveryEarlyFiles),
                     recovery_early_held: n(C::RecoveryEarlyHeld),
+                    opened_questions: n(C::OpenedQuestions),
+                    opened_failed: n(C::OpenedFailed),
+                    opened_files_asked: n(C::OpenedFilesAsked),
+                    opened_held: n(C::OpenedHeld),
+                    opened_not_held: n(C::OpenedNotHeld),
+                    opened_unasked: n(C::OpenedUnasked),
                     notes_kept: n(C::NotesKept),
                     notes_dropped: n(C::NotesDropped),
                     noted_first: n(C::NotedFirst),
@@ -2577,7 +2601,7 @@ tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_don
 tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
-tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, notes_kept, notes_dropped, noted_first } max {});
+tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, notes_kept, notes_dropped, noted_first } max {});
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {

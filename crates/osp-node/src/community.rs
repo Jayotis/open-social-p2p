@@ -652,6 +652,12 @@ impl Core {
             if let Err(e) = self.recovery_round(community, &answered).await {
                 debug!("recovery: {e:#}");
             }
+            // The files the owner opened that only their authors' nodes
+            // are known to hold, asked about of some peers before the
+            // fetches fall back to them (ADR 0047, amended 2026-12-17).
+            if let Err(e) = self.opened_round(community, &answered).await {
+                debug!("asking about opened files: {e:#}");
+            }
             // The authors of posts it holds whose profile it lacks, asked
             // about from one of its peers (ADR 0047 item 5).
             if let Err(e) = self.ask_profiles(community).await {
@@ -1667,11 +1673,29 @@ impl Core {
         peer: EndpointId,
         req: &CommunityRequest,
     ) -> Result<CommunityResponse> {
+        self.ask_community_from(peer, req, false).await
+    }
+
+    /// `ask_community`, from automatic distribution's viewing endpoint for
+    /// `peer`, or with `opened` from the one for the files the owner opened,
+    /// which a fetch of such a file from `peer` uses too (ADR 0047, the
+    /// route's correction; amended 2026-12-17).
+    pub(crate) async fn ask_community_from(
+        &self,
+        peer: EndpointId,
+        req: &CommunityRequest,
+        opened: bool,
+    ) -> Result<CommunityResponse> {
         let kind = match req {
             CommunityRequest::Have { .. } => ConnKind::Have,
             _ => ConnKind::Pull,
         };
-        let (_lease, conn) = self.connect_viewing(peer, kind).await?;
+        let of = if opened {
+            crate::viewing::ViewingFor::Opened(peer)
+        } else {
+            crate::viewing::ViewingFor::Peer(peer)
+        };
+        let (_lease, conn) = self.connect_viewing_as(of, peer, kind).await?;
         let answer = ask(&conn, req).await;
         conn.close(0u32.into(), b"done");
         answer
@@ -1685,12 +1709,18 @@ impl Core {
         peer: EndpointId,
         kind: ConnKind,
     ) -> Result<(crate::viewing::Lease<'_>, Connection)> {
-        let lease = self
-            .viewing
-            .lease(crate::viewing::ViewingFor::Peer(peer), || {
-                self.viewing_endpoint()
-            })
-            .await?;
+        self.connect_viewing_as(crate::viewing::ViewingFor::Peer(peer), peer, kind)
+            .await
+    }
+
+    /// `connect_viewing`, from a viewing endpoint leased `of` its kind.
+    async fn connect_viewing_as(
+        &self,
+        of: crate::viewing::ViewingFor,
+        peer: EndpointId,
+        kind: ConnKind,
+    ) -> Result<(crate::viewing::Lease<'_>, Connection)> {
+        let lease = self.viewing.lease(of, || self.viewing_endpoint()).await?;
         let conn = self
             .measured_connect(
                 kind,

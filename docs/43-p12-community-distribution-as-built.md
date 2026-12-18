@@ -137,7 +137,7 @@ Asking for a file is the download: a node that holds it starts sending, and one 
 **The order.** One fetch asks at most 8 sources, one at a time:
 
 1. peers whose copy this node confirmed in the last 7 days (they sent it checked bytes of the file);
-2. peers that claimed the file in the last 2 hours (a first-fill answer);
+2. peers that claimed the file in the last 2 hours (a first-fill answer, or a yes about a file the owner opened);
 3. peers that announced it in the last 24 hours, or said yes to a recovery question, at random among them;
 4. the nodes of the file's authors, always last, whatever they announced or sent before.
 
@@ -156,6 +156,15 @@ Taking an announcement:
 | Doesn't want the file | Drops it |
 
 **Recovery.** A node can miss every announcement of a file. When a wanted new post's file has no known source but its authors' nodes, the node asks one of the peers it just pulled which of up to 8 such files it holds. The first time, it asks in the round the record came, before that round's fetches, so a peer that says yes is asked for the file at once and the author's node isn't. After that first question, a file is due again only 30 minutes after its record came. A peer is asked about a file at most 3 times, 2 hours apart. A peer that lacks the file notes the question for 2 hours, and if it comes to hold the file meanwhile, tells the asker first among its 8. A note never makes it fetch anything.
+
+**Files the owner opened.** When the owner opens a file the node lacks and no peer but its authors' nodes is known to hold it, the node asks some of its reachable peers which of up to 8 such files they hold, after the round's pulls and before its fetches.
+- **The questions:** at most 3 a community a round, the peers that answered a pull first. A peer is asked at most hourly; the first fill's questions use the same hourly turn.
+- **Never asked:** a file's authors' nodes about that file; a peer about a file it said lately it doesn't hold; a file waiting out its own wait.
+- **From where:** the viewing endpoint for opened files.
+- **A yes** is a claim, so the peer is asked for the file in that round, before the authors' nodes.
+- **With no yes,** the authors' nodes send it, in that round too.
+
+Added 2026-12-17 ([ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-holders-of-the-files-the-owner-opened)), after the run at 1,000 showed owners' opened files going to the author's node while their own peers held them.
 
 **Reaching the author.** A post's signature names its author, and her signed profile names her node's media endpoint. Kim's node gets the profile from its peers, with the posts: after a round's pulls it asks one reachable peer about up to 16 authors whose profile it lacks. A node answers only a question from a bound community media endpoint, and only about someone with a live post in the community there. Posting in a community is consent to that, and to nothing wider.
 
@@ -180,7 +189,7 @@ Nothing in ordinary distribution doubts a node's honesty for saying it doesn't h
 | --- | --- | --- |
 | Pulling records; the first fill's `have` | A viewing endpoint kept for that peer | That someone pulled. Not who. |
 | Fetching a new post's file or a first-fill file | The same viewing endpoint its pulls to that node use | That the endpoint doing what every subscriber's node does took the file |
-| Fetching a file the owner opened | A viewing endpoint for opened files, which nothing automatic uses | That someone took the file |
+| Fetching a file the owner opened, and asking peers whether they hold one | A viewing endpoint for opened files, which nothing automatic uses | That someone took, or asked about, the file |
 | Private viewing, without subscribing | A viewing endpoint of its own kind | As [ADR 0024](decisions/0024-watching-found-posts-without-your-identity.md) |
 | `introduce`, `peers`, `announce`, recovery's `have`, `profiles` | The community media endpoint, with its binding | That this public identity's node subscribes, and what the message says |
 
@@ -245,6 +254,7 @@ The node's own values. Those marked provisional were starting values the runs we
 | Unseen posts' announcements waiting (1 hour) | 8 a sender, 64 a community, 256 a node |
 | Pulls brought forward an hour | 1 a sender, 4 a community, 16 a node |
 | Recovery | 1 question a community a round, 8 files; a peer 3 times, 2 hours apart; notes 2 hours |
+| Questions about files the owner opened | 3 a community a round, 8 files a question; a peer hourly, the first fill's turn |
 | A source's wait for a file | 2, 4, 8 hours |
 | A file's own wait | 15 minutes to 8 hours (provisional) |
 | Busy wait | 3 to 30 minutes |
