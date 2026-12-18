@@ -41,8 +41,8 @@
       "community_referral_asks": 1,
       "community_referred": 1,
       "community_releases": 0,
-      "community_standing": 3,
-      "community_standing_dirty": 0,
+      "community_standing": 2,
+      "community_standing_dirty": 1,
       "community_state": 1,
       "community_subscriptions": 1,
       "community_tombstones": 0,
@@ -62,20 +62,19 @@
       "community_work_sources": 3
     },
     "file_held_for": [
-      "a7e61a4d730186eb103f92be2002785a779e3a6e7dc55c9dcfeb6a20446d8b38"
+      "77aa4eb6b44f7917da0d81bd5fc88c5774b6f73164d79b212ca1757ece2b6339"
     ],
     "file_whole": true,
-    "identity": "a93803aa634cc3a948c83615fd71a2eb78358dbdd80b630d4458ad7a582b5fc8",
+    "identity": "0cc86e199398643becb1729fdcd95ac5a2864764ee1c22f74d0240845f646c99",
     "live_records": 7,
     "standing_rows": {
-      "a869d4f936c47d15d935558a835b0357be7c177a3acc53d3bae34cd378107e50": "visitor pending None None false Some(1800273721879)",
-      "a93803aa634cc3a948c83615fd71a2eb78358dbdd80b630d4458ad7a582b5fc8": "reader member Some(1800187200520) None false Some(1800187200520)",
-      "b914fe56dd412ae573807d81cab05ecdccbaacb6c80f73c23540700b913772bd": "reader member Some(1800878400520) None false Some(1800878400520)"
+      "0cc86e199398643becb1729fdcd95ac5a2864764ee1c22f74d0240845f646c99": "reader member Some(1801310400349) None false Some(1801310400349)",
+      "8c146f6ed71ca03cf15a220ada9d3781e3e48de6c1f0c70c1fbd21554e1c6442": "reader member Some(1800705600349) None false Some(1800705600349)"
     },
     "subscriptions": [
       {
         "catch_up": null,
-        "community": "a7e61a4d730186eb103f92be2002785a779e3a6e7dc55c9dcfeb6a20446d8b38",
+        "community": "77aa4eb6b44f7917da0d81bd5fc88c5774b6f73164d79b212ca1757ece2b6339",
         "files": 1,
         "files_under_target": 1,
         "held_bytes": 0,
@@ -83,17 +82,17 @@
         "problems": [],
         "records_bytes": 6159,
         "share_bytes": 6159,
-        "since_ms": 1797508800544,
+        "since_ms": 1797681600363,
         "state": "active"
       }
     ],
     "voucher_subjects": [
-      "a869d4f936c47d15d935558a835b0357be7c177a3acc53d3bae34cd378107e50"
+      "7ce32ca396deec4db4e3333881b8aa973358aeffe46b7514769da918cb59ae8b"
     ]
   },
-  "community": "a7e61a4d730186eb103f92be2002785a779e3a6e7dc55c9dcfeb6a20446d8b38",
+  "community": "77aa4eb6b44f7917da0d81bd5fc88c5774b6f73164d79b212ca1757ece2b6339",
   "file": "203355ccada2383fef88f7c4ad8ba471fbbe799a138d0835aadd58fd3d63a37e",
-  "jimmy": "b914fe56dd412ae573807d81cab05ecdccbaacb6c80f73c23540700b913772bd",
+  "jimmy": "8c146f6ed71ca03cf15a220ada9d3781e3e48de6c1f0c70c1fbd21554e1c6442",
   "kim": {
     "community_table_rows": {
       "community_announce_notes": 0,
@@ -157,19 +156,19 @@
       "community_work_sources": 0
     },
     "file_held_for": [
-      "a7e61a4d730186eb103f92be2002785a779e3a6e7dc55c9dcfeb6a20446d8b38"
+      "77aa4eb6b44f7917da0d81bd5fc88c5774b6f73164d79b212ca1757ece2b6339"
     ],
     "file_whole": true,
-    "identity": "a869d4f936c47d15d935558a835b0357be7c177a3acc53d3bae34cd378107e50",
+    "identity": "7ce32ca396deec4db4e3333881b8aa973358aeffe46b7514769da918cb59ae8b",
     "live_records": 6,
     "standing_rows": {
-      "a93803aa634cc3a948c83615fd71a2eb78358dbdd80b630d4458ad7a582b5fc8": "reader member Some(1800187200520) None false Some(1800187200520)",
-      "b914fe56dd412ae573807d81cab05ecdccbaacb6c80f73c23540700b913772bd": "reader member Some(1800878400520) None false Some(1800878400520)"
+      "0cc86e199398643becb1729fdcd95ac5a2864764ee1c22f74d0240845f646c99": "reader member Some(1801310400349) None false Some(1801310400349)",
+      "8c146f6ed71ca03cf15a220ada9d3781e3e48de6c1f0c70c1fbd21554e1c6442": "reader member Some(1800705600349) None false Some(1800705600349)"
     },
     "subscriptions": [
       {
         "catch_up": null,
-        "community": "a7e61a4d730186eb103f92be2002785a779e3a6e7dc55c9dcfeb6a20446d8b38",
+        "community": "77aa4eb6b44f7917da0d81bd5fc88c5774b6f73164d79b212ca1757ece2b6339",
         "files": 1,
         "files_under_target": 1,
         "held_bytes": 1048576,
@@ -177,24 +176,24 @@
         "problems": [],
         "records_bytes": 4983,
         "share_bytes": 1053559,
-        "since_ms": 1797508800603,
+        "since_ms": 1797681600396,
         "state": "active"
       }
     ],
     "voucher_subjects": []
   },
-  "own_post": "d5282b63edd550ee70ea8e81d44ec4b3b886ca7cc38e2fa59139ff4b96c7c8cd",
+  "own_post": "4ca61a666495cb215595e5804a47e7229da43513bb260c0b8f9ee047503d52ed",
   "work_rows": [
     [
-      20804,
-      1
-    ],
-    [
-      20805,
-      1
-    ],
-    [
       20806,
+      1
+    ],
+    [
+      20807,
+      1
+    ],
+    [
+      20808,
       1
     ]
   ]
