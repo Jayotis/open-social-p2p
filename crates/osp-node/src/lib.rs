@@ -21,7 +21,6 @@ mod community_diag;
 mod community_distribution;
 mod community_file_wait;
 mod community_fill;
-mod community_first_spread;
 mod community_lacked;
 mod community_opened;
 mod community_sponsorship;

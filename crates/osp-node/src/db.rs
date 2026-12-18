@@ -33,7 +33,6 @@ pub(crate) mod community_distribution;
 pub(crate) mod community_failed;
 pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
-pub(crate) mod community_first_spread;
 pub(crate) mod community_holds;
 pub(crate) mod community_lacked;
 pub(crate) mod community_peers;

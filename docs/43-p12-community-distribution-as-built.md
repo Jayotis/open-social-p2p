@@ -279,18 +279,11 @@ The node's own values. Those marked provisional were starting values the runs we
 | Former subscriptions kept | 100 |
 | A pause for room ends | at a quarter more room than it needed; one a round, each once a day |
 
-**No per-file upload limit.** A node sends a file as fast as its upload and its places allow. An earlier rule held a node to a set number of whole copies of one file an hour; the maintainer decided on 2026-12-13 that real nodes have none until measurements justify one, and every run since has run without it. The setting still exists for tests ([below](#experiments-not-decided)).
+**No per-file upload limit.** A node sends a file as fast as its upload and its places allow. An earlier rule held a node to a set number of whole copies of one file an hour; the maintainer decided on 2026-12-13 that real nodes have none until measurements justify one, and every run since has run without it. The rule and its test setting were removed on 2026-12-18 ([below](#removed)).
 
 ## In the code, and off
 
 Everything here is compiled into the node and reached only through a test setting (`SimSettings`). None of it runs on a node as shipped.
-
-### Experiments, not decided
-
-| Mechanism | What it does | Status |
-| --- | --- | --- |
-| A per-file upload limit | At most a set number of whole copies of one file an hour | None. See above. |
-| A holder's own first spread | With a per-file limit, a new holder may send up to 8 copies in its first hour | Off. It does nothing without a per-file limit. |
 
 ### Controls for comparisons
 
@@ -312,6 +305,11 @@ Switches that turn a kept mechanism off, or bring back what it replaced, so a ru
 What ordinary distribution also uses stayed: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The code as it was is kept under the tag `archive/pre-consolidation`, with the simulator worlds and tests that ran it, so the runs in [the results](testing/p12-hosting.md) that name its settings can be made again from there.
 
 Stage 9b isn't committed to bringing any of it back: preservation's design is decided on its own when that stage comes (the maintainer, 2026-12-10; in the [build plan](42-p12-build-plan.md#stage-9b--community-preservation-added-2026-12-10-a-new-adr) since 2026-12-16).
+
+**The per-file upload limit, and a holder's own first spread.** A node could be held to a set number of whole copies of one file an hour, answering busy past them, and with that limit a new holder could send up to 8 copies in its first hour. Real nodes had no such limit since 2026-12-13. Both were removed on 2026-12-18, after the run at 1,000 was reviewed ([the reading](#what-settles-each-conditional-removal)). What changes with them:
+
+- The tests that set the limit to make a node answer busy now turn on a fault kept for tests: the node answers busy at once to a request for a whole community file. Each checks what it checked.
+- A run's report no longer counts requests refused "as past the file's copies for the hour", or a holder's first spread. The simulator's switches for both are gone. A run saved with a limit still says which.
 
 **The author's first spread** (a copy schedule and a share of her node's places for her newest files) was built on 2026-12-13 and removed on 2026-12-15: uncapped it changed nothing, and capped it traded delivery for her part.
 
@@ -353,7 +351,7 @@ Stage 4.6 is to close with a smaller implementation, not another investigation. 
 | What | Decision | Waits on |
 | --- | --- | --- |
 | The [design tried first](#removed): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Stage 4.6's acceptance |
-| The per-file upload limit, and a holder's own first spread | Removed, unless the run at 1,000 shows a need for a per-file limit. The tests that use the limit only to make a node busy keep what they check, by another way. | The review of that run |
+| The per-file upload limit, and a holder's own first spread | **Removed** (the maintainer, 2026-12-18). The run at 1,000 showed no need for a per-file limit ([below](#what-settles-each-conditional-removal)). The tests that used the limit only to make a node busy keep what they check, by a fault kept for tests ([above](#removed)). | Settled |
 | The [controls for comparisons](#controls-for-comparisons): holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | Removed once the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept. | Those results' acceptance |
 | The author's help | **Removed** (the maintainer, 2026-12-17): "the predetermined retention criterion was not satisfied". It was to stay only for a meaningful operational benefit, one that justified what it adds in protocol, database, verification and privacy ([below](#what-settles-each-conditional-removal)). | Settled |
 | Hosting notifications | **Removed** with the author's help (the maintainer, 2026-12-17). They weren't kept for stage 9b's sake. The piece check itself stays in the node; nothing in community distribution makes one now ([above](#removed)). | Settled |
@@ -391,6 +389,8 @@ Set on 2026-12-16, before the results they wait on were read, so that reviewing 
 | Short waits | If none began in the run at 1,000 or in part 8's final fault runs, and no other rule reads their count | If one began. The maintainer then decides on what it did. |
 
 What the author's help adds, to be justified: two protocol messages, five tables, a piece check of each announced copy on the author's node, and every subscriber's node telling each author's node, under its public identity, which of her files it holds.
+
+**The per-file upload limit, read on 2026-12-18: it goes, with a holder's own first spread.** The run at 1,000 missed its delivery mark: 57 of 59 posts were held by 95% within 6 hours. Both late posts had passed 95% in their first hour and were then let go by subscribers who had just joined, which is storage turnover. Nothing in the run traced the miss to copies of one file taking a node's places while other new files waited, so the row's second column doesn't apply ([the run](testing/p12-hosting.md#the-last-run-at-1000-subscribers-2026-12-17)). The maintainer's decision, with stage 4.6's acceptance: remove both.
 
 **Short waits, read on 2026-12-18: they stay.** The row's second column applies. In the run at 1,000, with upload capped, 488 began: 400 on the day 700 subscribers joined, 85 the day after, 3 the day after that. In the capped runs at 250, 1 or 2 began in three of seven. None began in part 8's six final cases, or in any uncapped run ([the counts](testing/p12-hosting.md#short-waits-in-the-last-runs-2026-12-18)). What they did wasn't counted: a run records that a short wait began, not whether the earlier question that followed brought the file sooner. The maintainer's decision, on that reading: keep them. Nothing about them changes, and no further run is made for them.
 

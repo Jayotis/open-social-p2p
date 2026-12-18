@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use osp_node::SimSettings;
 use osp_sim::hosting::{self, fails, founders, growth};
 
 #[derive(Parser)]
@@ -63,10 +62,6 @@ struct SpreadArgs {
     /// new posts' files are asked of peers at random, as before.
     #[arg(long)]
     no_announce: bool,
-    /// A holder's new posts' files have a first spread of their own, a
-    /// variant.
-    #[arg(long)]
-    holder_spread: bool,
     /// No peer recovery, as before the maintainer kept it (2026-12-15): a
     /// new post's file only its author's node is known to hold is asked
     /// about 30 minutes after its record came, not at once.
@@ -83,7 +78,7 @@ impl SpreadArgs {
         let d = growth::Spread::default();
         growth::Spread {
             announce: d.announce && !self.no_announce,
-            holder_spread: d.holder_spread || self.holder_spread,
+            holder_spread: false,
             recover_early: d.recover_early && !self.no_recover_early,
             from_media: d.from_media || self.fetch_from_media,
         }
@@ -151,11 +146,6 @@ enum Part {
         /// planned, 2 to end the joining a day earlier.
         #[arg(long, default_value_t = 3)]
         join_days: i64,
-        /// Most whole copies of one file a node sends an hour, so later
-        /// fetchers copy from the first copies: the node's own (0, none)
-        /// unless set.
-        #[arg(long, default_value_t = SimSettings::default().community_file_copies_an_hour)]
-        file_copies: usize,
         /// Owners open no files, as in the runs before stage 4's
         /// amendment.
         #[arg(long)]
@@ -206,10 +196,6 @@ enum Part {
         /// When the test clock starts, as an RFC 3339 UTC time.
         #[arg(long, value_parser = clock_start)]
         clock_start: Option<i64>,
-        /// Most whole copies of one file a node sends an hour: 3, the
-        /// provisional limit every part runs with.
-        #[arg(long, default_value_t = 3)]
-        file_copies: usize,
         /// Write each node's decisions on fetching to `<case>/decisions.jsonl`,
         /// with the wanted files it passed over and why, to trace a slow
         /// post. Nothing a node does changes.
@@ -258,10 +244,6 @@ enum Part {
         /// When the test clock starts, as an RFC 3339 UTC time.
         #[arg(long, value_parser = clock_start)]
         clock_start: Option<i64>,
-        /// Most whole copies of one file a node sends an hour: no limit
-        /// (0), as the architecture chosen for 4.6 has.
-        #[arg(long, default_value_t = 0)]
-        file_copies: usize,
         #[command(flatten)]
         media: MediaArgs,
     },
@@ -336,7 +318,6 @@ async fn main() -> Result<()> {
             perf_hours,
             clock_start,
             join_days,
-            file_copies,
             no_opens,
             spread,
             media,
@@ -354,7 +335,6 @@ async fn main() -> Result<()> {
                 perf_hours,
                 clock_start,
                 join_days,
-                file_copies,
                 opens: !no_opens,
                 fails: None,
                 founders: None,
@@ -378,7 +358,6 @@ async fn main() -> Result<()> {
             case,
             wait_secs,
             clock_start,
-            file_copies,
             trace,
             waits,
             spread,
@@ -402,7 +381,6 @@ async fn main() -> Result<()> {
                     perf_hours: Vec::new(),
                     clock_start,
                     join_days: fails::JOIN_DAYS,
-                    file_copies,
                     opens: true,
                     fails: Some(case),
                     founders: None,
@@ -428,7 +406,6 @@ async fn main() -> Result<()> {
             case,
             wait_secs,
             clock_start,
-            file_copies,
             media,
         } => {
             std::fs::create_dir_all(&dir)?;
@@ -447,7 +424,6 @@ async fn main() -> Result<()> {
                     perf_hours: Vec::new(),
                     clock_start,
                     join_days: founders::JOIN_DAYS,
-                    file_copies,
                     opens: true,
                     fails: None,
                     founders: Some(case),

@@ -42,12 +42,6 @@ pub struct CommunityTraffic {
     pub connects: u64,
     #[serde(default)]
     pub connects_failed: u64,
-    /// A holder's own first spread (item 5), a variant: strangers' requests
-    /// taken in it, and those refused busy as past its copies.
-    #[serde(default)]
-    pub holder_spread_taken: u64,
-    #[serde(default)]
-    pub holder_spread_over_copies: u64,
     /// Why file requests were refused as busy (a diagnostic).
     #[serde(default)]
     pub refusals: Refusals,
@@ -59,8 +53,6 @@ pub struct CommunityTraffic {
 /// the server does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refusals {
-    /// Refused at once: the file's copies for the hour were sent.
-    pub file_copies: u64,
     /// Refused after waiting `BUSY_WAIT` for places, by the limit still full
     /// then: the asking endpoint's own, a small request's, the strangers'
     /// half of the large places, or all of them.
@@ -99,7 +91,6 @@ pub struct Refusals {
 /// One of `Refusals`' counts, by its place in them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refused {
-    FileCopies,
     PerAsker,
     Small,
     Strangers,
@@ -125,7 +116,6 @@ const REFUSALS: usize = Refused::PeerWriteUs as usize + 1;
 impl Refusals {
     fn from_counts(c: [u64; REFUSALS]) -> Self {
         let [
-            file_copies,
             per_asker,
             small,
             strangers,
@@ -146,7 +136,6 @@ impl Refusals {
             peer_write_us,
         ] = c;
         Self {
-            file_copies,
             per_asker,
             small,
             strangers,
@@ -170,7 +159,6 @@ impl Refusals {
 
     fn counts(&self) -> [u64; REFUSALS] {
         [
-            self.file_copies,
             self.per_asker,
             self.small,
             self.strangers,
@@ -228,12 +216,6 @@ impl CommunityTraffic {
             profile_bytes: self.profile_bytes.saturating_sub(earlier.profile_bytes),
             connects: self.connects.saturating_sub(earlier.connects),
             connects_failed: self.connects_failed.saturating_sub(earlier.connects_failed),
-            holder_spread_taken: self
-                .holder_spread_taken
-                .saturating_sub(earlier.holder_spread_taken),
-            holder_spread_over_copies: self
-                .holder_spread_over_copies
-                .saturating_sub(earlier.holder_spread_over_copies),
             refusals: self.refusals.since(&earlier.refusals),
         }
     }
@@ -253,9 +235,6 @@ impl CommunityTraffic {
             profile_bytes: self.profile_bytes + other.profile_bytes,
             connects: self.connects + other.connects,
             connects_failed: self.connects_failed + other.connects_failed,
-            holder_spread_taken: self.holder_spread_taken + other.holder_spread_taken,
-            holder_spread_over_copies: self.holder_spread_over_copies
-                + other.holder_spread_over_copies,
             refusals: self.refusals.plus(&other.refusals),
         }
     }
@@ -276,16 +255,7 @@ pub(crate) struct Counters {
     profile_bytes: AtomicU64,
     connects: AtomicU64,
     connects_failed: AtomicU64,
-    holder_spread: [AtomicU64; 2],
     refusals: [AtomicU64; REFUSALS],
-}
-
-/// What became of a stranger's request for a file in a holder's own first
-/// spread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HolderSpread {
-    Taken = 0,
-    OverCopies = 1,
 }
 
 /// What a blob transfer was, by what it asked for.
@@ -323,10 +293,6 @@ impl Counters {
     /// A download couldn't connect.
     pub(crate) fn connect_failed(&self) {
         self.connects_failed.fetch_add(1, Relaxed);
-    }
-
-    pub(crate) fn holder_spread(&self, what: HolderSpread) {
-        self.holder_spread[what as usize].fetch_add(1, Relaxed);
     }
 
     /// Adds `n` to one of the refusals' counts.
@@ -371,9 +337,6 @@ impl Counters {
             profile_bytes: self.profile_bytes.load(Relaxed),
             connects: self.connects.load(Relaxed),
             connects_failed: self.connects_failed.load(Relaxed),
-            holder_spread_taken: self.holder_spread[HolderSpread::Taken as usize].load(Relaxed),
-            holder_spread_over_copies: self.holder_spread[HolderSpread::OverCopies as usize]
-                .load(Relaxed),
             refusals: Refusals::from_counts(std::array::from_fn(|i| {
                 self.refusals[i].load(Relaxed)
             })),
@@ -397,8 +360,6 @@ mod tests {
         c.profiles(300);
         c.connected();
         c.connect_failed();
-        c.holder_spread(HolderSpread::Taken);
-        c.holder_spread(HolderSpread::OverCopies);
         let first = c.now();
         assert_eq!(
             first,
@@ -415,8 +376,6 @@ mod tests {
                 profile_bytes: 300,
                 connects: 1,
                 connects_failed: 1,
-                holder_spread_taken: 1,
-                holder_spread_over_copies: 1,
                 refusals: Refusals::default(),
             }
         );

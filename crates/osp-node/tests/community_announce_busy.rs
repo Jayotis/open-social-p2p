@@ -108,9 +108,9 @@ async fn round(node: &Node, blob: &BlobHash) -> Vec<EndpointId> {
         .collect()
 }
 
-/// Alice's node sends one whole copy of a file an hour; Bob's, Dan's,
-/// Kim's and Eve's are each other's peers. Alice posts file a, and Dan's
-/// node takes the hour's copy, tells the others, and goes away. Kim's node
+/// Bob's, Dan's, Kim's and Eve's nodes are each other's peers in Alice's
+/// Gardeners. Alice posts file a, and Dan's node takes a copy, tells the
+/// others, and goes away; from then on Alice's node is busy. Kim's node
 /// finds Alice's busy and Dan's out of reach. Then, with Alice's node in
 /// its busy delay, Eve's claimed copy turns out not to be there: the fetch
 /// counts as busy, and a waits for Alice's delay. Dan's node comes back,
@@ -123,7 +123,7 @@ async fn a_busy_source_holds_up_only_itself() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(32);
-    let alice = start(root, &net, "Alice", |s| s.community_file_copies_an_hour = 1).await;
+    let alice = start(root, &net, "Alice", |_| {}).await;
     let found = ClientRequest::CommunityFixture {
         name: "Gardeners".into(),
         members: vec![alice.identity()],
@@ -143,14 +143,15 @@ async fn a_busy_source_holds_up_only_itself() {
     let (bobs, dans, eves) = (media(&bob).await, media(&dan).await, media(&eve).await);
     kim.take_community_decisions();
 
-    // Alice posts a; Dan's node takes the hour's copy, tells the others
-    // and goes away.
+    // Alice posts a; Dan's node takes a copy, tells the others and goes
+    // away. Alice's node is busy from then on.
     let a = post(&alice, &id, root, "a").await;
     alice.pull_communities().await.unwrap();
     dan.pull_communities().await.unwrap();
     assert!(held(&dan, &a.blob).await, "a didn't come to Dan's node");
     assert_eq!(dan.community_diag().announcements.messages, 3);
     assert!(net.set_online(dans, false));
+    alice.answer_busy_for_files(true);
 
     // Kim's node: Alice's busy, Dan's out of reach.
     let asked = round(&kim, &a.blob).await;

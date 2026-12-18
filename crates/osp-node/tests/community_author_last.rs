@@ -126,8 +126,8 @@ async fn until_held(node: &Node, files: &[CommunityMedia], who: &str) {
     panic!("{who}'s node didn't get every file");
 }
 
-/// Alice's node sends one whole copy of a file an hour. Bob's and Kim's
-/// nodes subscribe, and the three are each other's peers.
+/// Bob's and Kim's nodes subscribe to Alice's Gardeners, and the three
+/// are each other's peers.
 ///
 /// Alice posts 8 files; her node announces them to both. Bob's node
 /// fetches them from hers and announces them to Kim's. So Kim's node has
@@ -147,7 +147,7 @@ async fn the_authors_node_is_the_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(37);
-    let alice = start(root, &net, "Alice", |s| s.community_file_copies_an_hour = 1).await;
+    let alice = start(root, &net, "Alice", |_| {}).await;
     let found = ClientRequest::CommunityFixture {
         name: "Gardeners".into(),
         members: vec![alice.identity()],
@@ -207,12 +207,10 @@ async fn the_authors_node_is_the_fallback() {
     assert!(net.set_online(kims, false));
     bob.pull_communities().await.unwrap();
     assert!(held(&bob, &c.blob).await, "c didn't come to Bob's node");
+    alice.answer_busy_for_files(true);
     assert!(net.set_online(kims, true));
     kim.pull_communities().await.unwrap();
-    assert!(
-        !held(&kim, &c.blob).await,
-        "Alice's node sent past its limit"
-    );
+    assert!(!held(&kim, &c.blob).await, "Alice's node sent c while busy");
     let d = since(&kim, &k0);
     let n = announced(&d);
     assert_eq!((n.received, n.taken), (1, 1), "{n:?}");

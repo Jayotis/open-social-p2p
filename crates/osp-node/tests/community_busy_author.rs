@@ -96,10 +96,10 @@ async fn time_passes(by: Duration) {
     tokio::time::sleep(Duration::from_secs(6)).await;
 }
 
-/// Alice's node founds Gardeners and sends at most one whole copy of a
-/// file an hour. Bob's node, with room for records only, subscribes
-/// through hers, and Dan's, which fetches her file a: the hour's copy. Then
-/// Dan's node goes away. Kim's node subscribes through Bob's.
+/// Alice's node founds Gardeners. Bob's node, with room for records
+/// only, subscribes through hers, and Dan's, which fetches her file a.
+/// Then Dan's node goes away, and Alice's is busy for files. Kim's node
+/// subscribes through Bob's.
 ///
 /// Kim's node asks Bob's for a, which doesn't hold it, and Alice's, which
 /// answers busy: no wait. Bob's claims a; asked again, it says no, and
@@ -116,11 +116,7 @@ async fn a_busy_authors_delay_doesnt_lengthen_the_files_wait() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(123);
-    let alices_sim = SimSettings {
-        community_file_copies_an_hour: 1,
-        ..on(&net)
-    };
-    let alice = start(root, "Alice", alices_sim).await;
+    let alice = start(root, "Alice", on(&net)).await;
     let bob = start(root, "Bob", on(&net)).await;
     let found = ClientRequest::CommunityFixture {
         name: "Gardeners".into(),
@@ -138,12 +134,13 @@ async fn a_busy_authors_delay_doesnt_lengthen_the_files_wait() {
     dan.subscribe_community(&id, Some(alices)).await.unwrap();
     dan.pull_communities().await.unwrap();
 
-    // Dan's node takes the hour's copy of a, and goes away.
+    // Dan's node takes a copy of a, and goes away; Alice's is busy.
     let a = post(&alice, &id, root, "a", 1024).await;
     bob.pull_communities().await.unwrap();
     dan.pull_communities().await.unwrap();
     assert!(held(&dan, &a.blob).await, "Dan's node didn't get a");
     assert!(net.set_online(media(&dan).await, false));
+    alice.answer_busy_for_files(true);
 
     // Bob's node says no, Alice's busy: a doesn't wait.
     let kim = start(root, "Kim", on(&net)).await;
@@ -153,7 +150,7 @@ async fn a_busy_authors_delay_doesnt_lengthen_the_files_wait() {
         asked.contains(&bobs) && asked.contains(&alices),
         "{asked:?}"
     );
-    assert!(!held(&kim, &a.blob).await, "a came past the limit");
+    assert!(!held(&kim, &a.blob).await, "a came from a busy node");
     let f = failures(&kim);
     assert_eq!((f.file_waits_begun, f.waited_for_busy), (0, 0), "{f:?}");
 
@@ -201,8 +198,9 @@ async fn a_busy_authors_delay_doesnt_lengthen_the_files_wait() {
     let (_, passed) = round(&kim, &a.blob).await;
     assert!(!passed.contains(&PassedWhy::FileWaiting), "{passed:?}");
 
-    // Back, past the hour and the sources' waits: her node sends a.
+    // Back, busy no more and past the sources' waits: her node sends a.
     assert!(net.set_online(alices, true));
+    alice.answer_busy_for_files(false);
     time_passes(2 * 60 * MINUTE).await;
     let (asked, _) = round(&kim, &a.blob).await;
     assert!(asked.contains(&alices), "{asked:?}");
