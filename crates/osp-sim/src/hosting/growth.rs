@@ -161,8 +161,6 @@ pub struct Settings {
     pub trace: bool,
     /// The file's own wait, the source waits and the stalled part.
     pub waits: Waits,
-    /// Holders announce, and its variants (ADR 0047, amended 2026-12-13).
-    pub spread: Spread,
     /// The files' size and every node's upload (amended 2026-12-13,
     /// second, part 6).
     pub media: Media,
@@ -240,24 +238,28 @@ impl Media {
     }
 }
 
-/// Holders announce, and its variants (ADR 0047, amended 2026-12-13): the
-/// node's own unless set, for the comparisons. The author's first spread
-/// was one until the maintainer removed it (2026-12-15), and the author's
-/// help until 2026-12-17; runs saved before say whether they had them, and
-/// it's left unread.
+/// Holders announce, and what were its variants (ADR 0047, amended
+/// 2026-12-13), as a saved run had them: for its report and its label. A
+/// run made now has them as the node is built (`Spread::default`); the
+/// switches went with the controls (2026-12-18). The author's first
+/// spread was a variant until the maintainer removed it (2026-12-15), and
+/// the author's help until 2026-12-17; runs saved before say whether they
+/// had them, and it's left unread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spread {
     /// Holders announce new posts' files, and nodes recover missed
-    /// announcements.
+    /// announcements. Off in the runs saved before it was built and in
+    /// those that were its control.
     pub announce: bool,
     /// A holder's own first spread, a variant that went with the per-file
     /// upload limit (2026-12-18): read from the runs saved with it, for
     /// their labels, and off in every run since.
     #[serde(default)]
     pub holder_spread: bool,
-    /// Peer recovery (amended 2026-12-13, second, part 4): recovery's
-    /// question brought forward once a file. On since the maintainer kept
-    /// it (2026-12-15); off in runs before it was built.
+    /// Recovery's question brought forward once a file (amended
+    /// 2026-12-13, second, part 4). On since the maintainer kept it
+    /// (2026-12-15); off in the runs saved before it was built and in
+    /// those that were its control.
     #[serde(default)]
     pub recover_early: bool,
     /// Community files fetched from each node's media endpoint, as before
@@ -276,12 +278,12 @@ fn fetched_from_media() -> bool {
 }
 
 impl Default for Spread {
+    /// As the node is built.
     fn default() -> Self {
-        let s = SimSettings::default();
         Spread {
-            announce: s.community_announce,
+            announce: true,
             holder_spread: false,
-            recover_early: s.community_recover_early,
+            recover_early: true,
             from_media: false,
         }
     }
@@ -296,15 +298,6 @@ impl Spread {
             holder_spread: false,
             recover_early: false,
             from_media: false,
-        }
-    }
-
-    /// `settings` with these.
-    pub fn apply(&self, settings: SimSettings) -> SimSettings {
-        SimSettings {
-            community_announce: self.announce,
-            community_recover_early: self.recover_early,
-            ..settings
         }
     }
 
@@ -1208,7 +1201,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: s.decision_record || s.trace,
         record_passed: s.trace,
         own_community_rounds: false,
-        ..s.spread.apply(s.waits.apply(SimSettings::default()))
+        ..s.waits.apply(SimSettings::default())
     };
     let homes = s.dir.join("homes");
     let (quota_mb, upload) = (s.media.quota_mb(), s.media.upload_mbps);
@@ -1283,7 +1276,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             0
         },
         waits: Some(s.waits),
-        spread: s.spread,
+        spread: Spread::default(),
         media: s.media,
         founding_members: if s.fails.is_some() {
             1
@@ -4708,7 +4701,6 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         founders: None,
         trace: false,
         waits: saved.waits.unwrap_or_default(),
-        spread: saved.spread,
         media: saved.media,
         founding_members: saved.founding_members,
     };
@@ -4743,7 +4735,6 @@ mod tests {
             founders: None,
             trace: false,
             waits: Waits::default(),
-            spread: Spread::default(),
             media: Media::default(),
             founding_members: 1,
         }

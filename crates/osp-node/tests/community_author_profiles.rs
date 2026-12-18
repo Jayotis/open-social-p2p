@@ -34,9 +34,6 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     Node::init(&home, &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -101,8 +98,8 @@ async fn ask(
 /// Alice's node founds Gardeners and posts file a. Bob's node, with room
 /// for no file, subscribes through hers and gets her profile from her
 /// node. Kim's node subscribes through Bob's only: it gets Alice's profile
-/// from Bob's, and file a, which Bob's lacks, from Alice's node, offered
-/// after Bob's. A stranger's question gets nothing without a binding of
+/// from Bob's, and file a from Alice's node, once Bob's has said it
+/// doesn't hold it. A stranger's question gets nothing without a binding of
 /// its own endpoint, and Alice's profile with one, never a non-author's.
 /// Alice's node posts file c and goes offline: Kim's fetch gets no answer
 /// from it, so her profile is stale and Bob's node is asked about her at once,
@@ -151,7 +148,12 @@ async fn an_authors_profile_spreads_with_her_posts_and_her_node_sends_what_no_pe
     assert_eq!((p.asked, p.received, p.taken, p.refused), (1, 1, 1, 0));
     let s = diag.selection;
     assert_eq!((s.offered_author, s.author.completed), (1, 1));
-    assert_eq!(s.explored.not_hosting, 1, "Bob's node wasn't asked first");
+    let n = diag.announcements;
+    assert_eq!(
+        (n.recovery_questions, n.recovery_not_held),
+        (1, 1),
+        "Bob's node wasn't asked first"
+    );
     assert_eq!(diag.distribution.new_done, 1);
     assert_eq!(diag.conns.profile.done, 1);
     let p = bob.community_diag().profiles;

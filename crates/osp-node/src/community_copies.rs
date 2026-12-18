@@ -879,10 +879,10 @@ impl Core {
     }
 
     /// How many peers nothing current is known of a fetch of `blob` asks
-    /// at `now` (`rank_sources`'s `explore`): none for a new post's file
-    /// while holders announce, which comes only from sources known to hold
-    /// it, never from peers asked at random (ADR 0047, amended
-    /// 2026-12-13); `EXPLORE_A_FETCH` for any other. The fetch and what
+    /// at `now` (`rank_sources`'s `explore`): none for a new post's file,
+    /// which comes only from sources known to hold it, never from peers
+    /// asked at random (ADR 0047, amended 2026-12-13); `EXPLORE_A_FETCH`
+    /// for any other. The fetch and what
     /// picks its files (`sourcing`) both read it here, so they judge a
     /// file's sources alike (amended 2026-12-18).
     pub(crate) fn explore_for(
@@ -892,7 +892,7 @@ impl Core {
         now: i64,
     ) -> Result<usize> {
         let new_since = now - self.sim.community_new_for.as_millis() as i64;
-        if self.announcing() && self.db.file_is_new(community, blob, new_since)? {
+        if self.db.file_is_new(community, blob, new_since)? {
             Ok(0)
         } else {
             Ok(EXPLORE_A_FETCH)

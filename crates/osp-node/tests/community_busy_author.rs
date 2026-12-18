@@ -40,9 +40,6 @@ async fn start(root: &Path, name: &str, sim: SimSettings) -> Node {
 fn on(net: &SimNet) -> SimSettings {
     SimSettings {
         network: Some(net.link(Link::default())),
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     }
 }
@@ -101,8 +98,8 @@ async fn time_passes(by: Duration) {
 /// Then Dan's node goes away, and Alice's is busy for files. Kim's node
 /// subscribes through Bob's.
 ///
-/// Kim's node asks Bob's for a, which doesn't hold it, and Alice's, which
-/// answers busy: no wait. Bob's claims a; asked again, it says no, and
+/// Kim's node asks Bob's whether it holds a, which it doesn't, and
+/// Alice's for a, which answers busy: no wait. Bob's claims a; asked again, it says no, and
 /// Alice's node, waiting out its busy delay, isn't asked: the fetch counts
 /// as busy, so a waits only for her delay, its own wait not begun. Once
 /// the delay is over, her node is asked again, and busy again. When she
@@ -142,14 +139,13 @@ async fn a_busy_authors_delay_doesnt_lengthen_the_files_wait() {
     assert!(net.set_online(media(&dan).await, false));
     alice.answer_busy_for_files(true);
 
-    // Bob's node says no, Alice's busy: a doesn't wait.
+    // Bob's node says it doesn't hold a, Alice's is busy: a doesn't wait.
     let kim = start(root, "Kim", on(&net)).await;
     kim.subscribe_community(&id, Some(bobs)).await.unwrap();
     let (asked, _) = round(&kim, &a.blob).await;
-    assert!(
-        asked.contains(&bobs) && asked.contains(&alices),
-        "{asked:?}"
-    );
+    assert_eq!(asked, [alices]);
+    let n = kim.community_diag().announcements;
+    assert_eq!((n.recovery_questions, n.recovery_not_held), (1, 1), "{n:?}");
     assert!(!held(&kim, &a.blob).await, "a came from a busy node");
     let f = failures(&kim);
     assert_eq!((f.file_waits_begun, f.waited_for_busy), (0, 0), "{f:?}");

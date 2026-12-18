@@ -707,7 +707,8 @@ pub struct Announcements {
     pub recovery_held: u64,
     pub recovery_not_held: u64,
     pub recovery_unasked: u64,
-    /// Peer recovery (amended 2026-12-13, second, part 4): questions that
+    /// Recovery's first question for a file, which doesn't wait the 30
+    /// minutes (amended 2026-12-13, second, part 4): questions that
     /// named a file brought forward, the files brought forward named in
     /// them, and those of them the peer said it holds.
     pub recovery_early: u64,

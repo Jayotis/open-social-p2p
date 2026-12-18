@@ -38,9 +38,6 @@ async fn start(root: &Path, name: &str, sim: SimSettings) -> Node {
 fn on(net: &SimNet, link: Link) -> SimSettings {
     SimSettings {
         network: Some(net.link(link)),
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     }
 }
@@ -94,14 +91,13 @@ async fn time_passes(by: Duration) {
 /// waits as built, and Lee's, the control, with none, subscribe through
 /// Bob's, each on a 2 Mbit/s link.
 ///
-/// Alice posts file b. Each node asks Bob's, which doesn't hold it, and
-/// Alice's, which sends part of it and goes away: each knows b exists, as
-/// the fetch's evidence is noted before its answers. At Kim's node, Bob's
-/// no is a short wait of 15 minutes; at Lee's, the 2 hours of a first no.
-/// Kim's node asks Bob's again as b's own wait allows, 16, 32 and 63
-/// minutes on: two more short waits, then, past the three, the 2 hours of
-/// Bob's first ordinary no. Lee's node asks nobody meanwhile, and asks
-/// Bob's again once its 2 hours are over.
+/// Alice posts file b. Each node asks hers, which sends part of it and
+/// goes away: each knows b exists. Then each has Bob's node's claim to b,
+/// which isn't true, and asks it: at Kim's node, Bob's no is a short wait
+/// of 15 minutes; at Lee's, the 2 hours of a first no. Kim's node asks
+/// Bob's again as b's own wait allows, 16, 47 and 108 minutes on: two
+/// more short waits, then, past the three, the 2 hours of Bob's first
+/// ordinary no. Lee's node asks nobody meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_known_to_exist_gets_three_short_waits() {
     osp_proto::clock::reset();
@@ -139,10 +135,10 @@ async fn a_file_known_to_exist_gets_three_short_waits() {
         node.take_community_decisions();
     }
 
-    // Bob's node says no; Alice's sends part of b and goes away. All of b
-    // takes 8.4 seconds at 2 Mbit/s, so 3 real seconds leave it far from
-    // whole. A single second was too little on a busy runner: a node had
-    // asked Alice's but had no checked part of b yet (#534).
+    // Alice's node sends part of b and goes away. All of b takes 8.4
+    // seconds at 2 Mbit/s, so 3 real seconds leave it far from whole. A
+    // single second was too little on a busy runner: a node had asked
+    // Alice's but had no checked part of b yet (#534).
     let b = post(&alice, &id, root, "b", 2048).await;
     bob.pull_communities().await.unwrap();
     let (k, l, ()) = tokio::join!(kim.pull_communities(), lee.pull_communities(), async {
@@ -152,17 +148,29 @@ async fn a_file_known_to_exist_gets_three_short_waits() {
     k.unwrap();
     l.unwrap();
     for node in [&kim, &lee] {
-        let a = asked(node, &b.blob);
-        assert!(a.contains(&bobs) && a.contains(&alices), "{a:?}");
+        assert_eq!(asked(node, &b.blob), [alices]);
         assert!(!held(node, &b.blob).await, "b came whole");
         assert_eq!(failures(node).evidence, 1, "no evidence b exists");
+    }
+
+    // Bob's node claims b, as an answer to `have` would, and says no when
+    // asked for it: a short wait at Kim's node, 2 hours at Lee's.
+    for node in [&kim, &lee] {
+        node.note_community_claim(&id, &b.blob, &bobs).unwrap();
+    }
+    let (k, l) = tokio::join!(kim.pull_communities(), lee.pull_communities());
+    k.unwrap();
+    l.unwrap();
+    for node in [&kim, &lee] {
+        assert_eq!(asked(node, &b.blob), [bobs]);
     }
     assert_eq!(failures(&kim).short_waits, 1);
     assert_eq!(failures(&lee).short_waits, 0);
 
-    // Kim's node asks Bob's again as b's own wait allows: two more short
-    // waits. Lee's asks nobody: Bob's node waits 2 hours, Alice's too.
-    for (n, wait) in [(2, 16), (3, 16)] {
+    // Kim's node asks Bob's again as b's own wait allows, longer after
+    // each fetch that brought nothing: two more short waits. Lee's asks
+    // nobody: Bob's node waits 2 hours, Alice's too.
+    for (n, wait) in [(2, 16), (3, 31)] {
         time_passes(wait * MINUTE).await;
         let (k, l) = tokio::join!(kim.pull_communities(), lee.pull_communities());
         k.unwrap();
@@ -173,7 +181,7 @@ async fn a_file_known_to_exist_gets_three_short_waits() {
     }
     // The fourth no, past the three: Bob's first ordinary wait, 2 hours.
     let before = failures(&kim);
-    time_passes(31 * MINUTE).await;
+    time_passes(61 * MINUTE).await;
     let (k, l) = tokio::join!(kim.pull_communities(), lee.pull_communities());
     k.unwrap();
     l.unwrap();
@@ -182,15 +190,6 @@ async fn a_file_known_to_exist_gets_three_short_waits() {
     let fk = failures(&kim);
     assert_eq!(fk.short_waits, 3, "{fk:?}");
     assert_eq!(fk.waits_first - before.waits_first, 1, "{fk:?}");
-
-    // Two hours and five minutes after b's post: Lee's node asks Bob's
-    // again; Kim's doesn't, its 2 hours begun later.
-    time_passes(62 * MINUTE).await;
-    let (k, l) = tokio::join!(kim.pull_communities(), lee.pull_communities());
-    k.unwrap();
-    l.unwrap();
-    assert!(asked(&lee, &b.blob).contains(&bobs));
-    assert!(!asked(&kim, &b.blob).contains(&bobs));
     assert_eq!(failures(&lee).short_waits, 0);
     osp_proto::clock::reset();
 }

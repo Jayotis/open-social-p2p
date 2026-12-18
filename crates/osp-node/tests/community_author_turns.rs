@@ -33,9 +33,6 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
         record_community_decisions: true,
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -89,6 +86,8 @@ struct Gardeners {
     authors: HashMap<&'static str, SecretKey>,
     /// Each file's author.
     by: HashMap<BlobHash, &'static str>,
+    /// The posts in order, each with its file.
+    posted: Vec<(SignedObject, BlobHash)>,
 }
 
 impl Gardeners {
@@ -114,6 +113,7 @@ impl Gardeners {
             id,
             authors,
             by: HashMap::new(),
+            posted: Vec::new(),
         }
     }
 
@@ -126,6 +126,7 @@ impl Gardeners {
         let n = sign_at(&self.authors[author], Some(self.id), note, published_ms);
         write(&self.node, &n);
         self.by.insert(file.blob, author);
+        self.posted.push((n, file.blob));
     }
 
     /// `author` posts a file of 64 KB that Alice's node holds.
@@ -143,6 +144,20 @@ impl Gardeners {
         let blob = BlobHash::from_bytes(*blake3::hash(name.as_bytes()).as_bytes());
         self.note(author, CommunityMedia { blob, size }, published_ms);
     }
+}
+
+/// Gives `node` the posts it hasn't been given yet, as a pull would
+/// bring them, and Alice's node's claim to each one's file, as an answer
+/// to `have` would: a new post's file is asked only of sources known to
+/// hold it (ADR 0047, amended 2026-12-13). Her claim to a file nobody
+/// holds isn't true, and the fetch finds that out.
+async fn tell(node: &Node, g: &Gardeners, told: &mut usize) {
+    let alices = media(&g.node).await;
+    for (post, blob) in &g.posted[*told..] {
+        write(node, post);
+        node.note_community_claim(&g.id, blob, &alices).unwrap();
+    }
+    *told = g.posted.len();
 }
 
 /// The authors of the new posts' files `node` picked since it was last
@@ -163,8 +178,9 @@ fn turns(node: &Node, g: &Gardeners) -> Vec<&'static str> {
 
 /// Alice, Bob and Carol post three files each, which Alice's node holds;
 /// Tom posts eight files nobody holds after them, so his are the newest,
-/// and two more before each of Kim's rounds. Kim's node fetches 2 files a
-/// round: Tom takes one turn in four, the turns going on from round to
+/// and two more before each of Kim's rounds. Kim's node has every post
+/// and Alice's node's claim to its file, and fetches 2 files a round: Tom
+/// takes one turn in four, the turns going on from round to
 /// round, and the honest authors' nine files come in 6 rounds. Newest
 /// first, as before the amendment, Tom's would have taken every fetch of
 /// those 6 rounds.
@@ -174,6 +190,12 @@ async fn an_author_posting_files_nobody_holds_takes_only_his_turns() {
     let root = dir.path();
     let net = SimNet::new(121);
     let mut g = Gardeners::found(root, &net, &["alice", "bob", "carol", "tom"]).await;
+    // Kim's node subscribes before anything is posted.
+    let kim = start(root, &net, "Kim").await;
+    kim.subscribe_community(&g.id, Some(media(&g.node).await))
+        .await
+        .unwrap();
+    kim.pull_communities().await.unwrap();
     let t0 = osp_proto::clock::now_ms() - 30 * MINUTE_MS;
     let mut minute = 0;
     for author in ["alice", "bob", "carol"] {
@@ -199,11 +221,8 @@ async fn an_author_posting_files_nobody_holds_takes_only_his_turns() {
         );
         toms += 1;
     }
-    let kim = start(root, &net, "Kim").await;
-    kim.subscribe_community(&g.id, Some(media(&g.node).await))
-        .await
-        .unwrap();
 
+    let mut told = 0;
     let mut served = Vec::new();
     for round in 0..6 {
         // Tom keeps posting: two more files, the newest of all.
@@ -216,6 +235,7 @@ async fn an_author_posting_files_nobody_holds_takes_only_his_turns() {
             );
             toms += 1;
         }
+        tell(&kim, &g, &mut told).await;
         kim.pull_communities().await.unwrap();
         let this = turns(&kim, &g);
         assert_eq!(

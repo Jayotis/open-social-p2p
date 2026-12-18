@@ -12,11 +12,11 @@ use std::{path::Path, time::Duration};
 use iroh::EndpointId;
 use osp_node::{
     Config, Node, SimSettings,
-    community::{CommunityDecision, Failures, PassedWhy},
+    community::{CommunityDecision, Failures, PassedWhy, Received},
     simnet::{Link, SimNet},
 };
 use osp_proto::{
-    BlobHash,
+    BlobHash, ObjectId,
     community::{CommunityId, CommunityMedia},
     rpc::{ClientRequest, ClientResponse},
 };
@@ -39,9 +39,6 @@ async fn start(root: &Path, name: &str, sim: SimSettings) -> Node {
 fn on(net: &SimNet, link: Link) -> SimSettings {
     SimSettings {
         network: Some(net.link(link)),
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     }
 }
@@ -50,8 +47,15 @@ async fn media(node: &Node) -> EndpointId {
     node.media_addr().await.unwrap().id
 }
 
-/// `node` posts a note with a file of `kb` KB no other file shares.
-async fn post(node: &Node, id: &CommunityId, root: &Path, name: &str, kb: usize) -> CommunityMedia {
+/// `node` posts a note with a file of `kb` KB no other file shares: the
+/// file and the post.
+async fn post(
+    node: &Node,
+    id: &CommunityId,
+    root: &Path,
+    name: &str,
+    kb: usize,
+) -> (CommunityMedia, ObjectId) {
     let path = root.join(name);
     let mut bytes = vec![0; kb << 10];
     blake3::Hasher::new()
@@ -60,8 +64,29 @@ async fn post(node: &Node, id: &CommunityId, root: &Path, name: &str, kb: usize)
         .fill(&mut bytes);
     std::fs::write(&path, bytes).unwrap();
     let file = node.import_community_file(id, &path).await.unwrap();
-    node.post_community_note(id, name, vec![file]).unwrap();
-    file
+    let note = node.post_community_note(id, name, vec![file]).unwrap();
+    (file, note)
+}
+
+/// `node` gets `post` of `author`'s node as a pull from `peer` would bring
+/// it, and `peer`'s claim to its file `blob`, as an answer to `have`
+/// would: one that isn't true here. A new post's file is asked only of
+/// sources known to hold it (ADR 0047, amended 2026-12-13), and a claim to
+/// a file no post names is forgotten.
+fn told(
+    node: &Node,
+    author: &Node,
+    id: &CommunityId,
+    post: &ObjectId,
+    blob: &BlobHash,
+    peer: &EndpointId,
+) {
+    let record = author.community_record(post).unwrap().expect("no post");
+    assert!(matches!(
+        node.receive_community(&record, Some(*peer)).unwrap(),
+        Received::Stored { .. }
+    ));
+    node.note_community_claim(id, blob, peer).unwrap();
 }
 
 async fn held(node: &Node, blob: &BlobHash) -> bool {
@@ -96,16 +121,18 @@ async fn time_passes(by: Duration) {
 /// 2 Mbit/s link; Alice's node is the other, as her profile names it,
 /// asked after every peer.
 ///
-/// Alice posts file a. Kim's node asks Bob's, which says it doesn't hold
-/// it: the fetch brought nothing, so a waits 15 minutes, and Alice's node
-/// isn't asked meanwhile; a trace records it passed over as it waits. Then
-/// it is, and a comes.
+/// Alice posts file a, which Bob's node claims without holding it. Kim's
+/// node asks Bob's, which says it doesn't hold it: the fetch brought
+/// nothing, so a waits 15 minutes, and Alice's node isn't asked
+/// meanwhile; a trace records it passed over as it waits. Then it is, and
+/// a comes.
 ///
 /// Alice posts file b, which waits the same way. Then her node sends part
-/// of it and goes away: Kim's node knows b exists. When Bob's says it
-/// doesn't hold b, it waits 15 minutes, not the 2 hours, three times; the
-/// fourth time it waits as its strikes say, 4 hours. Each fetch that
-/// brought nothing made b wait longer: 30 minutes, then 60, then 120.
+/// of it and goes away: Kim's node knows b exists. Bob's node claims b
+/// again, and each time it says it doesn't hold b, it waits 15 minutes,
+/// not the 2 hours: three times, which `community_short_waits` takes
+/// further. Each fetch that brought nothing made b wait longer: 30
+/// minutes, then 60, then 120.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_waits_after_a_fetch_that_brought_nothing() {
     osp_proto::clock::reset();
@@ -143,8 +170,9 @@ async fn a_file_waits_after_a_fetch_that_brought_nothing() {
     kim.take_community_decisions();
 
     // File a: Bob's node says no, and a waits with Alice's not asked.
-    let a = post(&alice, &id, root, "a", 1024).await;
+    let (a, a_post) = post(&alice, &id, root, "a", 1024).await;
     bob.pull_communities().await.unwrap();
+    told(&kim, &alice, &id, &a_post, &a.blob, &bobs);
     kim.pull_communities().await.unwrap();
     assert_eq!(asked(&kim, &a.blob), [bobs]);
     let f = failures(&kim);
@@ -170,8 +198,9 @@ async fn a_file_waits_after_a_fetch_that_brought_nothing() {
     assert!(held(&kim, &a.blob).await, "a didn't come");
 
     // File b waits the same way; then Alice's node sends part of it.
-    let b = post(&alice, &id, root, "b", 2048).await;
+    let (b, b_post) = post(&alice, &id, root, "b", 2048).await;
     bob.pull_communities().await.unwrap();
+    told(&kim, &alice, &id, &b_post, &b.blob, &bobs);
     kim.pull_communities().await.unwrap();
     assert_eq!(asked(&kim, &b.blob), [bobs]);
     time_passes(16 * MINUTE).await;
@@ -185,22 +214,30 @@ async fn a_file_waits_after_a_fetch_that_brought_nothing() {
     let f = failures(&kim);
     assert_eq!((f.evidence, f.file_waits_begun), (1, 2), "{f:?}");
 
-    // Bob's node says no three times, each a short wait; b waits longer
-    // after each.
-    time_passes(2 * 60 * MINUTE).await;
-    for (n, then) in [(1, 31), (2, 61), (3, 121)] {
+    // Bob's node claims b again, which ends the wait after its no, and
+    // says no three times, each a short wait; b waits longer after each.
+    kim.note_community_claim(&id, &b.blob, &bobs).unwrap();
+    for (n, then) in [(1, 31), (2, 61), (3, 119)] {
         kim.pull_communities().await.unwrap();
         assert_eq!(asked(&kim, &b.blob), [bobs], "short wait {n}");
         let f = failures(&kim);
         assert_eq!((f.short_waits, f.file_waits_begun), (n, n + 2), "{f:?}");
         time_passes(then * MINUTE).await;
     }
-    // The fourth no starts its second ordinary wait: 4 hours.
-    let before = failures(&kim);
+    // A minute short of 120: b still waits.
     kim.pull_communities().await.unwrap();
-    assert_eq!(asked(&kim, &b.blob), [bobs]);
-    let f = failures(&kim);
-    assert_eq!(f.short_waits, 3);
-    assert_eq!(f.waits_second - before.waits_second, 1, "{f:?}");
+    let d = kim.take_community_decisions();
+    assert!(
+        !d.iter()
+            .any(|d| matches!(d, CommunityDecision::Attempt { blob, .. } if *blob == b.blob)),
+        "b was asked while it waited"
+    );
+    assert!(
+        d.iter().any(|d| matches!(
+            d,
+            CommunityDecision::Passed { blob, why: PassedWhy::FileWaiting, .. } if *blob == b.blob
+        )),
+        "b wasn't passed over as it waited: {d:?}"
+    );
     osp_proto::clock::reset();
 }

@@ -32,9 +32,6 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
         record_community_decisions: true,
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -558,9 +555,6 @@ async fn start_slow(root: &Path, net: &SimNet, name: &str, down_bps: u64) -> Nod
             ..Link::default()
         })),
         record_community_decisions: true,
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -568,10 +562,10 @@ async fn start_slow(root: &Path, net: &SimNet, name: &str, down_bps: u64) -> Nod
 
 /// When copies go (ADR 0047, amended 2026-12-11): only as a file's
 /// checked bytes come. Kim's budget holds files 1 and 2, full. Tom's post
-/// names a file nobody holds, so every source says so. As built before,
-/// file 1 went when the file was picked, before anything came; now a
-/// fetch nobody sends lets nothing go, so a troll's files can't push out
-/// good copies.
+/// names a file nobody holds, which Alice's node claims all the same, so
+/// Kim's node asks for it and hers says no. As built before, file 1 went
+/// when the file was picked, before anything came; now a fetch nobody
+/// sends lets nothing go, so a troll's files can't push out good copies.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fetch_nobody_sends_lets_nothing_go() {
     let dir = tempfile::tempdir().unwrap();
@@ -607,6 +601,11 @@ async fn a_fetch_nobody_sends_lets_nothing_go() {
             osp_proto::clock::now_ms(),
         ),
     );
+    // The post comes; then the claim, as an answer to `have` would bring
+    // it: a new post's file is asked only of sources known to hold it.
+    kim.pull_communities().await.unwrap();
+    kim.note_community_claim(&gardeners.id, &nowhere.blob, &media(&gardeners.node).await)
+        .unwrap();
     kim.pull_communities().await.unwrap();
     assert!(!held(&kim, &nowhere.blob).await);
     assert!(held(&kim, &one.blob).await, "file 1 went for nothing");

@@ -11,9 +11,9 @@ This record holds the decision of 2026-12-02 and its amendments, the newest firs
 - **How stage 4 works today** is in [Doc 43](../43-p12-community-distribution-as-built.md): one description, checked against the code, corrected when the code changes.
 - **What was decided, when and why** stays here. A change to stage 4's rules is still an amendment here first.
 - **What the runs showed** stays in [the hosting results](../testing/p12-hosting.md).
-- **What the cleanup after stage 4.6 removes,** of the parts marked *Off* below, is decided in [Doc 43](../43-p12-community-distribution-as-built.md#consolidation-decisions) (the maintainer, 2026-12-16). Nothing goes before stage 4.6 is accepted, and what's removed is recorded here when it goes.
+- **What the cleanup after stage 4.6 removed** was decided in [Doc 43](../43-p12-community-distribution-as-built.md#consolidation-decisions) (the maintainer, 2026-12-16 and 2026-12-18) and is described [there](../43-p12-community-distribution-as-built.md#removed). Nothing went before stage 4.6 was accepted, and each part removed is marked below.
 
-The table says what holds today of each part. *In force* means the code on main does it by default. *Off* means the code is there and reached only through a test setting.
+The table says what holds today of each part. *In force* means the code on main does it. No part is left in the code and switched off: what only a test setting reached went with the cleanup.
 
 | Part | What it decided | Today |
 | --- | --- | --- |
@@ -25,10 +25,10 @@ The table says what holds today of each part. *In force* means the code on main 
 | [2026-12-15: the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept) | The first spread's code is taken out. Recovery's first question comes at once. The author's help stays an experiment. | In force |
 | [2026-12-13, second](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), parts 1 and 2 | Announcements from unknown senders are dropped. The authors' nodes are asked last. | In force |
 | The same, parts 3 and 6 | Simulated worlds without routine outages, and with finite upload | In force, for testing |
-| The same, [part 4](#part-4-recovery-sooner-a-variant-peer-recovery) | Peer recovery | In force: on by default since 2026-12-15 |
+| The same, [part 4](#part-4-recovery-sooner-a-variant-peer-recovery) | Peer recovery | In force since 2026-12-15. The setting that turned it off, kept as a control, was removed on 2026-12-18 |
 | The same, [part 5](#part-5-the-authors-help-a-variant-part-e-as-an-experiment) | The author's help | Removed 2026-12-17: the retention criterion set beforehand wasn't met ([Doc 43](../43-p12-community-distribution-as-built.md#removed)) |
 | The same, [the route](#as-built-the-route-community-files-are-fetched-by-2026-12-14) (2026-12-14) | Community files are fetched from viewing endpoints | In force. Its small cost under an upload cap is unexplained. The old route, kept as a control, was removed on 2026-12-18 |
-| [2026-12-13: holders announce](#amendment-2026-12-13-holders-announce-inside-the-community) | Holders tell their peers once. Recovery questions and notes. The limits on announcements. | In force, but for the three rows below |
+| [2026-12-13: holders announce](#amendment-2026-12-13-holders-announce-inside-the-community) | Holders tell their peers once. Recovery questions and notes. The limits on announcements. | In force, but for the three rows below. The setting that turned announcing off, kept as a control, was removed on 2026-12-18 ([Doc 43](../43-p12-community-distribution-as-built.md#removed)) |
 | The same, item 6 | An unknown sender's announcement counts as an introduction | Superseded the same day: dropped (second amendment, part 1) |
 | The same, item 4, [as built](#as-built-the-authors-first-spread-2026-12-13) | The author's first spread | Removed 2026-12-15 |
 | The same, item 5, [as built](#as-built-a-holders-own-first-spread-a-variant-2026-12-13) | A holder's own first spread | Removed 2026-12-18, with the per-file limit |

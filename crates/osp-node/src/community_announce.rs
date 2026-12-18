@@ -32,31 +32,23 @@
 //! nothing kept is pushed out.
 //!
 //! **Recovery** (item 9). A node can miss every announcement of a file.
-//! Once a wanted new post's file has had no known source for 30 minutes
-//! since its record came, the node asks one of the peers it just pulled
-//! which of up to 8 such files it holds: a `have`, from its community
-//! media endpoint, one question a community a round. A peer that holds
-//! one becomes an announced source of it. A peer is asked about a file
-//! again only 2 hours later, 3 times at most. The authors' nodes don't
-//! count as sources here, whatever they announced, and aren't asked: the
-//! community carries the file (amended 2026-12-13, second, part 2). The
-//! peer asked,
+//! When a wanted new post's file has no known source but its authors'
+//! nodes, the node asks one of the peers it just pulled which of up to 8
+//! such files it holds: a `have`, from its community media endpoint, one
+//! question a community a round. A file is due the question as soon as
+//! it's wanted, the first time (amended 2026-12-13, second, part 4);
+//! once a peer was asked about it, only when 30 minutes have passed since
+//! its record came. The question goes after the round's pulls and before
+//! its fetches, so a peer that says yes is asked for the file in the same
+//! round, the author's node after it. A peer that holds one becomes an
+//! announced source of it. A peer is asked about a file again only 2
+//! hours later, 3 times at most. The authors' nodes don't count as
+//! sources here, whatever they announced, and aren't asked: the community
+//! carries the file (amended 2026-12-13, second, part 2). The peer asked,
 //! if it lacks a file, notes the question for 2 hours when it comes from
 //! an established peer; if it comes to hold the file meanwhile, by its
 //! ordinary distribution, the asker is among the 8 it announces to, ahead
 //! of those picked at random. A note never makes it fetch.
-//!
-//! **Peer recovery** (amended 2026-12-13, second, part 4), a variant behind
-//! `SimSettings::community_recover_early`. A file is due recovery's
-//! question as soon as it's wanted with no source but its authors' nodes,
-//! the first time: once no peer has been asked about it, its 30 minutes
-//! don't apply. Asked after the round's pulls and before its fetches, so
-//! a peer that says yes is asked for the file in the same round, the
-//! author's node after it. Once a peer was asked about it, the 30 minutes
-//! apply as before.
-//!
-//! None of it runs while copies are counted, or with
-//! `SimSettings::community_announce` off.
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -213,11 +205,6 @@ impl Core {
         answer
     }
 
-    /// Whether holders announce, and announced sources are taken.
-    pub(crate) fn announcing(&self) -> bool {
-        self.sim.community_announce
-    }
-
     /// How long a post's files count as new, in ms.
     fn new_for_ms(&self) -> i64 {
         self.sim.community_new_for.as_millis() as i64
@@ -245,9 +232,6 @@ impl Core {
         blob: &BlobHash,
         author: bool,
     ) -> Result<()> {
-        if !self.announcing() {
-            return Ok(());
-        }
         let now = now_ms();
         if !self
             .db
@@ -270,9 +254,6 @@ impl Core {
     /// owner's own posts' files, those whose question about it was noted
     /// first, the rest at random, one message a peer.
     pub(crate) async fn announce_round(&self, community: &CommunityId) -> Result<()> {
-        if !self.announcing() {
-            return Ok(());
-        }
         let due = self.db.announce_due(community)?;
         if due.is_empty() {
             return Ok(());
@@ -391,7 +372,7 @@ impl Core {
             diag.announce(A::Unbound, 1);
             return Ok(CommunityResponse::Announced);
         }
-        if !self.announcing() || !self.db.subscription_active(community)? {
+        if !self.db.subscription_active(community)? {
             diag.announce(A::NotSubscribed, 1);
             return Ok(CommunityResponse::Announced);
         }
@@ -532,9 +513,6 @@ impl Core {
         blob: &BlobHash,
         now: i64,
     ) -> Result<()> {
-        if !self.announcing() {
-            return Ok(());
-        }
         match self.db.end_busy_wait(community, blob, now)? {
             Some(true) => self.community_diag.announce(A::BusyWaitsEnded, 1),
             Some(false) => {}
@@ -544,18 +522,16 @@ impl Core {
     }
 
     /// `community`'s files due a recovery question at `now` (item 9):
-    /// wanted new posts' files whose records came 30 minutes ago or more,
-    /// with no peer but their authors' nodes known to hold them. With peer
-    /// recovery on (amended 2026-12-13, second, part 4),
-    /// also such a file whose record came since, the first time: brought
-    /// forward once. The newest first, each with whether it's brought
-    /// forward.
+    /// wanted new posts' files with no peer but their authors' nodes known
+    /// to hold them, whose records came 30 minutes ago or more, or that no
+    /// peer was asked about yet (amended 2026-12-13, second, part 4):
+    /// brought forward once. The newest first, each with whether it's
+    /// brought forward.
     fn recovery_due(&self, community: &CommunityId, now: i64) -> Result<Vec<(BlobHash, bool)>> {
         let candidates = self.db.recovery_candidates(
             community,
             now,
             now - self.new_for_ms(),
-            self.sim.community_recover_early,
             RECOVERY_LOOKAHEAD,
         )?;
         let mut due = Vec::new();
@@ -584,7 +560,7 @@ impl Core {
         community: &CommunityId,
         pulled: &[EndpointId],
     ) -> Result<()> {
-        if !self.announcing() || pulled.is_empty() {
+        if pulled.is_empty() {
             return Ok(());
         }
         let now = now_ms();
@@ -677,7 +653,7 @@ impl Core {
         held: &[BlobHash],
         asker: &EndpointId,
     ) -> Result<()> {
-        if !self.announcing() || !self.db.reachable_peers(community)?.contains(asker) {
+        if !self.db.reachable_peers(community)?.contains(asker) {
             return Ok(());
         }
         let now = now_ms();
@@ -704,9 +680,6 @@ impl Core {
     /// The announcements of `community` that waited for their posts:
     /// taken now the records have come, or counted as expired.
     pub(crate) fn take_unseen_now_seen(&self, community: &CommunityId) -> Result<()> {
-        if !self.announcing() {
-            return Ok(());
-        }
         let now = now_ms();
         let (seen, expired) = self.db.unseen_now_seen(community, now)?;
         let diag = &self.community_diag;

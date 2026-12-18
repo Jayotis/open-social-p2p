@@ -36,9 +36,6 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
         record_community_decisions: true,
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -93,12 +90,12 @@ fn picks(node: &Node) -> (Vec<BlobHash>, Vec<(BlobHash, bool)>) {
 /// node fetches a from Alice's, as her profile names it.
 ///
 /// The troll: Alice's node posts files t1 to t6, Bob's node takes the
-/// posts, and she pulls the cable. Kim's node asks Bob's and hers for each
-/// file once, 2 files a round, and they fail: Bob's node doesn't hold them
-/// and hers can't be reached. Then it asks neither for 2 hours.
+/// posts, and she pulls the cable. Bob's node tells Kim's it doesn't hold
+/// them, so Kim's asks hers alone for each file once, 2 files a round,
+/// and they fail: hers can't be reached. Then it doesn't ask for 2 hours.
 ///
 /// Bob posts b once the 2 hours are over: it comes first, before the
-/// failed files, whose sources each get a second ask and wait 4 hours; a
+/// failed files, whose source gets a second ask and waits 4 hours; a
 /// third waits 8. Bob's posts arriving every round don't starve the
 /// failed files: every 4th round the first place goes to the one tried
 /// longest ago. Bob's claim of another troll file lifts it back in its
@@ -155,10 +152,12 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
     let away = |f: &Failures| f.new.unreachable + f.new.failed;
     assert_eq!(
         (f.new.not_held - f0.new.not_held, away(&f) - away(&f0)),
-        (6, 6),
+        (0, 6),
         "{f:?}"
     );
-    assert_eq!(f.waits_first - f0.waits_first, 12);
+    assert_eq!(f.waits_first - f0.waits_first, 6);
+    let n = kim.community_diag().announcements;
+    assert!(n.recovery_not_held >= 6, "Bob's node wasn't asked: {n:?}");
     let (fetched, _) = picks(&kim);
     assert_eq!(fetched.len(), 6, "a file was asked for twice");
     // Nothing asked again within the 2 hours.
@@ -183,11 +182,7 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
         kim.pull_communities().await.unwrap();
     }
     let f = failures(&kim);
-    assert_eq!(
-        (f.new.not_held - f0.new.not_held, f.waits_second),
-        (12, 12),
-        "{f:?}"
-    );
+    assert_eq!((away(&f) - away(&f0), f.waits_second), (12, 6), "{f:?}");
     assert_eq!(f.files_failed_again, 6);
     picks(&kim);
     osp_proto::clock::advance(3 * HOUR);
@@ -198,11 +193,7 @@ async fn failed_asks_wait_longer_each_time_and_failed_files_wait_behind() {
         kim.pull_communities().await.unwrap();
     }
     let f = failures(&kim);
-    assert_eq!(
-        (f.new.not_held - f0.new.not_held, f.waits_longest),
-        (18, 12),
-        "{f:?}"
-    );
+    assert_eq!((away(&f) - away(&f0), f.waits_longest), (18, 6), "{f:?}");
     picks(&kim);
 
     // Their waits over, Bob posts two files a round, which take both

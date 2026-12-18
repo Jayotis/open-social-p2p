@@ -1,5 +1,5 @@
-//! Peer recovery, a variant (ADR 0047, amended 2026-12-13, second, part 4).
-//! When a wanted new post's file has no known source but its author's
+//! Recovery's first question (ADR 0047, amended 2026-12-13, second, part
+//! 4). When a wanted new post's file has no known source but its author's
 //! node, Kim's node asks a peer about it in the round it's wanted, rather
 //! than 30 minutes after its record came. The question goes after the
 //! round's pulls and before its fetches: a peer that says yes sends the
@@ -26,15 +26,13 @@ use osp_proto::{
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const MINUTE: Duration = Duration::from_secs(60);
 
-async fn start(root: &Path, net: &SimNet, name: &str, early: bool) -> Node {
+async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     let mut config = Config::local_test(name);
     config.endpoints.enabled = true;
     let home = root.join(name.to_lowercase());
     Node::init(&home, &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_announce: true,
-        community_recover_early: early,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -108,9 +106,9 @@ fn announced(d: &CommunityDiag) -> Announcements {
     d.announcements
 }
 
-/// Alice's, Bob's, Dan's and Kim's nodes are each other's peers, and only
-/// Kim's runs peer recovery. Each of Kim's rounds pulls all three of its
-/// peers, so recovery has Bob's or Dan's node to ask.
+/// Alice's, Bob's, Dan's and Kim's nodes are each other's peers. Each of
+/// Kim's rounds pulls all three of its peers, so recovery has Bob's or
+/// Dan's node to ask.
 ///
 /// 1. Kim's node is out of reach while Alice posts a and Bob's and Dan's
 ///    nodes fetch it, so it misses their announcements. Back, its first
@@ -129,7 +127,7 @@ async fn a_file_only_its_author_holds_is_asked_about_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(36);
-    let alice = start(root, &net, "Alice", false).await;
+    let alice = start(root, &net, "Alice").await;
     let found = ClientRequest::CommunityFixture {
         name: "Gardeners".into(),
         members: vec![alice.identity()],
@@ -138,9 +136,9 @@ async fn a_file_only_its_author_holds_is_asked_about_at_once() {
         panic!("no community");
     };
     let alices = media(&alice).await;
-    let bob = start(root, &net, "Bob", false).await;
-    let dan = start(root, &net, "Dan", false).await;
-    let kim = start(root, &net, "Kim", true).await;
+    let bob = start(root, &net, "Bob").await;
+    let dan = start(root, &net, "Dan").await;
+    let kim = start(root, &net, "Kim").await;
     for n in [&bob, &dan, &kim] {
         n.subscribe_community(&id, Some(alices)).await.unwrap();
     }

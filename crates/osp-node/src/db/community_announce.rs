@@ -346,17 +346,16 @@ impl Db {
     /// `community`'s new posts' files (published since `new_since`) that
     /// this node doesn't hold for it, whose first record came by `now -
     /// RECOVER_AFTER_MS`, and that the owner didn't open or ask for: the
-    /// files recovery may ask about, if no source of theirs is known. With
-    /// `early` (amended 2026-12-13, second, part 4), also those whose first
-    /// record came since, if no peer was asked about them yet: brought
-    /// forward once. At most `limit`, the newest first, each with whether
+    /// files recovery may ask about, if no source of theirs is known. Also
+    /// those whose first record came since, if no peer was asked about
+    /// them yet (amended 2026-12-13, second, part 4): brought forward
+    /// once. At most `limit`, the newest first, each with whether
     /// it's brought forward.
     pub(crate) fn recovery_candidates(
         &self,
         community: &CommunityId,
         now: i64,
         new_since: i64,
-        early: bool,
         limit: usize,
     ) -> Result<Vec<(BlobHash, bool)>> {
         let conn = self.conn();
@@ -371,8 +370,8 @@ impl Db {
                                WHERE u.community = ?1 AND u.blob = m.blob)
              GROUP BY m.blob
              HAVING MIN(r.received_ms) <= ?3
-                 OR (?5 AND NOT EXISTS (SELECT 1 FROM community_recovery_asks a
-                                        WHERE a.community = ?1 AND a.blob = m.blob))
+                 OR NOT EXISTS (SELECT 1 FROM community_recovery_asks a
+                                WHERE a.community = ?1 AND a.blob = m.blob)
              ORDER BY MAX(l.published_ms) DESC, m.blob
              LIMIT ?4",
         )?;
@@ -382,8 +381,7 @@ impl Db {
                     community.to_string(),
                     new_since,
                     now - RECOVER_AFTER_MS,
-                    limit as i64,
-                    early
+                    limit as i64
                 ],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
             )?
