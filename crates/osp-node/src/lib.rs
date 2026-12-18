@@ -102,6 +102,8 @@ pub use groups::probe as groups_probe;
 pub use home::Home;
 pub use meet::{Acquaintance, IntroductionCounts, MeetingTimes, Stage};
 #[cfg(feature = "sim")]
+pub use node::ServeOnlyTo;
+#[cfg(feature = "sim")]
 pub use node::{FalseClaims, SimSettings, WorkerAnswer, WorkerQuestion};
 pub use node::{Node, Restored};
 pub use trust::plain;

@@ -1,6 +1,6 @@
 # P12 technical review 6 — thread admission and distributed nested replies
 
-**Status:** Decisions 31–40 agreed by the maintainer, 2026-11-29. Architectural direction only; not a final wire protocol or tested implementation; built in [Doc 42](42-p12-build-plan.md)'s stage 6. Product scope [Doc 25](25-p12-5-thread-admission-and-nested-replies.md); dependencies [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md), [Doc 35](35-p12-technical-standing-and-sponsorship.md); build plan [Doc 42](42-p12-build-plan.md).
+**Status:** Decisions 31–40 agreed by the maintainer, 2026-11-29; decision 35 amended by the maintainer, 2026-12-16. Architectural direction only; not a final wire protocol or tested implementation; built in [Doc 42](42-p12-build-plan.md)'s stage 6. Product scope [Doc 25](25-p12-5-thread-admission-and-nested-replies.md); dependencies [Doc 34](34-p12-technical-subscriptions-sync-and-hosting.md), [Doc 35](35-p12-technical-standing-and-sponsorship.md); build plan [Doc 42](42-p12-build-plan.md).
 
 ## Reuse and boundaries
 
@@ -27,6 +27,8 @@ Each community reply identifies community ID, thread ID, immediate parent, autho
 ## 35 — Signed participation declaration for Subscriber replies (agreed)
 
 Explicit subscription permits a signed community-scoped declaration of participation, without existing member approval. Exchange only where necessary to verify participation; no public global subscription directory, earned membership, restricted record access or vote from declaration. Visitors read privately but cannot reply; Subscriber and Reader may reply and start threads only with specific sponsorship or moderator authorization; Writer and above may start independently. Apply per-identity and node-wide bounds, unfamiliar contributor intake limits, existing spam defenses and applicable discipline; no per-reply sponsorship. Signed withdrawal ends participation, subject to defined historical publication semantics. Exact declaration validity, expiry/replay, proof scope, rate limits and abuse handling open. This is a deliberately low-cost admission boundary, not Sybil resistance.
+
+**Amended by the maintainer, 2026-12-16.** A new subscriber takes part at once through reactions and emoji-only replies at any depth: the standard emoji and their combinations. Text replies open automatically once the subscriber has enough verified working relationships, without Reader membership, moderator approval, a waiting period or a minimum number of posts. Social contributions earn no technical standing; the rules for requested, needed and verified work stand. How it's built is [ADR 0049, 6.2](decisions/0049-community-threads-and-replies.md#62-replies), accepted the same day: emoji replies need only a declaration, and text opens at one valid voucher.
 
 ## 36 — Distributed discussion replication (agreed)
 

@@ -2339,6 +2339,8 @@ pub struct Db {
     conn: Mutex<Connection>,
     /// The standing event log, off but in `osp-sim` (ADR 0048 §5.6).
     events: crate::standing_events::EventLog,
+    /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
+    fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
 }
 
 /// The current time in Unix milliseconds, from the one clock (ADR 0045).
@@ -2364,7 +2366,35 @@ impl Db {
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
+            fixture_posters: Default::default(),
         })
+    }
+
+    /// The database's bytes, every table and index, and of them those of
+    /// `tables` with their indexes. For `osp-sim`'s reports (part 11).
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn db_bytes(&self, tables: &[&str]) -> Result<(u64, u64)> {
+        let conn = self.conn();
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let mut named = 0i64;
+        for table in tables {
+            let btrees: Vec<String> = conn
+                .prepare(
+                    "SELECT name FROM sqlite_schema
+                     WHERE tbl_name = ?1 AND type IN ('table', 'index')",
+                )?
+                .query_map(params![table], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for btree in btrees {
+                named += conn.query_row(
+                    "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = ?1",
+                    params![btree],
+                    |r| r.get::<_, i64>(0),
+                )?;
+            }
+        }
+        Ok(((pages * size).max(0) as u64, named.max(0) as u64))
     }
 
     /// The standing event log (`SimSettings::record_standing_events`).
@@ -2372,9 +2402,32 @@ impl Db {
         &self.events
     }
 
+    /// Sets `SimSettings::fixture_posters`, once, as the node starts.
+    pub(crate) fn set_fixture_posters(&self, posters: Vec<iroh::PublicKey>) {
+        *self
+            .fixture_posters
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = posters;
+    }
+
+    /// Whether `identity` may write `fixture_note`s though it isn't a
+    /// member by the founding record (`SimSettings::fixture_posters`).
+    pub(crate) fn fixture_poster(&self, identity: &iroh::PublicKey) -> bool {
+        self.fixture_posters
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(identity)
+    }
+
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves SQLite itself consistent, so keep going.
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        let lock = || self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        if self.events.on() {
+            // Part 5's database time leaves a work call's wait out.
+            crate::standing_events::waiting_for(lock)
+        } else {
+            lock()
+        }
     }
 
     // ---- objects ----
@@ -7715,12 +7768,16 @@ pub(crate) mod tests {
         db.show_held(&[first.id()]).unwrap();
         assert_eq!(ids(&db), vec![third.id(), first.id(), second.id()]);
 
-        // One whose time is up is shown without being asked.
+        // One whose time is up is shown without being asked. It's held for
+        // 2 seconds of the real clock: the feed must be read before they
+        // pass, and a slow machine took over 50 ms to store the post.
         let (fourth, payload) = post("fourth");
-        db.insert_object_held(&fourth, &payload, now_ms() + 50)
-            .unwrap();
+        let until = now_ms() + 2_000;
+        db.insert_object_held(&fourth, &payload, until).unwrap();
         assert_eq!(ids(&db).len(), 3);
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        while now_ms() <= until {
+            pause();
+        }
         assert_eq!(ids(&db)[0], fourth.id());
 
         // And a restart shows them all.

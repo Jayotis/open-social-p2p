@@ -95,10 +95,27 @@ jobs:
       - run: cargo clippy --locked -p osp-node -p osp-cli -- -D warnings
       - run: cargo clippy --all-targets -- -D warnings
 
+  release-run:
+    # The node as a release builds it, run. The tests build the node with
+    # their own features on, so without this no test runs the build that
+    # ships. Two nodes on the runner's loopback: each makes its database
+    # and answers a client, one follows the other and fetches a new post
+    # unasked, and both stop and start again (scripts/release-run.sh).
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/release-run.sh
+
   rust-test:
-    # Every test, split over 4 runners. The tests are bound by the 4-core
-    # runner's CPU (77 min of tests ran in 20 on one runner, 2026-12-05), so
-    # each runner builds the tests and runs a quarter of them.
+    # Every test but the standing worlds (below), split over 4 runners. The
+    # tests are bound by the 4-core runner's CPU (77 min of tests ran in 20
+    # on one runner, 2026-12-05), so each runner builds the tests and runs a
+    # quarter of them.
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -153,11 +170,94 @@ jobs:
           tool: cargo-nextest
       # The tests `cargo test` runs, many at once (.config/nextest.toml);
       # this runner's quarter, by a hash of each test's name, so a test
-      # always runs on the same shard.
-      - run: cargo nextest run --workspace --profile ci --partition hash:${{ matrix.shard }}/4
+      # always runs on the same shard. The standing worlds run in their own
+      # job.
+      - run: >-
+          cargo nextest run --workspace --profile ci
+          --partition hash:${{ matrix.shard }}/4
+          -E 'not binary_id(/^osp-sim::standing/)'
       # nextest doesn't run doc tests; they're quick, so one shard runs them.
       - if: matrix.shard == 1
         run: cargo test --workspace --doc
+
+  standing-worlds:
+    # The small worlds of stage 5's measured run (`osp-sim`'s `standing*`
+    # test programs): each runs real nodes for days of test clock, 1 to 22
+    # minutes on a shard beside the other tests (2026-12-17), and together
+    # they made the slowest shard 20 to 30 minutes. Here on 3 runners of
+    # their own, the same tests the shards ran before; the shards leave them
+    # out. Four worlds at once on one runner slow each other (five took 21
+    # minutes, 2026-12-17), so each runner gets about the same minutes: the
+    # second parts 2, 6 and 10 and part 3's way 6, the third part 7's three
+    # worlds and part 8, and the first every other, so a new program lands
+    # there. (Split by count, nextest put all of them on the first runner.)
+    # With parts 5 and 3's way 6 there, the first took 39 of its 45 minutes
+    # (2026-12-17), so way 6 went to the second.
+    name: standing-worlds (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            worlds: >-
+              binary_id(/^osp-sim::standing/)
+              and not (binary_id(=osp-sim::standing_part2)
+              | binary_id(=osp-sim::standing_part3_oracle)
+              | binary_id(=osp-sim::standing_part6)
+              | binary_id(=osp-sim::standing_part10)
+              | binary_id(/^osp-sim::standing_part[78]/))
+          - shard: 2
+            worlds: >-
+              binary_id(=osp-sim::standing_part2)
+              | binary_id(=osp-sim::standing_part3_oracle)
+              | binary_id(=osp-sim::standing_part6)
+              | binary_id(=osp-sim::standing_part10)
+          - shard: 3
+            worlds: >-
+              binary_id(/^osp-sim::standing_part[78]/)
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The test runners' cache, read and never saved here.
+          shared-key: rust-test
+          save-if: false
+      # As the test runners have them, so the worlds run as they did there.
+      - name: Name the runner image
+        id: image
+        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/apt-archives
+          key: media-debs-${{ steps.image.outputs.version }}
+          restore-keys: |
+            media-debs-
+            ffmpeg-debs-
+      - name: Install ffmpeg and libheif
+        timeout-minutes: 5
+        run: |
+          mkdir -p ~/apt-archives/partial
+          opts="-o Acquire::Retries=3 -o Dir::Cache::Archives=$HOME/apt-archives"
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends $opts ffmpeg \
+            libheif-examples libheif-plugin-libde265
+          sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
+          sudo chown -R "$USER" ~/apt-archives
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # Built as the test runners build, the whole workspace, so the
+      # worlds run with the same features and the cache serves the build.
+      - run: >-
+          cargo nextest run --workspace --profile ci
+          -E '${{ matrix.worlds }}'
 
   flutter:
     # The Android app's Dart code. The Rust it calls is built and tested by
