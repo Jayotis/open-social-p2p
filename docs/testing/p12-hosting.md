@@ -2019,7 +2019,7 @@ It ran twice: first with every node's upload capped at 20 Mbit/s and files of 4 
 | Mark | Capped | Uncapped |
 | --- | --- | --- |
 | The troll costs little: failed asks a subscriber online, each day, at most 1,100 | **Met.** His worst day, day 2: 97, against 17 as is | **Met.** His worst day, day 2: 82, against 1 as is |
-| Failures don't delay other authors: median and 90th percentile within 10% or 15 minutes of as is (minutes to 95%) | As is 9 / 9. The troll 9 / 9, **met**. Alice's outage 9 / 30, allowed 24 / 24: **missed** | As is 6 / 6. The troll 6 / 9, **met**. Alice's outage 6 / 9, **met** |
+| Failures don't delay other authors: median and 90th percentile within 10% or 15 minutes of as is (minutes to 95%) | As is 9 / 9. The troll 9 / 9, **met**. Alice's outage 9 / 30, allowed 24 / 24: **missed** | As is 6 / 6. The troll 6 / 9, **met**. Alice's outage 6 / 9, **met**; 4 posts took 30 to 90 minutes ([below](#why-the-outage-missed-capped)) |
 | An honest author's files come back: 95% within 9 hours of her return, all within an hour of her next post | **Met.** Each of her 5 files: 50 of 50, then 50 of 50 | **Met.** The same |
 | No failed file is starved | **Met.** None never received; 10 received and let go since, counted apart | **Met.** None never received; 1 received and let go since |
 
@@ -2035,15 +2035,30 @@ Of the other authors' 18 posts from hour 50 to Alice's return at hour 74, 10 too
 - Through her absence, about 2,000 picks an hour, both places of nearly every node's round, found no source. Picks of opened files grew from 6 to 810 an hour, and 1 to 7 of them came. With two such opened files, a node's round has no place left for a new post.
 - With the troll, Tom's files are new posts: they take turns with the other authors' and leave them a place. And Alice's opened files have her node, online, as a source.
 
-Uncapped, the same happened: about 2,000 picks an hour found no source through her absence, and picks of opened files grew from 6 to 599 an hour. But every post still reached 95% within 9 minutes. Why the cap makes the difference isn't traced. Which nodes were left without a place isn't recorded in these runs.
+Uncapped, the same happened: about 2,000 picks an hour found no source through her absence, and picks of opened files grew from 6 to 599 an hour. And posts were delayed there too: of the same 18 posts, 4 took 30, 63, 75 and 90 minutes to reach 95%, and a fifth took 15. The 4 are the four slowest of the capped run, posted in the last 5 hours of her absence. The mark is still met uncapped, because it reads the median and the 90th percentile of the 77 posts it judges. The 90th percentile of 77 is the 70th in order, so 7 posts can be slower without moving it. Capped, 10 were.
+
+So the cap doesn't decide whether other authors' posts are delayed while Alice is away, only how many: 10 against 4. Why more are delayed capped isn't traced.
+
+Which nodes were left without a place isn't recorded in these runs. Each hour's record of who holds what shows a few subscribers behind most of the delay. Of the other authors' 17 posts in hours 50 to 73, at the end of the hour each was posted:
+- capped, two subscribers each lacked 6 of the 17, and a third lacked 5;
+- uncapped, one subscriber lacked 6, one of the capped two;
+- as is, capped or uncapped, no subscriber lacked any.
+
+The number of subscribers lacking a post grew through her absence: from none for the posts of hours 50 to 55, to 6 capped and 3 uncapped for those of her last two hours.
+
+*Corrected 2026-12-18 from the saved results. This section first said that, uncapped, every post reached 95% within 9 minutes. That is the uncapped run's 90th percentile, not its slowest post.*
 
 The small worlds of 2026-12-13 and 14 missed this mark with Alice's outage where holders announce, and met it where they don't. [Then](#the-small-world-every-node-online-after-the-corrections-2026-12-14): "6 to 9 subscribers saw a post's record within the hour and didn't start to fetch it for 1 to 5 hours", cause unknown. This is that cause.
 
-**The same picks with every node online.** In [the last run at 1,000](#the-last-run-at-1000-subscribers-2026-12-17), 69 to 73% of the fetch picks on days 3 to 5 found no source the same way: 123,813 of 178,590 on day 3. The likeliest cause there is the author's node waited for as busy, which the fetch skips as it does one out of reach, but that isn't traced. Whether it delayed anything there isn't established: that run met its delivery mark.
+**The same picks with every node online.** In [the last run at 1,000](#the-last-run-at-1000-subscribers-2026-12-17), 69 to 73% of the fetch picks on days 3 to 5 found no source the same way: 123,813 of 178,590 on day 3. The likeliest cause there is the author's node waited for as busy, which the fetch skips as it does one out of reach, but that isn't traced. Whether it delayed anything there isn't established. That run missed its delivery mark, 57 of 59, but both posts it missed on had passed 95% within their first hour and lost holders to turnover afterwards ([the two posts](#2-the-two-posts-under-95-at-6-hours-they-came-then-went)). *(Corrected 2026-12-18: this first said the run met its delivery mark.)*
 
-**Not changed.** The mark stays missed: a fault scenario's miss doesn't steer ordinary distribution (the maintainer, 2026-12-14). Whether picks with no source are a defect to correct before 4.6 closes is the maintainer's decision. Two small ways, neither built:
+**The marks don't change.** Capped, the outage mark stays missed. Uncapped, it stays met, with the 4 delayed posts reported beside it. A fault scenario's miss doesn't steer ordinary distribution (the maintainer, 2026-12-14).
+
+**The picks are to be corrected (the maintainer, 2026-12-18).** Two small ways were put:
 - pick a new post's file only when the fetch would have a source for it;
 - let a fetch that finds no source start the file's own wait.
+
+The first is taken, and it adds no wait. It's prepared as its own change after #549, merging with the consolidation. No measured run is added for it.
 
 The questions about files the owner opened (#549, approved on 2026-12-17, merging with the consolidation) would cover part of it.
 
