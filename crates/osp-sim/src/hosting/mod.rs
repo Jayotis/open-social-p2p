@@ -46,7 +46,7 @@ use iroh::EndpointId;
 use osp_node::{
     Config, Node, SimSettings,
     community::Received,
-    simnet::{Link, SimNet},
+    simnet::{Link, SimLink, SimNet},
 };
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey, SignedObject,
@@ -93,6 +93,8 @@ pub struct Peer {
     away: bool,
     /// Test-clock spans online: each start, and its end once it went away.
     spans: Vec<(i64, Option<i64>)>,
+    /// Its place on the network, which all its endpoints go through.
+    link: SimLink,
 }
 
 impl Peer {
@@ -118,14 +120,89 @@ impl Peer {
         upload_mbps: u64,
         settings: SimSettings,
     ) -> Result<Self> {
+        let link = net.link(Link::default());
+        Self::start_linked(root, net, link, name, quota_mb, upload_mbps, settings).await
+    }
+
+    /// The same as `start`, on `link`, a place on `net` that other nodes
+    /// may share: nodes started on clones of one link go through one
+    /// connection, up and down, as nodes on one machine do (part 3 of
+    /// stage 5's measured run).
+    pub async fn start_on(
+        root: &Path,
+        net: &SimNet,
+        link: SimLink,
+        name: &str,
+        quota_mb: u64,
+        settings: SimSettings,
+    ) -> Result<Self> {
+        Self::start_linked(root, net, link, name, quota_mb, 0, settings).await
+    }
+
+    async fn start_linked(
+        root: &Path,
+        net: &SimNet,
+        link: SimLink,
+        name: &str,
+        quota_mb: u64,
+        upload_mbps: u64,
+        settings: SimSettings,
+    ) -> Result<Self> {
+        let (home, config) = Self::new_home(root, name, quota_mb, upload_mbps);
+        Node::init(&home, &config)?;
+        Self::spawned(home, net, link, name, settings).await
+    }
+
+    /// The same as `start_on`, for the identity `words` stand for, made
+    /// ahead (`osp_node::backup::new_identity_words`): part 7 of stage 5's
+    /// measured run has every node take posts from identities no founding
+    /// record names, so they're known before any node starts.
+    pub async fn start_as(
+        root: &Path,
+        net: &SimNet,
+        link: SimLink,
+        name: &str,
+        quota_mb: u64,
+        words: &str,
+        settings: SimSettings,
+    ) -> Result<Self> {
+        let (home, config) = Self::new_home(root, name, quota_mb, 0);
+        Node::init_with_words(&home, &config, words)?;
+        Self::spawned(home, net, link, name, settings).await
+    }
+
+    /// Starts the node whose home is `home`, made before: part 5 of stage
+    /// 5's measured run starts copies of a world's nodes from copies of
+    /// their homes.
+    pub async fn open(
+        home: PathBuf,
+        net: &SimNet,
+        name: &str,
+        settings: SimSettings,
+    ) -> Result<Self> {
+        Self::spawned(home, net, net.link(Link::default()), name, settings).await
+    }
+
+    /// A node home's place under `root`, and its config.
+    fn new_home(root: &Path, name: &str, quota_mb: u64, upload_mbps: u64) -> (PathBuf, Config) {
         let home = root.join(name.to_lowercase());
         let mut config = Config::local_test(name);
         config.endpoints.enabled = true;
         config.storage.community_quota_mb = quota_mb;
         config.serving.max_upload_mbps = upload_mbps;
-        Node::init(&home, &config)?;
+        (home, config)
+    }
+
+    /// Starts the node made at `home`, on `link`.
+    async fn spawned(
+        home: PathBuf,
+        net: &SimNet,
+        link: SimLink,
+        name: &str,
+        settings: SimSettings,
+    ) -> Result<Self> {
         let settings = SimSettings {
-            network: Some(net.link(Link::default())),
+            network: Some(link.clone()),
             ..settings
         };
         let node = Node::spawn_sim(&home, settings).await?;
@@ -138,7 +215,16 @@ impl Peer {
             net: net.clone(),
             away: false,
             spans: vec![(osp_proto::clock::now_ms(), None)],
+            link,
         })
+    }
+
+    /// Its place on the network: whether an endpoint is one of its node's
+    /// own, a viewing endpoint among them, is `SimLink::carries`. For part
+    /// 3's oracle-assisted way of stage 5's measured run, whose harness
+    /// tells a dishonest endpoint which node asks.
+    pub fn link(&self) -> &SimLink {
+        &self.link
     }
 
     pub fn online(&self) -> bool {
@@ -186,6 +272,96 @@ impl Peer {
             Ok(node) => node.shutdown_taking_events().await,
             Err(_) => bail!("{}'s node is still in use", self.name),
         }
+    }
+
+    /// Stops the node in order and starts it again from the same home, as
+    /// a restart does: the same identity and endpoints, and nothing it
+    /// kept only in memory. Hands back the standing events the stopped
+    /// session hadn't given yet, its `Stopped` the last.
+    pub async fn restart(
+        self,
+        settings: SimSettings,
+    ) -> Result<(Self, Vec<osp_node::community::Logged>)> {
+        let (parked, events) = self.park().await?;
+        Ok((parked.start(settings).await?, events))
+    }
+
+    /// Stops the node in order, to start again from its home later
+    /// (`Parked::start`). Hands back the standing events the stopped
+    /// session hadn't given yet, its `Stopped` the last.
+    pub async fn park(self) -> Result<(Parked, Vec<osp_node::community::Logged>)> {
+        let Self {
+            name,
+            node,
+            media,
+            home,
+            net,
+            away,
+            spans,
+            link: _,
+        } = self;
+        let Ok(node) = Arc::try_unwrap(node) else {
+            bail!("{name}'s node is still in use");
+        };
+        let events = node.shutdown_taking_events().await?;
+        Ok((
+            Parked {
+                name,
+                media,
+                home,
+                net,
+                away,
+                spans,
+            },
+            events,
+        ))
+    }
+}
+
+/// A node stopped in order, its home left as it was: part 5 of stage 5's
+/// measured run copies the homes while the world waits.
+pub struct Parked {
+    pub name: String,
+    media: EndpointId,
+    pub home: PathBuf,
+    net: SimNet,
+    away: bool,
+    spans: Vec<(i64, Option<i64>)>,
+}
+
+impl Parked {
+    /// Starts the node again from its home, on a new connection to the
+    /// network: the same identity and endpoints, and nothing it kept only
+    /// in memory.
+    pub async fn start(self, settings: SimSettings) -> Result<Peer> {
+        let Self {
+            name,
+            media,
+            home,
+            net,
+            away,
+            spans,
+        } = self;
+        let link = net.link(Link::default());
+        let settings = SimSettings {
+            network: Some(link.clone()),
+            ..settings
+        };
+        let node = Node::spawn_sim(&home, settings).await?;
+        let again = node.media_addr().await.context("no media endpoint")?.id;
+        if again != media {
+            bail!("{name} came back with another media endpoint");
+        }
+        Ok(Peer {
+            name,
+            node: Arc::new(node),
+            media,
+            home,
+            net,
+            away,
+            spans,
+            link,
+        })
     }
 }
 
@@ -265,6 +441,22 @@ pub fn memory() -> (u64, u64) {
             .map_or(0, |kb| kb * 1024)
     };
     (field("VmHWM:"), field("VmRSS:"))
+}
+
+/// Copies every file under `from` to the same place under `to`, making
+/// `to` and the directories between.
+pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let there = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &there)?;
+        } else {
+            std::fs::copy(e.path(), &there)?;
+        }
+    }
+    Ok(())
 }
 
 /// The bytes of every file under `dir`.
