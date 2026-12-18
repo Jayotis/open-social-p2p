@@ -525,3 +525,4 @@ The harness is built now. The run starts once the 4.6 findings that affect legit
 - The tables above for each part and seed, in `report.md` and summarized in a results section here.
 - Every missed mark, explained from the recorded events, with its exception named. Integrity failures and participation failures apart.
 - The harness command and commit, so the run can be repeated.
+- **Carried in from stage 4.6** (the maintainer, 2026-12-17). In its last run at 1,000 subscribers, a busy community over 6 days, 13 of the 997 subscribers besides the founding members held a valid voucher at the end, and one was a member ([the report](p12-hosting.md#4-valid-vouchers)). The results section sets it beside part 1's time to earn. Who may get a voucher doesn't change.
