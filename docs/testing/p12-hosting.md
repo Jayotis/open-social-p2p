@@ -1539,7 +1539,7 @@ The plan above, run once on main at b4a9838 (after [a newcomer's way in](../deci
 
 **Distribution works at 1,000.**
 - **Nothing was lost.** Every file of the 120 had 3 reachable subscriber copies at every hour's end. All 1,385 sampled fetches from outside the community worked.
-- **Every late file arrived.** Every file posted from day 2 on reached every subscriber that had joined before it was posted: 71,534 such pairs, all held by the end.
+- **Every late file arrived.** Every file posted from day 2 on was held, at the end of some hour, by every subscriber that had joined before it was posted: 71,534 such pairs of a file and a subscriber. That's each subscriber having had each file at some point, not copies held at once: at the end, subscribers held 40,000 copies, 40 each, what their room takes.
 - **New posts spread quickly.** From day 3, 57 of 59 new posts were held by 95% of the subscribers within 6 hours. All 39 of days 4 and 5 were, and the lowest of all was at 88.8%.
 - **Records kept up.** No subscription was behind on its records in any hour.
 - **Failed asks were low:** 34 a subscriber a day at the most, against a bound of 1,100.
@@ -1559,8 +1559,8 @@ The plan above, run once on main at b4a9838 (after [a newcomer's way in](../deci
 
 1. **Newcomers connect.** 994 of the 1,000 had 3 reachable peers other than Alice within their first day. It took 2 hours at the median, 4 at the 90th percentile and 14 at the most. The 6 short ended with at most 2.
    - **Their introductions:** 20 in all, of which 6 were taken, 3 were to nodes that knew them already and 11 were turned away as too many.
-   - **Their contacts:** one newcomer's contact turned it away every time. Another joined after its contact had taken its 8 introductions for the UTC day.
-   - **The rest:** the other 4 had an introduction taken and still stayed short. Their referral asks were nearly all answered empty: 52 of the 6 newcomers' 57.
+   - **Their contacts:** one newcomer joined through Alice after she had taken her 8 introductions for the UTC day, and she turned it away every time.
+   - **The rest:** the other 5 each had an introduction taken and still stayed short. Their referral asks were nearly all answered empty: 52 of the 6 newcomers' 57. (Corrected on 2026-12-17: this said 4, counting the newcomer Alice turned away twice.)
    - **Across the run:** subscribers turned away 231 introductions as too many on UTC days 0 to 3, and none after. On those days, 1, 6, 22 and 24 receivers took their 8.
 2. **Subscribers can do verified work.** Every subscriber served a record or a whole file. Stage 5's tables follow, reported, not judged:
    - **Credit is spread wide.** 995 of the 1,000 were credited with work by another node: by 51 nodes at the median, and with 71 days counted over all the nodes crediting it.
@@ -1578,7 +1578,7 @@ The plan above, run once on main at b4a9838 (after [a newcomer's way in](../deci
      - 17.0% after a day.
 
      At 250, capped, in part 8's world, she sent 30% of a post's first-half-hour copies, and 72 to 91% of its copies after a day ([above](#the-scaling-series-50-100-and-250-subscribers-2026-12-15)).
-   - **Only she was known.** On day 5 her node sent 3,735 whole files. For 3,542 of them she was the only holder the fetching node knew. For 1,754 of the 3,735, none of the fetcher's reachable peers held the file online at the hour's end. On day 5 she was a reachable peer of 466 subscribers at a time, against 50 for the average subscriber.
+   - **Only she was known.** On day 5 her node sent 3,735 whole files. For 3,542 of them she was the only holder the fetching node knew. For 1,754 of the 3,735, none of the fetcher's reachable peers held the file online at the last hour's end. Those include nearly all of the 1,731 sent in a post's first hour, when nobody held it yet at the hour's start ([below](#questions-on-the-last-run-at-1000-from-its-saved-results-2026-12-17)). On day 5 she was a reachable peer of 466 subscribers at a time, against 50 for the average subscriber.
    - **Hers was the only node to turn askers away.** From day 3 it refused 52,000 to 54,000 strangers' connections a day, as all its 32 places for them were taken. No other node refused any. Over the run it also refused 29,471 requests as busy after waiting for places. During those waits, the cap let out 95% of what it could.
 
 **Also reported.**
@@ -1608,13 +1608,141 @@ On seed 101 then:
 | CPU a node's round | 39–46 ms (the four runs) | 84.9 ms |
 
 **Not explained or not verified.**
-- **Why Alice was the only holder known** for most of what her node sent late in a post's life, when for about half of it a reachable peer held the file: not traced.
-- **Why 4 newcomers stayed short** after an introduction was taken: not traced.
-- **The 2 posts of day 3 under 95%:** not traced.
+- **Why Alice was the only holder known,** why 5 newcomers stayed short after an introduction was taken, and the 2 posts of day 3 under 95%: looked into from the saved results [below](#questions-on-the-last-run-at-1000-from-its-saved-results-2026-12-17).
 - **Pulls timing out:** host load is suspected, not verified.
 - **One seed.**
 
-No mark changes. The misses stay missed: both of the founder's marks, new posts in 2 of 59, and newcomers in 6 of 1,000. The maintainer's review is next.
+No mark changes. The misses stay missed: both of the founder's marks, new posts in 2 of 59, and newcomers in 6 of 1,000.
+
+### Questions on the last run at 1,000, from its saved results (2026-12-17)
+
+The maintainer reviewed the run the same day: its distribution, availability, fairness and verified-work results are encouraging. Before 4.6 is accepted, five questions follow, answered from the run's saved results and logs:
+- no new run;
+- no new mechanism;
+- no production change.
+
+The marks and the misses stay as they were. After these answers, the maintainer decides whether the remaining misses become accepted exceptions or need targeted corrections.
+
+**What was read.**
+- **The run's saved state:** each newcomer's first day, each file's posting time, Alice's copies of each file by its age, stage 5's tables, the late files' pairs, and each day's counts.
+- **Its hours:** which subscribers held each file and which were online at every hour's end, and the hour's counts.
+- **The node's code** at the run's commit.
+
+Each node's home was deleted after the report, as in every run at 1,000. With them went each copy's last use and the sources each fetch knew. Where an answer needs those, it says so.
+
+#### 1. Alice's upload: copies absent, or holders not found
+
+The fetching nodes recorded 15,438 whole files from Alice's node over the run.
+
+**Copies were genuinely absent only in a post's first hour.** Posts go up as their hour starts. 7,124 of her copies (46%) went out in a post's first hour, when at the hour's start no subscriber held it. By that hour's end, 95% or more held each post. So not every one of those copies met an absence at the moment it was sent, and the hourly record can't split them further.
+
+From the hour after posting on, every file was held at every hour's end by at least 26 subscribers online. For the median file, the fewest was 137. So none of her other 8,314 copies (54%) met an absence of reachable copies in the community.
+
+**After a post's first hour, the fetcher's own peers held it, and it didn't know.** The table below gives Alice's sends from day 3, with the fetching node's reachable peers at the last hour's end. A send in a post's first hour counts as having none of them holding it, since nobody held it at the hour's start.
+
+| Day | Alice's sends | In the post's first hour | Later | Later, with a holder among the fetcher's reachable peers | The fetcher knew another holder |
+| --- | --- | --- | --- | --- | --- |
+| 3 | 3,381 | 1,762 | 1,619 | at least 1,433 | 168 |
+| 4 | 3,523 | 1,784 | 1,739 | at least 1,720 | 173 |
+| 5 | 3,735 | 1,731 | 2,004 | at least 1,981 | 193 |
+
+So from day 4, almost every copy she sent after a post's first hour went to a node whose own reachable peers held the file online. That node knew no holder but her.
+
+Day 2 differs. Of her 2,949 later sends, up to 2,734 went to fetchers none of whose peers held the file. These were that day's newcomers, most with fewer than 3 peers, catching up on older posts.
+
+**Why the fetcher knew only Alice: the node's own rules, in its code.**
+- **Announcing.** A holder announces a new post's file once, when it comes to hold it, to up to 8 of its reachable peers at random. Every subscriber fetches every new post within about the first hour, so a post's announcements nearly all go out then.
+- **Taking announcements.** A node takes announcements only from its established peers. 446,422 of the 691,329 announcement messages (65%) were dropped as from a sender the receiver didn't count as one.
+- **Forgetting them.** A node keeps an announced source for 24 hours (`SOURCE_ANNOUNCED_FOR_MS`). After a day, no node knows any announced source of a post, unless a node announced it later on fetching it for the first time.
+- **Recovery skips opened files.** Recovery asks a peer which of some files it holds. It never asks about a file the node has a use row for (`community_use`, read by `recovery_candidates`): one it fetched before, or one its owner opened. The row stays while the file is new, 7 days, and opening a file writes it. So a file the owner opens never gets a recovery question.
+- **`have` questions** aren't used: 0 in the run.
+
+So when an owner opens a post more than a day old, the author's node is the only source its node can know. The exceptions are confirmed sources, and hosts the author's node named; these sent 304 and 255 files on day 5. This is a limit of how holders are found, not of where the copies were. Alice's copies sent after a post's first day: 5,577 of 15,438 (36%).
+
+Within a post's first day, it isn't in the saved results which rule left each fetch with only Alice:
+- announcements dropped;
+- holders that told other peers at random;
+- known sources that had let the file go.
+
+That needs each fetch's known sources, which were in the deleted homes.
+
+**By why the files were wanted.** The reason for each send isn't saved, so a post's age, and the days when nobody joined, stand in for it. On days 4 and 5 no one joined, and automatic fetches came to about one a subscriber for each new post: 19,965 and 19,974 done.
+
+| Day | Sent to posts in their first 6 hours: new posts, fetched automatically | Sent to older posts: mostly owners opening them | Owners' opened files fetched from anyone |
+| --- | --- | --- | --- |
+| 4 | 1,824 | 1,698 | 2,348 |
+| 5 | 1,791 | 1,944 | 2,524 |
+
+If all her sends to older posts were opened files, her node served 72% and 77% of the files owners opened on those days. On days 2 and 3, her 2,631 and 1,577 sends to older posts also include newcomers' automatic catching up.
+
+Over the whole run, by a post's age when she sent it:
+
+| A post's age | Alice's copies |
+| --- | --- |
+| Its first half hour | 5,640 |
+| To 3 hours | 1,624 |
+| To a day | 2,597 |
+| After a day | 5,577 |
+
+#### 2. The two posts under 95% at 6 hours: they came, then went
+
+| | Post 60 (hour 72) | Post 61 (hour 73) |
+| --- | --- | --- |
+| Subscribers judged | 1,000 | 1,000 |
+| Holding it at its first hour's end | 954 | 986 |
+| Holding it at its sixth hour's end (the mark) | 888 (88.8%) | 948 (94.8%) |
+| Held it at an earlier hour's end, not at the sixth | 109 | 49 |
+| Never held it at an hour's end in the 6 | 3 (all held it by hour 8) | 3 (all held it by hour 7) |
+
+Both passed 95% within their first hour, then lost holders. The marks count holders at the sixth hour's end, so they stand as missed. Posts go up as their hour starts, so the sixth hour's end is 6 hours after posting.
+
+**Who let them go: the last subscribers to join.**
+- **When they joined.** 91 of the 109 that let post 60 go had joined in the 6 hours before it was posted, against 82 of the 888 that kept it. So of the 173 subscribers who joined in those hours, more than half let it go. For post 61 it was 41 of 49, against 132 of 948.
+- **How much they took in.** In hours 72 to 78, those that let it go took in 40 files each at the median, against 6 for those that kept it. In the hour each let post 60 go, it took in about 17 older posts.
+- **Afterwards.** By hours 96 to 102, both groups took in 6.
+
+**The rule.** Turnover lets go of the automatic copy used least lately first, then the oldest to come (`turnover_order`). A copy counts as used when it comes, and again when it's served or opened. A subscriber still catching up took post 60 in early. The older posts it took in after it counted as used later. So post 60 went first, unless a node had fetched it from that subscriber since. That fits the data. Each copy's last use isn't in the saved results, so it isn't verified copy by copy.
+
+#### 3. The six newcomers
+
+5 of the 6 had an introduction taken, not 4 as first written above. The newcomer turned away by its contact every time is the same one that joined after its contact had taken its 8. That's corrected above.
+
+| Newcomer | Joined (test hour) | Contact | Its introductions | Referral asks: made / answered / referrals given | Potential peers tried | Most peers |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sub-0015 | 0 | Alice | to Alice, turned away 11 times as too many; 2 to nodes that knew it | 16 / 2 / 3, all known | 2 | 2 |
+| Sub-0024 | 1 | Sub-0019 | taken by its contact; 1 to a node that knew it | 3 / 1 / 1 | 2 (1 busy) | 2 |
+| Sub-0041 | 6 | Sub-0024 (short itself) | taken by both it went to | 4 / 2 / 3 | 2 (1 busy) | 2 |
+| Sub-0851 | 66 | Sub-0009 | taken by its contact | 11 / 0 / 0 | 0 | 1 |
+| Sub-0873 | 67 | Sub-0093 | taken by its contact | 11 / 0 / 0 | 0 | 1 |
+| Sub-0895 | 68 | Sub-0196 | taken by its contact | 12 / 0 / 0 | 0 | 1 |
+
+Peers are counted at the hours' ends, online, other than Alice.
+
+**The last three (hours 66 to 68).**
+- **What happened.** Their only peer was their contact. It took their introduction and answered all 11 or 12 of their referral asks empty. With no referrals and no introductions from anyone, they had nobody to try.
+- **Against the others who joined then.** 350 newcomers who joined in hours 60 to 71 were online all their first day. The 347 that got their peers each had at least one referral ask answered, 3 at the median, and took 20 referrals at the median. 270 of them had no introduction taken from anyone, so referrals were all they had.
+- **The rule (`referrals_for`).** A node gives referrals only to an asker it counts as a reachable peer, one that has served it checked records. To anyone else, the answer is empty.
+- **At the run's end.** No subscriber named Sub-0851 or Sub-0873 a reachable peer or partner, their contacts among them. 27 named Sub-0895.
+- **Not established.** Whether and when each contact tried them, and what they served it, were in the deleted homes. So why the contacts never counted them isn't established.
+
+**The two early ones (hours 1 and 6).** The community had about 100 subscribers then.
+- **What happened.** Each had 1 or 2 referral asks answered, with 1 to 3 referrals. It tried 2 potential peers, one of which was busy, and reached 2 peers. Sub-0041's contact was Sub-0024, itself short.
+- **Against the others who joined then.** The 40 others who joined in hours 0 to 6 and got their peers had 8 asks answered at the median, took 10 referrals, and made 13 tries.
+
+**Sub-0015 (hour 0).** It joined through Alice after she had taken her 8 introductions for the UTC day. She turned it away 11 times, and she doesn't count as a peer. Its other 2 introductions went to nodes that knew it already.
+
+#### 4. Valid vouchers
+
+At the end, Alice's node held 17 valid vouchers.
+- **Non-founding subscribers:** 13 of the 997 besides the founding members had at least one. 12 had one member's voucher. Sub-0011 had two members' vouchers, and was the one member at the end.
+- **Founding subscribers:** the other 3 vouchers were for the 3 founding subscribers, one each.
+- **When they joined:** the 13 joined between hours 0 and 59.
+
+These are the vouchers Alice's node had found valid as it walked them. Another node's count may differ, and the run saved no other node's.
+
+#### 5. The 71,534 pairs
+
+A pair is a file posted from day 2 on, together with a subscriber that had joined before it was posted. Each pair counts once, at the furthest step it reached by the run's end. "Held" means the subscriber held the file at the end of some hour. That's not copies held at once: at the end, subscribers held 40,000 copies of the 120 files, 40 each. The results above now say so.
 
 ### Parts 2, 4, 6 and 9: what the node tests show (2026-12-16)
 
