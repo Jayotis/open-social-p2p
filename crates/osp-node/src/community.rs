@@ -789,7 +789,7 @@ impl Core {
         let credited = if self.sim.ask_workers {
             let asking = record.is_some().then(Instant::now);
             let credited = self.ask_workers().await;
-            if let (Some(r), Some(asking)) = (record.as_deref_mut(), asking) {
+            if let (Some(r), Some(asking)) = (record, asking) {
                 r.workers(asking.elapsed());
             }
             credited?
