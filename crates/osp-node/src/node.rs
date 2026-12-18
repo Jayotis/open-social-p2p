@@ -137,6 +137,10 @@ pub struct SimSettings {
     /// Most nodes a file is fetched from at once, each sending a part of
     /// it. The harness sets 1 to compare with fetching from one at a time.
     pub download_sources: usize,
+    /// How often the store's collector deletes the files nothing keeps any
+    /// more (`store::GC_INTERVAL`). Tests shorten it, to see a file the
+    /// node let go gone from its disk.
+    pub store_gc_every: Duration,
     /// Whether a swarm download tries partners first (ADR 0023). The
     /// harness turns it off to compare with the rules before.
     pub partners_first: bool,
@@ -196,27 +200,9 @@ pub struct SimSettings {
     /// How often the emerging groups pass runs (ADR 0046 §3.3), and how
     /// long after the node starts the first does. Tests shorten it.
     pub groups_every: Duration,
-    /// Copies of a community's file confirmed elsewhere that the node aims
-    /// for, and longest a copy waits before it's checked again and let go
-    /// (ADR 0047 §4.4, choice 2). The exploratory run (§4.6) varies them;
-    /// tests shorten the wait.
-    pub community_copies: usize,
-    pub community_release_delay: Duration,
-    /// Wanted files a community's plan may hold room for at once, while
-    /// copies are let go for them: 8 as built, as many as copies may wait
-    /// (ADR 0047 §4.4, amended 2026-12-09). Tests and the simulator may set
-    /// fewer.
-    pub community_room_files: usize,
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.
     pub community_disk_floor: u64,
-    /// How long a copy stays after the node told a peer it holds it, or
-    /// after the node started. None by default (ADR 0047 §4.4, amended
-    /// 2026-12-10): every `have` answer naming the copy starts it again, so
-    /// a node asked often could seldom let anything go. Tests of the
-    /// mechanism set 11 minutes, a minute past the 10 in which a peer takes
-    /// "not held" for a lie (ADR 0051).
-    pub community_claim_hold: Duration,
     /// Most whole copies of one community file the node sends an hour, to
     /// nodes other than its owner's followers and devices; past them it
     /// answers busy, so later fetchers copy from the first copies. 0, as
@@ -228,15 +214,6 @@ pub struct SimSettings {
     /// up to 8 copies of one an hour in the node's first hour holding it.
     /// A variant the small worlds try; off, as built.
     pub community_holder_first_spread: bool,
-    /// Whether the node counts copies of its communities' files: the timed
-    /// `have` survey, the estimating checks, fetching the scarcest first and
-    /// the checked, delayed releases (ADR 0047 §4.4 as first built). Off by
-    /// default since ADR 0047's amendment of 2026-12-10: ordinary
-    /// subscribers fetch new posts and let go of what was used least lately
-    /// (`community_distribution`), and counting comes back for preservation
-    /// (stage 9b). Tests of the counting, and the simulator's runs of it,
-    /// turn it on.
-    pub community_counting: bool,
     /// How long after it's published a community post's files count as new,
     /// fetched as their records arrive (ADR 0047, amended 2026-12-10).
     pub community_new_for: Duration,
@@ -265,10 +242,6 @@ pub struct SimSettings {
     /// How much of the node's online time after subscribing its first fill
     /// may take, at most. 4.6's spec sets it.
     pub community_fill_for: Duration,
-    /// Whether a subscriber's node sends hosting notifications and asks a
-    /// busy author's node `who_hosts` (ADR 0047, part E). On, as built; off
-    /// for 4.6's control.
-    pub community_hosting_notes: bool,
     /// Whether holders announce new posts' files to some of their peers,
     /// a node that missed every announcement of one recovers a source by
     /// asking, and a new post's file is fetched only from sources known to
@@ -283,28 +256,12 @@ pub struct SimSettings {
     /// 2026-12-15; off for the comparison's controls and for tests of what
     /// the fetch does without it.
     pub community_recover_early: bool,
-    /// The author's help, a variant (ADR 0047, amended 2026-12-13, second,
-    /// part 5): for new posts' files, an author's node checks announced
-    /// copies in order of need and names one checked holder to a node
-    /// about to ask it for the file, never the same name twice to one
-    /// asker in a day; that node asks `who_hosts` first and tells it of its
-    /// copy at once. It needs `community_hosting_notes`. Off, as built;
-    /// the comparison's runs turn it on.
-    pub community_author_assist: bool,
     /// Fetches community files from the node's own media endpoint, as
     /// before the route's correction (ADR 0047, 2026-12-14), rather than
     /// from viewing endpoints: automatic distribution's apart from the
     /// files the owner opened. Only the control of the correction's cost
     /// turns it on.
     pub community_fetch_from_media: bool,
-    /// The longest random wait before a hosting notification goes, after
-    /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
-    /// Tests set none.
-    pub community_hosting_delay: Duration,
-    /// Which of ADR 0051's exploratory scarcity variants the node runs:
-    /// A, as built, unless the exploratory runs set another. A sim setting
-    /// until the maintainer chooses one.
-    pub scarcity: crate::scarcity::Scarcity,
     /// A partial-file host for the exploratory run (ADR 0047 §4.6): the
     /// node serves only this share of each file's chunks, a fixed random
     /// set of its own, and refuses any request that asks for another. It
@@ -397,6 +354,7 @@ impl Default for SimSettings {
             tell_again_after: sync::TELL_AGAIN_AFTER,
             max_hold: sync::MAX_HOLD,
             download_sources: store::MAX_SOURCES,
+            store_gc_every: store::GC_INTERVAL,
             partners_first: true,
             heard_lately: social::HEARD_LATELY,
             new_listings_per_hour: directory::MAX_NEW_LISTINGS_PER_HOUR,
@@ -419,14 +377,9 @@ impl Default for SimSettings {
             hosting_after_listed: directory::HOSTING_AFTER_LISTED,
             new_name_for: directory::NEW_NAME_FOR,
             groups_every: crate::groups::PASS_EVERY,
-            community_copies: crate::community_copies::TARGET_COPIES,
-            community_release_delay: crate::community_copies::RELEASE_DELAY,
-            community_room_files: crate::community_copies::ROOM_FILES,
             community_disk_floor: health::LOW_DISK_BYTES,
-            community_claim_hold: Duration::ZERO,
             community_file_copies_an_hour: 0,
             community_holder_first_spread: false,
-            community_counting: false,
             community_new_for: crate::community_distribution::NEW_FOR,
             community_part_stall: crate::community_distribution::PART_STALL,
             community_cycle_sources: crate::community_file_wait::CYCLE_SOURCES,
@@ -436,13 +389,9 @@ impl Default for SimSettings {
             community_short_waits: crate::community_file_wait::SHORT_WAITS,
             community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
-            community_hosting_notes: true,
             community_announce: true,
             community_recover_early: true,
-            community_author_assist: false,
             community_fetch_from_media: false,
-            community_hosting_delay: Duration::from_secs(60 * 60),
-            scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             false_claims: None,
             stranger_places: crate::strangers::MAX_CONNECTIONS,
@@ -665,9 +614,6 @@ pub(crate) struct Core {
     /// The community budget and what the owner is told of it (ADR 0047
     /// §4.4).
     pub community_room: crate::community_copies::Room,
-    /// Hosting notifications (ADR 0047, part E): an author's node's piece
-    /// checks this hour and the names it gave each asker today.
-    pub hosting: crate::community_hosting::HostingState,
     /// Holders' announcements (ADR 0047, amended 2026-12-13): the files
     /// taken this hour by sender, community and node, and the pulls
     /// brought forward.
@@ -991,7 +937,7 @@ impl Node {
             &fetch_from,
             db.clone(),
             &config.storage,
-            store::GC_INTERVAL,
+            sim.store_gc_every,
             sim.download_sources,
         )
         .await?;
@@ -1112,7 +1058,6 @@ impl Node {
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
-            hosting: Default::default(),
             announce: Default::default(),
             failed_rounds: Default::default(),
             author_turns: Default::default(),

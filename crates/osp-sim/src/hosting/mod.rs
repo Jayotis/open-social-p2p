@@ -5,34 +5,26 @@
 //! The harness knows who holds what, so it can set each node's estimate of
 //! the copies against the copies there are. `osp-hosting` runs it.
 //!
-//! - `grid`: part 1a, the target and the delay, with partial-file hosts,
-//!   stale confirmations and one operator behind four endpoints.
-//! - `scale`: part 1b, one node's estimates with 3,000 files and the
-//!   node's daily check budget.
-//!
-//! The measured run (the same document's marks) adds a part each:
-//!
 //! - `growth`: part 1, one community growing to 1,000 subscribers.
-//!
-//! ADR 0051's exploratory runs compare its scarcity variants
-//! (`osp_node::community::Scarcity`) in these worlds and one more:
-//!
-//! - `faults`: part 1a's world for 7 days, with dishonest claims, busy
-//!   holders, files really scarce, departures and tight budgets.
+//! - `fails`: part 8, asks that fail: growth's world with more authors,
+//!   run as is, with a troll, and with the author's outage.
+//! - `founders`: parts 3, 5 and 7: the founders away, subscribers telling
+//!   lies, and leaving and coming back.
 //!
 //! Each run writes its headline numbers to `key.json`; `compare` sets the
 //! runs under a directory side by side.
+//!
+//! The worlds of the design tried first (`grid`, `scale` and `faults`:
+//! copy counting and ADR 0051's scarcity variants) were removed with it,
+//! after stage 4.6. Their reports are in `docs/testing/p12-hosting.md`.
 
 pub mod diagnostic;
 pub mod estimates;
 pub mod fails;
-pub mod faults;
 pub mod founders;
 pub mod graph;
-pub mod grid;
 pub mod growth;
 pub mod late;
-pub mod scale;
 pub mod selection;
 
 use std::{
@@ -614,7 +606,7 @@ pub fn post_to(
 /// table.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Key {
-    /// The world ("faults", "growth", "scale"), and the run, as "B, seed 47".
+    /// The world ("growth"), and the run, as "A, seed 47".
     pub world: String,
     pub label: String,
     pub rows: Vec<(String, String)>,
@@ -640,9 +632,12 @@ impl Key {
     }
 }
 
-/// The label of a run of variant `scarcity` on `seed`.
-pub fn label(scarcity: osp_node::community::Scarcity, seed: u64) -> String {
-    format!("{}, seed {seed}", scarcity.to_string().to_uppercase())
+/// The label of a run on `seed`, with the variant of ADR 0051 its nodes
+/// ran, as the run saved it: "a" since the others were removed, and none
+/// (read as A) in runs before them.
+pub fn label(variant: &str, seed: u64) -> String {
+    let variant = if variant.is_empty() { "a" } else { variant };
+    format!("{}, seed {seed}", variant.to_uppercase())
 }
 
 /// Every run's `key.json` under `dir`, at most two levels down, side by

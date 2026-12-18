@@ -35,7 +35,7 @@ pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
 pub(crate) mod community_first_spread;
 pub(crate) mod community_holds;
-pub(crate) mod community_hosting;
+pub(crate) mod community_lacked;
 pub(crate) mod community_peers;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
@@ -50,12 +50,12 @@ mod likes;
 pub(crate) mod membership_outbox;
 #[cfg(test)]
 mod migration_tests;
+mod online;
 mod opened;
 pub(crate) mod partners;
 mod profiles;
 mod replies;
 mod reply_backup;
-pub(crate) mod scarcity;
 mod sent_replies;
 pub(crate) mod subscriptions;
 pub(crate) mod tags;
@@ -139,6 +139,10 @@ pub type DeviceRow = (EndpointId, Option<String>, String, bool);
 
 /// Changes to the schema above, applied in order to every database, old or
 /// new. SQLite's `user_version` records how many have run. Only ever append.
+///
+/// One that drops or renames a column, or renames a table, fails on a new
+/// database unless the two triggers that name the tag index step aside for
+/// it: see the one that drops `community_peers.unreached_ms`.
 const MIGRATIONS: &[&str] = &[
     // 1: when each follower last answered or subscribed, so long-silent ones can be dropped.
     "ALTER TABLE followers ADD COLUMN seen_ms INTEGER",
@@ -1640,11 +1644,12 @@ const MIGRATIONS: &[&str] = &[
     // A potential peer's tries that it answered busy (ADR 0047 §4.2, busy peers): one
     // that ran out of tries with any of them busy is dropped, not excluded.
     "ALTER TABLE community_peers ADD COLUMN busy_tries INTEGER NOT NULL DEFAULT 0;",
-    // ADR 0051's exploratory variants (`db::scarcity`): the node's own
-    // running time; a deferral clock, in that time, for each community file
-    // it lacks and can't yet tell is scarce; the estimating checks of the
-    // last 24 hours, for the rolling allowances; and when each community
-    // peer was last out of reach, not as busy.
+    // ADR 0051's exploratory variants, removed since: the node's own
+    // running time, which stays (`db::online`); a deferral clock, in
+    // that time, for each community file it lacks and can't yet tell is
+    // scarce; the estimating checks of the last 24 hours, for the rolling
+    // allowances; and when each community peer was last out of reach, not
+    // as busy.
     "CREATE TABLE node_online (
         id        INTEGER PRIMARY KEY CHECK (id = 0),
         online_ms INTEGER NOT NULL,
@@ -1871,6 +1876,51 @@ const MIGRATIONS: &[&str] = &[
     // The author's first spread went (the maintainer, 2026-12-15), and with
     // it the times her files were first posted.
     "DROP TABLE IF EXISTS community_first_posted;",
+    // Stage 4's cleanup (Doc 43, "Removed"): the design tried first counted
+    // each file's copies. Its estimating checks, by day and of the last 24
+    // hours, its queue of copies to let go and its deferral clocks go. No
+    // code reads or writes them.
+    "DROP TABLE IF EXISTS community_checks;
+    DROP TABLE IF EXISTS community_check_times;
+    DROP TABLE IF EXISTS community_releases;
+    DROP TABLE IF EXISTS community_deferrals;",
+    // And when each community peer was last out of reach, which that
+    // design's variants read, and nothing a node does since.
+    //
+    // SQLite checks every trigger of the database before it drops a
+    // column, and refuses if one names a table that isn't there. The two
+    // triggers on `refs` name the tag index, `post_tags`, which isn't made
+    // by a migration: it's built once they have run
+    // (`tags::build_tag_index`), so a new database doesn't have it yet
+    // here. The two step aside and are made again, word for word as their
+    // migration made them. A later migration that drops or renames a
+    // column, or renames a table, has to do the same.
+    "DROP TRIGGER tags_due_on_reshare;
+    DROP TRIGGER tags_due_on_unshare;
+    ALTER TABLE community_peers DROP COLUMN unreached_ms;
+    CREATE TRIGGER tags_due_on_reshare AFTER INSERT ON refs
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM post_tags WHERE post = new.ref;
+    END;
+    CREATE TRIGGER tags_due_on_unshare AFTER DELETE ON refs
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM post_tags WHERE post = old.ref;
+    END;",
+    // The author's help went (the maintainer, 2026-12-17: the retention
+    // criterion set for it beforehand wasn't met), and with it its counts
+    // of the `who_hosts` asked before an author's node. It ran in the
+    // simulator only.
+    "DROP TABLE IF EXISTS community_assist_asks;",
+    // Hosting notifications went with it (the maintainer, 2026-12-17):
+    // those waiting to go, the copies announced to an author's node and
+    // their piece checks, the authors' nodes to ask `who_hosts`, and the
+    // hosts they named.
+    "DROP TABLE IF EXISTS community_hosting_out;
+    DROP TABLE IF EXISTS community_announcers;
+    DROP TABLE IF EXISTS community_who_hosts;
+    DROP TABLE IF EXISTS community_named;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9441,8 +9491,7 @@ pub(crate) mod tests {
                      DROP TABLE community_cursors; DROP TABLE community_subscriptions;
                      DROP TABLE community_peers; DROP TABLE community_excluded;
                      DROP TABLE community_referred; DROP TABLE community_tries;
-                     DROP TABLE community_copies; DROP TABLE community_checks;
-                     DROP TABLE community_releases; DROP TABLE community_doubted;
+                     DROP TABLE community_copies; DROP TABLE community_doubted;
                      DROP TABLE community_deps; DROP TABLE community_catch_up;
                      DROP TABLE community_former; DROP TABLE community_tombstones;
                      DROP TABLE community_founding; DROP TABLE community_members;
@@ -9470,20 +9519,16 @@ pub(crate) mod tests {
                      DROP TABLE tag_act_counts;
                      DROP TRIGGER tag_act_copies_held_again;
                      DROP TABLE tag_pairs_marked;
-                     DROP TABLE node_online; DROP TABLE community_deferrals;
-                     DROP TABLE community_check_times;
+                     DROP TABLE node_online;
                      DROP TABLE community_use;
                      DROP TABLE community_fill; DROP TABLE community_fill_answers;
                      DROP TABLE community_authors; DROP TABLE community_author_asks;
-                     DROP TABLE community_hosting_out; DROP TABLE community_announcers;
-                     DROP TABLE community_who_hosts; DROP TABLE community_named;
                      DROP TABLE community_failed;
                      DROP TABLE community_file_waits; DROP TABLE community_file_evidence;
                      DROP TABLE community_announce_out; DROP TABLE community_announced;
                      DROP TABLE community_announce_unseen;
                      DROP TABLE community_busy_wait_ends;
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
-                     DROP TABLE community_assist_asks;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

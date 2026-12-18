@@ -702,10 +702,6 @@ pub(super) fn release_copies_in(
             "DELETE FROM holds WHERE kind = 'community' AND post = ?1 AND hash = ?2",
             params![c, hash],
         )?;
-        tx.execute(
-            "DELETE FROM community_releases WHERE community = ?1 AND blob = ?2",
-            params![c, hash],
-        )?;
         gone.bytes += size.max(0) as u64;
         gone.count += 1;
         let blob: BlobHash = hash.parse()?;

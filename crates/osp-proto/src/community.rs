@@ -634,24 +634,6 @@ pub enum CommunityRequest {
         authors: Vec<PublicKey>,
         from: crate::EndpointBinding,
     },
-    /// A hosting notification (ADR 0047, part E): the asking node holds a
-    /// complete, checked copy of `blob` for `community`, sent to the node
-    /// of an author of a post using it, from the asking node's community
-    /// media endpoint with `from`, its binding. A hint for finding sources
-    /// that expires on its own: no promise to keep the file, and no work.
-    Hosting {
-        community: CommunityId,
-        blob: crate::BlobHash,
-        from: crate::EndpointBinding,
-    },
-    /// Which nodes announced they hold `blob` for `community` (ADR 0047,
-    /// part E): asked of an author's node that answered busy for it, from
-    /// the asking node's community media endpoint with `from`, its binding.
-    WhoHosts {
-        community: CommunityId,
-        blob: crate::BlobHash,
-        from: crate::EndpointBinding,
-    },
     /// A holder's announcement (ADR 0047, amended 2026-12-13): the asking
     /// node came to hold these new posts' files of `community`, at most
     /// [`MAX_ANNOUNCED`], whole and checked. Sent once, to some of its
@@ -670,9 +652,6 @@ pub const MAX_ANNOUNCED: usize = 32;
 
 /// Most authors asked about in one `profiles`.
 pub const MAX_PROFILES: usize = 16;
-
-/// Most hosts named in one answer to `who_hosts`.
-pub const MAX_NAMED: usize = 3;
 
 /// Most peers named in one answer to `peers`.
 pub const MAX_REFERRALS: usize = 8;
@@ -758,18 +737,6 @@ pub enum CommunityResponse {
     /// each as a follower checks an author who moved.
     Profiles {
         profiles: Vec<crate::SignedObject>,
-    },
-    /// The answer to `hosting`: whether the announcer was kept. A node
-    /// keeps announcers only of its owner's files, from a bound media
-    /// endpoint; either way, the asking node doesn't send it again.
-    Hosting {
-        kept: bool,
-    },
-    /// The answer to `who_hosts`: community media endpoints that announced
-    /// a copy whose piece check passed, at most [`MAX_NAMED`]. Leads, not
-    /// proof: the asking node moves on when one no longer has the file.
-    WhoHosts {
-        hosts: Vec<iroh_base::EndpointId>,
     },
     /// The answer to `announce`, the same whatever the answering node made
     /// of it.
@@ -863,54 +830,30 @@ mod tests {
         );
     }
 
-    /// `hosting`, `who_hosts` and `announce` carry the asker's binding and
-    /// come back as they went; a full `announce` fits a request; an answer
-    /// names at most `MAX_NAMED` hosts.
+    /// `announce` carries the asker's binding and comes back as it went,
+    /// and a full one fits a request.
     #[test]
-    fn hosting_and_who_hosts_round_trip() {
+    fn a_full_announce_round_trips() {
         let from = crate::EndpointBinding::new(
             &key(1),
             &key(2),
             crate::EndpointKind::Media,
             1_700_000_000_000,
         );
-        let blob = crate::BlobHash::from_bytes([7; 32]);
-        for req in [
-            CommunityRequest::Hosting {
-                community: some_community(),
-                blob,
-                from: from.clone(),
-            },
-            CommunityRequest::WhoHosts {
-                community: some_community(),
-                blob,
-                from: from.clone(),
-            },
-        ] {
-            let bytes = serde_json::to_vec(&req).unwrap();
-            assert!(bytes.len() * 8 <= crate::social::MAX_REQUEST_LEN as usize);
-            let back: CommunityRequest = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(serde_json::to_vec(&back).unwrap(), bytes);
-        }
         let full = CommunityRequest::Announce {
             community: some_community(),
             blobs: (0..MAX_ANNOUNCED as u8)
                 .map(|i| crate::BlobHash::from_bytes([i; 32]))
                 .collect(),
-            from: from.clone(),
+            from,
         };
         let bytes = serde_json::to_vec(&full).unwrap();
         assert!(bytes.len() * 8 <= crate::social::MAX_REQUEST_LEN as usize);
         let back: CommunityRequest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(serde_json::to_vec(&back).unwrap(), bytes);
         assert!(
             matches!(back, CommunityRequest::Announce { blobs, .. } if blobs.len() == MAX_ANNOUNCED)
         );
-        let answer = CommunityResponse::WhoHosts {
-            hosts: (0..MAX_NAMED as u8).map(|i| key(i).public()).collect(),
-        };
-        let back: CommunityResponse =
-            serde_json::from_slice(&serde_json::to_vec(&answer).unwrap()).unwrap();
-        assert!(matches!(back, CommunityResponse::WhoHosts { hosts } if hosts.len() == MAX_NAMED));
     }
 
     #[test]
