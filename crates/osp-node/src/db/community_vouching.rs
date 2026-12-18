@@ -213,6 +213,23 @@ impl Db {
         tx.commit()?;
         Ok(Some(Vouching { basis, due }))
     }
+
+    /// Why `identity`, anyone's and not only the owner's, is a recognized
+    /// member of `community` at `now` by what this node holds, as a voucher
+    /// signed then would name it (`owner_basis`). For `osp-sim`, which has
+    /// a withdrawn member and her colluders sign vouchers their own rules
+    /// wouldn't (ADR 0048 §5.6, part 8).
+    #[cfg(feature = "sim")]
+    pub(crate) fn issuer_basis(
+        &self,
+        community: &CommunityId,
+        identity: &PublicKey,
+        now: i64,
+    ) -> Result<Option<IssuerBasis>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        owner_basis(&tx, community, identity, now)
+    }
 }
 
 /// Why `owner` is a recognized member of `community` at `now`, as a voucher

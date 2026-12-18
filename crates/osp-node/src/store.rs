@@ -4775,9 +4775,12 @@ mod tests {
         for refused in [first.id(), second.id()] {
             assert_eq!(f.record(refused).not_hosting.round(), 1.0);
         }
+        // Both fetched, side by side. One slow to start may send less than
+        // `MIN_PART`, as the other takes the end of its part.
         for node in [alice.id(), bob.id()] {
             let counts = f.record(node);
-            assert!(counts.received_bytes >= MIN_PART as f64, "{counts:?}");
+            assert!(counts.completed.round() >= 1.0, "{counts:?}");
+            assert!(counts.received_bytes > 0.0, "{counts:?}");
         }
     }
 
