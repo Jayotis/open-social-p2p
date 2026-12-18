@@ -59,8 +59,30 @@ fn acts(dir: &Path, from: i64, to: i64) -> Vec<String> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_small_part_5_copies_the_world_and_runs_each_copy_with_questions_and_without() {
+/// A copy runs its days inside the world's, two calls deeper than a
+/// world's own days. Built for tests, without optimizing, that's more
+/// than a test thread's 2 MiB of stack holds (it overflowed in CI), so the
+/// world runs on a thread of its own with room, as `osp-standing` runs on
+/// its main thread.
+#[test]
+fn a_small_part_5_copies_the_world_and_runs_each_copy_with_questions_and_without() {
+    let world = std::thread::Builder::new()
+        .name("part 5's world".into())
+        .stack_size(64 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(a_world_copied())
+        })
+        .unwrap();
+    if let Err(panicked) = world.join() {
+        std::panic::resume_unwind(panicked);
+    }
+}
+
+async fn a_world_copied() {
     let dir = tempfile::tempdir().unwrap();
     let s = part1::Settings {
         days: 4,
