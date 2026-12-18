@@ -191,6 +191,8 @@ impl ProtocolHandler for CommunityProtocol {
                     Ok(_) => {
                         let req: CommunityRequest =
                             read_frame_max(&mut recv, MAX_REQUEST_LEN).await?;
+                        #[cfg(feature = "sim")]
+                        have_answer_delay(&req).await;
                         let asker = conn.remote_id();
                         // A second delivery at once from one endpoint is
                         // busy: a temporary failure, tried again later.
@@ -2682,6 +2684,33 @@ pub(crate) fn network_wait(wait: Duration) -> Duration {
 pub fn set_network_wait(wait: Duration) {
     NETWORK_WAIT_MS.store(
         wait.as_millis().max(1) as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// With the `sim` feature, a test may slow every node's `have` answers in
+/// the process (`set_have_answer_delay`): a peer that takes its time over
+/// one, which the simulated network has no other way to make. Zero: none.
+/// A built node has neither this nor the wait it adds.
+#[cfg(feature = "sim")]
+static HAVE_ANSWER_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Waits, before `req` is answered, the time a test set, if `req` is a
+/// `have` and one is set.
+#[cfg(feature = "sim")]
+async fn have_answer_delay(req: &CommunityRequest) {
+    let ms = HAVE_ANSWER_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if ms > 0 && matches!(req, CommunityRequest::Have { .. }) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+}
+
+/// Makes every node in this process wait `delay` before it answers a
+/// `have`, until set to zero again (`have_answer_delay`). For tests only.
+#[cfg(feature = "sim")]
+pub fn set_have_answer_delay(delay: Duration) {
+    HAVE_ANSWER_DELAY_MS.store(
+        delay.as_millis() as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
 }
