@@ -3720,6 +3720,7 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
             d.no_room
         );
     }
+    opened_senders(out, days);
     let all = days
         .values()
         .fold(CommunityDiag::default(), |a, c| a.plus(c));
@@ -3764,6 +3765,58 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
         a.unreachable,
         p.stale
     );
+}
+
+/// Who sent the files owners opened, by day (ADR 0047, amended
+/// 2026-12-17): counted at each download, so the consolidation validation
+/// reads the authors' part of them directly, not from posts' ages. A run
+/// from before the count says so.
+fn opened_senders(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
+    let came =
+        |c: &CommunityDiag| c.distribution.opened_from_authors + c.distribution.opened_from_others;
+    if days.values().all(|c| came(c) == 0) {
+        if days.values().any(|c| c.distribution.opened_done > 0) {
+            let _ = writeln!(
+                out,
+                "\nWho sent the files owners opened: not counted in this run (counted from 2026-12-17)."
+            );
+        }
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nWho sent the files owners opened, counted at each download: the files that came whose last bytes one of their authors' nodes sent, and those another node's did, with the MB each sent of them.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Day | Came | From their authors' nodes | From other nodes | Authors' nodes' share | MB from authors' nodes / others |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    let row = |out: &mut String, label: &str, c: &CommunityDiag| {
+        let d = &c.distribution;
+        let n = came(c);
+        let share = if n == 0 {
+            "–".to_string()
+        } else {
+            format!("{:.0}%", 100.0 * d.opened_from_authors as f64 / n as f64)
+        };
+        let _ = writeln!(
+            out,
+            "| {label} | {n} | {} | {} | {share} | {:.0} / {:.0} |",
+            d.opened_from_authors,
+            d.opened_from_others,
+            mb(d.opened_author_bytes),
+            mb(d.opened_other_bytes)
+        );
+    };
+    for (day, c) in days {
+        row(out, &day.to_string(), c);
+    }
+    let all = days
+        .values()
+        .fold(CommunityDiag::default(), |a, c| a.plus(c));
+    row(out, "All", &all);
 }
 
 /// Holders announce and its variants (ADR 0047, amended 2026-12-13): what
@@ -3825,13 +3878,14 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
     );
     let _ = writeln!(
         out,
-        "- Files owners opened that only their authors' nodes were known to hold (amended 2026-12-17): {} questions from viewing endpoints for opened files, {} unanswered, naming {} files; {} said held (each a claimed source), {} not; {} rounds with such files and no peer that could be asked.",
+        "- Files owners opened that only their authors' nodes were known to hold (amended 2026-12-17): {} questions from viewing endpoints for opened files, {} unanswered, naming {} files; {} said held (each a claimed source), {} not; {} rounds with such files and no peer that could be asked, and {} whose time for these questions ran out with files still to ask about.",
         a.opened_questions,
         a.opened_failed,
         a.opened_files_asked,
         a.opened_held,
         a.opened_not_held,
-        a.opened_unasked
+        a.opened_unasked,
+        a.opened_out_of_time
     );
     if saved.spread.recover_early {
         let _ = writeln!(

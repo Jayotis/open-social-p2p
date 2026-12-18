@@ -644,6 +644,10 @@ impl Core {
             let first = round % active.len();
             active.rotate_left(first);
         }
+        // The round's time for questions about files the owner opened,
+        // shared by the communities in turn, so they never hold up the
+        // other communities or the fetches for long (amended 2026-12-17).
+        let mut opened_time = crate::community_opened::OPENED_TIME;
         for community in &active {
             let answered = self.pull_places(community, &mut pulled).await?;
             // Files that missed every announcement, asked about from one
@@ -655,7 +659,10 @@ impl Core {
             // The files the owner opened that only their authors' nodes
             // are known to hold, asked about of some peers before the
             // fetches fall back to them (ADR 0047, amended 2026-12-17).
-            if let Err(e) = self.opened_round(community, &answered).await {
+            if let Err(e) = self
+                .opened_round(community, &answered, &mut opened_time)
+                .await
+            {
                 debug!("asking about opened files: {e:#}");
             }
             // The authors of posts it holds whose profile it lacks, asked
@@ -1122,8 +1129,16 @@ impl Core {
                             self.drop_part(&blob);
                             match self.db.note_community_fetched(community, &blob, now_ms()) {
                                 // Transfers by cause (ADR 0047, amended
-                                // 2026-12-10).
-                                Ok(why) => diag.distribution_done(why, size),
+                                // 2026-12-10), and who sent a file the
+                                // owner opened (amended 2026-12-17).
+                                Ok(why) => {
+                                    diag.distribution_done(why, size);
+                                    if why == crate::db::community_distribution::Why::Opened {
+                                        let (by_author, from_authors, from_others) =
+                                            sent_by_authors(&seen, &authors_of);
+                                        diag.opened_came(by_author, from_authors, from_others);
+                                    }
+                                }
                                 Err(e) => debug!("noting a community file's coming: {e:#}"),
                             }
                             if let Err(e) = self.note_came(community, &blob) {
@@ -2695,6 +2710,27 @@ pub(crate) async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<Com
         },
         Err(_) => bail!("its node didn't answer in time"),
     }
+}
+
+/// Whether one of `authors` sent the last bytes of `seen`'s download, as
+/// the source whose attempt completed it; and the checked bytes `authors`
+/// and the other nodes sent of it.
+fn sent_by_authors(seen: &crate::store::Observed, authors: &[EndpointId]) -> (bool, u64, u64) {
+    let by_author = seen
+        .per_source
+        .iter()
+        .rev()
+        .find(|(_, o)| *o == crate::store::Outcome::Completed)
+        .is_some_and(|(n, _)| authors.contains(n));
+    let (mut from_authors, mut from_others) = (0, 0);
+    for (n, bytes) in &seen.sent {
+        if authors.contains(n) {
+            from_authors += bytes;
+        } else {
+            from_others += bytes;
+        }
+    }
+    (by_author, from_authors, from_others)
 }
 
 /// One community file being fetched, counted while it lasts.
