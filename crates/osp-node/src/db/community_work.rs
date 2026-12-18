@@ -73,6 +73,37 @@ pub(crate) const MAX_BLOCKS_ON_NODE: i64 = 4_096;
 #[cfg(any(test, feature = "community-fixtures"))]
 pub(crate) const FIXTURE_SOURCE: &str = "";
 
+/// The sizes of a community's work tables at a node, each against its
+/// bound in one community (`WorkTables::BOUNDS`). For `osp-sim`'s reports.
+#[cfg(feature = "community-fixtures")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkTables {
+    /// Subjects with credited days, and their rows: a subject's UTC day
+    /// each. Rows have no bound of their own.
+    pub subjects: u64,
+    pub rows: u64,
+    /// Endpoint-days waiting for an assignment, and the most author sets
+    /// one of them holds.
+    pub waiting: u64,
+    pub most_sets: u64,
+    /// Assignments kept, and endpoints blocked.
+    pub assignments: u64,
+    pub blocks: u64,
+}
+
+#[cfg(feature = "community-fixtures")]
+impl WorkTables {
+    /// Each table's bound in one community; 0 for rows, which have none.
+    pub const BOUNDS: Self = Self {
+        subjects: MAX_WORK_SUBJECTS as u64,
+        rows: 0,
+        waiting: MAX_PENDING as u64,
+        most_sets: MAX_AUTHOR_SETS as u64,
+        assignments: MAX_ASSIGNMENTS as u64,
+        blocks: MAX_BLOCKS as u64,
+    };
+}
+
 /// What became of a day assignment that checked out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Taken {
@@ -928,6 +959,37 @@ impl Db {
             })?
             .collect::<rusqlite::Result<_>>()?;
         rows.into_iter().map(|a| Ok(a.parse()?)).collect()
+    }
+
+    /// The sizes of `community`'s work tables, for `osp-sim` (part 5's
+    /// mark on what's displaced and declined, part 11's work table).
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn work_tables(&self, community: &CommunityId) -> Result<WorkTables> {
+        let conn = self.conn();
+        let c = community.to_string();
+        let count = |sql: &str| -> Result<u64> {
+            Ok(conn
+                .query_row(sql, params![c], |r| r.get::<_, i64>(0))?
+                .max(0) as u64)
+        };
+        Ok(WorkTables {
+            subjects: count(
+                "SELECT COUNT(DISTINCT subject) FROM community_work_days WHERE community = ?1",
+            )?,
+            rows: count("SELECT COUNT(*) FROM community_work_days WHERE community = ?1")?,
+            waiting: count(
+                "SELECT COUNT(*) FROM (SELECT DISTINCT endpoint, day FROM community_work_pending
+                 WHERE community = ?1)",
+            )?,
+            most_sets: count(
+                "SELECT COALESCE(MAX(n), 0) FROM (SELECT COUNT(*) AS n FROM community_work_pending
+                 WHERE community = ?1 GROUP BY endpoint, day)",
+            )?,
+            assignments: count(
+                "SELECT COUNT(*) FROM community_work_assignments WHERE community = ?1",
+            )?,
+            blocks: count("SELECT COUNT(*) FROM community_work_blocks WHERE community = ?1")?,
+        })
     }
 
     /// Every subject in this node's work table for `community`, with its

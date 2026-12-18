@@ -5,16 +5,18 @@
 //! (`schedule.jsonl`) reported apart. And its copied worlds, from the
 //! files each copy wrote: its `rounds.jsonl`, with each round's wall time
 //! for every node and, of that, its time on `worker` questions, its nodes'
-//! events and its `copy.json`, reported and not marked.
+//! events and its `copy.json`, reported and not marked. And its mark on
+//! what's displaced and declined, judged in parts 1 to 3, from every
+//! node's events and the harness's readings of its work tables.
 
 use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
-use osp_node::community::{Logged, StandingEvent};
+use osp_node::community::{Logged, Noted, Removal, StandingEvent, TakenAs, WorkTables};
 use osp_proto::community::CommunityId;
 
 use super::{
-    CopyMeta, NodeInfo, RoundLine, ScheduleLine, part1::Meta, part1_marks::Inputs, read_events,
-    read_lines,
+    AtBound, CopyMeta, NodeInfo, RoundLine, ScheduleLine, part1::Meta, part1_marks::Inputs,
+    read_events, read_lines,
 };
 use crate::hosting::{DAY_MS, ROUND_MS, quantile, show};
 
@@ -326,6 +328,296 @@ pub fn turns(out: &mut String, x: &Inputs, schedule: Option<&[ScheduleLine]>) {
     }
 }
 
+/// Authors kept in one waiting author set: an item with more is kept as
+/// "anyone" (the node's `MAX_SET_AUTHORS`, ADR 0048 §5.1).
+const SET_AUTHORS: usize = 4;
+
+/// What part 5's mark on displaced and declined work counts, from the
+/// nodes' events.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Pushed {
+    /// Assignments declined at a full table.
+    pub declined: usize,
+    /// Waiting items of more than 4 authors, their set kept as "anyone".
+    pub truncated: usize,
+    /// Items not kept: their endpoint-day held 8 author sets already.
+    pub sets_full: usize,
+    /// Waiting endpoint-days pushed out by the bounds on waiting work.
+    pub displaced: usize,
+    /// Sources of a credited day past 4 a row, not kept.
+    pub sources: usize,
+    /// Rows dropped at the 1,000-subject bound.
+    pub bound: usize,
+}
+
+impl Pushed {
+    pub fn total(&self) -> usize {
+        self.declined + self.truncated + self.sets_full + self.displaced + self.sources + self.bound
+    }
+
+    /// Of this work, what was turned away though no limit that explains it
+    /// was reached, the mark's failures; and what a limit reached may
+    /// explain, for which the mark is inconclusive. A table's limit
+    /// explains only its own kind: a full assignment table, assignments
+    /// declined; an endpoint-day's 8 author sets, items not kept; the bound
+    /// on waiting work, endpoint-days pushed out; 1,000 subjects, rows
+    /// dropped. No table's limit explains a set kept as "anyone" or a
+    /// source past 4 a row. With the tables not read (`None`), any table's
+    /// limit may explain its kind.
+    pub fn split(&self, reached: Option<Reached>) -> (usize, usize) {
+        let r = reached.unwrap_or(Reached::ALL);
+        let mut independent = self.truncated + self.sources;
+        let mut explained = 0;
+        for (n, limit) in [
+            (self.declined, r.assignments),
+            (self.sets_full, r.sets),
+            (self.displaced, r.waiting),
+            (self.bound, r.subjects),
+        ] {
+            if limit {
+                explained += n;
+            } else {
+                independent += n;
+            }
+        }
+        (independent, explained)
+    }
+
+    /// Counts `event`, if it's one of these, in its community.
+    pub fn add(by: &mut BTreeMap<CommunityId, Pushed>, event: &StandingEvent) {
+        match event {
+            StandingEvent::WorkerTaken {
+                community,
+                taken_as: TakenAs::Declined,
+                ..
+            } => by.entry(*community).or_default().declined += 1,
+            StandingEvent::WorkNoted {
+                community,
+                authors,
+                noted: Noted::Waiting,
+                ..
+            } if authors.len() > SET_AUTHORS => by.entry(*community).or_default().truncated += 1,
+            StandingEvent::WorkNoted {
+                community,
+                noted: Noted::SetsFull,
+                ..
+            } => by.entry(*community).or_default().sets_full += 1,
+            StandingEvent::Displaced { community, .. } => {
+                by.entry(*community).or_default().displaced += 1
+            }
+            StandingEvent::Credited {
+                community,
+                source_kept: false,
+                ..
+            } => by.entry(*community).or_default().sources += 1,
+            StandingEvent::Removed {
+                community,
+                removal: Removal::Bound,
+                ..
+            } => by.entry(*community).or_default().bound += 1,
+            _ => {}
+        }
+    }
+}
+
+/// Which of a community's work tables a node read at its bound in one
+/// community (`WorkTables::BOUNDS`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Reached {
+    pub subjects: bool,
+    pub waiting: bool,
+    pub sets: bool,
+    pub assignments: bool,
+    pub blocks: bool,
+}
+
+impl Reached {
+    /// Every table: for tables not read, any may have been.
+    const ALL: Self = Self {
+        subjects: true,
+        waiting: true,
+        sets: true,
+        assignments: true,
+        blocks: true,
+    };
+
+    /// Those of `tables` at their bound.
+    pub fn of(tables: &WorkTables) -> Self {
+        let b = WorkTables::BOUNDS;
+        Self {
+            subjects: tables.subjects >= b.subjects,
+            waiting: tables.waiting >= b.waiting,
+            sets: tables.most_sets >= b.most_sets,
+            assignments: tables.assignments >= b.assignments,
+            blocks: tables.blocks >= b.blocks,
+        }
+    }
+
+    /// The tables at their bound, by name.
+    pub fn names(&self) -> Vec<&'static str> {
+        [
+            (self.subjects, "subjects"),
+            (self.waiting, "waiting endpoint-days"),
+            (self.sets, "author sets of one endpoint-day"),
+            (self.assignments, "assignments"),
+            (self.blocks, "blocked endpoints"),
+        ]
+        .into_iter()
+        .filter_map(|(at, name)| at.then_some(name))
+        .collect()
+    }
+}
+
+/// Part 5's mark on what's displaced and declined: 0 while every table is
+/// below its bound, judged in parts 1 to 3. Work a limit reached may
+/// explain makes the mark inconclusive; work turned away with no such
+/// limit reached is a failure all the same. Reported: which limits were
+/// reached and how often, the work turned away by kind, and how close each
+/// table came to its bound, at its highest.
+pub fn displaced(out: &mut String, x: &Inputs) {
+    let _ = writeln!(out, "\n## Displaced and declined (part 5's mark)\n");
+    let judged = (1..=3).contains(&x.meta.part);
+    let b = WorkTables::BOUNDS;
+    let _ = writeln!(
+        out,
+        "{} From every node's events: assignments declined at a full table, waiting items of more than {SET_AUTHORS} authors kept as \"anyone\", items not kept because their endpoint-day held {} author sets, waiting endpoint-days pushed out, sources of a credited day past 4 a row, and rows dropped at the {}-subject bound. Each node's tables are read every hour and at each day's end. Work a table's limit turns away counts against the mark where that table was never read at its bound in the community; where it was, the mark is inconclusive for that work, and the limit is listed with how often it was read there. No table's limit explains a set kept as \"anyone\" or a source past 4: those always count. Readings an hour apart can miss a table at its bound for less than an hour.\n",
+        if judged {
+            "**Judged here,** as in each of parts 1 to 3: **0** while every table is below its bound."
+        } else {
+            "**Read as a comparison:** the mark is judged in parts 1 to 3's runs."
+        },
+        b.most_sets,
+        b.subjects
+    );
+    let mut by: BTreeMap<CommunityId, Pushed> = BTreeMap::new();
+    for events in x.events {
+        for l in events {
+            Pushed::add(&mut by, &l.event);
+        }
+    }
+    let _ = writeln!(
+        out,
+        "| Community | Declined at a full table | Kept as \"anyone\" | Past {} sets | Waiting work pushed out | Sources past 4 | Rows dropped at the bound | Subjects at most (bound {}) | Rows | Waiting endpoint-days (bound {}) | Sets of one (bound {}) | Assignments (bound {}) | Blocked (bound {}) |",
+        b.most_sets, b.subjects, b.waiting, b.most_sets, b.assignments, b.blocks
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let (mut independent, mut explained, mut unread) = (0, 0, false);
+    let mut limits: Vec<String> = Vec::new();
+    for name in x.communities {
+        let pushed = x
+            .community(name)
+            .and_then(|id| by.get(&id).copied())
+            .unwrap_or_default();
+        let mut most = WorkTables::default();
+        let mut at = AtBound::default();
+        // For each table: the nodes that read it at its bound, and the
+        // first day one did.
+        let mut nodes_at = [0usize; 5];
+        let mut first_at: [Option<i64>; 5] = [None; 5];
+        let mut read = false;
+        for n in x.of(name) {
+            let mut here = [false; 5];
+            for l in x.days.get(&x.nodes[n].name).into_iter().flatten() {
+                let Some(k) = &l.kept else {
+                    continue;
+                };
+                read = true;
+                let w = &k.work;
+                most = WorkTables {
+                    subjects: most.subjects.max(w.subjects),
+                    rows: most.rows.max(w.rows),
+                    waiting: most.waiting.max(w.waiting),
+                    most_sets: most.most_sets.max(w.most_sets),
+                    assignments: most.assignments.max(w.assignments),
+                    blocks: most.blocks.max(w.blocks),
+                };
+                let a = &k.at_bound;
+                at.readings += a.readings;
+                let counts = [a.subjects, a.waiting, a.most_sets, a.assignments, a.blocks];
+                for (i, c) in counts.into_iter().enumerate() {
+                    if c > 0 {
+                        here[i] = true;
+                        first_at[i] = Some(first_at[i].map_or(l.day, |d| d.min(l.day)));
+                    }
+                }
+                at.subjects += a.subjects;
+                at.waiting += a.waiting;
+                at.most_sets += a.most_sets;
+                at.assignments += a.assignments;
+                at.blocks += a.blocks;
+            }
+            for (count, at_bound) in nodes_at.iter_mut().zip(here) {
+                *count += usize::from(at_bound);
+            }
+        }
+        let (i, e) = pushed.split(read.then(|| Reached::of(&most)));
+        independent += i;
+        explained += e;
+        unread |= !read && e > 0;
+        let tables = [
+            (at.subjects, "subjects", b.subjects),
+            (at.waiting, "waiting endpoint-days", b.waiting),
+            (at.most_sets, "author sets of one endpoint-day", b.most_sets),
+            (at.assignments, "assignments", b.assignments),
+            (at.blocks, "blocked endpoints", b.blocks),
+        ];
+        for (t, (count, table, bound)) in tables.into_iter().enumerate() {
+            if count > 0 {
+                limits.push(format!(
+                    "- {name}'s {table} (bound {bound}): at it in {count} of {} readings, on {} nodes, first on day {}.",
+                    at.readings,
+                    nodes_at[t],
+                    first_at[t].unwrap_or_default()
+                ));
+            }
+        }
+        let _ = writeln!(
+            out,
+            "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            pushed.declined,
+            pushed.truncated,
+            pushed.sets_full,
+            pushed.displaced,
+            pushed.sources,
+            pushed.bound,
+            most.subjects,
+            most.rows,
+            most.waiting,
+            most.most_sets,
+            most.assignments,
+            most.blocks
+        );
+    }
+    if limits.is_empty() {
+        let _ = writeln!(out, "\nNo table was read at its bound.");
+    } else {
+        let _ = writeln!(out, "\n**Limits reached:**\n\n{}", limits.join("\n"));
+    }
+    let why = if unread {
+        "where its table's limit was reached or the tables weren't read"
+    } else {
+        "where its table's limit was reached"
+    };
+    let mark = if !judged {
+        "not judged here".to_string()
+    } else if independent > 0 {
+        let mark = x.integrity(independent);
+        if explained > 0 {
+            format!("{mark}; {explained} more turned away {why}, inconclusive")
+        } else {
+            mark
+        }
+    } else if explained > 0 {
+        format!("inconclusive: {explained} turned away {why}")
+    } else {
+        x.integrity(0)
+    };
+    let _ = writeln!(out, "\nMark 0: {independent}, {mark}.\n");
+}
+
 /// A copy's directory under the run's.
 pub fn copy_at(dir: &Path, day: i64, ask_workers: bool) -> std::path::PathBuf {
     dir.join("copies").join(format!(
@@ -548,6 +840,121 @@ mod tests {
 
     fn logged(event: StandingEvent) -> Logged {
         Logged { seq: 0, event }
+    }
+
+    /// Each kind of work displaced or declined is counted in its community,
+    /// and nothing else is.
+    #[test]
+    fn what_is_displaced_and_declined_is_counted_by_community() {
+        let (a, b) = (id(1), id(2));
+        let key = |n: u8| osp_proto::SecretKey::from_bytes(&[n; 32]).public();
+        let noted = |community, authors: usize, noted| StandingEvent::WorkNoted {
+            community,
+            endpoint: key(9),
+            day: 1,
+            authors: (0..authors as u8).map(key).collect(),
+            noted,
+            at_ms: 0,
+        };
+        let credited = |community, source_kept| StandingEvent::Credited {
+            community,
+            subject: key(1),
+            day: 1,
+            endpoint: String::new(),
+            new_day: true,
+            source_kept,
+            at_ms: 0,
+        };
+        let removed = |community, removal| StandingEvent::Removed {
+            community,
+            subject: key(1),
+            day: 1,
+            removal,
+            at_ms: 0,
+        };
+        let events = [
+            noted(a, 5, Noted::Waiting),
+            noted(a, 4, Noted::Waiting),
+            noted(a, 5, Noted::Credited),
+            noted(b, 1, Noted::SetsFull),
+            StandingEvent::Displaced {
+                community: b,
+                endpoint: String::new(),
+                day: 1,
+                at_ms: 0,
+            },
+            credited(a, false),
+            credited(a, true),
+            removed(b, Removal::Bound),
+            removed(b, Removal::Age),
+        ];
+        let mut by = BTreeMap::new();
+        for e in &events {
+            Pushed::add(&mut by, e);
+        }
+        assert_eq!(
+            by[&a],
+            Pushed {
+                truncated: 1,
+                sources: 1,
+                ..Pushed::default()
+            }
+        );
+        assert_eq!(
+            by[&b],
+            Pushed {
+                sets_full: 1,
+                displaced: 1,
+                bound: 1,
+                ..Pushed::default()
+            }
+        );
+        assert_eq!(by[&a].total() + by[&b].total(), 5);
+    }
+
+    /// A table at its bound is named; one below isn't.
+    #[test]
+    fn a_table_at_its_bound_is_named() {
+        let b = WorkTables::BOUNDS;
+        assert!(Reached::of(&WorkTables::default()).names().is_empty());
+        let full = WorkTables {
+            subjects: b.subjects,
+            waiting: b.waiting - 1,
+            blocks: b.blocks,
+            ..WorkTables::default()
+        };
+        assert_eq!(
+            Reached::of(&full).names(),
+            ["subjects", "blocked endpoints"]
+        );
+    }
+
+    /// Work a limit reached explains is set apart, inconclusive; the rest
+    /// counts against the mark, whatever other limit was reached.
+    #[test]
+    fn only_its_own_tables_limit_explains_work_turned_away() {
+        let pushed = Pushed {
+            declined: 1,
+            truncated: 2,
+            sets_full: 4,
+            displaced: 8,
+            sources: 16,
+            bound: 32,
+        };
+        // No limit reached: every one counts.
+        assert_eq!(pushed.split(Some(Reached::default())), (63, 0));
+        // The waiting work's limit explains only the endpoint-days pushed
+        // out; the subjects' limit, only the rows dropped.
+        let reached = Reached {
+            waiting: true,
+            subjects: true,
+            ..Reached::default()
+        };
+        assert_eq!(pushed.split(Some(reached)), (23, 40));
+        // Every limit: still not a set kept as "anyone" or a source past 4.
+        assert_eq!(pushed.split(Some(Reached::ALL)), (18, 45));
+        // Tables not read: any limit may explain its kind.
+        assert_eq!(pushed.split(None), (18, 45));
     }
 
     #[test]

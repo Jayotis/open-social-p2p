@@ -157,6 +157,25 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
         diag.work.conflicts + diag.work.refused + diag.work.declined,
         0
     );
+    // Its work tables as osp-sim reads them: Kim, one subject with 3 days,
+    // an assignment a day, nothing waiting or blocked.
+    let tables = alices_node.community_work_tables(&gardeners).unwrap();
+    assert_eq!(
+        (
+            tables.subjects,
+            tables.rows,
+            tables.waiting,
+            tables.assignments,
+            tables.blocks
+        ),
+        (1, 3, 0, 3, 0),
+        "{tables:?}"
+    );
+    // Its database, and of it the vouchers' tables with their indexes.
+    let (all, vouchers) = alices_node
+        .db_bytes(&["community_walk", "community_deps"])
+        .unwrap();
+    assert!(0 < vouchers && vouchers < all, "{vouchers} of {all}");
 
     // The log, from asking to the voucher.
     let kims_endpoint = media(&kim).await;

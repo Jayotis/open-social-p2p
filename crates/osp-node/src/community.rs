@@ -31,6 +31,8 @@ pub use crate::community_diag::{
 pub use crate::community_traffic::{CommunityTraffic, Refusals};
 pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
+#[cfg(feature = "community-fixtures")]
+pub use crate::db::community_work::WorkTables;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
 pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
 use crate::standing_events::RoundRecord;
@@ -3354,6 +3356,34 @@ impl Node {
         community: &CommunityId,
     ) -> Result<Vec<(String, i64)>> {
         self.core.db.work_days_by_subject(community)
+    }
+
+    /// The sizes of `community`'s work tables at this node, each against its
+    /// bound (`WorkTables::BOUNDS`). For `osp-sim`'s reports, which change
+    /// nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_work_tables(&self, community: &CommunityId) -> Result<WorkTables> {
+        self.core.db.work_tables(community)
+    }
+
+    /// The vouchers of `community` this node keeps only as another's basis:
+    /// past their own 60 days, and kept because a held record names them or
+    /// a walk waits on them (ADR 0048, "Keeping the chain"). For `osp-sim`'s
+    /// reports, which change nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_vouchers_kept_as_basis(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<ObjectId>> {
+        self.core.db.vouchers_kept_as_basis(community, now_ms())
+    }
+
+    /// This node's database in bytes, every table and index, and of them
+    /// those of `tables` with their indexes. For `osp-sim`'s reports, which
+    /// change nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn db_bytes(&self, tables: &[&str]) -> Result<(u64, u64)> {
+        self.core.db.db_bytes(tables)
     }
 
     /// The vouchers of `community` this node's walk found valid, as

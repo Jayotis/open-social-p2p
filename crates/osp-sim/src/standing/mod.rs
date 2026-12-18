@@ -94,7 +94,7 @@ use std::{
 use anyhow::{Context, Result};
 use osp_node::{
     Node,
-    community::{CommunityDiag, Logged},
+    community::{CommunityDiag, Logged, WorkTables},
 };
 use osp_proto::{
     ObjectId, Payload,
@@ -369,7 +369,62 @@ pub struct DayLine {
     /// the rows it derives for the identities sharing it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub carried: BTreeMap<String, BTreeMap<String, String>>,
+    /// Part 11: the community's work table, the vouchers kept only as
+    /// another's basis, and the node's database. Not in files from before
+    /// the harness recorded them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
 }
+
+/// What a node keeps beside its live records' bytes (part 11), and its
+/// work tables against their bounds (part 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    /// The community's work tables at their highest that day, each read
+    /// every hour and at the day's end; and how many of those readings
+    /// found each at its bound.
+    pub work: WorkTables,
+    pub at_bound: AtBound,
+    /// At the day's end: the vouchers it keeps only because a held record
+    /// names them or a walk waits on them, past their own 60 days, with
+    /// their bytes.
+    pub basis_only: Held,
+    /// Its database, every table and index, in bytes; and of it the tables
+    /// a voucher's walk and chain keep (`VOUCHER_TABLES`) with their
+    /// indexes.
+    pub db_bytes: u64,
+    pub voucher_db_bytes: u64,
+}
+
+/// How many of a day's readings of a node's work tables found each at its
+/// bound in one community (`WorkTables::BOUNDS`), of how many readings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtBound {
+    pub readings: u64,
+    pub subjects: u64,
+    pub waiting: u64,
+    pub most_sets: u64,
+    pub assignments: u64,
+    pub blocks: u64,
+}
+
+impl AtBound {
+    /// Counts one reading, `tables`.
+    pub fn count(&mut self, tables: &WorkTables) {
+        let b = WorkTables::BOUNDS;
+        self.readings += 1;
+        self.subjects += u64::from(tables.subjects >= b.subjects);
+        self.waiting += u64::from(tables.waiting >= b.waiting);
+        self.most_sets += u64::from(tables.most_sets >= b.most_sets);
+        self.assignments += u64::from(tables.assignments >= b.assignments);
+        self.blocks += u64::from(tables.blocks >= b.blocks);
+    }
+}
+
+/// The tables a node keeps for vouchers' walks and chains: each voucher's
+/// verdict, the vouchers walks wait on, and what each record needs, which
+/// is mostly vouchers' bases.
+pub const VOUCHER_TABLES: &[&str] = &["community_walk", "community_walk_waits", "community_deps"];
 
 /// A node's room for its community at a day's end, as its subscription
 /// says it, and the sponsorships it keeps (part 12).
@@ -525,6 +580,8 @@ pub struct Records {
     /// the sponsorship it names.
     pub sponsorships: Vec<ObjectId>,
     pub sponsorship_withdrawals: Vec<(ObjectId, ObjectId)>,
+    /// The vouchers among them kept only as another's basis (part 11).
+    pub basis_only: Held,
 }
 
 /// One hash of `ids`, sorted.
@@ -539,8 +596,14 @@ fn hash_of(ids: &mut [ObjectId]) -> String {
 
 /// The live records `node` holds in `community`: its membership-scope
 /// records with the founding record, counted and hashed, those of them
-/// nodes pass on, and all of them by kind.
+/// nodes pass on, all of them by kind, and the vouchers kept only as
+/// another's basis.
 pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
+    let basis: std::collections::BTreeSet<ObjectId> = node
+        .community_vouchers_kept_as_basis(community)?
+        .into_iter()
+        .collect();
+    let mut basis_only = Held::default();
     let mut ids: Vec<ObjectId> = Vec::new();
     let mut shared: Vec<ObjectId> = Vec::new();
     let mut kinds: BTreeMap<String, Held> = BTreeMap::new();
@@ -557,6 +620,10 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
         let held = kinds.entry(record.body.kind().to_string()).or_default();
         held.records += 1;
         held.bytes += obj.payload_bytes().len() as u64;
+        if basis.contains(&id) {
+            basis_only.records += 1;
+            basis_only.bytes += obj.payload_bytes().len() as u64;
+        }
         if matches!(
             record.body,
             CommunityBody::MembershipWithdrawal(_) | CommunityBody::MembershipReactivation(_)
@@ -599,6 +666,7 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
         links,
         sponsorships,
         sponsorship_withdrawals,
+        basis_only,
     })
 }
 

@@ -282,6 +282,31 @@ pub(super) fn stored(tx: &Transaction, community: &CommunityId, v: &VoucherFacts
 }
 
 impl Db {
+    /// `community`'s vouchers kept only as another's basis: past their own
+    /// 60 days, and kept because a held record names them or a walk waits
+    /// on them ("Keeping the chain"). For `osp-sim`'s reports (part 11).
+    #[cfg(any(test, feature = "community-fixtures"))]
+    pub(crate) fn vouchers_kept_as_basis(
+        &self,
+        community: &CommunityId,
+        now: i64,
+    ) -> Result<Vec<ObjectId>> {
+        let ids: Vec<String> = self
+            .conn()
+            .prepare(
+                "SELECT r.id FROM community_records r
+                 WHERE r.community = ?1 AND r.kind = ?2 AND r.published_ms <= ?3
+                   AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
+                        OR EXISTS (SELECT 1 FROM community_walk_waits w WHERE w.missing = r.id))",
+            )?
+            .query_map(
+                params![community.to_string(), VOUCHER, now - KEPT_MS],
+                |r| r.get(0),
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        ids.into_iter().map(|id| Ok(id.parse()?)).collect()
+    }
+
     /// One batch of walking `community`'s undecided vouchers, oldest first,
     /// looking at no more than `budget` (ADR 0048, choice 6: 256). Verdicts
     /// are kept as they're reached; a voucher found refused is removed,
@@ -1392,10 +1417,20 @@ pub(super) mod tests {
         // Day 64: Alice's and Bob's for Kim are past 60 days, but named.
         db.walk_vouchers(&c, WALK, T0 + 64 * DAY_MS).unwrap();
         assert!([&a, &b, &x, &k].iter().all(|v| held(&db, v)));
+        // Kept only as Kim's basis, as osp-sim's reports read it.
+        let basis = |now: i64| {
+            let mut ids = db.vouchers_kept_as_basis(&c, now).unwrap();
+            ids.sort();
+            ids
+        };
+        let mut named = vec![a.id(), b.id()];
+        named.sort();
+        assert_eq!(basis(T0 + 64 * DAY_MS), named);
         // Day 66: Alice's for Jo goes, and isn't wanted again.
         db.walk_vouchers(&c, WALK, T0 + 66 * DAY_MS).unwrap();
         assert!(!held(&db, &x));
         assert!([&a, &b, &k].iter().all(|v| held(&db, v)));
+        assert_eq!(basis(T0 + 66 * DAY_MS), named);
         assert_eq!(
             receive_at(&db, &x, T0 + 66 * DAY_MS).unwrap(),
             Received::Unneeded
@@ -1403,6 +1438,7 @@ pub(super) mod tests {
         // Day 70: Kim's goes, and those it named with it.
         db.walk_vouchers(&c, WALK, T0 + 70 * DAY_MS).unwrap();
         assert!([&a, &b, &k].iter().all(|v| !held(&db, v)));
+        assert!(basis(T0 + 70 * DAY_MS).is_empty());
         let left = db.community_record_bytes(&c).unwrap();
         assert_eq!(left.all, left.essential, "only the founding record is left");
     }
