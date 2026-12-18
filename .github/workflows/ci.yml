@@ -95,6 +95,22 @@ jobs:
       - run: cargo clippy --locked -p osp-node -p osp-cli -- -D warnings
       - run: cargo clippy --all-targets -- -D warnings
 
+  release-run:
+    # The node as a release builds it, run. The tests build the node with
+    # their own features on, so without this no test runs the build that
+    # ships. Two nodes on the runner's loopback: each makes its database
+    # and answers a client, one follows the other and fetches a new post
+    # unasked, and both stop and start again (scripts/release-run.sh).
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/release-run.sh
+
   rust-test:
     # Every test but the standing worlds (below), split over 4 runners. The
     # tests are bound by the 4-core runner's CPU (77 min of tests ran in 20
