@@ -287,7 +287,8 @@ impl Db {
             Some(t) => stored(&tx, &t)?,
             None => None,
         };
-        eligible(&tx, &record, &community, target_row.as_ref(), now)?;
+        let poster = self.fixture_poster(&record.actor);
+        eligible(&tx, &record, &community, target_row.as_ref(), poster, now)?;
         if let Some(v) = &voucher
             && !community_walk::admit(&tx, &community, v)?
         {
@@ -550,29 +551,48 @@ impl Db {
         after: u64,
         limit: usize,
     ) -> Result<Vec<HeldRecord>> {
+        self.community_ids_by(community, scope, after, limit, None)
+    }
+
+    /// `community_ids`, of `author`'s records alone if given: `osp-sim`'s
+    /// node that serves only its owner's (`SimSettings::serve_own_only`).
+    pub(crate) fn community_ids_by(
+        &self,
+        community: &CommunityId,
+        scope: Scope,
+        after: u64,
+        limit: usize,
+        author: Option<&iroh::PublicKey>,
+    ) -> Result<Vec<HeldRecord>> {
+        use rusqlite::types::Value;
         let conn = self.conn();
+        let mut args = vec![
+            Value::Text(community.to_string()),
+            Value::Text(scope.as_str().to_string()),
+            Value::Integer(i64::try_from(after).unwrap_or(i64::MAX)),
+            Value::Integer(limit as i64),
+        ];
+        let by = match author {
+            Some(a) => {
+                args.push(Value::Text(a.to_string()));
+                "AND r.actor = ?5"
+            }
+            None => "",
+        };
         let sql = format!(
             "SELECT r.seq, r.id, r.kind FROM community_records r
-             WHERE r.community = ?1 AND r.scope = ?2 AND r.seq > ?3 AND {SERVABLE}
+             WHERE r.community = ?1 AND r.scope = ?2 AND r.seq > ?3 AND {SERVABLE} {by}
              ORDER BY r.seq LIMIT ?4"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(
-                params![
-                    community.to_string(),
-                    scope.as_str(),
-                    i64::try_from(after).unwrap_or(i64::MAX),
-                    limit as i64
-                ],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                },
-            )?
+            .query_map(rusqlite::params_from_iter(args), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
             .map(|(seq, id, kind)| {
@@ -808,14 +828,20 @@ fn next_seq(tx: &Transaction) -> Result<i64> {
     )?)
 }
 
-/// Step 4 for each kind.
+/// Step 4 for each kind. `poster`: the author may write `fixture_note`s
+/// though the founding record doesn't name them a member (`osp-sim`'s
+/// `SimSettings::fixture_posters`).
 fn eligible(
     tx: &Transaction,
     record: &CommunityRecord,
     community: &CommunityId,
     target: Option<&Stored>,
+    poster: bool,
     now: i64,
 ) -> Result<()> {
+    // Only a fixture note reads it, and only tests have those.
+    #[cfg(not(feature = "community-fixtures"))]
+    let _ = poster;
     match &record.body {
         // Only its author may take a record back. A delete that comes before
         // its target is kept: when the target comes, it's never live if
@@ -1017,7 +1043,7 @@ fn eligible(
         #[cfg(feature = "community-fixtures")]
         CommunityBody::FixtureNote(_) => {
             ensure!(
-                is_member(tx, community, &record.actor)?,
+                poster || is_member(tx, community, &record.actor)?,
                 "{} isn't one of the community's members",
                 record.actor.fmt_short()
             );
