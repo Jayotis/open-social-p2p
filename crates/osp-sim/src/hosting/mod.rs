@@ -632,9 +632,12 @@ impl Key {
     }
 }
 
-/// The label of a run of variant `scarcity` on `seed`.
-pub fn label(scarcity: osp_node::community::Scarcity, seed: u64) -> String {
-    format!("{}, seed {seed}", scarcity.to_string().to_uppercase())
+/// The label of a run on `seed`, with the variant of ADR 0051 its nodes
+/// ran, as the run saved it: "a" since the others were removed, and none
+/// (read as A) in runs before them.
+pub fn label(variant: &str, seed: u64) -> String {
+    let variant = if variant.is_empty() { "a" } else { variant };
+    format!("{}, seed {seed}", variant.to_uppercase())
 }
 
 /// Every run's `key.json` under `dir`, at most two levels down, side by

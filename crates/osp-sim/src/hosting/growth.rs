@@ -53,7 +53,7 @@ use osp_node::{
     SimSettings,
     community::{
         AskOutcomes, ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, FetchWhy,
-        LackedSeen, Received, Refusals, RoomSplit, Scarcity, SourceTier,
+        LackedSeen, Received, Refusals, RoomSplit, SourceTier,
     },
     simnet::SimNet,
 };
@@ -143,8 +143,6 @@ pub struct Settings {
     /// day's allowances begin at the same hours of every run. None starts
     /// it at the time the run is launched.
     pub clock_start: Option<i64>,
-    /// ADR 0051's variant the nodes run.
-    pub scarcity: Scarcity,
     /// The day by whose start every subscriber has joined: 3 as built; 2
     /// ends the joining a day earlier (ADR 0051, the hour-72 transition).
     pub join_days: i64,
@@ -154,15 +152,10 @@ pub struct Settings {
     /// Most whole copies of one file a node sends an hour: the node's own
     /// (none) unless set.
     pub file_copies: usize,
-    /// Whether nodes count copies, as before ADR 0047's amendment of
-    /// 2026-12-10 (stage 9b's counting): on for variants B to E whatever
-    /// this says.
-    pub counting: bool,
     /// Whether subscribers send hosting notifications and ask a busy
     /// author `who_hosts` (ADR 0047, part E): off for 4.6's control.
     pub notifications: bool,
-    /// Whether owners open files (4.6 as amended): off when counting, as
-    /// the runs before it had none.
+    /// Whether owners open files (4.6 as amended).
     pub opens: bool,
     /// Part 8's world and case (`fails`): more authors, and the troll or
     /// Alice's outage.
@@ -398,16 +391,6 @@ impl Waits {
 }
 
 impl Settings {
-    /// Whether owners open files.
-    fn opens(&self) -> bool {
-        self.opens && !self.counts()
-    }
-
-    /// Whether the nodes count copies.
-    fn counts(&self) -> bool {
-        self.counting || self.scarcity != Scarcity::A
-    }
-
     /// Subscribers joined by the start of day `d`: a 50th at the start, a
     /// tenth by day 1, three tenths by day 2, all by day `join_days` (3,
     /// unless set otherwise).
@@ -1256,8 +1239,6 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: s.decision_record || s.trace,
         record_passed: s.trace,
         own_community_rounds: false,
-        scarcity: s.scarcity,
-        community_counting: s.counts(),
         community_room_files: s.room_files,
         community_file_copies_an_hour: s.file_copies,
         community_hosting_notes: s.notifications,
@@ -1321,13 +1302,15 @@ pub async fn run(s: &Settings) -> Result<String> {
         trial_hours: s.trial_hours,
         wait_ms: s.wait.as_millis() as u64,
         decision_record: s.decision_record,
-        scarcity: s.scarcity.to_string(),
+        // The nodes' only rule now: the variants B to E went with copy
+        // counting. Written as before, so runs compare by the same label.
+        scarcity: "a".into(),
         join_days: s.join_days,
         room_files: s.room_files,
         file_copies: s.file_copies,
-        counting: s.counts(),
-        notifications: s.notifications && !s.counts(),
-        opens: s.opens(),
+        counting: false,
+        notifications: s.notifications,
+        opens: s.opens,
         fails: s.fails.map(Seen::new),
         author_quota_mb: if s.fails.is_some() || s.founders.is_some() {
             quota_mb
@@ -1399,7 +1382,7 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut intros = Intros::default();
     // Each node's reachable peers at the last hour's end, by number.
     let mut last_reachable: Vec<Vec<usize>> = Vec::new();
-    let mut follow = Follow::new(s.scarcity != Scarcity::A);
+    let mut follow = Follow::new(false);
     let mut first_known_seen: HashSet<(usize, usize)> = HashSet::new();
     // Each file's holders whose copies its author's node checked and
     // passed, as its decisions tell (`PostLife`).
@@ -1486,7 +1469,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         }
         // The day's opens, drawn for every subscriber, joined or not, so the
         // draws don't depend on what happens in the run.
-        if hh == 0 && s.opens() {
+        if hh == 0 && s.opens {
             opens_due.clear();
             for n in 1..=s.subscribers {
                 for k in 0..OPENS_RECENT + OPENS_OLDER {
@@ -4661,8 +4644,7 @@ fn states_kept(saved: &Saved) -> bool {
 
 /// The headline numbers for `compare`.
 fn key(saved: &Saved, hours: &[Hour]) -> Key {
-    let variant: Scarcity = saved.scarcity.parse().unwrap_or_default();
-    let mut label = label(variant, saved.seed);
+    let mut label = label(&saved.scarcity, saved.seed);
     if saved.join_days != 3 {
         label.push_str(&format!(", joined by day {}", saved.join_days));
     }
@@ -4911,11 +4893,9 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         decision_record: true,
         perf_hours: Vec::new(),
         clock_start: None,
-        scarcity: Scarcity::A,
         join_days: saved.join_days,
         room_files: saved.room_files,
         file_copies: saved.file_copies,
-        counting: saved.counting,
         notifications: saved.notifications,
         opens: saved.opens,
         fails: None,
@@ -4951,11 +4931,9 @@ mod tests {
             decision_record: true,
             perf_hours: Vec::new(),
             clock_start: None,
-            scarcity: Scarcity::A,
             join_days,
             room_files: 1,
             file_copies: 0,
-            counting: false,
             notifications: true,
             opens: true,
             fails: None,

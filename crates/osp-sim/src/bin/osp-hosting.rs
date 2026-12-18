@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use osp_node::{SimSettings, community::Scarcity};
+use osp_node::SimSettings;
 use osp_sim::hosting::{self, fails, founders, growth};
 
 #[derive(Parser)]
@@ -153,8 +153,6 @@ enum Part {
         /// at the time the run is launched.
         #[arg(long, value_parser = clock_start)]
         clock_start: Option<i64>,
-        #[arg(long, default_value = "a")]
-        scarcity: Scarcity,
         /// The day by whose start every subscriber has joined: 3 as
         /// planned, 2 to end the joining a day earlier.
         #[arg(long, default_value_t = 3)]
@@ -169,16 +167,12 @@ enum Part {
         /// unless set.
         #[arg(long, default_value_t = SimSettings::default().community_file_copies_an_hour)]
         file_copies: usize,
-        /// Nodes count copies, as before ADR 0047's amendment of 2026-12-10
-        /// (stage 9b's counting). Variants B to E count whatever this says.
-        #[arg(long)]
-        counting: bool,
         /// Subscribers send no hosting notifications and ask no busy
         /// author `who_hosts` (ADR 0047, part E): 4.6's control.
         #[arg(long)]
         no_notifications: bool,
         /// Owners open no files, as in the runs before stage 4's
-        /// amendment. With `--counting`, none open whatever this says.
+        /// amendment.
         #[arg(long)]
         no_opens: bool,
         #[command(flatten)]
@@ -360,11 +354,9 @@ async fn main() -> Result<()> {
             no_decision_record,
             perf_hours,
             clock_start,
-            scarcity,
             join_days,
             room_files,
             file_copies,
-            counting,
             no_notifications,
             no_opens,
             spread,
@@ -382,11 +374,9 @@ async fn main() -> Result<()> {
                 decision_record: !no_decision_record,
                 perf_hours,
                 clock_start,
-                scarcity,
                 join_days,
                 room_files,
                 file_copies,
-                counting,
                 notifications: !no_notifications,
                 opens: !no_opens,
                 fails: None,
@@ -435,11 +425,9 @@ async fn main() -> Result<()> {
                     decision_record: true,
                     perf_hours: Vec::new(),
                     clock_start,
-                    scarcity: Scarcity::A,
                     join_days: fails::JOIN_DAYS,
                     room_files: SimSettings::default().community_room_files,
                     file_copies,
-                    counting: false,
                     notifications: !no_notifications,
                     opens: true,
                     fails: Some(case),
@@ -484,11 +472,9 @@ async fn main() -> Result<()> {
                     decision_record: true,
                     perf_hours: Vec::new(),
                     clock_start,
-                    scarcity: Scarcity::A,
                     join_days: founders::JOIN_DAYS,
                     room_files: SimSettings::default().community_room_files,
                     file_copies,
-                    counting: false,
                     notifications: true,
                     opens: true,
                     fails: None,
