@@ -128,6 +128,9 @@ struct Hour {
     kims_asks: u64,
     kims_referrals: u64,
     kims_others: usize,
+    /// The introductions Kim's node has sent so far, those taken among
+    /// them, and those answered known.
+    kims_intros: (u64, u64, u64),
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -250,6 +253,11 @@ async fn a_newcomer_whose_first_try_fails_waits_for_the_next_try_and_the_next_ut
             kims_asks: k.asks.asked,
             kims_referrals: k.asks.referrals,
             kims_others: others(&kim, &gardeners, alices_media),
+            kims_intros: (
+                k.intros_sent.sent,
+                k.intros_sent.accepted,
+                k.intros_sent.known,
+            ),
         });
     }
     // `hours[h - 1]` is the hour `h` after the failed try.
@@ -280,12 +288,15 @@ async fn a_newcomer_whose_first_try_fails_waits_for_the_next_try_and_the_next_ut
     let k = kim.community_diag();
     assert_eq!(k.asks.failed, 0, "{:?}", k.asks);
     assert!(k.asks.spent >= 1, "{:?}", k.asks);
-    // Her introduction, sent again a day after it was taken: known.
-    let sent = k.intros_sent;
-    assert_eq!(
-        (sent.sent, sent.accepted, sent.known),
-        (2, 1, 1),
-        "{sent:?}"
+    // Her introduction, sent again a day after it was taken: known. Read
+    // at hour 35, while Alice's node is still her only peer: once she has
+    // referrals, at hour 36, she introduces herself to the peers referred,
+    // and the counts at the end have those in them too.
+    assert_eq!(at(35).kims_intros, (2, 1, 1), "{:?}", at(35));
+    assert!(
+        k.intros_sent.sent > 2,
+        "no introduction to a peer referred: {:?}",
+        k.intros_sent
     );
 
     // After the second midnight, her next ask brings referrals, and she
