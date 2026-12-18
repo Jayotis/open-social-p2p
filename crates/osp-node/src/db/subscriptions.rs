@@ -44,10 +44,17 @@ pub(crate) struct Subscription {
     /// This node dropped membership vouchers dated before this for room:
     /// it's a partial history carrier (ADR 0048, "Keeping the chain").
     pub history_from_ms: Option<i64>,
+    /// Paused for room by the node, which resumes it once the room has
+    /// returned (ADR 0047, amended 2026-12-17): the bytes its essential
+    /// records took when it was paused. None once the owner paused it
+    /// herself: then only she resumes it.
+    pub room_needed: Option<u64>,
+    /// When the node last resumed it by itself.
+    pub room_resumed_ms: Option<i64>,
 }
 
 const COLUMNS: &str = "community, state, since_ms, declaration, limit_mb, room_paused, \
-     out_of_date, behind, vouching, history_from_ms";
+     out_of_date, behind, vouching, history_from_ms, room_needed, room_resumed_ms";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok((
@@ -61,6 +68,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         r.get(7)?,
         r.get(8)?,
         r.get(9)?,
+        r.get(10)?,
+        r.get(11)?,
     ))
 }
 
@@ -74,6 +83,8 @@ type Row = (
     bool,
     bool,
     bool,
+    Option<i64>,
+    Option<i64>,
     Option<i64>,
 );
 
@@ -89,6 +100,8 @@ fn parse(
         behind,
         vouching,
         history_from_ms,
+        room_needed,
+        room_resumed_ms,
     ): Row,
 ) -> Result<Subscription> {
     Ok(Subscription {
@@ -102,6 +115,8 @@ fn parse(
         behind,
         vouching,
         history_from_ms,
+        room_needed: room_needed.map(|n| n.max(0) as u64),
+        room_resumed_ms,
     })
 }
 
