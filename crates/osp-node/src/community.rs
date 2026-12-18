@@ -21,19 +21,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use crate::community_copies::{CommunityDecision, FileEstimate, PassedWhy, SourceTier};
+pub use crate::community_copies::{CommunityDecision, PassedWhy, SourceTier};
 pub use crate::community_diag::{
-    Announcements, AskOutcomes, Assist, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources,
+    Announcements, AskOutcomes, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources,
     CommunityDiag, Distribution, Exclusion, Failures, FetchAttempts, FetchFailures, FetchSources,
-    Fills, Hosting, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch,
-    TryFailure,
+    Fills, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
 };
+pub use crate::community_distribution::FetchWhy;
+pub use crate::community_lacked::LackedSeen;
 pub use crate::community_traffic::{CommunityTraffic, Refusals};
 pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
-pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
-pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
-pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
+pub use crate::db::community_lacked::FileState;
+#[cfg(feature = "community-fixtures")]
+pub use crate::db::community_work::WorkTables;
+use crate::standing_events::RoundRecord;
+pub use crate::standing_events::{
+    CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed, WorkDbTime,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
@@ -144,7 +149,7 @@ const INACTIVE_CHECK: Duration = Duration::from_secs(1);
 const MAX_ATTEMPTS: usize = 3;
 /// How often subscribed communities are pulled. Stage 4 measures the
 /// cadence.
-pub(crate) const PULL_EVERY: Duration = Duration::from_secs(3 * 60);
+const PULL_EVERY: Duration = Duration::from_secs(3 * 60);
 
 /// Answers `osp/community/0` on the media endpoint.
 #[derive(Clone)]
@@ -191,6 +196,8 @@ impl ProtocolHandler for CommunityProtocol {
                     Ok(_) => {
                         let req: CommunityRequest =
                             read_frame_max(&mut recv, MAX_REQUEST_LEN).await?;
+                        #[cfg(feature = "sim")]
+                        have_answer_delay(&req).await;
                         let asker = conn.remote_id();
                         // A second delivery at once from one endpoint is
                         // busy: a temporary failure, tried again later.
@@ -467,12 +474,31 @@ impl Core {
                 traffic.records(size(), 0)
             }
             CommunityResponse::Profiles { .. } => traffic.profiles(size()),
-            CommunityResponse::Hosting { .. } | CommunityResponse::WhoHosts { .. } => {
-                traffic.hosting(size())
-            }
             _ => {}
         }
         Ok(resp)
+    }
+
+    /// Whether this node answers `asker` for its communities' records and
+    /// files: anyone, unless `osp-sim` has it serve only some nodes
+    /// (`SimSettings::serve_only_to`, part 7's circle).
+    fn serves(&self, asker: &EndpointId) -> bool {
+        #[cfg(feature = "sim")]
+        if let Some(only) = &self.sim.serve_only_to {
+            return only
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|place| place.carries(asker));
+        }
+        let _ = asker;
+        true
+    }
+
+    /// The owner, if `osp-sim` has this node serve its owner's records
+    /// alone (`SimSettings::serve_own_only`, part 7's Sam).
+    fn own_only(&self) -> Option<iroh::PublicKey> {
+        self.sim.serve_own_only.then(|| self.signer.identity())
     }
 
     fn answer_community_unmeasured(
@@ -489,9 +515,10 @@ impl Core {
                     blobs.len() <= MAX_HAVE_BLOBS,
                     "ask about at most {MAX_HAVE_BLOBS} files at once"
                 );
+                if !self.serves(asker) || self.sim.serve_own_only {
+                    return Ok(CommunityResponse::Have { blobs: Vec::new() });
+                }
                 let mut held = self.db.holds_for_community(community, blobs)?;
-                // Told now: none of these copies goes for a while.
-                self.note_claimed(community, &held, now_ms());
                 // An established peer's question about new posts' files
                 // this node lacks: noted, to tell it first (ADR 0047,
                 // amended 2026-12-13, item 9).
@@ -518,16 +545,6 @@ impl Core {
                 authors,
                 from,
             } => self.answer_profiles(community, authors, from, asker),
-            CommunityRequest::Hosting {
-                community,
-                blob,
-                from,
-            } => self.answer_hosting(community, blob, from, asker),
-            CommunityRequest::WhoHosts {
-                community,
-                blob,
-                from,
-            } => self.answer_who_hosts(community, blob, from, asker),
             CommunityRequest::Announce {
                 community,
                 blobs,
@@ -548,10 +565,26 @@ impl Core {
                 epoch,
             } => {
                 let mine = self.db.community_epoch()?;
+                if !self.serves(asker) {
+                    return Ok(CommunityResponse::Ids {
+                        epoch: mine,
+                        records: Vec::new(),
+                        more: false,
+                    });
+                }
                 let after = if *epoch == mine { *after } else { 0 };
-                let mut records =
-                    self.db
-                        .community_ids(community, *scope, after, MAX_IDS_PAGE + 1)?;
+                let mut records = match self.own_only() {
+                    Some(owner) => self.db.community_ids_by(
+                        community,
+                        *scope,
+                        after,
+                        MAX_IDS_PAGE + 1,
+                        Some(&owner),
+                    )?,
+                    None => self
+                        .db
+                        .community_ids(community, *scope, after, MAX_IDS_PAGE + 1)?,
+                };
                 let more = records.len() > MAX_IDS_PAGE;
                 records.truncate(MAX_IDS_PAGE);
                 Ok(CommunityResponse::Ids {
@@ -565,12 +598,23 @@ impl Core {
                     ids.len() <= MAX_GET_IDS,
                     "ask for at most {MAX_GET_IDS} records at once"
                 );
+                if !self.serves(asker) {
+                    return Ok(CommunityResponse::Records {
+                        records: Vec::new(),
+                    });
+                }
+                let owner = self.own_only();
                 let mut records = Vec::new();
                 let mut bytes = 0;
                 for id in ids {
                     let Some(obj) = self.db.community_servable(community, id)? else {
                         continue;
                     };
+                    if let Some(owner) = &owner
+                        && self.db.community_record_actor(id)?.as_ref() != Some(owner)
+                    {
+                        continue;
+                    }
                     let size = serde_json::to_vec(&obj)?.len();
                     if !records.is_empty() && bytes + size > MAX_GET_PAGE_BYTES {
                         break;
@@ -600,13 +644,24 @@ impl Core {
     pub(crate) async fn pull_communities(&self) -> Result<Pulled> {
         let _one = self.pulling_communities.lock().await;
         let round = Instant::now();
-        let pulled = self.pull_communities_phases().await;
+        // Each community's pull, for part 5's mark, while the standing
+        // event log is on (ADR 0048 §5.6); a round a restart cuts short
+        // logs nothing.
+        let mut record = RoundRecord::begin(self.db.standing_log());
+        let pulled = self.pull_communities_phases(record.as_mut()).await;
         self.community_diag.phase(PhaseKind::Round, round.elapsed());
+        if let Some(record) = record {
+            self.db.standing_log().push(|| record.event(pulled.is_ok()));
+        }
         pulled
     }
 
-    /// `pull_communities`, each phase timed.
-    async fn pull_communities_phases(&self) -> Result<Pulled> {
+    /// `pull_communities`, each phase timed, and each community's pull and
+    /// the worker questions in `record`, if there is one.
+    async fn pull_communities_phases(
+        &self,
+        mut record: Option<&mut RoundRecord>,
+    ) -> Result<Pulled> {
         let mut timer = Timer::new(&self.community_diag);
         // The node's own running time, for ADR 0051's deferrals.
         self.db.advance_online(now_ms())?;
@@ -659,32 +714,44 @@ impl Core {
             let first = round % active.len();
             active.rotate_left(first);
         }
+        if let Some(r) = record.as_deref_mut() {
+            r.active(&active);
+        }
+        // The round's time for questions about files the owner opened,
+        // shared by the communities in turn, so they never hold up the
+        // other communities or the fetches for long (amended 2026-12-17).
+        let mut opened_time = crate::community_opened::OPENED_TIME;
         for community in &active {
-            let answered = self.pull_places(community, &mut pulled).await?;
+            let began = record.is_some().then(Instant::now);
+            let answered = self.pull_places(community, &mut pulled).await;
+            if let (Some(r), Some(began)) = (record.as_deref_mut(), began) {
+                r.pulled(*community, began, answered.is_ok());
+            }
+            let answered = answered?;
             // Files that missed every announcement, asked about from one
             // of the peers just pulled (ADR 0047, amended 2026-12-13, item
             // 9).
             if let Err(e) = self.recovery_round(community, &answered).await {
                 debug!("recovery: {e:#}");
             }
+            // The files the owner opened that only their authors' nodes
+            // are known to hold, asked about of some peers before the
+            // fetches fall back to them (ADR 0047, amended 2026-12-17).
+            if let Err(e) = self
+                .opened_round(community, &answered, &mut opened_time)
+                .await
+            {
+                debug!("asking about opened files: {e:#}");
+            }
             // The authors of posts it holds whose profile it lacks, asked
             // about from one of its peers (ADR 0047 item 5).
             if let Err(e) = self.ask_profiles(community).await {
                 debug!("asking about authors' profiles: {e:#}");
             }
-            // Hosting notifications due, and `who_hosts` of busy authors'
-            // nodes (ADR 0047, part E).
-            if let Err(e) = self.hosting_round(community).await {
-                debug!("hosting notifications: {e:#}");
-            }
             timer.lap(PhaseKind::PullPlaces);
-            // Counting copies is for preservation now (ADR 0047, amended
-            // 2026-12-10): ordinary subscribers ask only in a first fill.
-            if self.sim.community_counting {
-                self.survey_copies(community).await?;
-            } else {
-                self.fill_survey(community).await?;
-            }
+            // Nobody counts copies (ADR 0047, amended 2026-12-10): a
+            // subscriber asks what peers hold only in a first fill.
+            self.fill_survey(community).await?;
             timer.lap(PhaseKind::SurveyCopies);
             // One batch of its vouchers' walks a round, so a long walk
             // takes turns with sync and never crowds it out (ADR 0048,
@@ -713,7 +780,12 @@ impl Core {
         self.db
             .fix_day_workers(|c| self.day_candidates(c), now_ms())?;
         let credited = if self.sim.ask_workers {
-            self.ask_workers().await?
+            let asking = record.is_some().then(Instant::now);
+            let credited = self.ask_workers().await;
+            if let (Some(r), Some(asking)) = (record, asking) {
+                r.workers(asking.elapsed());
+            }
+            credited?
         } else {
             0
         };
@@ -725,14 +797,9 @@ impl Core {
         self.vouch_if_due(now_ms())?;
         // The owner's withdrawals from communities it left, pushed.
         self.deliver_withdrawals().await?;
-        // Shares by what each community wants now, with the copies just
-        // counted; then each community's scarcest files in turn.
+        // Shares by what each community wants now; then each community's
+        // wanted files in turn.
         let mut budget = self.community_budget(now_ms())?;
-        // As an author: announced copies of the owner's files checked,
-        // within the hour's allowance (ADR 0047, part E).
-        if let Err(e) = self.check_announcers().await {
-            debug!("checking announced copies: {e:#}");
-        }
         timer.lap(PhaseKind::Owner);
         for community in &active {
             // Announcements that waited for their posts, now seen (ADR
@@ -748,9 +815,8 @@ impl Core {
             }
         }
         timer.lap(PhaseKind::FetchFiles);
-        if self.sim.community_counting {
-            self.run_due_releases().await?;
-        }
+        // Nothing runs in this lap since copy counting went; its place in
+        // the diagnostics stays so saved runs read as before.
         timer.lap(PhaseKind::Releases);
         Ok(pulled)
     }
@@ -826,13 +892,11 @@ impl Core {
                         answered = true;
                         answered_by.push(peer);
                         self.note_not_busy(&peer);
-                        self.note_reach(community, &peer, true);
                         diag.announce(AnnounceCount::PullsForwardAnswered, 1);
                     }
                     Err(e) => {
                         pulled.failed += 1;
                         let busy = is_busy(&e);
-                        self.note_reach(community, &peer, busy);
                         if busy {
                             self.note_busy(peer, BusyPath::Pull);
                         } else {
@@ -901,7 +965,6 @@ impl Core {
                                 answered_by.push(peer);
                             }
                             self.note_not_busy(&peer);
-                            self.note_reach(community, &peer, true);
                             if is_try && !served {
                                 self.try_failed(community, &peer, false)?;
                             }
@@ -912,7 +975,6 @@ impl Core {
                             // Busy isn't unanswered: the peer waits out its
                             // delay instead of the hour (§4.2, busy peers).
                             let busy = is_busy(&e);
-                            self.note_reach(community, &peer, busy);
                             if busy {
                                 let path = if is_try {
                                     BusyPath::Try
@@ -958,13 +1020,14 @@ impl Core {
 
     /// Fetches files live records of `community` use that this node doesn't
     /// hold for it (ADR 0047 §4.3), at most `MAX_FILES_AT_ONCE` at once for
-    /// the whole node, as rounds take the communities in turn: the scarcest
-    /// first, within its share of `budget` (§4.4). One already here for
-    /// another reason is only held for the community too. Each comes from
-    /// the community's reachable peers, one at a time, known holders first
-    /// and a few peers nothing current is known of after them
-    /// (`rank_sources`, ADR 0047 §4.4, amended 2026-12-07), then named
-    /// hosts, then the nodes of its authors, whatever is known of them
+    /// the whole node, as rounds take the communities in turn: those
+    /// `files_to_distribute` picks, within its share of `budget`. One
+    /// already here for another reason is only held for the community too.
+    /// Each comes from the community's reachable peers, one at a time,
+    /// known holders first and a few peers nothing current is known of
+    /// after them
+    /// (`rank_sources`, ADR 0047 §4.4, amended 2026-12-07), then the
+    /// nodes of its authors, whatever is known of them
     /// (amended 2026-12-13, second, part 2), and is checked against its
     /// hash; if the subscription is paused or ended meanwhile,
     /// the fetch is cancelled.
@@ -979,10 +1042,8 @@ impl Core {
         let hold = BlobHold::community(community);
         let mut fetches = Vec::new();
         let diag = &self.community_diag;
-        // The author's help's `who_hosts` left this round (part 5).
-        let mut assist_left = crate::community_hosting::WHO_HOSTS_A_ROUND;
         for (f, room_for) in self
-            .files_to_fetch(community, budget, MAX_FILES_AT_ONCE)
+            .files_to_distribute(community, budget, MAX_FILES_AT_ONCE)
             .await?
         {
             let (blob, size) = (f.blob, f.size);
@@ -997,7 +1058,6 @@ impl Core {
                 self.drop_part(&blob);
                 self.db.note_community_fetched(community, &blob, now_ms())?;
                 self.note_came(community, &blob)?;
-                self.queue_hosting(community, &blob, false)?;
                 self.queue_announce(community, &blob)?;
                 diag.fetch(Fetch::AlreadyHeld);
                 log.push(|| crate::standing_events::StandingEvent::FileAsked {
@@ -1034,30 +1094,12 @@ impl Core {
                 .into_iter()
                 .filter(|p| !authors_of.contains(p))
                 .collect();
-            // ADR 0051's variants B to E: known holders only, none out of
-            // reach lately.
-            let (ready, explore) = if self.sim.scarcity.states() {
-                let away = self.db.peers_away(community, now)?;
-                let mut ready = ready;
-                ready.retain(|p| !away.contains(p));
-                (ready, 0)
-            } else {
-                (ready, crate::community_copies::EXPLORE_A_FETCH)
-            };
             // A new post's file comes only from sources known to hold it,
             // never from peers asked at random (ADR 0047, amended
             // 2026-12-13).
-            let explore = if explore > 0
-                && self.announcing()
-                && self.db.file_is_new(
-                    community,
-                    &blob,
-                    now - self.sim.community_new_for.as_millis() as i64,
-                )? {
-                0
-            } else {
-                explore
-            };
+            // What picked it judged its sources the same way
+            // (`Core::sourcing`, amended 2026-12-18).
+            let explore = self.explore_for(community, &blob, now)?;
             let (waited, ready): (Vec<EndpointId>, Vec<EndpointId>) =
                 ready.into_iter().partition(|p| self.busy.waiting(p, now));
             for p in &waited {
@@ -1067,45 +1109,17 @@ impl Core {
             }
             // The known sources left out only for their busy delays: busy,
             // if the fetch brings nothing (amended 2026-12-12).
-            let left_out = if self.sim.community_counting {
-                Vec::new()
-            } else {
-                self.busy_left_out(community, &blob, &waited, &evidence, now)?
-            };
+            let left_out = self.busy_left_out(community, &blob, &waited, &evidence, now)?;
             let ranked = rank_sources(ready, &evidence, now, explore);
             let mut tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
-            // Then the hosts a busy author's node named for it (ADR 0047,
-            // part E), then the nodes of the file's authors, as their
-            // profiles name them (item 5): asked after every peer.
-            let ranked_peers: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
-            let mut named = self.named_sources(community, &blob, &ranked_peers, now)?;
-            // The author's help (amended 2026-12-13, second, part 5): a new
-            // post's file that would go to its authors' nodes alone, wanted
-            // by automatic distribution, is asked about first, and a holder
-            // named goes before them in this fetch. Not one with another
-            // known source waited for as busy: it waits for that, as before.
-            let assisted = self.assisted_file(community, &blob, now)?;
-            if assisted
-                && ranked_peers.is_empty()
-                && named.is_empty()
-                && !authors_of.is_empty()
-                && left_out.iter().all(|p| authors_of.contains(p))
-            {
-                if let Err(e) = self
-                    .ask_before_author(community, &blob, &authors_of, &mut assist_left, now)
-                    .await
-                {
-                    debug!("who_hosts before the author: {e:#}");
-                }
-                named = self.named_sources(community, &blob, &ranked_peers, now)?;
-            }
-            tiers.extend(named.iter().map(|e| (*e, SourceTier::Named)));
+            // Then the nodes of the file's authors, as their profiles name
+            // them (item 5): asked after every peer.
             let offered: Vec<EndpointId> = tiers.iter().map(|(p, _)| *p).collect();
             let authors = self.author_sources(community, &blob, &offered, now)?;
             tiers.extend(authors.iter().map(|(e, _)| (*e, SourceTier::Author)));
             // A cycle asks at most so many sources, however large the
             // community (ADR 0047, amended 2026-12-11: a file's own wait).
-            if !self.sim.community_counting && tiers.len() > self.sim.community_cycle_sources {
+            if tiers.len() > self.sim.community_cycle_sources {
                 tiers.truncate(self.sim.community_cycle_sources);
                 diag.failures(FailureCount::CyclesCut, 1);
             }
@@ -1118,14 +1132,14 @@ impl Core {
                 at_ms: now_ms(),
             });
             if peers.is_empty() {
-                // Every peer ready said no lately, since it was picked.
+                // Its last source went since it was picked: a busy answer
+                // or a word against the file, in this round.
                 diag.no_source();
                 continue;
             }
             diag.selected(&ranked);
             let offered_as = |tier: SourceTier| tiers.iter().filter(|(_, t)| *t == tier).count();
             diag.offered_authors(offered_as(SourceTier::Author));
-            diag.offered_named(offered_as(SourceTier::Named));
             diag.fetch(Fetch::Started {
                 sources: peers.len(),
             });
@@ -1145,7 +1159,6 @@ impl Core {
             // distribution's, or those for the files the owner opened
             // (ADR 0047, the route's correction).
             let wanted = self.db.wanted_why(community, &blob)?;
-            let why = (!self.sim.community_counting).then_some(wanted);
             let opened = wanted == crate::db::community_distribution::Why::Opened;
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
             // Copies go for it only as its checked bytes come (ADR 0047,
@@ -1176,8 +1189,7 @@ impl Core {
                     }
                     // What it showed of the file (amended 2026-12-11): its
                     // evidence first, as a short wait counts on it.
-                    if why.is_some()
-                        && seen.result.is_err()
+                    if seen.result.is_err()
                         && let Err(e) = self.note_file_wait(community, &blob, &seen, &left_out)
                     {
                         debug!("noting a file's own wait: {e:#}");
@@ -1185,49 +1197,29 @@ impl Core {
                     if let Err(e) = self.note_sources(community, &blob, &tiers, &seen) {
                         debug!("noting a fetch's sources: {e:#}");
                     }
-                    if let Some(why) = why {
-                        diag.failed_asks(why, seen.per_source.iter().map(|(_, o)| *o));
-                    }
+                    diag.failed_asks(wanted, seen.per_source.iter().map(|(_, o)| *o));
                     if let Err(e) = self.note_author_sources(&authors, &seen) {
                         debug!("noting a fetch's authors' nodes: {e:#}");
-                    }
-                    // An author's node busy for it is asked who else holds
-                    // it, once its wait ends (part E); with the author's
-                    // help, the next round's fetch asks it at once.
-                    if seen.result.is_err()
-                        && !assisted
-                        && let Err(e) = self.note_busy_authors(community, &blob, &seen)
-                    {
-                        debug!("noting busy authors' nodes: {e:#}");
                     }
                     match seen.result {
                         Ok(_) => {
                             self.drop_part(&blob);
-                            let came_why = match self.db.note_community_fetched(community, &blob, now_ms()) {
+                            match self.db.note_community_fetched(community, &blob, now_ms()) {
                                 // Transfers by cause (ADR 0047, amended
-                                // 2026-12-10), while nobody's copies are
-                                // counted.
-                                Ok(why) if !self.sim.community_counting => {
+                                // 2026-12-10), and who sent a file the
+                                // owner opened (amended 2026-12-17).
+                                Ok(why) => {
                                     diag.distribution_done(why, size);
-                                    Some(why)
+                                    if why == crate::db::community_distribution::Why::Opened {
+                                        let (by_author, from_authors, from_others) =
+                                            sent_by_authors(&seen, &authors_of);
+                                        diag.opened_came(by_author, from_authors, from_others);
+                                    }
                                 }
-                                Ok(why) => Some(why),
-                                Err(e) => {
-                                    debug!("noting a community file's coming: {e:#}");
-                                    None
-                                }
-                            };
+                                Err(e) => debug!("noting a community file's coming: {e:#}"),
+                            }
                             if let Err(e) = self.note_came(community, &blob) {
                                 debug!("noting a failed file's coming: {e:#}");
-                            }
-                            // Its authors' nodes told, after a random wait
-                            // (ADR 0047, part E); with the author's help, at
-                            // once for a new post's file that came by
-                            // automatic distribution (part 5).
-                            let prompt = assisted
-                                && came_why == Some(crate::db::community_distribution::Why::New);
-                            if let Err(e) = self.queue_hosting(community, &blob, prompt) {
-                                debug!("queueing a hosting notification: {e:#}");
                             }
                             // Announced once to some of its peers (ADR
                             // 0047, amended 2026-12-13).
@@ -1244,9 +1236,7 @@ impl Core {
                             ));
                             // What came is kept for the next try, counted
                             // in the budget (ADR 0047, amended 2026-12-11).
-                            if why.is_some() {
-                                self.keep_part(community, &blob, size).await;
-                            }
+                            self.keep_part(community, &blob, size).await;
                             // It waits behind the files not failed on
                             // (part F), unless a source answered busy: a
                             // holder busy now isn't a file nobody can send.
@@ -1254,7 +1244,7 @@ impl Core {
                                 .per_source
                                 .iter()
                                 .any(|(_, o)| *o == crate::store::Outcome::Busy);
-                            if why.is_some() && !busy {
+                            if !busy {
                                 match self.db.note_fetch_failed(community, &blob, now_ms()) {
                                     Ok(1) => diag.failures(FailureCount::FilesFailed, 1),
                                     Ok(_) => diag.failures(FailureCount::FilesFailedAgain, 1),
@@ -1334,7 +1324,6 @@ impl Core {
             .collect();
         diag.selection_attempts(&attempts);
         let now = now_ms();
-        let states = self.sim.scarcity.states();
         for (n, o) in &seen.per_source {
             // Busy says nothing of its copy: it waits out its delay (§4.2, busy peers).
             match o {
@@ -1346,43 +1335,12 @@ impl Core {
                 | Outcome::NoRoom => self.note_not_busy(n),
                 Outcome::Unreachable | Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
             }
-            match o {
-                Outcome::Unreachable => self.note_reach(community, n, false),
-                Outcome::Completed
-                | Outcome::NotHosting
-                | Outcome::BadData
-                | Outcome::Stopped
-                | Outcome::NoRoom
-                | Outcome::Busy => self.note_reach(community, n, true),
-                Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
-            }
-            // ADR 0051's variants B to E: the endpoint offered as a holder
-            // answered that it doesn't host the file. Its copy goes, and
-            // within 10 minutes of its claim its claims aren't taken for 7
-            // days, as a failed check rules. A peer that sent part, then
-            // lacked a chunk, holds part of it: counted apart.
-            if states && *o == Outcome::NotHosting {
-                use crate::community_diag::ScarcityCount;
-                if seen.partial.contains(n) {
-                    diag.scarcity(ScarcityCount::Partial, 1);
-                } else {
-                    diag.scarcity(ScarcityCount::NotHosting, 1);
-                    let fresh_since = now - crate::db::community_copies::FRESH_CLAIM_MS;
-                    if self.db.note_not_hosting(community, blob, n, fresh_since)? {
-                        self.db.doubt_claims(community, n, now)?;
-                        diag.scarcity(ScarcityCount::NotHostingFresh, 1);
-                    }
-                }
-            }
             // An attempt that failed otherwise, on a connection kept from
             // before that no longer answers say, didn't reach it either:
             // the file waits for it as for one out of reach (part F).
             // A new post's file known to exist: a short wait for a peer
             // that may not have fetched it yet (amended 2026-12-11).
-            if *o == Outcome::NotHosting
-                && !self.sim.community_counting
-                && self.short_wait(community, blob, n, now)?
-            {
+            if *o == Outcome::NotHosting && self.short_wait(community, blob, n, now)? {
                 diag.noted(Noted::NoFetch, 1);
                 continue;
             }
@@ -1807,11 +1765,29 @@ impl Core {
         peer: EndpointId,
         req: &CommunityRequest,
     ) -> Result<CommunityResponse> {
+        self.ask_community_from(peer, req, false).await
+    }
+
+    /// `ask_community`, from automatic distribution's viewing endpoint for
+    /// `peer`, or with `opened` from the one for the files the owner opened,
+    /// which a fetch of such a file from `peer` uses too (ADR 0047, the
+    /// route's correction; amended 2026-12-17).
+    pub(crate) async fn ask_community_from(
+        &self,
+        peer: EndpointId,
+        req: &CommunityRequest,
+        opened: bool,
+    ) -> Result<CommunityResponse> {
         let kind = match req {
             CommunityRequest::Have { .. } => ConnKind::Have,
             _ => ConnKind::Pull,
         };
-        let (_lease, conn) = self.connect_viewing(peer, kind).await?;
+        let of = if opened {
+            crate::viewing::ViewingFor::Opened(peer)
+        } else {
+            crate::viewing::ViewingFor::Peer(peer)
+        };
+        let (_lease, conn) = self.connect_viewing_as(of, peer, kind).await?;
         let answer = ask(&conn, req).await;
         conn.close(0u32.into(), b"done");
         answer
@@ -1825,12 +1801,18 @@ impl Core {
         peer: EndpointId,
         kind: ConnKind,
     ) -> Result<(crate::viewing::Lease<'_>, Connection)> {
-        let lease = self
-            .viewing
-            .lease(crate::viewing::ViewingFor::Peer(peer), || {
-                self.viewing_endpoint()
-            })
-            .await?;
+        self.connect_viewing_as(crate::viewing::ViewingFor::Peer(peer), peer, kind)
+            .await
+    }
+
+    /// `connect_viewing`, from a viewing endpoint leased `of` its kind.
+    async fn connect_viewing_as(
+        &self,
+        of: crate::viewing::ViewingFor,
+        peer: EndpointId,
+        kind: ConnKind,
+    ) -> Result<(crate::viewing::Lease<'_>, Connection)> {
+        let lease = self.viewing.lease(of, || self.viewing_endpoint()).await?;
         let conn = self
             .measured_connect(
                 kind,
@@ -1980,6 +1962,21 @@ impl Core {
         Ok(())
     }
 
+    /// Signs a record in `community` with the node's identity, dated now,
+    /// and stores nothing.
+    pub(crate) fn sign_community_record(
+        &self,
+        community: &CommunityId,
+        body: CommunityBody,
+    ) -> Result<SignedObject> {
+        self.signer.sign(&Payload::Community(CommunityRecord {
+            actor: self.signer.identity(),
+            published: rfc3339_from_ms(now_ms() as u64),
+            community: Some(*community),
+            body,
+        }))
+    }
+
     /// Signs a record in `community` with the node's identity and stores it
     /// through the checking path.
     pub(crate) fn sign_community(
@@ -1987,12 +1984,7 @@ impl Core {
         community: &CommunityId,
         body: CommunityBody,
     ) -> Result<ObjectId> {
-        let obj = self.signer.sign(&Payload::Community(CommunityRecord {
-            actor: self.signer.identity(),
-            published: rfc3339_from_ms(now_ms() as u64),
-            community: Some(*community),
-            body,
-        }))?;
+        let obj = self.sign_community_record(community, body)?;
         match self.receive_community(&obj, None)? {
             Received::Stored { .. } | Received::Had => Ok(obj.id()),
             Received::NoRoom { .. } => bail!(NO_ROOM_FOR_OWN),
@@ -2131,7 +2123,6 @@ impl Core {
             self.db.forget_failed(community)?;
             self.db.forget_file_waits(community)?;
             self.db.forget_fill(community)?;
-            self.db.forget_hosting(community)?;
             self.db.forget_announcements(community)?;
             // A declaration removed for room has nothing to withdraw.
             let declaration = match ended.declaration {
@@ -2232,27 +2223,37 @@ impl Core {
     /// Pushes one withdrawal to one peer, from the media endpoint: it's
     /// one endpoint, so the peer can take one at a time from it.
     async fn push_withdrawal(&self, due: &OutboxDue) -> Result<CommunityResponse> {
-        let media = self
-            .endpoints
-            .as_ref()
-            .and_then(|e| e.media.as_ref())
-            .context("no media endpoint to deliver from")?;
-        let conn = tokio::time::timeout(
-            network_wait(PULL_WAIT),
-            media
-                .endpoint
-                .connect(EndpointAddr::new(due.peer), COMMUNITY_ALPN),
-        )
-        .await
-        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
-        let answer = ask(
-            &conn,
+        self.ask_once(
+            due.peer,
             &CommunityRequest::Deliver {
                 community: due.community,
                 record: due.record.clone(),
             },
         )
-        .await;
+        .await
+    }
+
+    /// One request to `peer`'s media endpoint, from this node's, on a
+    /// connection of its own, and the answer.
+    async fn ask_once(
+        &self,
+        peer: EndpointId,
+        req: &CommunityRequest,
+    ) -> Result<CommunityResponse> {
+        let media = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .context("no media endpoint to ask from")?;
+        let conn = tokio::time::timeout(
+            network_wait(PULL_WAIT),
+            media
+                .endpoint
+                .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let answer = ask(&conn, req).await;
         conn.close(0u32.into(), b"done");
         answer
     }
@@ -2782,6 +2783,33 @@ pub fn set_network_wait(wait: Duration) {
     );
 }
 
+/// With the `sim` feature, a test may slow every node's `have` answers in
+/// the process (`set_have_answer_delay`): a peer that takes its time over
+/// one, which the simulated network has no other way to make. Zero: none.
+/// A built node has neither this nor the wait it adds.
+#[cfg(feature = "sim")]
+static HAVE_ANSWER_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Waits, before `req` is answered, the time a test set, if `req` is a
+/// `have` and one is set.
+#[cfg(feature = "sim")]
+async fn have_answer_delay(req: &CommunityRequest) {
+    let ms = HAVE_ANSWER_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if ms > 0 && matches!(req, CommunityRequest::Have { .. }) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+}
+
+/// Makes every node in this process wait `delay` before it answers a
+/// `have`, until set to zero again (`have_answer_delay`). For tests only.
+#[cfg(feature = "sim")]
+pub fn set_have_answer_delay(delay: Duration) {
+    HAVE_ANSWER_DELAY_MS.store(
+        delay.as_millis() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 /// One request in its own stream, and its answer.
 pub(crate) async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<CommunityResponse> {
     let asked = async {
@@ -2806,6 +2834,27 @@ pub(crate) async fn ask(conn: &Connection, req: &CommunityRequest) -> Result<Com
         },
         Err(_) => bail!("its node didn't answer in time"),
     }
+}
+
+/// Whether one of `authors` sent the last bytes of `seen`'s download, as
+/// the source whose attempt completed it; and the checked bytes `authors`
+/// and the other nodes sent of it.
+fn sent_by_authors(seen: &crate::store::Observed, authors: &[EndpointId]) -> (bool, u64, u64) {
+    let by_author = seen
+        .per_source
+        .iter()
+        .rev()
+        .find(|(_, o)| *o == crate::store::Outcome::Completed)
+        .is_some_and(|(n, _)| authors.contains(n));
+    let (mut from_authors, mut from_others) = (0, 0);
+    for (n, bytes) in &seen.sent {
+        if authors.contains(n) {
+            from_authors += bytes;
+        } else {
+            from_others += bytes;
+        }
+    }
+    (by_author, from_authors, from_others)
 }
 
 /// One community file being fetched, counted while it lasts.
@@ -2940,15 +2989,9 @@ impl Node {
         self.core.db.behind(community)
     }
 
-    /// The estimating checks this node has had today (UTC), and the files
-    /// that have had their 2. For `osp-sim`.
-    pub fn community_checks_today(&self) -> Result<(u64, u64)> {
-        self.core.db.estimate_checks_today(now_ms())
-    }
-
     /// Each of `community`'s files with copies elsewhere this node has
-    /// confirmed in the last 7 days, and how many: its estimate. For
-    /// `osp-sim`.
+    /// confirmed in the last 7 days, by receiving checked bytes from
+    /// their holders, and how many. For `osp-sim`.
     pub fn community_confirmed_copies(
         &self,
         community: &CommunityId,
@@ -3079,23 +3122,6 @@ impl Node {
         self.core.most_community_fetches()
     }
 
-    /// Copies of `blob` confirmed elsewhere for `community`, as this node
-    /// estimates them. For tests and `osp-sim`.
-    pub fn community_copies(
-        &self,
-        community: &CommunityId,
-        blob: &osp_proto::BlobHash,
-    ) -> Result<usize> {
-        self.core.db.copies_elsewhere(community, blob, now_ms())
-    }
-
-    /// Every file `community`'s live records use, with the peers whose
-    /// copies this node counts confirmed elsewhere, and when each was
-    /// confirmed. For `osp-sim` (ADR 0047 §4.6).
-    pub fn community_estimates(&self, community: &CommunityId) -> Result<Vec<FileEstimate>> {
-        self.core.db.community_estimates(community, now_ms())
-    }
-
     /// The files this node holds whole for `community`. For `osp-sim`.
     pub fn community_held(&self, community: &CommunityId) -> Result<Vec<osp_proto::BlobHash>> {
         Ok(self
@@ -3127,6 +3153,13 @@ impl Node {
         self.core.db.standing_log().take()
     }
 
+    /// The time this node's writes to its work tables took since the last
+    /// call, with `SimSettings::record_standing_events` (part 5's database
+    /// time). For `osp-sim`.
+    pub fn take_work_db_time(&self) -> WorkDbTime {
+        self.core.db.standing_log().take_work_time()
+    }
+
     /// The community decisions recorded since the last call, with
     /// `SimSettings::record_community_decisions`. For `osp-sim`.
     pub fn take_community_decisions(&self) -> Vec<CommunityDecision> {
@@ -3139,15 +3172,9 @@ impl Node {
         )
     }
 
-    /// The deferral clocks the node keeps (ADR 0051, variants B to E):
-    /// for `osp-sim`, to show they stay bounded.
-    pub fn community_deferrals(&self) -> Result<usize> {
-        self.core.db.deferral_count()
-    }
-
-    /// Every file this node lacks for `community`: what it knows of each,
-    /// its state and its deferral (ADR 0051), read without moving anything
-    /// on. For `osp-sim`, to follow files step by step.
+    /// Every file this node lacks for `community` and what it knows of
+    /// each, read without moving anything on. For `osp-sim`, to follow
+    /// files step by step.
     pub fn community_lacked(&self, community: &CommunityId) -> Result<Vec<LackedSeen>> {
         self.core.lacked_seen(community, now_ms())
     }
@@ -3158,21 +3185,6 @@ impl Node {
     /// anything on. For `osp-sim`'s hourly room split.
     pub fn community_room_split(&self, community: &CommunityId) -> Result<RoomSplit> {
         self.core.room_split(community, now_ms())
-    }
-
-    /// Notes `peer` as a confirmed copy of `blob` for `community` now, as
-    /// a passed piece check does.
-    #[cfg(feature = "community-fixtures")]
-    pub fn note_community_copy(
-        &self,
-        community: &CommunityId,
-        blob: &osp_proto::BlobHash,
-        peer: &EndpointId,
-    ) -> Result<()> {
-        self.core
-            .db
-            .note_confirmed(community, blob, peer, now_ms())
-            .map(|_| ())
     }
 
     /// Notes that `peer` claims to hold `blob` for `community`, as an
@@ -3206,13 +3218,6 @@ impl Node {
         peer: &EndpointId,
     ) -> Result<bool> {
         Ok(self.core.db.claimed_at(community, blob, peer)?.is_some())
-    }
-
-    /// Makes every copy waiting to be let go due now, as if its random wait
-    /// had passed. Returns how many there are.
-    #[cfg(feature = "community-fixtures")]
-    pub fn community_releases_due_now(&self) -> Result<usize> {
-        self.core.db.releases_due_now(now_ms())
     }
 
     /// Sets the free disk below which community copies go at once.
@@ -3255,6 +3260,34 @@ impl Node {
         community: &CommunityId,
     ) -> Result<Vec<(String, i64)>> {
         self.core.db.work_days_by_subject(community)
+    }
+
+    /// The sizes of `community`'s work tables at this node, each against its
+    /// bound (`WorkTables::BOUNDS`). For `osp-sim`'s reports, which change
+    /// nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_work_tables(&self, community: &CommunityId) -> Result<WorkTables> {
+        self.core.db.work_tables(community)
+    }
+
+    /// The vouchers of `community` this node keeps only as another's basis:
+    /// past their own 60 days, and kept because a held record names them or
+    /// a walk waits on them (ADR 0048, "Keeping the chain"). For `osp-sim`'s
+    /// reports, which change nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_vouchers_kept_as_basis(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<ObjectId>> {
+        self.core.db.vouchers_kept_as_basis(community, now_ms())
+    }
+
+    /// This node's database in bytes, every table and index, and of them
+    /// those of `tables` with their indexes. For `osp-sim`'s reports, which
+    /// change nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn db_bytes(&self, tables: &[&str]) -> Result<(u64, u64)> {
+        self.core.db.db_bytes(tables)
     }
 
     /// The vouchers of `community` this node's walk found valid, as
@@ -3306,6 +3339,17 @@ impl Node {
                 record,
             })
             .await
+    }
+
+    /// Asks `peer`'s media endpoint one community request, from this
+    /// node's media endpoint, and returns the answer. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub async fn ask_community(
+        &self,
+        peer: EndpointId,
+        request: CommunityRequest,
+    ) -> Result<CommunityResponse> {
+        self.core.ask_once(peer, &request).await
     }
 
     /// Signs the owner's reactivation in `community` now if it's due, as a

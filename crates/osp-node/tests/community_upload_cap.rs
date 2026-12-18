@@ -1,9 +1,11 @@
 //! Finite upload, checked before the simulator trusts it (ADR 0047, amended
 //! 2026-12-13, second, part 6). A node with `serving.max_upload_mbps` set
 //! paces the files it sends to that rate. The simulator caps every node's
-//! wait for a peer at 1 second, piece checks and `have` included, so a
-//! holder busy pacing copies must still answer both within it, or the
-//! runs' timeouts would count it out of reach.
+//! wait for a peer at 1 second, `have` included, so a holder busy pacing
+//! copies must still answer it within that, or the runs' timeouts would
+//! count it out of reach. (Until 2026-12-17 an author's node also checked
+//! a piece of each announced copy, and this test held that check to the
+//! same second; nothing in community distribution makes one now.)
 //!
 //! This file moves the test clock, so it holds one test.
 
@@ -40,7 +42,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, cap_mbps: u64) -> Node {
     Node::init(&home, &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_hosting_delay: Duration::ZERO,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -137,11 +138,10 @@ async fn have(net: &SimNet, peer: EndpointId, id: CommunityId, blob: BlobHash) -
 }
 
 /// Bob's node sends at most 20 Mbit/s; the others have no cap. Alice posts
-/// a file of 4 MiB, and Bob's node fetches it from hers, announces it to
-/// its peers and tells her node it holds it. Dan's, Jimmy's and Kim's nodes
-/// then fetch it together, Bob's node first, each a copy of 4 MiB, about
-/// 1.7 seconds at the cap. While Bob's node sends them, Alice's node checks
-/// a piece of Bob's copy, and a stranger asks Bob's node `have`: both are
+/// a file of 4 MiB, and Bob's node fetches it from hers and announces it
+/// to its peers. Dan's, Jimmy's and Kim's nodes then fetch it together,
+/// Bob's node first, each a copy of 4 MiB, about 1.7 seconds at the cap.
+/// While Bob's node sends them, a stranger asks Bob's node `have`: it's
 /// answered within the simulator's wait of 1 second. What Bob's node sent
 /// over the fetches' time stays within its cap.
 #[tokio::test(flavor = "multi_thread")]
@@ -170,17 +170,15 @@ async fn a_holder_at_its_cap_still_answers_checks_and_have_in_time() {
     mesh(&id, &[&alice, &bob, &dan, &jimmy, &kim]).await;
     let bobs = media(&bob).await;
 
-    // Bob's node gets a, announces it and tells Alice's node.
+    // Bob's node gets a and announces it.
     let a = post(&alice, &id, root, "a").await;
     alice.pull_communities().await.unwrap();
     bob.pull_communities().await.unwrap();
     assert!(held(&bob, &a.blob).await, "a didn't come to Bob's node");
     bob.pull_communities().await.unwrap();
-    assert_eq!(bob.community_diag().hosting.sent, 1);
 
-    // The three fetch together; meanwhile Alice's node checks Bob's copy
-    // and a stranger asks Bob's node `have`.
-    let a0 = alice.community_diag();
+    // The three fetch together; meanwhile a stranger asks Bob's node
+    // `have`.
     let sent_before = bob.community_traffic().media_bytes;
     let began = Instant::now();
     let fetches = async {
@@ -192,9 +190,7 @@ async fn a_holder_at_its_cap_still_answers_checks_and_have_in_time() {
     };
     let meanwhile = async {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let asked = have(&net, bobs, id, a.blob).await;
-        alice.pull_communities().await.unwrap();
-        asked
+        have(&net, bobs, id, a.blob).await
     };
     let ((d, j, k), (bob_has, took)) = tokio::join!(fetches, meanwhile);
     let elapsed = began.elapsed();
@@ -208,12 +204,6 @@ async fn a_holder_at_its_cap_still_answers_checks_and_have_in_time() {
 
     assert!(bob_has, "Bob's node said it doesn't hold a");
     assert!(took < SIM_WAIT, "`have` took {took:?}");
-    let h = alice.community_diag().since(&a0).hosting;
-    assert_eq!(
-        (h.checks_passed, h.checks_deferred, h.checks_failed),
-        (1, 0, 0),
-        "{h:?}"
-    );
     // Bob's node sent at least one copy, at no more than its cap.
     assert!(sent >= FILE_BYTES as u64, "Bob's node sent {sent} bytes");
     let mbps = sent as f64 * 8.0 / 1e6 / elapsed.as_secs_f64();

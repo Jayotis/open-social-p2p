@@ -1,6 +1,6 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, and decided the same day:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing. The maintainer answered its five choices and clarified how it's built and judged [there](#the-maintainers-answers-2026-12-13-second). **Amended 2026-12-15, as the maintainer decided:** [the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept), from the comparison at 100 subscribers. **Amended 2026-12-16, and accepted the same day:** [a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in), from the scaling series at 250 subscribers, with the corrections of the maintainer's review. Entry through popular contacts goes to stage 9's descriptors, the administrators' nodes ([there](#decided-a-popular-door-goes-to-stage-9)). **How stage 4 works today, in one place:** [Doc 43](../43-p12-community-distribution-as-built.md). Which parts of this record still hold is listed [next](#how-to-read-this-record).
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, and decided the same day:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing. The maintainer answered its five choices and clarified how it's built and judged [there](#the-maintainers-answers-2026-12-13-second). **Amended 2026-12-15, as the maintainer decided:** [the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept), from the comparison at 100 subscribers. **Amended 2026-12-16, and accepted the same day:** [a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in), from the scaling series at 250 subscribers, with the corrections of the maintainer's review. Entry through popular contacts goes to stage 9's descriptors, the administrators' nodes ([there](#decided-a-popular-door-goes-to-stage-9)). **Amended 2026-12-17, and accepted the same day with five changes:** [holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened), from the questions on the last run at 1,000 subscribers. It merges with the cleanup, in the consolidation sequence. **How stage 4 works today, in one place:** [Doc 43](../43-p12-community-distribution-as-built.md). Which parts of this record still hold is listed [next](#how-to-read-this-record).
 
 ## How to read this record
 
@@ -17,12 +17,14 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
+| [2026-12-18: a file is picked only when its fetch would have a source](#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source) | What picks a round's files judges a new post's sources as its fetch does: only peers known to hold it and its authors' nodes count. No new wait | Decided by the maintainer on 2026-12-18. Merges in the consolidation sequence, after the questions about opened files |
+| [2026-12-17: holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened) | Before a file the owner opened goes to its authors' nodes, a few established peers are asked whether they hold it, from the viewing endpoint for opened files | Accepted with five changes. Merges in the consolidation sequence, after copy counting and hosting notifications are removed |
 | [2026-12-16: a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in) | Introductions and the owner's contacts are tried first, with 8 tries a day kept for them. Retries count by the UTC day. Popular doors go to stage 9. | In force |
 | [2026-12-15: the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept) | The first spread's code is taken out. Recovery's first question comes at once. The author's help stays an experiment. | In force |
 | [2026-12-13, second](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), parts 1 and 2 | Announcements from unknown senders are dropped. The authors' nodes are asked last. | In force |
 | The same, parts 3 and 6 | Simulated worlds without routine outages, and with finite upload | In force, for testing |
 | The same, [part 4](#part-4-recovery-sooner-a-variant-peer-recovery) | Peer recovery | In force: on by default since 2026-12-15 |
-| The same, [part 5](#part-5-the-authors-help-a-variant-part-e-as-an-experiment) | The author's help | Off. Kept or removed after the runs on two more seeds at 250 subscribers |
+| The same, [part 5](#part-5-the-authors-help-a-variant-part-e-as-an-experiment) | The author's help | Removed 2026-12-17: the retention criterion set beforehand wasn't met ([Doc 43](../43-p12-community-distribution-as-built.md#removed)) |
 | The same, [the route](#as-built-the-route-community-files-are-fetched-by-2026-12-14) (2026-12-14) | Community files are fetched from viewing endpoints | In force. Its small cost under an upload cap is unexplained |
 | [2026-12-13: holders announce](#amendment-2026-12-13-holders-announce-inside-the-community) | Holders tell their peers once. Recovery questions and notes. The limits on announcements. | In force, but for the three rows below |
 | The same, item 6 | An unknown sender's announcement counts as an introduction | Superseded the same day: dropped (second amendment, part 1) |
@@ -31,12 +33,12 @@ The table says what holds today of each part. *In force* means the code on main 
 | [The decision on the first spread](#the-maintainers-decision-on-the-first-spread-2026-12-13) (2026-12-13) | No limit of 3 copies an hour on real nodes until measurements justify one | In force: nodes have no per-file limit. The setting stays for tests |
 | [2026-12-12: a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened) | Opened files take at most half the room for media | In force |
 | [2026-12-12: authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out) | New posts' authors take turns. A file whose source was left out as busy waits for that source. | In force |
-| [2026-12-11: records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait) | The order of room. Only the owner opening a copy protects it. Copies go as checked bytes arrive. A file's own wait. Short waits. | In force. Short waits never began in any run; whether they stay is open |
+| [2026-12-11: records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait) | The order of room. Only the owner opening a copy protects it. Copies go as checked bytes arrive. A file's own wait. Short waits. | In force. Short waits began only with upload capped, at 250 and 1,000 subscribers, and stay (the maintainer, 2026-12-18; [the counts](../testing/p12-hosting.md#short-waits-in-the-last-runs-2026-12-18)) |
 | [2026-12-10: ordinary distribution now, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later) | Stage 4's aims and scope: ordinary distribution. Copy counting moves to the preservation stage. | In force as the frame, but for the rows below |
 | The same, item 2 | The author's node sends at most a set number of copies of one file an hour | Superseded 2026-12-13: no per-file limit |
 | The same, item 4 | Sources in order: confirmed, claimed, a few peers at random, then the author's node | Changed 2026-12-13: announced sources come after claimed ones, and a new post's file is asked of no peer at random |
 | The same, item 7 | A copy used since the wanted file was posted isn't let go for it | Changed 2026-12-11: only the owner opening it protects it |
-| The same, [hosting notifications](#hosting-notifications) | Subscribers tell the author's node what they hold, and a busy author's node names holders | In force, and open: one comparison showed no difference that they make since holders announce |
+| The same, [hosting notifications](#hosting-notifications) | Subscribers tell the author's node what they hold, and a busy author's node names holders | Removed 2026-12-17, with the author's help ([Doc 43](../43-p12-community-distribution-as-built.md#removed)) |
 | The same, [the preservation stage](#the-preservation-stage) | What stage 9b is to decide | Not built. It isn't committed to bringing copy counting back |
 | [4.1 Subscriptions](#41-subscriptions) | States, declarations, leaving | In force, as amended 2026-12-04 |
 | [4.2 Community peers and partners](#42-community-peers-and-partners) | Potential and reachable peers, partners, referrals, introductions, busy peers | In force, as amended 2026-12-07 and 2026-12-16 |
@@ -45,6 +47,131 @@ The table says what holds today of each part. *In force* means the code on main 
 | [4.5 One budget](#45-one-budget) | One budget, level shares, records within it, the disk floor | In force, as amended 2026-12-11 and 2026-12-12. Letting go "the scarcest last" is superseded: the least recently used go first |
 | [4.6 The measured run](#46-the-measured-run) | The run and its marks | Marks amended 2026-12-10. Not yet accepted |
 | [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Not built. Its wording on releases and "files under the target" is superseded. Its requirements are [Doc 44](../44-p12-4-7-app-requirements.md)'s, accepted 2026-12-16 |
+
+## Amendment (2026-12-18): a file is picked only when its fetch would have a source
+
+**Decided by the maintainer on 2026-12-18,** after [part 8's final results](../testing/p12-hosting.md#why-the-outage-missed-capped) and the review of them. It merges in the consolidation sequence, after the amendment below.
+
+### What was wrong
+
+Two parts of a node judged whether a file had a source, and they disagreed.
+
+- **What picks a round's files** counted as a source any reachable peer not known to lack the file. A peer nothing was known of counted.
+- **The fetch of a new post's file** asks only peers known to hold it, then its authors' nodes (since [2026-12-13](#amendment-2026-12-13-holders-announce-inside-the-community)). A peer nothing is known of isn't asked.
+
+So a new post's file that no peer was known to hold, and whose author's node couldn't be asked just then, was picked. Its fetch found no source and moved on. No wait began, so the file was picked again in the next round.
+
+A node fetches at most 2 files a round, the files its owner opened first. With Alice's node away, two files of hers that Kim had opened took both places of Kim's node's rounds, and it fetched nobody else's new posts until Alice's node could be asked again.
+
+- In part 8's outage runs of 2026-12-17, other authors' posts took up to 147 minutes to reach 95% of the subscribers with uploads capped (10 posts over 15 minutes), and up to 90 uncapped (4 posts).
+- In the last run at 1,000 subscribers, with every node online, 69 to 73% of the picks on days 3 to 5 found no source this way. Whether that delayed anything there isn't established.
+
+### The rule
+
+What picks a file judges its sources as its fetch would offer them.
+
+- **A new post's file** (its post published in the last 7 days, while holders announce): a peer counts only if it's known to hold the file, by a copy confirmed, a claim or an announcement still current. Its authors' nodes count as the fetch offers them: not while one waits out a failed ask for that file, and not while it's waited for as busy.
+- **Any other file:** as before. A peer nothing is known of counts, since its fetch asks up to 3 of them.
+
+A file with no source is passed over, and the place goes to the next wanted file. It's picked again once a holder announces it, a recovery question or a question about opened files finds a holder, or its author's node may be asked again.
+
+**No new wait, and nothing sent.** Passing a file over starts no timer and asks no peer anything. The other way considered, letting a fetch that finds no source start the file's own wait, wasn't taken: it would hold back for hours a file a holder may announce minutes later.
+
+### As built
+
+- One function, `explore_for`, says how many peers nothing is known of a file's fetch asks: none for a new post's file, 3 for any other. The fetch and what picks its files (`sourcing`) both read it, so they can't come to judge a file differently again.
+- A node test (`community_picker_sources`): Alice's node goes away, Kim has opened three of her files that nobody else holds, and Bob posts. In Kim's node's next round the three are passed over and Bob's file comes. When Alice's node is back and may be asked again, the three come from it.
+
+**Marks.** Part 8's outage mark of 2026-12-17 stays as recorded: missed with uploads capped, met uncapped with 4 delayed posts. No measured run is added for this change.
+
+## Amendment (2026-12-17): holders of the files the owner opened
+
+**Accepted 2026-12-17, with five changes, made here.** The maintainer asked for this targeted correction after [the questions on the last run at 1,000 subscribers](../testing/p12-hosting.md#questions-on-the-last-run-at-1000-from-its-saved-results-2026-12-17), saw the change and its tests, and accepted its architecture and this amendment with the changes [listed below](#the-maintainers-acceptance-2026-12-17). It merges with the cleanup, after the removal of copy counting and of hosting notifications, so it depends on neither.
+
+### Why
+
+In the last run at 1,000 subscribers, Alice's node sent 15,438 whole files.
+- **54% went after a post's first hour,** when every file was held by at least 26 subscribers online.
+- **From day 4, nearly all of those went to a node whose own reachable peers held the file.** That node knew no holder but her.
+
+The node's rules leave no other way:
+- A holder announces a new post's file once, as it comes to hold it.
+- A node keeps an announced source for 24 hours.
+- Recovery never asks about a file the owner opened.
+
+So when an owner opens a post more than a day old, the author's node is usually the only source the node knows.
+
+These figures come from posts' ages and the run's hourly records. The run didn't count which of the author's copies were files their owners opened. The validation counts it at each download ([below](#validation)).
+
+### The maintainer's decision (2026-12-17)
+
+- **A targeted correction** for files the owner deliberately opens when no usable source but the author's node is known. The node uses the existing bounded `have` to find holders among its established community peers before it falls back to the author's node.
+- **The private viewing endpoint stays separate.** Deliberate viewing is never exposed through the media endpoint.
+- **Nothing new:** no new protocol, no hosting notifications, no permanent catalogue of holders, and no longer announcement lifetime. The existing resource bounds and the fallback stay.
+- **Shown before it's merged,** with targeted tests.
+- **Validated in the planned consolidation validation,** not in another run at 1,000.
+- **Retention and eviction don't change.** The two late posts of that run are a named storage-turnover exception.
+
+### The maintainer's acceptance (2026-12-17)
+
+The architecture and this amendment are approved, subject to five limited changes before merging, all made here:
+
+1. **A short overall time limit** for these questions, including making or waiting for the endpoint and every network wait. They must not substantially delay ordinary downloads or other communities.
+2. **The existing safeguards first:** the subscription is active and the disk isn't under its floor before any question, and the subscription is checked again between questions.
+3. **The test extended** to show holders found after the original announcement has run out, and, as it was practical in the same test, a file the node held and let go, opened again.
+4. **Qualified privacy wording:** the separate endpoint keeps the question from being tied to the node through the endpoint. Timing and what the relays see can still link them.
+5. **The validation measures the downloads themselves:** opened files that came from their authors' nodes against those from other subscribers, not inferred from posts' ages alone.
+
+Otherwise the implementation and its limits are accepted as they were. No new protocol, storage mechanism or change to recovery, and no new large simulation. It's brought onto the consolidation sequence, and its uses of copy counting's switch and of hosting notifications' named hosts go with those mechanisms.
+
+### As built (2026-12-17)
+
+- **When.** In each round, after the pulls and before the fetches, as recovery's first question is.
+- **Only when it may fetch.** Nothing is asked unless the community's subscription is active and the disk isn't under its floor, the safeguards its fetches keep. Both are checked again before each question, so a subscription the owner pauses or leaves meanwhile stops the questions.
+- **Which files.** Up to 8 that the owner opened and the node lacks, the earliest opened first. A file qualifies only if both of these hold:
+  - no peer but its authors' nodes is known to hold it and is ready to send it: confirmed, claimed or announced, and not waiting out a busy delay;
+  - it isn't waiting out its own wait. A claim doesn't end that wait, as a claim costs nothing to fake.
+- **Whom.** Reachable peers, the established ones. Those that answered a pull in this round go first, then the rest at random. At most 3 questions a community a round. None of these are asked:
+  - a file's authors' nodes, about that file;
+  - a peer, about a file it said lately it doesn't hold;
+  - a peer whose claims aren't taken;
+  - a peer waiting out a busy delay.
+- **How often.** A peer is asked at most once an hour about the community. This is the hourly turn the first fill's questions take (`HAVE_EVERY_MS`), and the two share it.
+- **How long.** At most 10 seconds a round on the whole node, every community's questions together (`OPENED_TIME`, provisional), shared by the communities in the round's turn. Leasing or making the viewing endpoint, waiting for one to be free, connecting and waiting for the answer all count. A question still going when the time is up is cut short and counts as unanswered. A question isn't begun after it, and the files left wait for the next round. So a peer slow to answer costs the round at most those 10 seconds, and the fetches and the other communities wait no longer for it.
+- **From where.** From the viewing endpoint for the files the owner opened that a fetch of such a file from that peer uses (`ViewingFor::Opened`). Never from the media endpoint, and never from automatic distribution's viewing endpoint. So the endpoint doesn't tie the question, or the opening, to the node, and that's all it prevents. The peer may still link them by their timing, as the question comes in the node's round with its other requests. The relays that carry it see the node's IP address and which peer it asks, as for every relayed connection. The peer keeps no note of the question, as it notes only established peers' questions.
+- **What an answer does,** as any `have` answer does:
+  - **A yes** is a claim. The peer is a source for 2 hours, offered after confirmed sources and before announced ones, so it's asked for the file in that round. The authors' nodes are asked after it.
+  - **A no** keeps that peer from being a source of that file for 2 hours, then 4 and 8 with its strikes.
+  - With no yes, the authors' nodes send the file, in that round too. Nothing else is kept or sent.
+- **Counted.** Questions, those unanswered, files named, files said held and not held, rounds with files due but no peer that could be asked, and rounds whose time ran out with files still to ask about (`Announcements::opened_*`). And who sent each opened file that came: whether one of its authors' nodes sent its last bytes or another node did, and the checked bytes each kind sent (`Distribution::opened_from_*`, `opened_*_bytes`). The growth world's report gives them, by day for who sent the files.
+
+### What doesn't change
+
+- new posts' files, and recovery;
+- announcements, and how long an announced source is kept;
+- the order of sources, with the authors' nodes last;
+- a file's own wait, and turnover;
+- the `have` request and its answer.
+
+Until the app reads communities (stage 6), only tests and the simulator open files.
+
+### Tests
+
+`community_opened_have`, on real nodes on the simulated network. Alice, Bob, Dan and Kim are each other's peers. Most files are posted while Kim's node is out of reach, and Bob's and Dan's nodes fetch them, so hers knows no holder of them but Alice's node. A file a node lets go stays in its store until the store's collector runs, every 10 minutes, and till then a fetch takes it from there without a question. So Kim's node's collector runs every quarter second in this test (a setting only tests change).
+1. **Kim opens a and c.** Bob's and Dan's nodes let c go. Her node asks one of them about both, then the other about c.
+   - a comes from the one that said yes, and c from Alice's node, in the same round. Each is counted by who sent it.
+   - Alice's node is asked nothing.
+   - Neither Bob's nor Dan's node keeps a note of the question. It would, about c, if the question came from Kim's media endpoint.
+2. **Within the hour, Kim opens d and f.** Both peers hold d. Bob's node announced f to hers when it fetched it.
+   - f has a known holder, so nobody is asked about it, and Bob's node sends it.
+   - Nobody is asked about d either, as both peers' turns for the hour are taken, and Alice's node sends it.
+3. **An hour on, Kim opens e, which both hold.** One peer is asked, and it sends e.
+4. **After the announcement runs out.** Bob's and Dan's nodes fetch g and announce it to Kim's. She opens it 25 hours later, past the 24 hours an announced source is kept. Her node runs no round meanwhile, so it doesn't fetch g as a new post's file. One peer is asked and sends g, and Alice's node is asked nothing.
+5. **A file held, let go and opened again.** Kim opens h, which only Alice's node holds: both peers say no, and Alice's node sends it. Her node lets h go, and the collector takes it off the disk. Three hours on, when the peers' words have run out, Bob's and Dan's nodes fetch h while hers is out of reach. Kim opens h again: one peer is asked and sends it.
+
+### Validation
+
+As the maintainer decided, it's validated in the consolidation's bounded validation, not in another run at 1,000. That validation reads it from the downloads: of the opened files that came, how many, and how many bytes, their authors' nodes sent and other subscribers' nodes sent, as each node counts them. Not from posts' ages. The tagged code didn't count who sent opened files, so there's no counted share from before to set beside it, and the share is reported as measured. Beside the tagged runs on the same seeds, the validation compares what both counted: the author's upload, and the opened files' failed asks and delays.
 
 ## Amendment (2026-12-16): a newcomer's way in
 
@@ -461,7 +588,7 @@ A community is a social structure, and it's the network that distributes what it
 
 **The cost.** At 20 posts a day, a holder sends at most 8 announcements a file: about 160 a node a day. That's against about 1,500 pulls a node a day now, and against the 350 to 410 random asks a subscriber a day it replaces. Alice's announcements add up to 64 a post. Recovery asks nothing, and opens no connection, while announcements reach everyone.
 
-**Also found: short waits never begin.** [A file's own wait](#a-files-own-wait) gives a peer's "not held" a 15-minute wait instead of 2 hours, while the file is known to exist from checked bytes of an earlier fetch that then failed. Ordinary distribution doesn't produce those. In part 1 after the bound, in part 8's runs and in the small worlds at 20, 50 and 100 subscribers, 18 runs in all, no short wait ever began. Announcements would leave them nothing to do; consolidation reviews them.
+**Also found: short waits never begin.** [A file's own wait](#a-files-own-wait) gives a peer's "not held" a 15-minute wait instead of 2 hours, while the file is known to exist from checked bytes of an earlier fetch that then failed. Ordinary distribution doesn't produce those. In part 1 after the bound, in part 8's runs and in the small worlds at 20, 50 and 100 subscribers, 18 runs in all, no short wait ever began. Announcements would leave them nothing to do; consolidation reviews them. *(Added 2026-12-18: with upload capped they did begin later, 1 or 2 in three runs at 250 and 488 in the last run at 1,000, and the maintainer kept them: [the counts](../testing/p12-hosting.md#short-waits-in-the-last-runs-2026-12-18).)*
 
 ### Not chosen
 

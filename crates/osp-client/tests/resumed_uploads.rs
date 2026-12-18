@@ -579,14 +579,18 @@ where
 }
 
 /// Checks that the node's partial copy of its only upload is the start of
-/// `source`, byte for byte, once no stream is writing it.
+/// `source`, byte for byte, once no stream is writing it: its length the
+/// same for a second. A stream that was cut off can still be writing what
+/// had arrived, and on a busy machine it stalls for longer than one look
+/// (seen on CI, 2026-12-16: another 512 KiB after two looks agreed).
 async fn node_holds_the_start_of(home: &Path, source: &Path) -> u64 {
     let source = std::fs::read(source).unwrap();
-    let mut last = None;
-    for _ in 0..100 {
+    let (mut last, mut same) = (None, 0);
+    for _ in 0..600 {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let len = uploaded_bytes(home).expect("the upload is kept");
-        if last == Some(len) {
+        same = if last == Some(len) { same + 1 } else { 0 };
+        if same == 20 {
             break;
         }
         last = Some(len);
