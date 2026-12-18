@@ -351,6 +351,8 @@ pub struct Pushed {
 }
 
 impl Pushed {
+    /// Everything turned away, of every kind (the tests' sum).
+    #[cfg(test)]
     pub fn total(&self) -> usize {
         self.declined + self.truncated + self.sets_full + self.displaced + self.sources + self.bound
     }
@@ -453,7 +455,9 @@ impl Reached {
         }
     }
 
-    /// The tables at their bound, by name.
+    /// The tables at their bound, by name (the tests' check: the report
+    /// names them with their bounds itself).
+    #[cfg(test)]
     pub fn names(&self) -> Vec<&'static str> {
         [
             (self.subjects, "subjects"),
