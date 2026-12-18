@@ -241,13 +241,16 @@ async fn files_no_fetch_has_a_source_for_leave_their_places_to_one_that_has() {
     kim.pull_communities().await.unwrap();
     let (picked, no_source) = decided(&kim);
     // Nothing is known of Bob's node's copies of y1 and y2: it was asked
-    // once, about x alone, and no recovery question went to anyone.
+    // once about an opened file, x alone, and no recovery answer said
+    // "not held". Recovery may ask about z, when its record comes before
+    // Bob's node's announcement is counted: it never asks about a file
+    // the owner opened.
     let n = kim.community_diag().since(&k0).announcements;
     assert_eq!(
         (
             n.opened_questions,
             n.opened_files_asked,
-            n.recovery_questions
+            n.recovery_not_held
         ),
         (1, 1, 0),
         "{n:?}"
