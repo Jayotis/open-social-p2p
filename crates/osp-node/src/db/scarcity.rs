@@ -1,13 +1,9 @@
 //! What ADR 0051's exploratory variants keep (accepted for exploration,
-//! 2026-12-08): the node's own running time, a deferral clock for each
-//! community file Kim's node lacks and can't yet tell is scarce, when each
-//! peer was last out of reach, and the estimating checks of the last 24
-//! hours. Variant A, as built, reads none of it; `scarcity.rs` in the node
-//! puts it to use.
-//!
-//! **Online time.** Each round adds the time since the last one, up to
-//! `MAX_ONLINE_STEP_MS`: time the node was switched off isn't counted, and
-//! a restart neither spends nor resets it.
+//! 2026-12-08): a deferral clock for each community file Kim's node lacks
+//! and can't yet tell is scarce, when each peer was last out of reach, and
+//! the estimating checks of the last 24 hours. Variant A, as built, reads
+//! none of it; `scarcity.rs` in the node puts it to use. The clocks run in
+//! the node's online time, which `online.rs` keeps.
 //!
 //! **Deferral clocks.** At most one for each file a live record of a
 //! subscription uses that Kim's node doesn't hold. It starts, in online
@@ -24,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Result;
 use iroh::EndpointId;
 use osp_proto::{BlobHash, community::CommunityId};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use super::{
     Db,
@@ -33,9 +29,6 @@ use super::{
 };
 use crate::db::carriers::DAY_MS;
 
-/// Most online time one round adds: more than a round's gap, so a node
-/// that was off counts little of it.
-pub(crate) const MAX_ONLINE_STEP_MS: i64 = 10 * 60 * 1000;
 /// Longest a file under the target is put off, in the node's online time.
 pub(crate) const DEFER_FOR_MS: i64 = DAY_MS;
 /// A peer a pull, `have`, check or download couldn't reach, not as busy,
@@ -184,30 +177,6 @@ pub(crate) struct DueClaim {
 }
 
 impl Db {
-    /// Adds the time since the last round to the node's online time, up to
-    /// `MAX_ONLINE_STEP_MS`, and returns it.
-    pub(crate) fn advance_online(&self, now: i64) -> Result<i64> {
-        Ok(self.conn().query_row(
-            "INSERT INTO node_online (id, online_ms, last_ms) VALUES (0, 0, ?1)
-             ON CONFLICT(id) DO UPDATE SET
-                 online_ms = online_ms + MAX(0, MIN(?1 - last_ms, ?2)), last_ms = ?1
-             RETURNING online_ms",
-            params![now, MAX_ONLINE_STEP_MS],
-            |r| r.get(0),
-        )?)
-    }
-
-    /// The node's online time so far.
-    pub(crate) fn online_ms(&self) -> Result<i64> {
-        Ok(self
-            .conn()
-            .query_row("SELECT online_ms FROM node_online WHERE id = 0", [], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .unwrap_or(0))
-    }
-
     /// `peer` answered something for `community`, busy or not: it isn't
     /// out of reach.
     pub(crate) fn note_reached(&self, community: &CommunityId, peer: &EndpointId) -> Result<()> {
@@ -671,28 +640,6 @@ mod tests {
             "DELETE FROM community_subscriptions WHERE community = ?1"
         };
         db.conn().execute(sql, params![c.to_string()]).unwrap();
-    }
-
-    /// Online time counts rounds' gaps up to `MAX_ONLINE_STEP_MS`, so time
-    /// switched off is nearly all left out, and it survives a restart.
-    #[test]
-    fn online_time_leaves_out_time_off_and_survives_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.db");
-        let db = Db::open(&path).unwrap();
-        assert_eq!(db.online_ms().unwrap(), 0);
-        assert_eq!(db.advance_online(T0).unwrap(), 0);
-        assert_eq!(db.advance_online(T0 + 3 * MIN).unwrap(), 3 * MIN);
-        // Off for a day.
-        assert_eq!(
-            db.advance_online(T0 + DAY_MS).unwrap(),
-            3 * MIN + MAX_ONLINE_STEP_MS
-        );
-        // A clock set back changes nothing.
-        assert_eq!(db.advance_online(T0).unwrap(), 3 * MIN + MAX_ONLINE_STEP_MS);
-        drop(db);
-        let db = Db::open(&path).unwrap();
-        assert_eq!(db.online_ms().unwrap(), 3 * MIN + MAX_ONLINE_STEP_MS);
     }
 
     /// The deferral's safeguards (ADR 0051): only the target or holding the

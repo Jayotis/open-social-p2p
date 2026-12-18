@@ -37,6 +37,7 @@ use crate::{
     busy::is_busy,
     community_copies::{Budget, CommunityDecision, Sourcing},
     community_diag::{BusyPath, FailureCount},
+    community_distribution::FetchWhy,
     db::{
         community_copies::File,
         community_distribution::Why,
@@ -44,7 +45,6 @@ use crate::{
         now_ms,
     },
     node::Core,
-    scarcity::FetchWhy,
 };
 
 /// Peers a file is asked of before what they said counts (provisional;

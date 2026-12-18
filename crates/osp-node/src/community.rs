@@ -28,13 +28,14 @@ pub use crate::community_diag::{
     Fills, Hosting, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch,
     TryFailure,
 };
+pub use crate::community_distribution::FetchWhy;
 pub use crate::community_traffic::{CommunityTraffic, Refusals};
 pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
 #[cfg(feature = "community-fixtures")]
 pub use crate::db::community_work::WorkTables;
 pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
-pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
+pub use crate::scarcity::{LackedSeen, Scarcity};
 use crate::standing_events::RoundRecord;
 pub use crate::standing_events::{
     CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed, WorkDbTime,
