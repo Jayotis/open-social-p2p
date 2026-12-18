@@ -1462,7 +1462,7 @@ impl ContentStore {
                     self.replica_room(&reserved, bytes)?;
                     Vec::new()
                 }
-                BlobClass::Own => Vec::new(),
+                BlobClass::Own | BlobClass::ToPost => Vec::new(),
                 // The community budget is kept by each fetch's plan (ADR
                 // 0047 §4.5), which never fetches past a share.
                 BlobClass::Community => Vec::new(),

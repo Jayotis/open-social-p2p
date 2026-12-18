@@ -617,7 +617,8 @@ impl Db {
         // The author's own files stay, whatever let go of them.
         let dropped = tx.execute(
             "DELETE FROM holds WHERE kind = 'community' AND post = ?1 AND hash = ?2
-               AND NOT EXISTS (SELECT 1 FROM holds o WHERE o.hash = ?2 AND o.kind = 'own')",
+               AND NOT EXISTS (SELECT 1 FROM holds o WHERE o.hash = ?2
+                               AND o.kind IN ('own', 'to_post'))",
             params![c, b],
         )?;
         let freed = dropped > 0 && !refresh_class(&tx, &b)?;
