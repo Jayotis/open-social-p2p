@@ -651,9 +651,7 @@ impl Core {
     ) -> Result<CommunitySubscription> {
         let c = sub.community;
         let share = budget.shares.get(&c).copied().unwrap_or_default();
-        let (files, under) =
-            self.db
-                .community_files(&c, now_ms(), self.sim.community_copies.max(1))?;
+        let files = self.db.community_files_held(&c)?;
         let catch_up = match self.db.catching_up(&c)? {
             false => None,
             true if sub.out_of_date => Some(CatchUp::OutOfDate),
@@ -695,7 +693,6 @@ impl Core {
             share_bytes: share.share,
             limit_mb: sub.limit_mb,
             files,
-            files_under_target: under,
             problems,
         })
     }

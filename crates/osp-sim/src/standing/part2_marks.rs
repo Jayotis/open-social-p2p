@@ -761,6 +761,7 @@ mod tests {
         assert_eq!(Shared::applies_from(60, false), 62);
         assert_eq!(Shared::applies_from(90, true), 91);
         let plan = Shared {
+            node: "Shared".into(),
             day: 5,
             names: vec!["Kim".into(), "Sam".into(), "Jo".into()],
             carries: vec![vec![0], vec![1], vec![0, 1, 2]],

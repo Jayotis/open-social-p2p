@@ -424,10 +424,6 @@ pub struct Lies {
     /// Fetch attempts at the nodes with damaged disks, and how they ended.
     #[serde(default)]
     pub corrupt_attempts: BTreeMap<String, u64>,
-    /// Piece checks, an author's of an announced copy and a node's of a
-    /// peer's, by the kind of node checked and how they ended.
-    #[serde(default)]
-    pub checks: BTreeMap<String, u64>,
     /// Honest nodes excluded from a node's potential peers after failed
     /// tries, and dishonest ones.
     pub honest_excluded: u64,
@@ -936,45 +932,10 @@ impl World {
                     });
                 }
             }
-            CommunityDecision::AnnouncerChecked {
-                announcer, passed, ..
-            } => {
-                let how = match passed {
-                    Some(true) => "passed",
-                    Some(false) => "failed",
-                    None => "not reached or busy",
-                };
-                self.checked(peer_of(announcer), "an author's", how);
-            }
-            CommunityDecision::Check { peer, failed, .. } => {
-                let how = failed.clone().unwrap_or_else(|| "passed".into());
-                self.checked(peer_of(peer), "a node's", &how);
-            }
             CommunityDecision::AtOnce { blob, .. } => self.went(by, blob, by_blob, "at once"),
             CommunityDecision::PartLetGo { blob, .. } => self.went(by, blob, by_blob, "part"),
-            CommunityDecision::Retire {
-                blob, went: true, ..
-            } => self.went(by, blob, by_blob, "retired"),
             _ => {}
         }
-    }
-
-    /// A piece check of node `m` (part 5): counted by the kind of node.
-    fn checked(&mut self, m: Option<usize>, whose: &str, how: &str) {
-        let (Some(lies), Some(m)) = (self.seen.lies.as_mut(), m) else {
-            return;
-        };
-        let kind = if CORRUPT.contains(&m) {
-            "with a damaged disk"
-        } else if LIARS.contains(&m) {
-            "holding nothing"
-        } else {
-            "honest"
-        };
-        *lies
-            .checks
-            .entry(format!("{whose} check of a node {kind}: {how}"))
-            .or_default() += 1;
     }
 
     fn went(&mut self, by: usize, blob: &BlobHash, by_blob: &HashMap<BlobHash, usize>, why: &str) {
@@ -1966,17 +1927,12 @@ fn part5(out: &mut String, liars: Option<&Run>, honest: Option<&Run>) {
     );
     let _ = writeln!(
         out,
-        "Fetch attempts at them by outcome: {}. Piece checks by whose, of which node, and how they ended: {}.\n",
+        "Fetch attempts at them by outcome: {}.\n",
         lies.corrupt_attempts
             .iter()
             .map(|(k, v)| format!("{k} {v}"))
             .collect::<Vec<_>>()
-            .join(", "),
-        lies.checks
-            .iter()
-            .map(|(k, v)| format!("{k} {v}"))
-            .collect::<Vec<_>>()
-            .join("; ")
+            .join(", ")
     );
     let _ = writeln!(
         out,

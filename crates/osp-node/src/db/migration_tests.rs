@@ -96,6 +96,12 @@ fn version(conn: &Connection) -> i64 {
 
 /// Every table's rows, each as text, in order: what a database holds.
 fn contents(conn: &Connection) -> BTreeMap<String, Vec<String>> {
+    contents_but(conn, &[])
+}
+
+/// The same, without the columns `left_out`, each a table and a column of
+/// it.
+fn contents_but(conn: &Connection, left_out: &[(&str, &str)]) -> BTreeMap<String, Vec<String>> {
     let tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table'
@@ -110,11 +116,17 @@ fn contents(conn: &Connection) -> BTreeMap<String, Vec<String>> {
         .into_iter()
         .map(|t| {
             let mut stmt = conn.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
-            let n = stmt.column_count();
+            let kept: Vec<usize> = stmt
+                .column_names()
+                .enumerate()
+                .filter(|(_, column)| !left_out.contains(&(t.as_str(), *column)))
+                .map(|(i, _)| i)
+                .collect();
             let mut rows: Vec<String> = stmt
                 .query_map([], |r| {
-                    Ok((0..n)
-                        .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                    Ok(kept
+                        .iter()
+                        .map(|i| format!("{:?}", r.get_ref(*i).unwrap()))
                         .collect::<Vec<_>>()
                         .join("|"))
                 })
@@ -274,4 +286,418 @@ fn a_copy_made_while_the_node_runs_restores_whole() {
     let restored = open_raw(&path);
     assert_eq!(describe(&restored), describe(&open_raw(&fresh)));
     assert_eq!(contents(&restored), at_copy);
+}
+
+/// Two nodes' databases as the code wrote them before stage 4's cleanup
+/// began (`testdata/pre-consolidation/README.md`): the author's node and a
+/// subscriber's.
+const BEFORE_CLEANUP: [&str; 2] = ["alice", "kim"];
+
+/// What each of those nodes told of itself before it stopped.
+const FACTS_BEFORE_CLEANUP: &str = include_str!("../../testdata/pre-consolidation/facts.json");
+
+/// Tables a migration of the cleanup dropped. What a database from before
+/// held in them isn't looked for after; everything else is.
+const DROPPED_BY_CLEANUP: &[&str] = &[
+    "community_checks",
+    "community_check_times",
+    "community_releases",
+    "community_deferrals",
+    "community_assist_asks",
+    "community_hosting_out",
+    "community_announcers",
+    "community_who_hosts",
+    "community_named",
+];
+
+/// Columns a migration of the cleanup dropped, each with its table: what
+/// a database from before held in them isn't looked for after either.
+const COLUMNS_DROPPED_BY_CLEANUP: &[(&str, &str)] = &[("community_peers", "unreached_ms")];
+
+/// Columns a migration added since those databases were made, each with
+/// its table. A row from before holds nothing in them, so they're left out
+/// of what's compared and looked at on their own: each starts empty.
+const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
+    ("community_subscriptions", "room_needed"),
+    ("community_subscriptions", "room_resumed_ms"),
+];
+
+/// How many migrations those databases had run: main's when the cleanup
+/// began. Every migration since runs on them here.
+const MIGRATIONS_BEFORE_CLEANUP: usize = 88;
+
+/// What those 88 migrations are, as one digest of their SQL (BLAKE3, hex,
+/// each migration followed by a zero byte).
+const MIGRATIONS_BEFORE_CLEANUP_DIGEST: &str =
+    "e66067e1cb9281ac8543300e904e7ee86e7b00943e88892cb49962c6ca714754";
+
+/// The migrations from before the cleanup are as they were (the
+/// maintainer, 2026-12-18). Every database in use has run them, so one
+/// changed here would run nowhere but on a new database, which would then
+/// differ from all the others.
+#[test]
+fn the_migrations_from_before_the_cleanup_are_as_they_were() {
+    let mut hasher = blake3::Hasher::new();
+    for sql in &MIGRATIONS[..MIGRATIONS_BEFORE_CLEANUP] {
+        hasher.update(sql.as_bytes());
+        hasher.update(&[0]);
+    }
+    assert_eq!(
+        hasher.finalize().to_hex().as_str(),
+        MIGRATIONS_BEFORE_CLEANUP_DIGEST,
+        "one of the first {MIGRATIONS_BEFORE_CLEANUP} migrations changed"
+    );
+}
+
+/// The migrations since then are each in the place its change merged in
+/// (the maintainer, 2026-12-18; `MIGRATIONS`): the cleanup's four, then
+/// the room a paused subscription needed. A database that ran main
+/// between two of those merges finds the rest after its count only if
+/// none was put in before it, and a new database, which runs them all,
+/// can't show a wrong order. So each is looked for in its place by what
+/// it does.
+#[test]
+fn the_migrations_since_the_cleanup_began_are_in_their_merge_order() {
+    let places: [(usize, &str); 5] = [
+        (89, "DROP TABLE IF EXISTS community_checks"),
+        (90, "ALTER TABLE community_peers DROP COLUMN unreached_ms"),
+        (91, "DROP TABLE IF EXISTS community_assist_asks"),
+        (92, "DROP TABLE IF EXISTS community_hosting_out"),
+        (
+            93,
+            "ALTER TABLE community_subscriptions ADD COLUMN room_needed",
+        ),
+    ];
+    assert_eq!(places[0].0, MIGRATIONS_BEFORE_CLEANUP + 1);
+    for (number, does) in places {
+        let sql = MIGRATIONS
+            .get(number - 1)
+            .unwrap_or_else(|| panic!("there's no migration {number}"));
+        assert!(
+            sql.contains(does),
+            "migration {number} isn't the one with {does:?}: {sql}"
+        );
+    }
+}
+
+/// A database from before the cleanup opens in this build with all it
+/// held (the cleanup's safeguard: Doc 43, "Consolidation decisions"): the
+/// subscription, the file held for the community and, at its author's
+/// node, as her own, the records and the vouchers among them, each
+/// identity's standing, and the work a voucher rests on. Every table the
+/// cleanup didn't drop holds the rows it held.
+#[test]
+fn a_database_from_before_the_cleanup_opens_with_all_it_held() {
+    let facts: serde_json::Value = serde_json::from_str(FACTS_BEFORE_CLEANUP).unwrap();
+    let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+    let community: osp_proto::CommunityId = text(&facts["community"]).parse().unwrap();
+    let file: osp_proto::BlobHash = text(&facts["file"]).parse().unwrap();
+    let kim: iroh::PublicKey = text(&facts["kim"]["identity"]).parse().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pre-consolidation");
+    for who in BEFORE_CLEANUP {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("osp.db");
+        std::fs::copy(fixtures.join(format!("{who}.db")), &path).unwrap();
+        let before = {
+            let conn = open_raw(&path);
+            assert_eq!(
+                version(&conn),
+                MIGRATIONS_BEFORE_CLEANUP as i64,
+                "{who}: the migrations it had run"
+            );
+            contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP)
+        };
+        let mine = &facts[who];
+
+        let db = Db::open(&path).unwrap();
+        // The subscription.
+        let subs = db.subscriptions().unwrap();
+        assert_eq!(subs.len(), 1, "{who}: one subscription");
+        assert_eq!(
+            (subs[0].community, subs[0].state),
+            (community, osp_proto::rpc::SubscriptionState::Active),
+            "{who}"
+        );
+        // The file: held for the community, and at its author's node as her
+        // own post's too.
+        assert_eq!(
+            db.community_holds_of(&file).unwrap(),
+            vec![community],
+            "{who}: the file is held for the community"
+        );
+        let own: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM holds WHERE hash = ?1 AND kind = 'own'",
+                rusqlite::params![file.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            own,
+            i64::from(who == "alice"),
+            "{who}: the author's own hold on her post's file, and nobody else's"
+        );
+        // The records, and the vouchers among them, each still verifying.
+        let live = db.community_live(&community).unwrap();
+        assert_eq!(
+            live.len() as u64,
+            mine["live_records"].as_u64().unwrap(),
+            "{who}: its live records"
+        );
+        let vouched: Vec<String> = live
+            .iter()
+            .filter_map(|id| {
+                let obj = db.community_record(id).unwrap()?;
+                let Ok(osp_proto::Payload::Community(record)) = obj.verify() else {
+                    panic!("{who}: record {id} no longer verifies");
+                };
+                match record.body {
+                    osp_proto::CommunityBody::MembershipVoucher(v) => Some(v.subject.to_string()),
+                    _ => None,
+                }
+            })
+            .collect();
+        let vouched_before: Vec<String> = mine["voucher_subjects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(text)
+            .collect();
+        assert_eq!(vouched, vouched_before, "{who}: the vouchers it holds");
+        // Each identity's standing, as the node last derived it.
+        let standing_before: BTreeMap<String, String> =
+            serde_json::from_value(mine["standing_rows"].clone()).unwrap();
+        assert_eq!(
+            db.standing_snapshot(&community).unwrap(),
+            standing_before,
+            "{who}: standing"
+        );
+        // The work Alice's node credited Kim with, which her voucher rests on.
+        if who == "alice" {
+            let work_before: Vec<(i64, i64)> =
+                serde_json::from_value(facts["work_rows"].clone()).unwrap();
+            assert_eq!(work_before.len(), 3);
+            assert_eq!(db.work_rows(&community, &kim).unwrap(), work_before);
+        }
+        drop(db);
+
+        // And everything else: each table still there holds the rows it held.
+        the_rest_is_as_it_was(who, &path, &before);
+    }
+}
+
+/// The database at `path`, opened by this build since `before` was read
+/// from it, the columns the cleanup dropped left out: at this build's
+/// version, without the tables and the columns the cleanup dropped, every
+/// other table holding the rows it held, with a new database's schema, and
+/// sound.
+fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<String>>) {
+    let conn = open_raw(path);
+    assert_eq!(version(&conn), MIGRATIONS.len() as i64, "{who}");
+    let after = contents_but(&conn, COLUMNS_ADDED_SINCE);
+    for (table, column) in COLUMNS_ADDED_SINCE {
+        let filled: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{column}\" IS NOT NULL"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(filled, 0, "{who}: {table}.{column} was to start empty");
+    }
+    for (table, rows) in before {
+        if DROPPED_BY_CLEANUP.contains(&table.as_str()) {
+            assert!(!after.contains_key(table), "{who}: {table} was to go");
+            continue;
+        }
+        assert_eq!(
+            after.get(table),
+            Some(rows),
+            "{who}: what {table} held changed"
+        );
+    }
+    for (table, column) in COLUMNS_DROPPED_BY_CLEANUP {
+        let there: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, column],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(there, 0, "{who}: {table}.{column} was to go");
+    }
+    // Its schema is a new database's: the migrations leave the same
+    // tables, columns, indexes and triggers from wherever they began.
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("fresh.db");
+    drop(Db::open(&fresh).unwrap());
+    let (new, updated) = (describe(&open_raw(&fresh)), describe(&conn));
+    assert!(
+        new == updated,
+        "{who}: the updated database's schema isn't a new one's (recorded: the new one's; \
+         now: the updated one's).\n{}",
+        differences(&new, &updated)
+    );
+    let sound: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sound, "ok", "{who}");
+    let broken = conn
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |_| Ok(()))
+        .unwrap()
+        .count();
+    assert_eq!(broken, 0, "{who}: rows that point at rows that are gone");
+}
+
+/// The two databases from before the cleanup hold nothing in the tables it
+/// drops: their nodes ran as nodes do, without counting copies. A node that
+/// had counted them (in the simulator only) held rows there, and any node
+/// that failed to reach a peer had noted when. Kim's database with such
+/// rows and such a time put in opens too: the tables go with their rows,
+/// the column with its times, and nothing else changes.
+#[test]
+fn what_copy_counting_left_in_a_database_goes_with_its_tables() {
+    let facts: serde_json::Value = serde_json::from_str(FACTS_BEFORE_CLEANUP).unwrap();
+    let (community, file) = (
+        facts["community"].as_str().unwrap(),
+        facts["file"].as_str().unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pre-consolidation");
+    std::fs::copy(fixtures.join("kim.db"), &path).unwrap();
+    let before = {
+        let conn = open_raw(&path);
+        conn.execute(
+            "INSERT INTO community_checks (day, blob, count) VALUES (20000, ?1, 3)",
+            [file],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO community_check_times (at_ms, blob) VALUES (1765000000000, ?1)",
+            [file],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO community_releases (community, blob, due_ms, kept_until_ms)
+             VALUES (?1, ?2, 1765000000000, NULL)",
+            [community, file],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO community_deferrals (community, blob, since_ms, eligible_ms)
+             VALUES (?1, ?2, 1000, NULL)",
+            [community, file],
+        )
+        .unwrap();
+        let noted = conn
+            .execute(
+                "UPDATE community_peers SET unreached_ms = 1765000000000",
+                [],
+            )
+            .unwrap();
+        assert!(noted > 0, "a peer to note as out of reach");
+        let held = contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP);
+        for table in [
+            "community_checks",
+            "community_check_times",
+            "community_releases",
+            "community_deferrals",
+        ] {
+            assert_eq!(held[table].len(), 1, "{table} holds a row before");
+        }
+        held
+    };
+    drop(Db::open(&path).unwrap());
+    the_rest_is_as_it_was("kim, having counted", &path, &before);
+}
+
+/// The author's help (removed 2026-12-17) ran in the simulator only, so
+/// neither database from before holds its counts of the `who_hosts` a node
+/// asked before an author's node. Kim's database with one put in opens
+/// too: the table goes with its row, and nothing else changes.
+#[test]
+fn what_the_authors_help_left_in_a_database_goes_with_its_table() {
+    let facts: serde_json::Value = serde_json::from_str(FACTS_BEFORE_CLEANUP).unwrap();
+    let (community, file) = (
+        facts["community"].as_str().unwrap(),
+        facts["file"].as_str().unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pre-consolidation");
+    std::fs::copy(fixtures.join("kim.db"), &path).unwrap();
+    let before = {
+        let conn = open_raw(&path);
+        conn.execute(
+            "INSERT INTO community_assist_asks (community, blob, asks, first_ms, last_ms)
+             VALUES (?1, ?2, 1, 1765000000000, 1765000000000)",
+            [community, file],
+        )
+        .unwrap();
+        let held = contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP);
+        assert_eq!(
+            held["community_assist_asks"].len(),
+            1,
+            "community_assist_asks holds a row before"
+        );
+        held
+    };
+    drop(Db::open(&path).unwrap());
+    the_rest_is_as_it_was("kim, having asked before the author", &path, &before);
+}
+
+/// Hosting notifications (removed 2026-12-17) ran on every node, but
+/// Kim's database from before holds none of them, and Alice's only one
+/// announcer. Kim's database with a row put in each of their tables opens
+/// too: a notification waiting to go, a copy announced to her node, an
+/// author's node to ask `who_hosts` and a host it named. The tables go
+/// with their rows, and nothing else changes.
+#[test]
+fn what_hosting_notifications_left_in_a_database_goes_with_their_tables() {
+    let facts: serde_json::Value = serde_json::from_str(FACTS_BEFORE_CLEANUP).unwrap();
+    let (community, file) = (
+        facts["community"].as_str().unwrap(),
+        facts["file"].as_str().unwrap(),
+    );
+    // Any 32 bytes in hex will do for an identity or an endpoint here:
+    // nothing reads them back but the comparison.
+    let someone = "ab".repeat(32);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pre-consolidation");
+    std::fs::copy(fixtures.join("kim.db"), &path).unwrap();
+    let tables = [
+        "community_hosting_out",
+        "community_announcers",
+        "community_who_hosts",
+        "community_named",
+    ];
+    let before = {
+        let conn = open_raw(&path);
+        for sql in [
+            "INSERT INTO community_hosting_out (community, blob, author, queued_ms, due_ms, tries)
+             VALUES (?1, ?2, ?3, 1765000000000, 1765000000000, 0)",
+            "INSERT INTO community_announcers
+                 (community, blob, endpoint, announced_ms, checked_ms, tried_ms)
+             VALUES (?1, ?2, ?3, 1765000000000, NULL, NULL)",
+            "INSERT INTO community_who_hosts (community, blob, author, due_ms, asked_ms)
+             VALUES (?1, ?2, ?3, 1765000000000, NULL)",
+            "INSERT INTO community_named (community, blob, host, named_ms)
+             VALUES (?1, ?2, ?3, 1765000000000)",
+        ] {
+            conn.execute(sql, [community, file, someone.as_str()])
+                .unwrap();
+        }
+        let held = contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP);
+        for table in tables {
+            assert_eq!(held[table].len(), 1, "{table} holds a row before");
+        }
+        held
+    };
+    drop(Db::open(&path).unwrap());
+    the_rest_is_as_it_was("kim, having noted hosting", &path, &before);
 }

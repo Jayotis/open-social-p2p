@@ -7,7 +7,7 @@
 //! `have` turns the timed survey had), about up to 256 files each: files
 //! not yet asked of that peer, those already asked of the most peers
 //! first, so files become known a few at a time. A file counts once
-//! `SimSettings::community_fill_peers` peers were asked about it; before
+//! `FILL_PEERS` peers were asked about it; before
 //! that it's unknown, not scarce, and isn't fetched for the fill. A node
 //! with fewer peers asks each of them, each hourly, and its files stay
 //! unknown until new peers join its circle and are asked in turn. The
@@ -37,6 +37,7 @@ use crate::{
     busy::is_busy,
     community_copies::{Budget, CommunityDecision, Sourcing},
     community_diag::{BusyPath, FailureCount},
+    community_distribution::FetchWhy,
     db::{
         community_copies::File,
         community_distribution::Why,
@@ -44,11 +45,10 @@ use crate::{
         now_ms,
     },
     node::Core,
-    scarcity::FetchWhy,
 };
 
-/// Peers a file is asked of before what they said counts (provisional;
-/// 4.6's spec sets it).
+/// Peers a file is asked of before what they said counts: a file asked of
+/// fewer is unknown, not scarce (provisional; 4.6's spec sets it).
 pub(crate) const FILL_PEERS: usize = 3;
 /// Most online time a first fill takes (provisional; 4.6's spec sets it).
 pub(crate) const FILL_FOR: Duration = Duration::from_secs(48 * 60 * 60);
@@ -59,12 +59,8 @@ const FILL_LOOKAHEAD: usize = 64;
 
 impl Core {
     /// Begins `community`'s first fill as its subscription becomes active,
-    /// unless this subscription had one. Nodes that count copies survey on
-    /// a timer instead.
+    /// unless this subscription had one.
     pub(crate) fn begin_fill(&self, community: &CommunityId) -> Result<()> {
-        if self.sim.community_counting {
-            return Ok(());
-        }
         if self
             .db
             .begin_fill(community, now_ms(), self.db.online_ms()?)?
@@ -78,7 +74,7 @@ impl Core {
     /// The fill's need, and the earliest publishing time of a new post.
     fn fill_bounds(&self) -> (usize, i64) {
         (
-            self.sim.community_fill_peers.max(1),
+            FILL_PEERS,
             now_ms() - self.sim.community_new_for.as_millis() as i64,
         )
     }

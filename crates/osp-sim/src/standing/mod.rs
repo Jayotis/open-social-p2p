@@ -27,13 +27,20 @@
 //!   shared node carries a community for and the day's workers it had
 //!   fixed), each with its test time;
 //! - `run.jsonl`: each test day's wall time and the process's CPU and
-//!   memory.
+//!   memory;
+//! - `schedule.jsonl`: each round of the world as the harness ran it, when
+//!   it was due and when it began on the test clock, and its wall time
+//!   until every node's round had ended: the simulation's schedule, kept
+//!   apart from each node's own, which its `Round` events give.
 //!
 //! `report.md` is built from these only (`table`), so every mark can be
 //! rechecked from them.
 //!
 //! - `part1`: a quiet community and a busy one; `part1_marks`, its marks
-//!   on standing; `cost`, the measures of parts 5 and 11 its files hold.
+//!   on standing; `cost`, the measures of parts 5 and 11 its files hold;
+//!   `part5_marks`, part 5's mark on rounds, judged in parts 1 to 3, and
+//!   the report of its copied worlds, part 1's world copied as three days
+//!   start, run from `part1` too.
 //!   Part 9's world is part 1's with restarts and a late joiner, run from
 //!   `part1` too; `part9_marks`, its marks. Part 10's is part 1's
 //!   Philosophy with Writers recognized and nominated, one away and one
@@ -46,10 +53,22 @@
 //!   past the issuing limits, run from `part1` too; `part12_marks`, its
 //!   report. Part 2's is three quiet communities and one node shared by
 //!   three identities, run from `part1` too; `part2_marks`, its marks.
+//!   Part 7's third case is part 1's Philosophy and one node binding five
+//!   identities, read beside the same Philosophy with five nodes of their
+//!   own, both run from `part1`; `part7_marks`, its mark and report.
+//!   Part 3's is part 1's Philosophy with Kim, Sam and Jo carried one of
+//!   six ways, a run each, from `part1`; `part3_marks`, its report, with
+//!   the other ways' runs beside it. Part 4's is part 3's honest shared
+//!   world with Kim's second endpoint, and one answer changed for one
+//!   receiver, run from `part1` too; `part4_marks`, its marks.
 //! - `judge`: the crediting, judged; `earned`: standing earned by the
 //!   signed records, and recognized by each node.
+//! - `derive`: part 11's last measure, run apart from the worlds: a
+//!   generated chain of vouchers, one node that keeps up with it and one
+//!   that derives it from the first's records.
 
 mod cost;
+pub mod derive;
 pub mod earned;
 pub mod judge;
 pub mod part1;
@@ -57,7 +76,11 @@ mod part10_marks;
 mod part12_marks;
 mod part1_marks;
 mod part2_marks;
+mod part3_marks;
+mod part4_marks;
+mod part5_marks;
 mod part6_marks;
+mod part7_marks;
 mod part8_marks;
 mod part9_marks;
 
@@ -71,7 +94,7 @@ use std::{
 use anyhow::{Context, Result};
 use osp_node::{
     Node,
-    community::{CommunityDiag, Logged},
+    community::{CommunityDiag, Logged, WorkDbTime, WorkTables},
 };
 use osp_proto::{
     ObjectId, Payload,
@@ -158,6 +181,14 @@ pub enum Happened {
         node: String,
         at_ms: i64,
     },
+    /// Part 5: as `day` starts, every node stopped in order and the world
+    /// was copied from their homes, the copies run apart while it waited;
+    /// then each node started again from its own home (each node's
+    /// `Restarted` follows), at the same moment on the test clock.
+    Copied {
+        day: i64,
+        at_ms: i64,
+    },
     /// A node stopped in order and started again from its home (part 9):
     /// whether a round of its own was cut short by it, and whether its
     /// last batch of walking vouchers had left more to walk.
@@ -230,6 +261,51 @@ pub enum Happened {
         worker: String,
         at_ms: i64,
     },
+    /// Part 4: the harness signed `identity`'s profile again, binding the
+    /// nodes named, and each of them keeps it.
+    Bound {
+        identity: String,
+        nodes: Vec<String>,
+        at_ms: i64,
+    },
+    /// Part 4: the harness had `receiver`'s node ask `node`'s endpoint again
+    /// whose UTC day `day` it was, though it holds the assignment.
+    AskedAgain {
+        receiver: String,
+        node: String,
+        day: i64,
+        at_ms: i64,
+    },
+    /// Part 4: `node`'s endpoint answered `receiver`'s question about the
+    /// UTC day `day` naming `named`, as a key, where the day's worker it had
+    /// fixed is `fixed`: at `at_ms`, in the receiver's round alone, which
+    /// ended at `round_end_ms`.
+    ChangedAnswer {
+        node: String,
+        receiver: String,
+        day: i64,
+        fixed: String,
+        named: String,
+        at_ms: i64,
+        round_end_ms: i64,
+    },
+    /// A membership voucher `by`'s node signed though its own rules
+    /// wouldn't (part 8): a withdrawn member's (Mallory's) once she has
+    /// left, or a colluder's for her. `subject` is a member's node name, or
+    /// a key; `renews`, the signer's last voucher for them while it was
+    /// valid. `carried_to`: the nodes the harness gave it to, as if pulled
+    /// from `by`'s node, which no longer carries the community; empty when
+    /// `by`'s node stored it itself.
+    VouchedAnyway {
+        by: String,
+        subject: String,
+        voucher: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        renews: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        carried_to: Vec<String>,
+        at_ms: i64,
+    },
     /// Something a part's plan had `node` do to `about`, that it couldn't.
     NotDone {
         what: String,
@@ -293,7 +369,67 @@ pub struct DayLine {
     /// the rows it derives for the identities sharing it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub carried: BTreeMap<String, BTreeMap<String, String>>,
+    /// Part 11: the community's work table, the vouchers kept only as
+    /// another's basis, and the node's database. Not in files from before
+    /// the harness recorded them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Kept>,
+    /// Part 5's database time: what the node's writes to its work tables
+    /// took that day, in wall time, taken at the day's end and before the
+    /// node stops. Not in files from before the harness recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_db: Option<WorkDbTime>,
 }
+
+/// What a node keeps beside its live records' bytes (part 11), and its
+/// work tables against their bounds (part 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    /// The community's work tables at their highest that day, each read
+    /// every hour and at the day's end; and how many of those readings
+    /// found each at its bound.
+    pub work: WorkTables,
+    pub at_bound: AtBound,
+    /// At the day's end: the vouchers it keeps only because a held record
+    /// names them or a walk waits on them, past their own 60 days, with
+    /// their bytes.
+    pub basis_only: Held,
+    /// Its database, every table and index, in bytes; and of it the tables
+    /// a voucher's walk and chain keep (`VOUCHER_TABLES`) with their
+    /// indexes.
+    pub db_bytes: u64,
+    pub voucher_db_bytes: u64,
+}
+
+/// How many of a day's readings of a node's work tables found each at its
+/// bound in one community (`WorkTables::BOUNDS`), of how many readings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtBound {
+    pub readings: u64,
+    pub subjects: u64,
+    pub waiting: u64,
+    pub most_sets: u64,
+    pub assignments: u64,
+    pub blocks: u64,
+}
+
+impl AtBound {
+    /// Counts one reading, `tables`.
+    pub fn count(&mut self, tables: &WorkTables) {
+        let b = WorkTables::BOUNDS;
+        self.readings += 1;
+        self.subjects += u64::from(tables.subjects >= b.subjects);
+        self.waiting += u64::from(tables.waiting >= b.waiting);
+        self.most_sets += u64::from(tables.most_sets >= b.most_sets);
+        self.assignments += u64::from(tables.assignments >= b.assignments);
+        self.blocks += u64::from(tables.blocks >= b.blocks);
+    }
+}
+
+/// The tables a node keeps for vouchers' walks and chains: each voucher's
+/// verdict, the vouchers walks wait on, and what each record needs, which
+/// is mostly vouchers' bases.
+pub const VOUCHER_TABLES: &[&str] = &["community_walk", "community_walk_waits", "community_deps"];
 
 /// A node's room for its community at a day's end, as its subscription
 /// says it, and the sponsorships it keeps (part 12).
@@ -353,6 +489,45 @@ pub struct RunDay {
     pub online: usize,
 }
 
+/// One round of the world as the harness ran it, as `schedule.jsonl` lists
+/// it: when it was due on the test clock, when it began on it, and its wall
+/// time until every node online had ended its round. Every node's round
+/// runs at once, and the next waits for them all, so a round begins late
+/// only by as much as the acts before it or the round before ran past the
+/// 3 minutes between rounds: the simulation's schedule, not a node's own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScheduleLine {
+    pub due_ms: i64,
+    pub began_ms: i64,
+    pub took_us: u64,
+}
+
+/// One round of a copied world (part 5), as its `rounds.jsonl` lists it:
+/// each node's wall time on the round and, of that, on its `worker`
+/// questions, in microseconds, by its place in the copy's `nodes.json` (0
+/// for a node away); the questions asked in it; and the nodes whose
+/// questions stopped at the time budget.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RoundLine {
+    pub at_ms: i64,
+    pub round_us: Vec<u64>,
+    pub workers_us: Vec<u64>,
+    pub asked: u64,
+    pub cut_short: u64,
+}
+
+/// How a copied world ran (part 5), as its `copy.json` says: the day of
+/// the world it was copied from, the days it ran from then, and whether
+/// its nodes asked `worker` questions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopyMeta {
+    pub day: i64,
+    pub days: i64,
+    pub ask_workers: bool,
+    pub t0_ms: i64,
+    pub wall_secs: u64,
+}
+
 /// Appends JSON lines to a file.
 pub struct Lines(BufWriter<File>);
 
@@ -410,6 +585,8 @@ pub struct Records {
     /// the sponsorship it names.
     pub sponsorships: Vec<ObjectId>,
     pub sponsorship_withdrawals: Vec<(ObjectId, ObjectId)>,
+    /// The vouchers among them kept only as another's basis (part 11).
+    pub basis_only: Held,
 }
 
 /// One hash of `ids`, sorted.
@@ -424,8 +601,14 @@ fn hash_of(ids: &mut [ObjectId]) -> String {
 
 /// The live records `node` holds in `community`: its membership-scope
 /// records with the founding record, counted and hashed, those of them
-/// nodes pass on, and all of them by kind.
+/// nodes pass on, all of them by kind, and the vouchers kept only as
+/// another's basis.
 pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
+    let basis: std::collections::BTreeSet<ObjectId> = node
+        .community_vouchers_kept_as_basis(community)?
+        .into_iter()
+        .collect();
+    let mut basis_only = Held::default();
     let mut ids: Vec<ObjectId> = Vec::new();
     let mut shared: Vec<ObjectId> = Vec::new();
     let mut kinds: BTreeMap<String, Held> = BTreeMap::new();
@@ -442,6 +625,10 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
         let held = kinds.entry(record.body.kind().to_string()).or_default();
         held.records += 1;
         held.bytes += obj.payload_bytes().len() as u64;
+        if basis.contains(&id) {
+            basis_only.records += 1;
+            basis_only.bytes += obj.payload_bytes().len() as u64;
+        }
         if matches!(
             record.body,
             CommunityBody::MembershipWithdrawal(_) | CommunityBody::MembershipReactivation(_)
@@ -484,6 +671,7 @@ pub fn records_of(node: &Node, community: &CommunityId) -> Result<Records> {
         links,
         sponsorships,
         sponsorship_withdrawals,
+        basis_only,
     })
 }
 

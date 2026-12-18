@@ -1,22 +1,24 @@
 //! `osp-sim`'s settings for the measured run of ADR 0048 §5.6, on the
 //! simulated network: an endpoint no profile binds (part 6), worker
-//! questions turned off (part 5), and a voucher signed whatever the rules
-//! say (parts 7 and 8). Each goes through the node's real paths, and the
-//! standing event log shows what became of it.
+//! questions turned off (part 5), a voucher signed whatever the rules say
+//! (parts 7 and 8), stored, or carried elsewhere from a node that has left
+//! the community, and part 7's newcomers who post and serve only some
+//! askers or only their own posts. Each goes through the node's real
+//! paths, and the standing event log shows what became of it.
 
 use std::path::{Path, PathBuf};
 
 use iroh::EndpointId;
 use osp_node::{
-    Config, Node, SimSettings,
+    Config, Node, ServeOnlyTo, SimSettings,
     community::{CameAs, Received, StandingEvent},
-    simnet::{Link, SimNet},
+    simnet::{Link, SimLink, SimNet},
 };
 use osp_proto::{
-    CommunityBody, CommunityId, CommunityRecord, Payload, SecretKey, SignedObject,
-    community::FixtureNote,
+    CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
+    community::{CommunityRequest, CommunityResponse, FixtureNote, Scope},
     rpc::{ClientRequest, ClientResponse},
-    standing::IssuerBasis,
+    standing::{IssuerBasis, Status},
 };
 
 fn home(root: &Path, name: &str) -> PathBuf {
@@ -24,11 +26,16 @@ fn home(root: &Path, name: &str) -> PathBuf {
 }
 
 async fn start(root: &Path, net: &SimNet, name: &str, sim: SimSettings) -> Node {
+    start_on(root, net.link(Link::default()), name, sim).await
+}
+
+/// `start`, at `place` on the network.
+async fn start_on(root: &Path, place: SimLink, name: &str, sim: SimSettings) -> Node {
     let mut config = Config::local_test(name);
     config.endpoints.enabled = true;
     Node::init(&home(root, name), &config).unwrap();
     let sim = SimSettings {
-        network: Some(net.link(Link::default())),
+        network: Some(place),
         record_standing_events: true,
         ..sim
     };
@@ -192,7 +199,22 @@ async fn a_voucher_signed_anyway_is_refused_by_the_walk() {
     let voucher = kims_node
         .sign_voucher_anyway(&c, jimmy.public(), None, IssuerBasis::Founding)
         .unwrap();
-    kims_node.take_standing_events();
+    // Logged as the node's own vouchers are, the signed record first.
+    let signed = kims_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
+    let evidence = signed
+        .iter()
+        .position(|e| matches!(e, StandingEvent::Evidence { id, .. } if *id == voucher));
+    let said = signed
+        .iter()
+        .position(|e| matches!(e, StandingEvent::VoucherSigned { id, .. } if *id == voucher));
+    assert!(
+        matches!((evidence, said), (Some(e), Some(s)) if e < s),
+        "{signed:?}"
+    );
     kims_node.walk_community_vouchers(&c).unwrap();
     let log = kims_node
         .take_standing_events()
@@ -204,6 +226,249 @@ async fn a_voucher_signed_anyway_is_refused_by_the_walk() {
             if verdicts.iter().any(|(id, v, why)| *id == voucher && *v == "refused" && why.is_some()))),
         "{log:?}"
     );
+}
+
+/// Kim, a founding member, leaves Gardeners, and her node lets go of all
+/// it held of it. It signs a voucher for Sam all the same, stored nowhere,
+/// on the basis Alice's node reads for Kim: her founding standing, which
+/// her leaving doesn't touch (ADR 0048 §5.2, rule 5). Alice's node takes
+/// it as from Kim's endpoint, as the harness carries it in part 8, and its
+/// walk finds it valid, though Kim is withdrawn there. Kim's own node,
+/// holding nothing of Gardeners, reads no basis for her, and logs the
+/// voucher as signed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_members_voucher_signed_unstored_counts_where_it_is_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(107);
+    let alices_node = start(dir.path(), &net, "Alice", SimSettings::default()).await;
+    let kims_node = start(dir.path(), &net, "Kim", SimSettings::default()).await;
+    let kim = kims_node.identity();
+    let ClientResponse::Community { id: c } = alices_node
+        .handle(ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![alices_node.identity(), kim],
+        })
+        .await
+    else {
+        panic!("no community made");
+    };
+    kims_node
+        .subscribe_community(&c, Some(media(&alices_node).await))
+        .await
+        .unwrap();
+    kims_node.pull_communities().await.unwrap();
+
+    let left = kims_node
+        .handle(ClientRequest::CommunityUnsubscribe { community: c })
+        .await;
+    assert!(matches!(left, ClientResponse::Ok), "{left:?}");
+    kims_node.deliver_withdrawals_now().await.unwrap();
+    kims_node.remove_former_now(&c).unwrap();
+    assert!(matches!(
+        alices_node.community_standing_now(&c, &kim).unwrap().status,
+        Status::Withdrawn { .. }
+    ));
+    assert_eq!(kims_node.issuer_basis(&c, &kim).unwrap(), None);
+    let basis = alices_node.issuer_basis(&c, &kim).unwrap();
+    assert_eq!(basis, Some(IssuerBasis::Founding));
+
+    kims_node.take_standing_events();
+    let sam = SecretKey::generate();
+    let obj = kims_node
+        .sign_voucher_unstored(&c, sam.public(), None, basis.unwrap())
+        .unwrap();
+    assert!(kims_node.community_record(&obj.id()).unwrap().is_none());
+    let signed = kims_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
+    assert!(
+        signed.iter().any(
+            |e| matches!(e, StandingEvent::VoucherSigned { id, subject, .. } if *id == obj.id() && *subject == sam.public())
+        ),
+        "{signed:?}"
+    );
+
+    alices_node.take_standing_events();
+    assert!(matches!(
+        alices_node
+            .receive_community(&obj, Some(media(&kims_node).await))
+            .unwrap(),
+        Received::Stored { .. }
+    ));
+    alices_node.walk_community_vouchers(&c).unwrap();
+    let log = alices_node
+        .take_standing_events()
+        .into_iter()
+        .map(|l| l.event)
+        .collect::<Vec<_>>();
+    assert!(
+        log.iter().any(|e| matches!(e, StandingEvent::Came { id, request: None, came_as: CameAs::Stored { .. }, .. } if *id == obj.id())),
+        "{log:?}"
+    );
+    assert!(
+        log.iter()
+            .any(|e| matches!(e, StandingEvent::Walked { verdicts, .. }
+            if verdicts.iter().any(|(id, v, _)| *id == obj.id() && *v == "valid"))),
+        "{log:?}"
+    );
+}
+
+/// Sam, no member of Gardeners, writes a fixture note. Alice's node, as
+/// built, refuses it: only the founding record's members write them. Kim's
+/// node, whose settings name Sam a poster (part 7), takes it, and Sam is no
+/// member there for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_posters_fixture_note_is_taken_only_where_the_settings_name_her() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(109);
+    let sam = SecretKey::generate();
+    let alices_node = start(dir.path(), &net, "Alice", SimSettings::default()).await;
+    let kims_node = start(
+        dir.path(),
+        &net,
+        "Kim",
+        SimSettings {
+            fixture_posters: vec![sam.public()],
+            ..SimSettings::default()
+        },
+    )
+    .await;
+    let jimmy = SecretKey::generate();
+    let c = gardeners(&alices_node, &jimmy).await;
+    kims_node
+        .subscribe_community(&c, Some(media(&alices_node).await))
+        .await
+        .unwrap();
+    kims_node.pull_communities().await.unwrap();
+
+    let sams = note(&sam, c, "Sam's tomatoes");
+    let refused = alices_node.receive_community(&sams, None);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(matches!(
+        kims_node.receive_community(&sams, None).unwrap(),
+        Received::Stored { .. }
+    ));
+    let standing = kims_node.community_standing_now(&c, &sam.public()).unwrap();
+    assert!(
+        !matches!(standing.status, Status::Member { .. }),
+        "{standing:?}"
+    );
+}
+
+/// The IDs in an `ids` answer.
+fn listed(answer: CommunityResponse) -> Vec<ObjectId> {
+    match answer {
+        CommunityResponse::Ids { records, .. } => records.into_iter().map(|r| r.id).collect(),
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
+/// Part 7's serving: Sam's node, serving its owner's records alone, lists
+/// and gives Kim's node Sam's own note and nothing else it holds, Alice's
+/// note and the founding record among them. Alice's node, serving Sam's
+/// node alone, answers Kim's node as a node holding nothing, and Sam's in
+/// full, from whichever of its endpoints it asks: its pulls come from
+/// viewing endpoints, which the network ties to Sam's node.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_serves_only_whom_and_what_its_settings_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(113);
+    let only = ServeOnlyTo::default();
+    let sams_place = net.link(Link::default());
+    let alices_node = start(
+        dir.path(),
+        &net,
+        "Alice",
+        SimSettings {
+            serve_only_to: Some(only.clone()),
+            ..SimSettings::default()
+        },
+    )
+    .await;
+    let sams_node = start_on(
+        dir.path(),
+        sams_place.clone(),
+        "Sam",
+        SimSettings {
+            serve_own_only: true,
+            ..SimSettings::default()
+        },
+    )
+    .await;
+    let kims_node = start(dir.path(), &net, "Kim", SimSettings::default()).await;
+    let (alices, sams) = (media(&alices_node).await, media(&sams_node).await);
+    only.write().unwrap().push(sams_place);
+    // Sam is a founding member here, so her node may post.
+    let ClientResponse::Community { id: c } = alices_node
+        .handle(ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![alices_node.identity(), sams_node.identity()],
+        })
+        .await
+    else {
+        panic!("no community made");
+    };
+    let alices_note = alices_node
+        .post_community_note(&c, "Alice's beans", Vec::new())
+        .unwrap();
+    sams_node
+        .subscribe_community(&c, Some(alices))
+        .await
+        .unwrap();
+    sams_node.pull_communities().await.unwrap();
+    assert!(
+        sams_node.community_record(&alices_note).unwrap().is_some(),
+        "Sam's node took Alice's note from hers"
+    );
+    let sams_note = sams_node
+        .post_community_note(&c, "Sam's tomatoes", Vec::new())
+        .unwrap();
+
+    let list = CommunityRequest::Ids {
+        community: c,
+        scope: Scope::Content,
+        after: 0,
+        epoch: String::new(),
+    };
+    let from_sam = listed(kims_node.ask_community(sams, list.clone()).await.unwrap());
+    assert_eq!(from_sam, [sams_note]);
+    let got = kims_node
+        .ask_community(
+            sams,
+            CommunityRequest::Get {
+                community: c,
+                ids: vec![alices_note, sams_note, c.founding()],
+            },
+        )
+        .await
+        .unwrap();
+    let CommunityResponse::Records { records } = got else {
+        panic!("not records: {got:?}");
+    };
+    assert_eq!(
+        records.iter().map(SignedObject::id).collect::<Vec<_>>(),
+        [sams_note]
+    );
+
+    assert!(listed(kims_node.ask_community(alices, list.clone()).await.unwrap()).is_empty());
+    let got = kims_node
+        .ask_community(
+            alices,
+            CommunityRequest::Get {
+                community: c,
+                ids: vec![alices_note],
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(&got, CommunityResponse::Records { records } if records.is_empty()),
+        "{got:?}"
+    );
+    let to_sam = listed(sams_node.ask_community(alices, list).await.unwrap());
+    assert!(to_sam.contains(&alices_note), "{to_sam:?}");
 }
 
 /// The log's sessions: a shutdown ends one with `Stopped` and hands back

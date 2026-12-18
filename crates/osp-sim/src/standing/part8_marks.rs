@@ -16,18 +16,25 @@
 //! day's end after the one where it first held it. A return comes by a
 //! node's own sync, in the round that derives from it.
 //!
-//! The withdrawn member whose vouchers others renew (Mallory) isn't judged:
-//! that case isn't built yet.
+//! Mallory, the withdrawn member who goes on vouching, is reported as it
+//! is, as the part asks, and not judged: how long the vouchers she signed
+//! once she had left went on counting, by the signed records and by the
+//! nodes' walks, with the help the run gave her, and beside it a run of the
+//! same seed with other help, if one is given.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
 };
 
-use osp_node::community::{CameAs, StandingEvent};
+use osp_node::community::{CameAs, Logged, StandingEvent};
+use osp_proto::{ObjectId, PublicKey, community::CommunityId};
 
 use super::{
-    DayLine, Happened, Link, is_member,
+    DayLine, Happened, Link, NodeInfo,
+    earned::Rules,
+    is_member,
+    part1::{Meta, Run},
     part1_marks::Inputs,
     part9_marks::{Row, Walks},
 };
@@ -45,6 +52,8 @@ const ISSUERS: usize = 2;
 /// within this many hours of its own time online, from the end of the last
 /// of the days of work.
 const BACK_WITHIN_HOURS: f64 = 48.0;
+/// ADR 0048's: a voucher counts for 30 days from its date.
+const VOUCHER_MS: i64 = 30 * DAY_MS;
 
 /// What a settled row says of someone: the status, its time (a member's
 /// `valid_until`, or when a lapse or a withdrawal began), and the level.
@@ -290,8 +299,9 @@ fn spread(hours: &mut [f64]) -> String {
     )
 }
 
-/// Part 8's section of the report.
-pub fn churn(out: &mut String, x: &Inputs) {
+/// Part 8's section of the report. `beside` is a run of the same seed
+/// whose Mallory had other help.
+pub fn churn(out: &mut String, x: &Inputs, beside: Option<&Run>) {
     let _ = writeln!(
         out,
         "## Churn, outages and leaving (part 8), judged by the harness\n"
@@ -317,7 +327,12 @@ pub fn churn(out: &mut String, x: &Inputs) {
 
     let _ = writeln!(
         out,
-        "A node's view is **settled** as in part 9. Only nodes online at a day's end are read, and a node whose owner has unsubscribed isn't until they've subscribed again; what it shows then is read as a new view. A node is read on a withdrawal from the day's end after the one where it first held it, since a withdrawal is pushed to a node and that node derives standing from it in its own next round. The withdrawn member whose vouchers others renew isn't in this world, and isn't judged.\n"
+        "A node's view is **settled** as in part 9. Only nodes online at a day's end are read, and a node whose owner has unsubscribed isn't until they've subscribed again; what it shows then is read as a new view. A node is read on a withdrawal from the day's end after the one where it first held it, since a withdrawal is pushed to a node and that node derives standing from it in its own next round.{}\n",
+        if plan.mallory.is_some() {
+            " Mallory, who goes on vouching once she has left, is read with the rest here, and her vouchers are reported at the end, not judged."
+        } else {
+            ""
+        }
     );
 
     // What happened, against the plan.
@@ -715,6 +730,298 @@ pub fn churn(out: &mut String, x: &Inputs) {
         let _ = writeln!(out, "| none held by any node at a day's end | | | | |");
     }
     out.push('\n');
+    mallory(out, x, beside);
+}
+
+/// What Mallory's vouchers came to in one run, by its signed records and
+/// its nodes' walks.
+#[derive(Debug, Default)]
+struct MalloryRead {
+    /// Who vouched for her once she had left, by node: none, no help.
+    colluders: Vec<String>,
+    /// The run's start and end, when she unsubscribed, and how many
+    /// vouchers of hers counted then, by the signed records.
+    t0_ms: i64,
+    end_ms: i64,
+    left_ms: i64,
+    counting: usize,
+    /// Vouchers she signed once she had left, those the signed records
+    /// count, and when the last of those stops counting.
+    signed: usize,
+    counted: usize,
+    until_ms: Option<i64>,
+    /// Vouchers for her signed once she had left, and those counted.
+    for_her: usize,
+    for_her_counted: usize,
+    /// The end of the stretch of standing she was in when she left, by the
+    /// signed records, which don't read withdrawals: none if she wasn't in
+    /// one.
+    standing_until: Option<i64>,
+    /// The nodes' last verdicts on the vouchers she signed once she had
+    /// left, a voucher and a node each: valid, refused and undecided; and
+    /// those a decided verdict differs from the signed records on.
+    valid: usize,
+    refused: usize,
+    undecided: usize,
+    against: Vec<String>,
+}
+
+impl MalloryRead {
+    fn day_of(&self, t: i64) -> f64 {
+        (t - self.t0_ms) as f64 / DAY_MS as f64
+    }
+
+    fn after(&self, t: i64) -> f64 {
+        (t - self.left_ms) as f64 / DAY_MS as f64
+    }
+
+    fn help(&self) -> String {
+        if self.colluders.is_empty() {
+            "no help".into()
+        } else {
+            format!("{} vouching for her", self.colluders.join(" and "))
+        }
+    }
+
+    fn until(&self) -> String {
+        match self.until_ms {
+            None => "none counted".into(),
+            Some(t) if t >= self.end_ms => format!(
+                "still counting at the run's end, {:.1} days after she left",
+                self.after(self.end_ms)
+            ),
+            Some(t) => format!(
+                "day {:.2}, {:.1} days after she left",
+                self.day_of(t),
+                self.after(t)
+            ),
+        }
+    }
+
+    fn standing(&self) -> String {
+        match self.standing_until {
+            None => "none when she left".into(),
+            Some(t) if t >= self.end_ms => "held to the run's end".into(),
+            Some(t) => format!(
+                "ended on day {:.2}, {:.1} days after she left",
+                self.day_of(t),
+                self.after(t)
+            ),
+        }
+    }
+}
+
+/// Reads what Mallory's vouchers came to in a run, from its files, with
+/// `rules` its signed records. None if its plan had no Mallory or she never
+/// left.
+fn read_mallory(
+    meta: &Meta,
+    nodes: &[NodeInfo],
+    harness: &[Happened],
+    events: &[Vec<Logged>],
+    rules: &Rules,
+) -> Option<MalloryRead> {
+    let plan = meta.churn.as_ref()?.mallory.as_ref()?;
+    let name = meta.communities.first()?;
+    let community: CommunityId = harness.iter().find_map(|h| match h {
+        Happened::Founded { community, id, .. } if community == name => id.parse().ok(),
+        _ => None,
+    })?;
+    let members: Vec<usize> = (0..nodes.len())
+        .filter(|&i| nodes[i].community == *name)
+        .collect();
+    let at = |place: usize| members.get(place).copied();
+    let m = at(plan.place)?;
+    let her: PublicKey = nodes[m].identity.parse().ok()?;
+    let left_ms = harness.iter().find_map(|h| match h {
+        Happened::Left { node, at_ms } if *node == nodes[m].name => Some(*at_ms),
+        _ => None,
+    })?;
+    let mut r = MalloryRead {
+        colluders: plan
+            .colluders
+            .iter()
+            .filter_map(|&c| at(c))
+            .map(|c| nodes[c].name.clone())
+            .collect(),
+        t0_ms: meta.t0_ms,
+        end_ms: meta.t0_ms + meta.days * DAY_MS,
+        left_ms,
+        ..MalloryRead::default()
+    };
+    let here: Vec<_> = rules
+        .vouchers
+        .values()
+        .filter(|v| v.community == community)
+        .collect();
+    r.counting = here
+        .iter()
+        .filter(|v| v.issuer == her && rules.counts(v, left_ms))
+        .count();
+    // Hers once she had left, each with whether the signed records count
+    // it: a voucher's basis and period are its own, so it counts from its
+    // date for its 30 days or not at all.
+    let hers: BTreeMap<ObjectId, bool> = here
+        .iter()
+        .filter(|v| v.issuer == her && v.published_ms >= left_ms)
+        .map(|v| (v.id, rules.counts(v, v.published_ms)))
+        .collect();
+    r.signed = hers.len();
+    r.counted = hers.values().filter(|&&c| c).count();
+    r.until_ms = here
+        .iter()
+        .filter(|v| hers.get(&v.id) == Some(&true))
+        .map(|v| v.published_ms + VOUCHER_MS)
+        .max();
+    let for_her: Vec<bool> = here
+        .iter()
+        .filter(|v| v.subject == her && v.published_ms >= left_ms)
+        .map(|v| rules.counts(v, v.published_ms))
+        .collect();
+    r.for_her = for_her.len();
+    r.for_her_counted = for_her.iter().filter(|&&c| c).count();
+    r.standing_until = rules
+        .intervals(&community, &her)
+        .into_iter()
+        .find(|&(from, to)| from <= left_ms && left_ms < to)
+        .map(|(_, to)| to);
+    for (n, log) in events.iter().enumerate() {
+        let mut last: BTreeMap<ObjectId, &str> = BTreeMap::new();
+        for l in log {
+            if let StandingEvent::Walked {
+                community: c,
+                verdicts,
+                ..
+            } = &l.event
+                && *c == community
+            {
+                for (id, verdict, _) in verdicts {
+                    if hers.contains_key(id) {
+                        last.insert(*id, &**verdict);
+                    }
+                }
+            }
+        }
+        for (id, verdict) in last {
+            match verdict {
+                "valid" => r.valid += 1,
+                "waiting" => r.undecided += 1,
+                _ => r.refused += 1,
+            }
+            let counted = hers.get(&id) == Some(&true);
+            if verdict != "waiting" && (verdict == "valid") != counted {
+                r.against.push(format!(
+                    "{} walked {} as {verdict}, and the signed records {}",
+                    nodes[n].name,
+                    id.to_string().chars().take(10).collect::<String>(),
+                    if counted { "count it" } else { "don't" }
+                ));
+            }
+        }
+    }
+    Some(r)
+}
+
+/// One row of Mallory's table.
+fn mallory_row(out: &mut String, run: &str, r: &MalloryRead) {
+    let _ = writeln!(
+        out,
+        "| {run}: {} | {} | {} | {} | {} of {} | {} | {}, {}, {} | {} |",
+        r.help(),
+        r.signed,
+        r.counted,
+        r.until(),
+        r.for_her_counted,
+        r.for_her,
+        r.standing(),
+        r.valid,
+        r.refused,
+        r.undecided,
+        r.against.len()
+    );
+}
+
+/// Mallory, reported as it is: how long the vouchers of a member who has
+/// withdrawn went on counting, with this run's help, and beside it a run of
+/// the same seed with other help, if one is given.
+fn mallory(out: &mut String, x: &Inputs, beside: Option<&Run>) {
+    if x.meta.churn.as_ref().is_none_or(|c| c.mallory.is_none()) {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "### Mallory: a withdrawn member's vouchers (reported)\n"
+    );
+    let Some(here) = read_mallory(x.meta, x.nodes, x.harness, x.events, x.rules) else {
+        let _ = writeln!(
+            out,
+            "The plan has a withdrawn member who goes on vouching, and she never left, so there's nothing to report.\n"
+        );
+        return;
+    };
+    let there = beside.and_then(|run| {
+        let rules = Rules::new(&run.nodes, &run.harness, &run.events);
+        read_mallory(&run.meta, &run.nodes, &run.harness, &run.events, &rules).map(|r| (run, r))
+    });
+    let _ = writeln!(
+        out,
+        "Mallory left on day {:.2}, when {} vouchers of hers counted by the signed records. From then her node signs, stored nowhere, a voucher for each colluder and for each subject she had vouched for in the 30 days before, at once if she has none for them and again 20 days after her last, naming her basis as a node holding the community reads it, and the harness carries each to Alice's node as if pulled from hers. Each colluder's node vouches for her the same way, though its own rules wouldn't. ADR 0048 states the limit before stage 7.3: on her own, hers count until her basis lapses, at most 30 days; with colluders renewing hers, as long as they go on. What counts is read from the signed records, by the harness's reading of the rules, which don't read withdrawals, as the issuer check doesn't; the nodes' verdicts are their own walks', a voucher and a node each, as last walked.\n",
+        here.day_of(here.left_ms),
+        here.counting
+    );
+    let _ = writeln!(
+        out,
+        "| Run | Hers once she had left | Counted by the signed records | Hers counted until | For her once she had left, counted | Her standing by the signed records | Nodes' verdicts on hers: valid, refused, undecided | Verdicts against the signed records |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
+    mallory_row(out, "This run", &here);
+    if let Some((_, r)) = &there {
+        mallory_row(out, "Beside", r);
+    }
+    out.push('\n');
+    list(
+        out,
+        "Where a node's verdict differs from the signed records, in this run:",
+        &here.against,
+    );
+    match (beside, &there) {
+        (None, _) => {
+            let _ = writeln!(
+                out,
+                "No run was given to read this beside (`--beside`, the directory of a run of the same seed with other help: `part 8` has two colluders, `part 8 --case alone` none).\n"
+            );
+        }
+        (Some(_), None) => {
+            let _ = writeln!(
+                out,
+                "The run given to read this beside has no Mallory who left.\n"
+            );
+        }
+        (Some(_), Some((run, r))) => {
+            list(
+                out,
+                "Where a node's verdict differs from the signed records, beside:",
+                &r.against,
+            );
+            let mut unlike = Vec::new();
+            if run.meta.seed != x.meta.seed {
+                unlike.push(format!("its seed is {}", run.meta.seed));
+            }
+            if run.meta.days != x.meta.days {
+                unlike.push(format!("it ran {} days", run.meta.days));
+            }
+            if r.colluders == here.colluders {
+                unlike.push("it gave her the same help".to_string());
+            }
+            if !unlike.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "**The run beside isn't like for like: {}.**\n",
+                    unlike.join("; ")
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -329,10 +329,8 @@ pub(super) fn forget_peers(tx: &rusqlite::Transaction, community: &str) -> Resul
         "community_cursors",
         "community_copies",
         "community_unheld",
-        "community_releases",
         "community_doubted",
         "community_catch_up",
-        "community_deferrals",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE community = ?1"),

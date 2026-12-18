@@ -34,9 +34,6 @@ pub struct ServedBy {
     /// Sent by an author's node, offered after the peers (ADR 0047 item 5).
     #[serde(default)]
     pub by_author: usize,
-    /// Sent by a host a busy author's node named (ADR 0047, part E).
-    #[serde(default)]
-    pub by_named: usize,
     /// Sent by a peer that announced the file (ADR 0047, amended
     /// 2026-12-13).
     #[serde(default)]
@@ -85,7 +82,6 @@ impl ServedSeen {
         b.files += 1;
         match s.tier {
             SourceTier::Author => b.by_author += 1,
-            SourceTier::Named => b.by_named += 1,
             SourceTier::Announced => b.by_announced += 1,
             t => b.by_tier[t as usize] += 1,
         }
@@ -337,18 +333,18 @@ pub fn alice_section(out: &mut String, days: &[Day], hours: &[Hour]) {
     }
     let _ = writeln!(
         out,
-        "\nWhole files subscribers fetched, by the source that sent them: what the fetcher knew of it (confirmed / claimed / announced / explored / the author's node / a host the author's node named), whether it was asked first, the other known holders the fetch was offered (a mean, and files with none), and the other subscribers among the fetcher's reachable peers holding the file online at the last hour's end (a mean, and files with none); then the fetchers by their reachable peers then (under 3 / 3–9 / 10–29 / 30+) and those in their first day.\n"
+        "\nWhole files subscribers fetched, by the source that sent them: what the fetcher knew of it (confirmed / claimed / announced / explored / the author's node), whether it was asked first, the other known holders the fetch was offered (a mean, and files with none), and the other subscribers among the fetcher's reachable peers holding the file online at the last hour's end (a mean, and files with none); then the fetchers by their reachable peers then (under 3 / 3–9 / 10–29 / 30+) and those in their first day.\n"
     );
     let _ = writeln!(
         out,
-        "| Day | Sent by | Files | Confirmed / claimed / announced / explored / author / named | Asked first | Known others offered (none) | Other holders among its peers (none) | Fetcher's peers <3 / 3–9 / 10–29 / 30+ | Fetcher in its first day |"
+        "| Day | Sent by | Files | Confirmed / claimed / announced / explored / author | Asked first | Known others offered (none) | Other holders among its peers (none) | Fetcher's peers <3 / 3–9 / 10–29 / 30+ | Fetcher in its first day |"
     );
     let _ = writeln!(out, "|{}", " --- |".repeat(9));
     for d in days {
         for (who, b) in [("Alice", &d.served.alice), ("others", &d.served.others)] {
             let _ = writeln!(
                 out,
-                "| {} | {who} | {} | {} / {} / {} / {} / {} / {} | {} | {} ({}) | {} ({}) | {} / {} / {} / {} | {} |",
+                "| {} | {who} | {} | {} / {} / {} / {} / {} | {} | {} ({}) | {} ({}) | {} / {} / {} / {} | {} |",
                 d.day,
                 b.files,
                 b.by_tier[0],
@@ -356,7 +352,6 @@ pub fn alice_section(out: &mut String, days: &[Day], hours: &[Hour]) {
                 b.by_announced,
                 b.by_tier[2],
                 b.by_author,
-                b.by_named,
                 b.first,
                 per(b.known_others, b.files),
                 b.no_known_other,

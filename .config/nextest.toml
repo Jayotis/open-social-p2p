@@ -24,6 +24,13 @@ test(=vouching::tests::a_small_run_goes_through)
 | test(=a_small_part_6_credits_nobody_for_work_through_an_unbound_endpoint)
 | test(=a_small_part_12_signs_sponsorships_past_the_limits_and_every_node_keeps_them)
 | test(=a_small_part_2_shares_a_node_and_fixes_each_day_for_one_of_them)
+| test(=a_small_part_7_binds_three_identities_to_one_endpoint_and_reads_them_beside_three_nodes)
+| test(=a_small_circle_serves_only_itself_and_its_vouchers_make_nobody_a_member)
+| test(=a_small_self_serving_newcomer_serves_only_her_own_posts_and_earns_nothing_by_it)
+| test(=a_small_part_3_shares_one_lying_node_and_sets_three_on_one_connection_beside_it)
+| test(=a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_the_conflict)
+| test(=a_small_part_5_copies_the_world_and_runs_each_copy_with_questions_and_without)
+| test(=a_small_way_6_tells_each_asking_node_one_identity_a_day)
 """
 
 # 40 to 100 s.

@@ -1462,7 +1462,7 @@ impl ContentStore {
                     self.replica_room(&reserved, bytes)?;
                     Vec::new()
                 }
-                BlobClass::Own => Vec::new(),
+                BlobClass::Own | BlobClass::ToPost => Vec::new(),
                 // The community budget is kept by each fetch's plan (ADR
                 // 0047 §4.5), which never fetches past a share.
                 BlobClass::Community => Vec::new(),
@@ -2321,21 +2321,6 @@ pub(crate) enum CheckStage {
     Answering = 2,
 }
 
-impl CheckFailedAt {
-    /// Where it stopped, in the report's words: "out of time connecting",
-    /// "failed later", and so on.
-    pub(crate) fn describe(&self) -> String {
-        match (self.timed_out, self.stage) {
-            (true, CheckStage::Connecting) => "out of time connecting",
-            (true, CheckStage::Asking) => "out of time asking",
-            (true, CheckStage::Answering) => "out of time answering",
-            (false, CheckStage::Connecting) => "failed connecting",
-            (false, _) => "failed later",
-        }
-        .into()
-    }
-}
-
 impl From<u8> for CheckStage {
     fn from(n: u8) -> Self {
         match n {
@@ -2365,11 +2350,18 @@ impl std::fmt::Display for CheckFailedAt {
         } else {
             "failed"
         };
-        write!(f, "the piece check {what} at {:?}", self.stage)
+        write!(f, "the piece check {what} at {:?}", self.stage)?;
+        if let Some(closure) = self.closure {
+            write!(f, ", its connection {}", closure.describe())?;
+        }
+        Ok(())
     }
 }
 
-/// What a failed `check_piece` says of the node.
+/// What a failed `check_piece` says of the node. Nothing in the node reads
+/// it since hosting notifications went (2026-12-17); piece checks stay
+/// (Doc 43), and their tests tell failures apart with it.
+#[allow(dead_code)]
 pub(crate) fn piece_failure(e: &anyhow::Error) -> PieceFailure {
     if crate::busy::is_busy(e) {
         return PieceFailure::Busy;
@@ -4775,9 +4767,12 @@ mod tests {
         for refused in [first.id(), second.id()] {
             assert_eq!(f.record(refused).not_hosting.round(), 1.0);
         }
+        // Both fetched, side by side. One slow to start may send less than
+        // `MIN_PART`, as the other takes the end of its part.
         for node in [alice.id(), bob.id()] {
             let counts = f.record(node);
-            assert!(counts.received_bytes >= MIN_PART as f64, "{counts:?}");
+            assert!(counts.completed.round() >= 1.0, "{counts:?}");
+            assert!(counts.received_bytes > 0.0, "{counts:?}");
         }
     }
 
