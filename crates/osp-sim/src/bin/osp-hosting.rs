@@ -67,10 +67,6 @@ struct SpreadArgs {
     /// about 30 minutes after its record came, not at once.
     #[arg(long)]
     no_recover_early: bool,
-    /// Community files are fetched from each node's media endpoint, as
-    /// before the route's correction: the control of its cost.
-    #[arg(long)]
-    fetch_from_media: bool,
 }
 
 impl SpreadArgs {
@@ -80,7 +76,7 @@ impl SpreadArgs {
             announce: d.announce && !self.no_announce,
             holder_spread: false,
             recover_early: d.recover_early && !self.no_recover_early,
-            from_media: d.from_media || self.fetch_from_media,
+            from_media: false,
         }
     }
 }

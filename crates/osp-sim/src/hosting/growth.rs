@@ -261,8 +261,10 @@ pub struct Spread {
     #[serde(default)]
     pub recover_early: bool,
     /// Community files fetched from each node's media endpoint, as before
-    /// the route's correction (ADR 0047, 2026-12-14): the control of its
-    /// cost. Runs saved before it was built fetched so.
+    /// the route's correction (ADR 0047, 2026-12-14). Runs saved before it
+    /// was built fetched so, and the runs that were the control of its
+    /// cost: read for their reports. No run can since the old route went
+    /// (2026-12-18).
     #[serde(default = "fetched_from_media")]
     pub from_media: bool,
 }
@@ -280,7 +282,7 @@ impl Default for Spread {
             announce: s.community_announce,
             holder_spread: false,
             recover_early: s.community_recover_early,
-            from_media: s.community_fetch_from_media,
+            from_media: false,
         }
     }
 }
@@ -293,7 +295,7 @@ impl Spread {
             announce: false,
             holder_spread: false,
             recover_early: false,
-            from_media: SimSettings::default().community_fetch_from_media,
+            from_media: false,
         }
     }
 
@@ -302,7 +304,6 @@ impl Spread {
         SimSettings {
             community_announce: self.announce,
             community_recover_early: self.recover_early,
-            community_fetch_from_media: self.from_media,
             ..settings
         }
     }

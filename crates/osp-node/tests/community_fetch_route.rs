@@ -3,9 +3,9 @@
 //! viewing endpoints, never from its media endpoint, whose binding her
 //! public ID signed: automatic distribution's, which its pulls from that
 //! node share, and for the files she opened, others. What comes is still
-//! its own work: the nodes that sent it are noted as before. With
-//! `SimSettings::community_fetch_from_media`, the control of the
-//! correction's cost, a node fetches from its media endpoint as before.
+//! its own work: the nodes that sent it are noted as before. The old
+//! route, from the media endpoint, was kept as a control of the
+//! correction's cost until 2026-12-18.
 //!
 //! That the node sending sees the viewing endpoint, not the media endpoint,
 //! is the store's test (`a_leased_route_connects_from_a_viewing_endpoint_of_its_kind`).
@@ -116,9 +116,9 @@ async fn mesh(id: &CommunityId, nodes: &[&Node]) {
 
 /// Alice posts a, and Kim's node fetches it on its own through automatic
 /// distribution's viewing endpoint; Alice's node is noted as having sent
-/// it. Dan's node, the control, fetches a from its media endpoint, leasing
-/// nothing. Alice posts b and Kim opens it: her node fetches it through a
-/// viewing endpoint for the files she opened, made for it.
+/// it. Dan's node fetches a the same way. Alice posts b and Kim opens it:
+/// her node fetches it through a viewing endpoint for the files she
+/// opened, made for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn kims_node_fetches_community_files_through_viewing_endpoints_of_their_kind() {
     osp_proto::clock::reset();
@@ -135,11 +135,7 @@ async fn kims_node_fetches_community_files_through_viewing_endpoints_of_their_ki
     };
     let alices = media(&alice).await;
     let kim = start(root, &net, "Kim", SimSettings::default()).await;
-    let control = SimSettings {
-        community_fetch_from_media: true,
-        ..SimSettings::default()
-    };
-    let dan = start(root, &net, "Dan", control).await;
+    let dan = start(root, &net, "Dan", SimSettings::default()).await;
     for n in [&kim, &dan] {
         n.subscribe_community(&id, Some(alices)).await.unwrap();
     }
@@ -159,15 +155,12 @@ async fn kims_node_fetches_community_files_through_viewing_endpoints_of_their_ki
     assert_eq!((r.leased_opened, r.failed), (0, 0), "{r:?}");
     assert_eq!(sent_by(&kim, &a.blob), vec![alices]);
 
-    // 2. Dan's node, the control, fetches it from its media endpoint.
+    // 2. And Dan's: no node fetches from its media endpoint.
     dan.pull_communities().await.unwrap();
     assert!(held(&dan, &a.blob).await, "a didn't come to Dan's node");
     let r = dan.community_diag().since(&d0).route;
-    assert_eq!(
-        (r.asked, r.leased_automatic, r.leased_opened),
-        (0, 0, 0),
-        "{r:?}"
-    );
+    assert!(r.leased_automatic >= 1, "{r:?}");
+    assert_eq!((r.leased_opened, r.failed), (0, 0), "{r:?}");
 
     // 3. Alice posts b, and Kim opens it as its record comes: it comes
     // through a viewing endpoint for the files she opened, made for it.
