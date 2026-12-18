@@ -1228,11 +1228,24 @@ impl Core {
         peer: EndpointId,
         blobs: Vec<BlobHash>,
     ) -> Result<Vec<BlobHash>> {
+        self.ask_have_from(community, peer, blobs, false).await
+    }
+
+    /// `ask_have`, from automatic distribution's viewing endpoint for
+    /// `peer`, or with `opened` from the one for the files the owner opened
+    /// (`Core::ask_community_from`).
+    pub(crate) async fn ask_have_from(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        blobs: Vec<BlobHash>,
+        opened: bool,
+    ) -> Result<Vec<BlobHash>> {
         let req = CommunityRequest::Have {
             community: *community,
             blobs: blobs.clone(),
         };
-        let answer = self.ask_community(peer, &req).await;
+        let answer = self.ask_community_from(peer, &req, opened).await;
         let held: Result<Vec<BlobHash>> = match answer {
             Ok(CommunityResponse::Have { blobs: held }) => {
                 Ok(held.into_iter().filter(|b| blobs.contains(b)).collect())

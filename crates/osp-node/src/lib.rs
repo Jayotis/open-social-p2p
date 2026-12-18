@@ -23,6 +23,7 @@ mod community_file_wait;
 mod community_fill;
 mod community_first_spread;
 mod community_hosting;
+mod community_opened;
 mod community_sponsorship;
 mod community_traffic;
 mod community_vouching;

@@ -4018,6 +4018,16 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         a.notes_kept,
         a.notes_dropped
     );
+    let _ = writeln!(
+        out,
+        "- Files owners opened that only their authors' nodes were known to hold (amended 2026-12-17): {} questions from viewing endpoints for opened files, {} unanswered, naming {} files; {} said held (each a claimed source), {} not; {} rounds with such files and no peer that could be asked.",
+        a.opened_questions,
+        a.opened_failed,
+        a.opened_files_asked,
+        a.opened_held,
+        a.opened_not_held,
+        a.opened_unasked
+    );
     if saved.spread.recover_early {
         let _ = writeln!(
             out,
