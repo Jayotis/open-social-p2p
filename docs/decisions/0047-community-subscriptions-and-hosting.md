@@ -105,16 +105,15 @@ Until the app reads communities (stage 6), only tests and the simulator open fil
 
 ### Tests
 
-`community_opened_have`, on real nodes on the simulated network. Alice, Bob, Dan and Kim are each other's peers. Kim's node knows no holder but Alice's node of a, b and c: it was out of reach while Bob's and Dan's nodes fetched them, and it let them go. Bob's and Dan's nodes let c go too.
-1. **Kim opens a and c.** Her node asks Bob's or Dan's node about both, then the other about c.
+`community_opened_have`, on real nodes on the simulated network. Alice, Bob, Dan and Kim are each other's peers. Each file is posted while Kim's node is out of reach, and Bob's and Dan's nodes fetch it, so hers knows no holder of it but Alice's node. Her node never had the files: one it let go would stay in its store until the store's collector ran, 10 minutes on, and come back without a question.
+1. **Kim opens a and c.** Bob's and Dan's nodes let c go. Her node asks one of them about both, then the other about c.
    - a comes from the one that said yes, and c from Alice's node, in the same round.
    - Alice's node is asked nothing.
    - Neither Bob's nor Dan's node keeps a note of the question. It would, about c, if the question came from Kim's media endpoint.
-2. **Within the hour, Kim opens a, c and b again.**
-   - a comes from the peer that sent it, nothing asked.
-   - Nobody is asked about c, as both peers said they lack it, nor about b, as their turns for the hour are taken.
-   - Alice's node sends c and b.
-3. **An hour on, Kim opens b again.** One peer is asked, and it sends b.
+2. **Within the hour, Kim opens d and f.** Both peers hold d. Bob's node announced f to hers when it fetched it.
+   - f has a known holder, so nobody is asked about it, and Bob's node sends it.
+   - Nobody is asked about d either, as both peers' turns for the hour are taken, and Alice's node sends it.
+3. **An hour on, Kim opens e, which both hold.** One peer is asked, and it sends e.
 
 ## Amendment (2026-12-16): a newcomer's way in
 
