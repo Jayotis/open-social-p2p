@@ -203,20 +203,28 @@ async fn a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_th
 
     // The report's marks, as the logs show them.
     assert!(row(&report, "| Found |").ends_with("| yes |"), "{report}");
+    // A mark with nothing to judge is inconclusive, never met: whether
+    // this small world gave Bob's node a day through the shared endpoint,
+    // or any node a valid voucher, by day 3 is the run's to say.
     let earlier = row(&report, "| Earlier days |");
-    assert!(
-        earlier.contains("| 0 of ") && earlier.ends_with("| yes |"),
-        "{report}"
-    );
+    assert!(earlier.contains("| 0 of "), "{report}");
+    if earlier.contains("| 0 of 0 left |") {
+        assert!(earlier.contains("| inconclusive: "), "{report}");
+    } else {
+        assert!(earlier.ends_with("| yes |"), "{report}");
+    }
     let exclusion = row(&report, "| The exclusion |");
     assert!(
         exclusion.contains("| 0 inside, the block 30.0 days long; after it, the run ended first |"),
         "{report}"
     );
-    assert!(
-        row(&report, "| Vouchers already signed |").ends_with("| yes |"),
-        "{report}"
-    );
+    let vouchers = row(&report, "| Vouchers already signed |");
+    assert!(vouchers.contains("| 0 of "), "{report}");
+    if vouchers.contains("| 0 of 0 verdicts ") {
+        assert!(vouchers.contains("| inconclusive: "), "{report}");
+    } else {
+        assert!(vouchers.ends_with("| yes |"), "{report}");
+    }
     assert!(
         row(&report, "| Other receivers |").contains("| 0 conflicts"),
         "{report}"

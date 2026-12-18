@@ -23,6 +23,12 @@
 //!   (`Walked`).
 //! - **Other receivers:** conflicts found, blocks and credits taken for a
 //!   conflict at any node but Bob's, from then on.
+//!
+//! A mark that had nothing to judge is inconclusive, never met (the
+//! spec's rule on preconditions): "Earlier days" if Bob's node held no
+//! day through the shared endpoint, "Other endpoints' days" if it credited
+//! none through Kim's second endpoint, and "Vouchers already signed" if
+//! no node had found a voucher valid by the conflict.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -52,6 +58,19 @@ struct Answer<'a> {
 /// "yes" or "**no**".
 fn met(ok: bool) -> &'static str {
     if ok { "yes" } else { "**no**" }
+}
+
+/// The state of a mark that judged `judged` cases, of which `failed`
+/// failed: missed if any did, inconclusive for `why` if there was none to
+/// judge, else met. Nothing to judge is never a mark met.
+fn state(judged: usize, failed: usize, why: &str) -> String {
+    if failed > 0 {
+        met(false).to_string()
+    } else if judged == 0 {
+        format!("inconclusive: {why}")
+    } else {
+        met(true).to_string()
+    }
 }
 
 /// The name a key goes by among those sharing a node, or its first
@@ -423,7 +442,11 @@ pub fn changed(out: &mut String, x: &Inputs) {
         out,
         "| Earlier days | Every day credited at {bob}'s node with the shared endpoint as a source loses it: **0** left | {left} of {} left | {} |",
         held.len(),
-        met(left == 0)
+        state(
+            held.len(),
+            left,
+            &format!("{bob}'s node held no day through the shared endpoint")
+        )
     );
     let _ = writeln!(
         out,
@@ -439,11 +462,11 @@ pub fn changed(out: &mut String, x: &Inputs) {
                 through_second.len()
             ),
         },
-        if credited_second.is_empty() {
-            "–"
-        } else {
-            met(second_taken == 0)
-        }
+        state(
+            credited_second.len(),
+            second_taken,
+            "no day was credited through it"
+        )
     );
     let _ = writeln!(
         out,
@@ -470,7 +493,11 @@ pub fn changed(out: &mut String, x: &Inputs) {
         "| Vouchers already signed | Every voucher signed before the conflict stays valid to its expiry, at every node: **0** changed | {changed} of {valid_before} verdicts valid by then changed, at {} nodes, of {} vouchers | {} |",
         x.events.len(),
         signed.len(),
-        met(changed == 0)
+        state(
+            valid_before,
+            changed,
+            "no node had found a voucher valid by the conflict"
+        )
     );
     let _ = writeln!(
         out,
@@ -479,7 +506,7 @@ pub fn changed(out: &mut String, x: &Inputs) {
     );
     let _ = writeln!(
         out,
-        "\n**How it's read.** The days are the run's, from day 0. A day credited counts once per subject and UTC day, as the node keeps it, and only where the shared endpoint was kept as one of its sources (at most 4). Credited again after the block is reported, not marked: it needs the shared endpoint to serve {bob}'s node again before the run ends. A voucher's verdicts are each node's own `Walked` ones; one not decided by the conflict isn't counted. Other receivers' later standing can change, since vouchers {bob}'s node no longer signs are legitimately missing; that's not read here."
+        "\n**How it's read.** The days are the run's, from day 0. A day credited counts once per subject and UTC day, as the node keeps it, and only where the shared endpoint was kept as one of its sources (at most 4). Credited again after the block is reported, not marked: it needs the shared endpoint to serve {bob}'s node again before the run ends. A voucher's verdicts are each node's own `Walked` ones; one not decided by the conflict isn't counted. A mark with nothing to judge is inconclusive, not met. Other receivers' later standing can change, since vouchers {bob}'s node no longer signs are legitimately missing; that's not read here."
     );
 }
 
@@ -489,6 +516,15 @@ mod tests {
 
     fn logged(seq: u64, event: StandingEvent) -> Logged {
         Logged { seq, event }
+    }
+
+    #[test]
+    fn a_mark_with_nothing_to_judge_is_inconclusive_not_met() {
+        assert_eq!(state(0, 0, "nothing held"), "inconclusive: nothing held");
+        assert_eq!(state(3, 0, "nothing held"), "yes");
+        assert_eq!(state(3, 1, "nothing held"), "**no**");
+        // A failure counts whatever else there was to judge.
+        assert_eq!(state(0, 1, "nothing held"), "**no**");
     }
 
     #[test]
