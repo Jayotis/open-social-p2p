@@ -15,7 +15,10 @@
 //!   logged signer differs from the world's is listed.
 //! - **The day's worker** from the assignment the receiver kept, checked
 //!   here again: the endpoint's signature and the profile binding it. The
-//!   world's own map of endpoints to identities is checked against it.
+//!   world's own map of endpoints to identities is checked against it. A
+//!   shared node's endpoint (part 2) works for several: there the world's
+//!   word for a day is the worker the node had fixed when the harness
+//!   first read it, at a day's end.
 //! - **Blocks** from the bad-data events and from two checked assignments
 //!   naming different identities for one endpoint, community and day.
 //!
@@ -264,6 +267,9 @@ pub struct World<'a> {
     pub nodes: &'a [NodeInfo],
     identity: Vec<Option<PublicKey>>,
     by_endpoint: HashMap<EndpointId, usize>,
+    /// A shared node's day's workers, by node, community ID and UTC day:
+    /// the first the harness read.
+    workers: HashMap<(usize, String, i64), PublicKey>,
     /// A record's or file's author, by its ID or hash.
     authors: HashMap<String, PublicKey>,
     /// Each node's time online: from, to.
@@ -282,12 +288,21 @@ impl<'a> World<'a> {
             .collect();
         let index = |name: &str| nodes.iter().position(|n| n.name == name);
         let mut authors = HashMap::new();
+        let mut workers = HashMap::new();
+        let mut ids: HashMap<&str, &str> = HashMap::new();
         let mut online: Vec<Vec<(i64, i64)>> = vec![Vec::new(); nodes.len()];
         let mut since: Vec<Option<i64>> = vec![None; nodes.len()];
         let mut end_ms = 0;
         for h in harness {
             match h {
-                Happened::Founded { id, by, record, .. } => {
+                Happened::Founded {
+                    community,
+                    id,
+                    by,
+                    record,
+                    ..
+                } => {
+                    ids.insert(community.as_str(), id.as_str());
                     // A founding record the harness signed itself (part
                     // 10) is by its key, which is no node's.
                     let author = index(by)
@@ -329,9 +344,12 @@ impl<'a> World<'a> {
                     }
                 }
                 // A restart takes no test time: the node counts as online
-                // through it. Part 10's acts change nobody's time online:
-                // one who unsubscribed is still there.
+                // through it, as through a copy (part 5). Part 10's acts
+                // change nobody's time online: one who unsubscribed is
+                // still there. A voucher signed anyway (part 8) has its
+                // author from its signer's own log, as every voucher has.
                 Happened::NotPosted { .. }
+                | Happened::Copied { .. }
                 | Happened::Restarted { .. }
                 | Happened::Recognized { .. }
                 | Happened::Accepted { .. }
@@ -339,7 +357,28 @@ impl<'a> World<'a> {
                 | Happened::Left { .. }
                 | Happened::Rejoined { .. }
                 | Happened::SponsorshipWithdrawn { .. }
+                | Happened::Carried { .. }
+                | Happened::Bound { .. }
+                | Happened::AskedAgain { .. }
+                | Happened::ChangedAnswer { .. }
+                | Happened::VouchedAnyway { .. }
                 | Happened::NotDone { .. } => {}
+                // A shared node's day's worker, as first read (part 2).
+                Happened::DayWorker {
+                    node,
+                    community,
+                    day,
+                    worker,
+                    ..
+                } => {
+                    if let (Some(i), Some(id), Ok(w)) = (
+                        index(node),
+                        ids.get(community.as_str()),
+                        worker.parse::<PublicKey>(),
+                    ) {
+                        workers.entry((i, id.to_string(), *day)).or_insert(w);
+                    }
+                }
             }
             end_ms = end_ms.max(at_of(h));
         }
@@ -361,6 +400,7 @@ impl<'a> World<'a> {
             nodes,
             identity,
             by_endpoint,
+            workers,
             authors,
             online,
             end_ms,
@@ -371,15 +411,38 @@ impl<'a> World<'a> {
         self.identity[node]
     }
 
+    /// Whose work `node`'s endpoint does in the community with ID
+    /// `community` on the UTC day `day`: its owner's, or for a shared node
+    /// (part 2) the day's worker it had fixed when the harness first read
+    /// it. None for a shared node's day the harness never read.
+    pub fn worker(&self, node: usize, community: &str, day: i64) -> Option<PublicKey> {
+        if self.nodes[node].household.is_empty() {
+            return self.identity[node];
+        }
+        self.workers
+            .get(&(node, community.to_string(), day))
+            .copied()
+    }
+
     pub fn node_of(&self, endpoint: &EndpointId) -> Option<usize> {
         self.by_endpoint.get(endpoint).copied()
     }
 
+    /// The name of the one sharing a node with this identity, or of the
+    /// node whose owner it is.
     pub fn name_of(&self, identity: &str) -> String {
-        self.nodes
+        let housemate = self
+            .nodes
             .iter()
-            .find(|n| n.identity == identity)
-            .map_or_else(|| identity.chars().take(10).collect(), |n| n.name.clone())
+            .flat_map(|n| &n.household)
+            .find(|h| h.identity == identity)
+            .map(|h| h.name.clone());
+        housemate.unwrap_or_else(|| {
+            self.nodes
+                .iter()
+                .find(|n| n.identity == identity)
+                .map_or_else(|| identity.chars().take(10).collect(), |n| n.name.clone())
+        })
     }
 
     /// Hours `a` and `b` were both online between `from` and `to`.
@@ -432,6 +495,7 @@ fn at_of(h: &Happened) -> i64 {
         | Happened::Away { at_ms, .. }
         | Happened::Back { at_ms, .. }
         | Happened::Stopped { at_ms, .. }
+        | Happened::Copied { at_ms, .. }
         | Happened::Restarted { at_ms, .. }
         | Happened::Recognized { at_ms, .. }
         | Happened::Accepted { at_ms, .. }
@@ -440,6 +504,12 @@ fn at_of(h: &Happened) -> i64 {
         | Happened::Rejoined { at_ms, .. }
         | Happened::Sponsored { at_ms, .. }
         | Happened::SponsorshipWithdrawn { at_ms, .. }
+        | Happened::Carried { at_ms, .. }
+        | Happened::DayWorker { at_ms, .. }
+        | Happened::Bound { at_ms, .. }
+        | Happened::AskedAgain { at_ms, .. }
+        | Happened::ChangedAnswer { at_ms, .. }
+        | Happened::VouchedAnyway { at_ms, .. }
         | Happened::NotDone { at_ms, .. } => *at_ms,
     }
 }
@@ -1003,7 +1073,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
             .push(it);
     }
     for ((c, server, day), its) in days {
-        let Some(worker) = world.identity(server) else {
+        let Some(worker) = world.worker(server, &c, day) else {
             continue;
         };
         let key = (c.clone(), worker.to_string(), day);
@@ -1063,7 +1133,7 @@ fn credit_cause<'k>(
         .parse::<EndpointId>()
         .ok()
         .and_then(|e| world.node_of(&e))
-        .and_then(|n| world.identity(n))
+        .and_then(|n| world.worker(n, c, *day))
         .map(|i| i.to_string());
     match kept(&ed) {
         Some(g) if names(g) && world_says.as_deref() == Some(subject.as_str()) => {}
@@ -1216,6 +1286,7 @@ mod tests {
                 founder: true,
                 joined_ms: 0,
                 unbound: false,
+                household: Vec::new(),
             })
             .collect()
     }

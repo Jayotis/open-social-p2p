@@ -70,8 +70,20 @@ use crate::{
         now_ms,
     },
     node::Core,
-    scarcity::FetchWhy,
 };
+
+/// Why a file was planned to be fetched, recorded with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FetchWhy {
+    /// Ordinary distribution (ADR 0047, amended 2026-12-10): a post
+    /// published lately, fetched as its record arrives.
+    New,
+    /// The owner opened it.
+    Opened,
+    /// A newcomer's first fill found few peers hold it; `claimed` is how
+    /// many of those asked said they do.
+    Fill,
+}
 
 /// How long after it's published a post's files count as new (ADR 0047,
 /// amended 2026-12-10): a week, so a post stays in circulation while its
@@ -216,15 +228,6 @@ impl Core {
             // waits (ADR 0047 §4.4, amended 2026-12-07), unless it's here.
             if !ready.is_empty() {
                 let sourcing = self.sourcing(community, &w.blob, &free, &waited, now)?;
-                // With the author's help, a new post's file is picked to
-                // ask its authors' node who holds it, whatever their busy
-                // delays (ADR 0047, amended 2026-12-13, second, part 5).
-                let sourcing =
-                    if sourcing != Sourcing::Now && self.assist_picks(community, &w.blob, now)? {
-                        Sourcing::Now
-                    } else {
-                        sourcing
-                    };
                 if sourcing != Sourcing::Now && self.store.stored_size(&w.blob).await?.is_none() {
                     match sourcing {
                         Sourcing::Waiting => {

@@ -1245,6 +1245,7 @@ mod tests {
                 founder: b <= 3,
                 joined_ms: T0,
                 unbound: false,
+                household: Vec::new(),
             })
             .collect()
     }

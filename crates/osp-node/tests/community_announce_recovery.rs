@@ -32,7 +32,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
     Node::init(&home, &config).unwrap();
     let mut sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_hosting_delay: Duration::ZERO,
         community_announce: true,
         // Recovery as first built, at 30 minutes: peer recovery, on by
         // default since 2026-12-15, has its own test

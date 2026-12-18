@@ -96,6 +96,13 @@ impl std::fmt::Debug for FalseClaims {
     }
 }
 
+/// `SimSettings::serve_only_to`: the places on the simulated network whose
+/// nodes a node answers `ids`, `get` and `have` for, by any of their
+/// endpoints, viewing endpoints among them. Shared with the harness, which
+/// fills it once those nodes have started.
+#[cfg(feature = "sim")]
+pub type ServeOnlyTo = Arc<std::sync::RwLock<Vec<crate::simnet::SimLink>>>;
+
 /// `SimSettings::worker_answer`.
 #[derive(Clone)]
 pub struct WorkerAnswer(pub Arc<WorkerAnswerFn>);
@@ -130,6 +137,10 @@ pub struct SimSettings {
     /// Most nodes a file is fetched from at once, each sending a part of
     /// it. The harness sets 1 to compare with fetching from one at a time.
     pub download_sources: usize,
+    /// How often the store's collector deletes the files nothing keeps any
+    /// more (`store::GC_INTERVAL`). Tests shorten it, to see a file the
+    /// node let go gone from its disk.
+    pub store_gc_every: Duration,
     /// Whether a swarm download tries partners first (ADR 0023). The
     /// harness turns it off to compare with the rules before.
     pub partners_first: bool,
@@ -167,17 +178,14 @@ pub struct SimSettings {
     /// How long things take among machines (ADR 0015's step 3). The
     /// simulator and tests run them faster.
     pub meeting: MeetingTimes,
-    /// How long a viewing endpoint takes new requests, and longest it lives
-    /// (ADR 0024). Tests shorten them.
+    /// How long a viewing endpoint takes new requests (ADR 0024). Tests
+    /// shorten it.
     pub viewing_reuse: Duration,
-    pub viewing_life: Duration,
     /// How often a directory checks again a listed resharer's copy (ADR
     /// 0025). Tests shorten it.
     pub reshare_recheck_every: Duration,
     /// Most hosting reshares of one post a directory lists. Tests lower it.
     pub max_hosting_reshares: usize,
-    /// Most of those from people listed for less than `new_name_for`.
-    pub max_new_name_hosts: usize,
     /// How long someone is listed before a hosting reshare of theirs can be
     /// marked, and how long they count as a new name (ADR 0025). Tests
     /// shorten them.
@@ -189,27 +197,9 @@ pub struct SimSettings {
     /// How often the emerging groups pass runs (ADR 0046 §3.3), and how
     /// long after the node starts the first does. Tests shorten it.
     pub groups_every: Duration,
-    /// Copies of a community's file confirmed elsewhere that the node aims
-    /// for, and longest a copy waits before it's checked again and let go
-    /// (ADR 0047 §4.4, choice 2). The exploratory run (§4.6) varies them;
-    /// tests shorten the wait.
-    pub community_copies: usize,
-    pub community_release_delay: Duration,
-    /// Wanted files a community's plan may hold room for at once, while
-    /// copies are let go for them: 8 as built, as many as copies may wait
-    /// (ADR 0047 §4.4, amended 2026-12-09). Tests and the simulator may set
-    /// fewer.
-    pub community_room_files: usize,
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.
     pub community_disk_floor: u64,
-    /// How long a copy stays after the node told a peer it holds it, or
-    /// after the node started. None by default (ADR 0047 §4.4, amended
-    /// 2026-12-10): every `have` answer naming the copy starts it again, so
-    /// a node asked often could seldom let anything go. Tests of the
-    /// mechanism set 11 minutes, a minute past the 10 in which a peer takes
-    /// "not held" for a lie (ADR 0051).
-    pub community_claim_hold: Duration,
     /// Most whole copies of one community file the node sends an hour, to
     /// nodes other than its owner's followers and devices; past them it
     /// answers busy, so later fetchers copy from the first copies. 0, as
@@ -221,15 +211,6 @@ pub struct SimSettings {
     /// up to 8 copies of one an hour in the node's first hour holding it.
     /// A variant the small worlds try; off, as built.
     pub community_holder_first_spread: bool,
-    /// Whether the node counts copies of its communities' files: the timed
-    /// `have` survey, the estimating checks, fetching the scarcest first and
-    /// the checked, delayed releases (ADR 0047 §4.4 as first built). Off by
-    /// default since ADR 0047's amendment of 2026-12-10: ordinary
-    /// subscribers fetch new posts and let go of what was used least lately
-    /// (`community_distribution`), and counting comes back for preservation
-    /// (stage 9b). Tests of the counting, and the simulator's runs of it,
-    /// turn it on.
-    pub community_counting: bool,
     /// How long after it's published a community post's files count as new,
     /// fetched as their records arrive (ADR 0047, amended 2026-12-10).
     pub community_new_for: Duration,
@@ -251,17 +232,10 @@ pub struct SimSettings {
     /// Starting values the small worlds choose.
     pub community_short_wait: Duration,
     pub community_short_waits: u32,
-    /// A newcomer's first fill (ADR 0047, amended 2026-12-10): how many
-    /// peers are asked about a file before what they said counts. A file
-    /// asked of fewer is unknown, not scarce. 4.6's spec sets it.
-    pub community_fill_peers: usize,
-    /// How much of the node's online time after subscribing its first fill
-    /// may take, at most. 4.6's spec sets it.
+    /// A newcomer's first fill (ADR 0047, amended 2026-12-10): how much of
+    /// the node's online time after subscribing it may take, at most. 4.6's
+    /// spec sets it.
     pub community_fill_for: Duration,
-    /// Whether a subscriber's node sends hosting notifications and asks a
-    /// busy author's node `who_hosts` (ADR 0047, part E). On, as built; off
-    /// for 4.6's control.
-    pub community_hosting_notes: bool,
     /// Whether holders announce new posts' files to some of their peers,
     /// a node that missed every announcement of one recovers a source by
     /// asking, and a new post's file is fetched only from sources known to
@@ -276,28 +250,12 @@ pub struct SimSettings {
     /// 2026-12-15; off for the comparison's controls and for tests of what
     /// the fetch does without it.
     pub community_recover_early: bool,
-    /// The author's help, a variant (ADR 0047, amended 2026-12-13, second,
-    /// part 5): for new posts' files, an author's node checks announced
-    /// copies in order of need and names one checked holder to a node
-    /// about to ask it for the file, never the same name twice to one
-    /// asker in a day; that node asks `who_hosts` first and tells it of its
-    /// copy at once. It needs `community_hosting_notes`. Off, as built;
-    /// the comparison's runs turn it on.
-    pub community_author_assist: bool,
     /// Fetches community files from the node's own media endpoint, as
     /// before the route's correction (ADR 0047, 2026-12-14), rather than
     /// from viewing endpoints: automatic distribution's apart from the
     /// files the owner opened. Only the control of the correction's cost
     /// turns it on.
     pub community_fetch_from_media: bool,
-    /// The longest random wait before a hosting notification goes, after
-    /// the copy is kept, to blur its timing (ADR 0047, part E): an hour.
-    /// Tests set none.
-    pub community_hosting_delay: Duration,
-    /// Which of ADR 0051's exploratory scarcity variants the node runs:
-    /// A, as built, unless the exploratory runs set another. A sim setting
-    /// until the maintainer chooses one.
-    pub scarcity: crate::scarcity::Scarcity,
     /// A partial-file host for the exploratory run (ADR 0047 §4.6): the
     /// node serves only this share of each file's chunks, a fixed random
     /// set of its own, and refuses any request that asks for another. It
@@ -343,6 +301,23 @@ pub struct SimSettings {
     /// founding record when it wasn't asked for. The receiver logs it as
     /// unasked and drops it (ADR 0048 §5.6, the standing event log).
     pub send_unasked: bool,
+    /// Identities whose `fixture_note`s the node takes in any community,
+    /// though the founding record doesn't name them members (ADR 0048
+    /// §5.6, part 7): the circle's newcomers and Sam, who post. It gives
+    /// them no standing, as being named there does. Empty, as built.
+    pub fixture_posters: Vec<iroh::PublicKey>,
+    /// Answer `ids`, `get` and `have` with the owner's own records only,
+    /// and nothing else of a community (§5.6, part 7: Sam, who serves only
+    /// her own posts).
+    pub serve_own_only: bool,
+    /// Answer `ids`, `get` and `have` only from the nodes at these places
+    /// on the simulated network, and any other as a node holding nothing
+    /// (§5.6, part 7: the circle, who serve each other and never a
+    /// member). A node asks from viewing endpoints, which nobody else can
+    /// tie to it, so only the network knows whose they are. None, as
+    /// built: anyone.
+    #[cfg(feature = "sim")]
+    pub serve_only_to: Option<ServeOnlyTo>,
     /// Run a community round every few minutes of real time. `osp-sim`
     /// turns it off to run every round itself, on the test clock.
     pub own_community_rounds: bool,
@@ -373,6 +348,7 @@ impl Default for SimSettings {
             tell_again_after: sync::TELL_AGAIN_AFTER,
             max_hold: sync::MAX_HOLD,
             download_sources: store::MAX_SOURCES,
+            store_gc_every: store::GC_INTERVAL,
             partners_first: true,
             heard_lately: social::HEARD_LATELY,
             new_listings_per_hour: directory::MAX_NEW_LISTINGS_PER_HOUR,
@@ -388,21 +364,14 @@ impl Default for SimSettings {
             greets_back_per_hour: directory::MAX_GREETS_BACK_PER_HOUR,
             meeting: MeetingTimes::default(),
             viewing_reuse: viewing::REUSE_FOR,
-            viewing_life: viewing::MAX_LIFE,
             reshare_recheck_every: directory::RESHARE_RECHECK_EVERY,
             max_hosting_reshares: directory::MAX_HOSTING_RESHARES,
-            max_new_name_hosts: directory::MAX_NEW_NAME_HOSTS,
             hosting_after_listed: directory::HOSTING_AFTER_LISTED,
             new_name_for: directory::NEW_NAME_FOR,
             groups_every: crate::groups::PASS_EVERY,
-            community_copies: crate::community_copies::TARGET_COPIES,
-            community_release_delay: crate::community_copies::RELEASE_DELAY,
-            community_room_files: crate::community_copies::ROOM_FILES,
             community_disk_floor: health::LOW_DISK_BYTES,
-            community_claim_hold: Duration::ZERO,
             community_file_copies_an_hour: 0,
             community_holder_first_spread: false,
-            community_counting: false,
             community_new_for: crate::community_distribution::NEW_FOR,
             community_part_stall: crate::community_distribution::PART_STALL,
             community_cycle_sources: crate::community_file_wait::CYCLE_SOURCES,
@@ -410,15 +379,10 @@ impl Default for SimSettings {
             community_file_wait_cap: crate::community_file_wait::FILE_WAIT_CAP,
             community_short_wait: crate::community_file_wait::SHORT_WAIT,
             community_short_waits: crate::community_file_wait::SHORT_WAITS,
-            community_fill_peers: crate::community_fill::FILL_PEERS,
             community_fill_for: crate::community_fill::FILL_FOR,
-            community_hosting_notes: true,
             community_announce: true,
             community_recover_early: true,
-            community_author_assist: false,
             community_fetch_from_media: false,
-            community_hosting_delay: Duration::from_secs(60 * 60),
-            scarcity: crate::scarcity::Scarcity::A,
             serve_share: None,
             false_claims: None,
             stranger_places: crate::strangers::MAX_CONNECTIONS,
@@ -430,6 +394,10 @@ impl Default for SimSettings {
             worker_answer: None,
             ignore_sponsoring_limits: false,
             send_unasked: false,
+            fixture_posters: Vec::new(),
+            serve_own_only: false,
+            #[cfg(feature = "sim")]
+            serve_only_to: None,
             own_community_rounds: true,
             gather_side_daily: true,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
@@ -637,9 +605,6 @@ pub(crate) struct Core {
     /// The community budget and what the owner is told of it (ADR 0047
     /// §4.4).
     pub community_room: crate::community_copies::Room,
-    /// Hosting notifications (ADR 0047, part E): an author's node's piece
-    /// checks this hour and the names it gave each asker today.
-    pub hosting: crate::community_hosting::HostingState,
     /// Holders' announcements (ADR 0047, amended 2026-12-13): the files
     /// taken this hour by sender, community and node, and the pulls
     /// brought forward.
@@ -845,6 +810,7 @@ impl Node {
         let node_key = keys::load(&home.node_key())?;
         let db = Arc::new(Db::open(&home.db())?);
         db.standing_log().set(sim.record_standing_events);
+        db.set_fixture_posters(sim.fixture_posters.clone());
         // Posts held back from the feed waited for prefetches the last run
         // planned, which are forgotten now: show them.
         db.show_all_held()?;
@@ -962,7 +928,7 @@ impl Node {
             &fetch_from,
             db.clone(),
             &config.storage,
-            store::GC_INTERVAL,
+            sim.store_gc_every,
             sim.download_sources,
         )
         .await?;
@@ -1076,14 +1042,13 @@ impl Node {
             busy: Default::default(),
             introductions: Default::default(),
             hops: tokio::sync::watch::Sender::new(hops),
-            viewing: Viewing::new(sim.viewing_reuse, sim.viewing_life).counting(viewing_traffic),
+            viewing: Viewing::new(sim.viewing_reuse, viewing::MAX_LIFE).counting(viewing_traffic),
             gathering: tokio::sync::Mutex::new(()),
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
-            hosting: Default::default(),
             announce: Default::default(),
             failed_rounds: Default::default(),
             author_turns: Default::default(),

@@ -37,7 +37,7 @@ use super::{Happened, NodeInfo, is_member};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// ADR 0048's settings, as written there.
-const VALID_MS: i64 = 30 * DAY_MS;
+pub(super) const VALID_MS: i64 = 30 * DAY_MS;
 const PERIOD_MS: i64 = 10 * DAY_MS;
 const FOUNDING_MS: i64 = 30 * DAY_MS;
 const STAGGER_DAYS: u64 = 15;
@@ -575,6 +575,7 @@ mod tests {
                 founder: b <= 3,
                 joined_ms: T0,
                 unbound: false,
+                household: Vec::new(),
             })
             .collect()
     }

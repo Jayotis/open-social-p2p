@@ -312,7 +312,6 @@ fn subscription(state: SubscriptionState, catch_up: Option<CatchUp>) -> Communit
         share_bytes: 3_000,
         limit_mb: Some(100),
         files: 4,
-        files_under_target: 1,
         problems: vec!["no peers".into()],
     }
 }

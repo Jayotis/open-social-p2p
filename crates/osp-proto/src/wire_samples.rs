@@ -941,22 +941,6 @@ fn message_samples() -> Vec<Sample> {
             },
         ),
         sent(
-            "Community Hosting",
-            &Cq::Hosting {
-                community: c,
-                blob: blob(2),
-                from: from.clone(),
-            },
-        ),
-        sent(
-            "Community WhoHosts",
-            &Cq::WhoHosts {
-                community: c,
-                blob: blob(2),
-                from: from.clone(),
-            },
-        ),
-        sent(
             "Community Announce",
             &Cq::Announce {
                 community: c,
@@ -1022,13 +1006,6 @@ fn message_samples() -> Vec<Sample> {
             "Community answer Profiles",
             &Cr::Profiles {
                 profiles: vec![profile()],
-            },
-        ),
-        sent("Community answer Hosting", &Cr::Hosting { kept: true }),
-        sent(
-            "Community answer WhoHosts",
-            &Cr::WhoHosts {
-                hosts: vec![endpoint(11)],
             },
         ),
         sent("Community answer Announced", &Cr::Announced),

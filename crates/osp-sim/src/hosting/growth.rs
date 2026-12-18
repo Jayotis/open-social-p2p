@@ -53,7 +53,7 @@ use osp_node::{
     SimSettings,
     community::{
         AskOutcomes, ByReferral, CommunityDecision, CommunityDiag, CommunityTraffic, FetchWhy,
-        LackedSeen, Received, Refusals, RoomSplit, Scarcity, SourceTier,
+        LackedSeen, Received, Refusals, RoomSplit, SourceTier,
     },
     simnet::SimNet,
 };
@@ -96,9 +96,10 @@ pub(super) const FULL_DAY_H: f64 = 24.0 - 1.0 / 60.0;
 pub(super) const TARGET: usize = 3;
 /// A community's potential peers when full (ADR 0047 §4.2).
 const POTENTIAL_FULL: usize = 32;
-/// Distinct causes of unreachable checks of a peer online kept a day; the
-/// rest are counted together.
-const MAX_CAUSES: usize = 32;
+/// What runs write as the files a node's plan held room for: the node's
+/// 8, a setting that went with copy counting. Written still, so runs
+/// compare by the same label.
+const PLAN_ROOM_FILES: usize = 8;
 /// Every this many subscribers, one node's home is measured on disk.
 const DISK_SAMPLE_EVERY: usize = 100;
 /// Sampled fetches an hour, holders tried for each, and the wait for each.
@@ -143,26 +144,13 @@ pub struct Settings {
     /// day's allowances begin at the same hours of every run. None starts
     /// it at the time the run is launched.
     pub clock_start: Option<i64>,
-    /// ADR 0051's variant the nodes run.
-    pub scarcity: Scarcity,
     /// The day by whose start every subscriber has joined: 3 as built; 2
     /// ends the joining a day earlier (ADR 0051, the hour-72 transition).
     pub join_days: i64,
-    /// Files a node's plan may hold room for at once, while copies are let
-    /// go for them: the node's own (8) unless set.
-    pub room_files: usize,
     /// Most whole copies of one file a node sends an hour: the node's own
     /// (none) unless set.
     pub file_copies: usize,
-    /// Whether nodes count copies, as before ADR 0047's amendment of
-    /// 2026-12-10 (stage 9b's counting): on for variants B to E whatever
-    /// this says.
-    pub counting: bool,
-    /// Whether subscribers send hosting notifications and ask a busy
-    /// author `who_hosts` (ADR 0047, part E): off for 4.6's control.
-    pub notifications: bool,
-    /// Whether owners open files (4.6 as amended): off when counting, as
-    /// the runs before it had none.
+    /// Whether owners open files (4.6 as amended).
     pub opens: bool,
     /// Part 8's world and case (`fails`): more authors, and the troll or
     /// Alice's outage.
@@ -257,8 +245,9 @@ impl Media {
 
 /// Holders announce, and its variants (ADR 0047, amended 2026-12-13): the
 /// node's own unless set, for the comparisons. The author's first spread
-/// was one until the maintainer removed it (2026-12-15); runs saved before
-/// say whether they had it, and it's left unread.
+/// was one until the maintainer removed it (2026-12-15), and the author's
+/// help until 2026-12-17; runs saved before say whether they had them, and
+/// it's left unread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spread {
     /// Holders announce new posts' files, and nodes recover missed
@@ -271,12 +260,6 @@ pub struct Spread {
     /// it (2026-12-15); off in runs before it was built.
     #[serde(default)]
     pub recover_early: bool,
-    /// The author's help, a variant (amended 2026-12-13, second, part 5):
-    /// for new posts' files, checks in order of need, `who_hosts` before
-    /// the author's node, one name, and prompt notifications. Off in runs
-    /// before it was built.
-    #[serde(default)]
-    pub author_assist: bool,
     /// Community files fetched from each node's media endpoint, as before
     /// the route's correction (ADR 0047, 2026-12-14): the control of its
     /// cost. Runs saved before it was built fetched so.
@@ -297,7 +280,6 @@ impl Default for Spread {
             announce: s.community_announce,
             holder_spread: s.community_holder_first_spread,
             recover_early: s.community_recover_early,
-            author_assist: s.community_author_assist,
             from_media: s.community_fetch_from_media,
         }
     }
@@ -311,7 +293,6 @@ impl Spread {
             announce: false,
             holder_spread: false,
             recover_early: false,
-            author_assist: false,
             from_media: SimSettings::default().community_fetch_from_media,
         }
     }
@@ -322,7 +303,6 @@ impl Spread {
             community_announce: self.announce,
             community_holder_first_spread: self.holder_spread,
             community_recover_early: self.recover_early,
-            community_author_assist: self.author_assist,
             community_fetch_from_media: self.from_media,
             ..settings
         }
@@ -332,11 +312,10 @@ impl Spread {
     pub fn describe(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "holders announce {}, a holder's own first spread {}, peer recovery {}, the author's help {}; community files fetched from {}",
+            "holders announce {}, a holder's own first spread {}, peer recovery {}; community files fetched from {}",
             on(self.announce),
             on(self.holder_spread),
             on(self.recover_early),
-            on(self.author_assist),
             if self.from_media {
                 "each node's media endpoint"
             } else {
@@ -398,16 +377,6 @@ impl Waits {
 }
 
 impl Settings {
-    /// Whether owners open files.
-    fn opens(&self) -> bool {
-        self.opens && !self.counts()
-    }
-
-    /// Whether the nodes count copies.
-    fn counts(&self) -> bool {
-        self.counting || self.scarcity != Scarcity::A
-    }
-
     /// Subscribers joined by the start of day `d`: a 50th at the start, a
     /// tenth by day 1, three tenths by day 2, all by day `join_days` (3,
     /// unless set otherwise).
@@ -1059,10 +1028,6 @@ pub struct Saved {
     /// amendment of 2026-12-10.
     #[serde(default = "yes")]
     pub counting: bool,
-    /// Whether subscribers sent hosting notifications (part E): none did
-    /// before it was built.
-    #[serde(default)]
-    pub notifications: bool,
     /// The subscribers' copies held at the run's end, by what last counted
     /// as their use (part F).
     #[serde(default)]
@@ -1174,17 +1139,6 @@ fn life_stage(age_ms: i64) -> usize {
     }
 }
 
-/// Checked holders at the author's node, as counted: fewer than 3, then
-/// fewer than 16 (the author's help's `FIRST_CHECKED` and the 16 it may
-/// name a file a day), then 16 or more.
-fn checked_class(checked: usize) -> usize {
-    match checked {
-        0..3 => 0,
-        3..16 => 1,
-        _ => 2,
-    }
-}
-
 /// One post over its life (ADR 0047, the second amendment of 2026-12-13,
 /// what's measured), as the harness saw it. Copies are whole copies to
 /// the run's nodes, the sampling nodes' apart, counted at the end of the
@@ -1197,14 +1151,6 @@ pub struct PostLife {
     pub all: [u32; LIFE_STAGES],
     /// Of its author's node's, those to fetches that knew another holder.
     pub author_known_other: u32,
-    /// Its author's node's copies, and every node's, by the checked holders
-    /// the author's node had then (`checked_class`).
-    pub author_by_checked: [u32; 3],
-    pub all_by_checked: [u32; 3],
-    /// Minutes from the post until its author's node had checked 3 holders'
-    /// copies, and 16, if it did.
-    pub checked_3_min: Option<u32>,
-    pub checked_16_min: Option<u32>,
     /// Minutes from the post to the first round's end at which half, and
     /// 95%, of the subscribers online that had joined before it held it
     /// (its author apart), if one did: part 8's worlds only.
@@ -1256,11 +1202,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: s.decision_record || s.trace,
         record_passed: s.trace,
         own_community_rounds: false,
-        scarcity: s.scarcity,
-        community_counting: s.counts(),
-        community_room_files: s.room_files,
         community_file_copies_an_hour: s.file_copies,
-        community_hosting_notes: s.notifications,
         ..s.spread.apply(s.waits.apply(SimSettings::default()))
     };
     let homes = s.dir.join("homes");
@@ -1321,13 +1263,14 @@ pub async fn run(s: &Settings) -> Result<String> {
         trial_hours: s.trial_hours,
         wait_ms: s.wait.as_millis() as u64,
         decision_record: s.decision_record,
-        scarcity: s.scarcity.to_string(),
+        // The nodes' only rule now: the variants B to E went with copy
+        // counting. Written as before, so runs compare by the same label.
+        scarcity: "a".into(),
         join_days: s.join_days,
-        room_files: s.room_files,
+        room_files: PLAN_ROOM_FILES,
         file_copies: s.file_copies,
-        counting: s.counts(),
-        notifications: s.notifications && !s.counts(),
-        opens: s.opens(),
+        counting: false,
+        opens: s.opens,
         fails: s.fails.map(Seen::new),
         author_quota_mb: if s.fails.is_some() || s.founders.is_some() {
             quota_mb
@@ -1399,11 +1342,8 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut intros = Intros::default();
     // Each node's reachable peers at the last hour's end, by number.
     let mut last_reachable: Vec<Vec<usize>> = Vec::new();
-    let mut follow = Follow::new(s.scarcity != Scarcity::A);
+    let mut follow = Follow::default();
     let mut first_known_seen: HashSet<(usize, usize)> = HashSet::new();
-    // Each file's holders whose copies its author's node checked and
-    // passed, as its decisions tell (`PostLife`).
-    let mut checked: HashMap<usize, HashSet<EndpointId>> = HashMap::new();
     let mut uses = Uses::default();
     let mut open_rng = Rng::new(s.seed ^ OPEN_SEED);
     // The day's opens, by the round of the day they're due in: who opens,
@@ -1486,7 +1426,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         }
         // The day's opens, drawn for every subscriber, joined or not, so the
         // draws don't depend on what happens in the run.
-        if hh == 0 && s.opens() {
+        if hh == 0 && s.opens {
             opens_due.clear();
             for n in 1..=s.subscribers {
                 for k in 0..OPENS_RECENT + OPENS_OLDER {
@@ -1776,35 +1716,6 @@ pub async fn run(s: &Settings) -> Result<String> {
             }
             for (by, p) in peers.iter().enumerate() {
                 for d in p.node.take_community_decisions() {
-                    // A holder's copy checked by the file's author's node.
-                    if let CommunityDecision::AnnouncerChecked {
-                        blob,
-                        announcer,
-                        passed: Some(passed),
-                        at_ms,
-                        ..
-                    } = &d
-                        && let Some(&f) = by_blob.get(blob)
-                        && by == saved.files[f].author
-                    {
-                        let set = checked.entry(f).or_default();
-                        if *passed {
-                            set.insert(*announcer);
-                        } else {
-                            set.remove(announcer);
-                        }
-                        let n = set.len();
-                        let posted = saved.files[f].posted_ms;
-                        let life = saved.post_life.entry(f).or_default();
-                        if n >= 3 {
-                            life.checked_3_min
-                                .get_or_insert(minutes_between(posted, *at_ms));
-                        }
-                        if n >= 16 {
-                            life.checked_16_min
-                                .get_or_insert(minutes_between(posted, *at_ms));
-                        }
-                    }
                     if let CommunityDecision::Fetch { blob, copies, .. } = &d
                         && let Some(&f) = by_blob.get(blob)
                     {
@@ -1836,9 +1747,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                             format!("{tier:?}"),
                         ));
                     }
-                    follow.decision(by, hour, &d, &by_blob, &saved.files, || {
-                        p.node.community_lacked(&community)
-                    })?;
+                    follow.decision(by, hour, &d, &by_blob);
                     uses.note(&d, by, &index, &mut decisions);
                     if let Some(seen) = saved.fails.as_mut() {
                         seen.decision(by, &d, &by_blob, t0);
@@ -1852,7 +1761,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                         serde_json::to_writer(&mut *out, &l)?;
                         out.write_all(b"\n")?;
                     }
-                    tally(&mut decisions, d, &index, &peers);
+                    tally(&mut decisions, d);
                 }
                 for (from, taken) in p.node.take_community_introductions() {
                     let newcomer = index
@@ -1880,14 +1789,11 @@ pub async fn run(s: &Settings) -> Result<String> {
                     let age_ms = osp_proto::clock::now_ms() - file.posted_ms;
                     {
                         let by_author = n == file.author;
-                        let class = checked_class(checked.get(&f).map_or(0, HashSet::len));
                         let stage = life_stage(age_ms);
                         let life = saved.post_life.entry(f).or_default();
                         life.all[stage] += 1;
-                        life.all_by_checked[class] += 1;
                         if by_author {
                             life.author[stage] += 1;
-                            life.author_by_checked[class] += 1;
                             life.author_known_other += u32::from(s.known_others > 0);
                         }
                     }
@@ -2084,11 +1990,13 @@ pub async fn run(s: &Settings) -> Result<String> {
         // each node online's check allowance, its estimate of each file it
         // lacks against the file's holders online, and whether it
         // introduces itself. They change nothing a node does.
+        // No node makes estimating checks since copy counting went: each
+        // has spent none of the day's, written so the hours read as before.
         let mut checks_today = Vec::new();
         let mut estimate = Estimates::default();
         let (mut introducing, mut introducing_settled) = (0, 0);
         for (n, p) in peers.iter().enumerate().filter(|(_, p)| p.online()) {
-            checks_today.push(p.node.community_checks_today()?);
+            checks_today.push((0, 0));
             let confirmed: HashMap<usize, usize> = p
                 .node
                 .community_confirmed_copies(&community)?
@@ -2622,70 +2530,16 @@ fn add(a: &CommunityTraffic, b: &CommunityTraffic) -> CommunityTraffic {
 
 /// A node's community upload: everything it sent for the community.
 fn upload(t: &CommunityTraffic) -> u64 {
-    t.record_bytes
-        + t.have_bytes
-        + t.media_bytes
-        + t.check_bytes
-        + t.profile_bytes
-        + t.hosting_bytes
+    t.record_bytes + t.have_bytes + t.media_bytes + t.check_bytes + t.profile_bytes
 }
 
-fn tally(
-    d: &mut Decisions,
-    decision: CommunityDecision,
-    index: &HashMap<EndpointId, usize>,
-    peers: &[Peer],
-) {
+/// Counts one of a node's decisions. The estimating checks, the copies
+/// picked to go and those let go after checks went with copy counting:
+/// their counts stay in `Decisions`, empty, for the runs saved with them.
+fn tally(d: &mut Decisions, decision: CommunityDecision) {
     match decision {
         CommunityDecision::Have { .. } => d.haves += 1,
-        CommunityDecision::Check {
-            peer,
-            failed,
-            stopped,
-            cause,
-            closed,
-            ..
-        } => {
-            d.checks += 1;
-            if failed.is_some() {
-                d.checks_failed += 1;
-            }
-            let online = index.get(&peer).is_some_and(|&n| peers[n].online());
-            // Every unreachable check of a peer online, however it
-            // stopped: by where, below. (Named `timed_out` when it was
-            // thought to count timeouts.)
-            if online && failed.as_deref() == Some("Unreachable") {
-                d.checks_timed_out_online += 1;
-            }
-            if let Some(stopped) = stopped {
-                let by = if online {
-                    &mut d.checks_online_stopped
-                } else {
-                    &mut d.checks_away_stopped
-                };
-                *by.entry(stopped).or_default() += 1;
-            }
-            if let Some(closed) = closed {
-                let by = if online {
-                    &mut d.checks_online_closed
-                } else {
-                    &mut d.checks_away_closed
-                };
-                *by.entry(closed).or_default() += 1;
-            }
-            if let (true, Some(cause)) = (online, cause) {
-                let cause: String = cause.chars().take(80).collect();
-                let causes = &mut d.checks_online_causes;
-                if causes.len() < MAX_CAUSES || causes.contains_key(&cause) {
-                    *causes.entry(cause).or_default() += 1;
-                } else {
-                    *causes.entry("(others)".into()).or_default() += 1;
-                }
-            }
-        }
         CommunityDecision::Fetch { .. } => d.fetches += 1,
-        CommunityDecision::Pick { .. } => d.picks += 1,
-        CommunityDecision::Retire { went: true, .. } => d.retired += 1,
         CommunityDecision::AtOnce { .. } => d.at_once += 1,
         CommunityDecision::Attempt { outcome, .. } => {
             d.attempts += 1;
@@ -2837,12 +2691,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     if !saved.counting {
         let _ = writeln!(
             out,
-            "Hosting notifications: {}. Owners open files: {}.\n",
-            if saved.notifications {
-                "sent"
-            } else {
-                "none (the control)"
-            },
+            "Owners open files: {}.\n",
             if saved.opens {
                 format!(
                     "{OPENS_RECENT} posted in the last {RECENT_HOURS} hours and {OPENS_OLDER} older, a subscriber online a day"
@@ -3150,11 +2999,11 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
     let _ = writeln!(out, "\n## Cost\n");
     let _ = writeln!(
         out,
-        "| Day | Nodes | Records (MiB) | Files (MiB) | `have` (MiB, answers) | Piece checks (MiB, requests) | Profiles (MiB) | Hosting notifications (MiB) | Relay (MiB) | Process peak memory (GiB) | Mean home on disk (MiB) |"
+        "| Day | Nodes | Records (MiB) | Files (MiB) | `have` (MiB, answers) | Piece checks (MiB, requests) | Profiles (MiB) | Relay (MiB) | Process peak memory (GiB) | Mean home on disk (MiB) |"
     );
     let _ = writeln!(
         out,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
     let mib = |b: u64| b as f64 / (1 << 20) as f64;
     let mut relayed_before = 0;
@@ -3165,7 +3014,7 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             .fold(CommunityTraffic::default(), |a, b| add(&a, b));
         let _ = writeln!(
             out,
-            "| {} | {} | {:.1} | {:.1} | {:.2}, {} | {:.2}, {} | {:.2} | {:.2} | {:.1} | {:.2} | {:.1} |",
+            "| {} | {} | {:.1} | {:.1} | {:.2}, {} | {:.2}, {} | {:.2} | {:.1} | {:.2} | {:.1} |",
             d.day,
             d.nodes,
             mib(all.record_bytes),
@@ -3175,7 +3024,6 @@ pub fn report(saved: &Saved, hours: &[Hour]) -> String {
             mib(all.check_bytes),
             all.checks,
             mib(all.profile_bytes),
-            mib(all.hosting_bytes),
             mib(d.relayed_bytes - relayed_before),
             d.peak_memory as f64 / (1u64 << 30) as f64,
             mib(d.disk_mean),
@@ -3651,12 +3499,10 @@ pub fn day_costs(saved: &Saved, hours: &[Hour]) -> Vec<DayCost> {
                 sources_asked: d.decisions.attempts as u64,
                 connects: sent.connects,
                 connects_failed: sent.connects_failed,
-                community_connections: [
-                    c.pull, c.have, c.referral, c.profile, c.hosting, c.announce,
-                ]
-                .iter()
-                .map(|k| k.attempts)
-                .sum(),
+                community_connections: [c.pull, c.have, c.referral, c.profile, c.announce]
+                    .iter()
+                    .map(|k| k.attempts)
+                    .sum(),
                 packets: n.packets.saturating_sub(net_before.packets),
                 to_away: n.to_away.saturating_sub(net_before.to_away),
                 bytes: n.bytes.saturating_sub(net_before.bytes),
@@ -3874,6 +3720,7 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
             d.no_room
         );
     }
+    opened_senders(out, days);
     let all = days
         .values()
         .fold(CommunityDiag::default(), |a, c| a.plus(c));
@@ -3918,47 +3765,58 @@ fn distribution_table(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
         a.unreachable,
         p.stale
     );
-    let h = all.hosting;
-    let n = all.selection.named;
+}
+
+/// Who sent the files owners opened, by day (ADR 0047, amended
+/// 2026-12-17): counted at each download, so the consolidation validation
+/// reads the authors' part of them directly, not from posts' ages. A run
+/// from before the count says so.
+fn opened_senders(out: &mut String, days: &BTreeMap<i64, CommunityDiag>) {
+    let came =
+        |c: &CommunityDiag| c.distribution.opened_from_authors + c.distribution.opened_from_others;
+    if days.values().all(|c| came(c) == 0) {
+        if days.values().any(|c| c.distribution.opened_done > 0) {
+            let _ = writeln!(
+                out,
+                "\nWho sent the files owners opened: not counted in this run (counted from 2026-12-17)."
+            );
+        }
+        return;
+    }
     let _ = writeln!(
         out,
-        "- Hosting notifications (ADR 0047, part E). Sent by subscribers: {} queued ({} dropped as the queue was full), {} sent, {} answered, {} kept by the author's node, {} tried again; dropped as no longer held {}, with no author's profile in time {}, after the last try {}; {} waits for a profile. At the author's node: {} received, {} given nothing as not from a bound media endpoint and {} as not the owner's file; {} announcers new and {} announced again; piece checks {} passed, {} failed, {} deferred; {} announcements expired, {} of them never checked. `who_hosts`: {} made due by a busy author, {} asked, {} answered with {} names, {} failed; the author's node answered {} with {} names, {} refused, {} names held back by the day's limits. Named hosts offered as sources {} times; {} attempts sent {} files, {} no longer held it, {} couldn't be reached, {} busy.",
-        h.queued,
-        h.queue_full,
-        h.sent,
-        h.answered,
-        h.kept,
-        h.retried,
-        h.not_held,
-        h.no_profile,
-        h.out_of_tries,
-        h.profile_waits,
-        h.received,
-        h.unbound,
-        h.not_own,
-        h.announcers_new,
-        h.announcers_renewed,
-        h.checks_passed,
-        h.checks_failed,
-        h.checks_deferred,
-        h.expired,
-        h.expired_unchecked,
-        h.who_hosts_due,
-        h.who_hosts_asked,
-        h.who_hosts_answered,
-        h.names_received,
-        h.who_hosts_failed,
-        h.who_hosts_served,
-        h.names_given,
-        h.who_hosts_refused,
-        h.names_held_back,
-        all.selection.offered_named,
-        super::selection::attempts(&n),
-        n.completed,
-        n.not_hosting,
-        n.unreachable,
-        n.busy
+        "\nWho sent the files owners opened, counted at each download: the files that came whose last bytes one of their authors' nodes sent, and those another node's did, with the MB each sent of them.\n"
     );
+    let _ = writeln!(
+        out,
+        "| Day | Came | From their authors' nodes | From other nodes | Authors' nodes' share | MB from authors' nodes / others |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    let row = |out: &mut String, label: &str, c: &CommunityDiag| {
+        let d = &c.distribution;
+        let n = came(c);
+        let share = if n == 0 {
+            "–".to_string()
+        } else {
+            format!("{:.0}%", 100.0 * d.opened_from_authors as f64 / n as f64)
+        };
+        let _ = writeln!(
+            out,
+            "| {label} | {n} | {} | {} | {share} | {:.0} / {:.0} |",
+            d.opened_from_authors,
+            d.opened_from_others,
+            mb(d.opened_author_bytes),
+            mb(d.opened_other_bytes)
+        );
+    };
+    for (day, c) in days {
+        row(out, &day.to_string(), c);
+    }
+    let all = days
+        .values()
+        .fold(CommunityDiag::default(), |a, c| a.plus(c));
+    row(out, "All", &all);
 }
 
 /// Holders announce and its variants (ADR 0047, amended 2026-12-13): what
@@ -4018,44 +3876,22 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         a.notes_kept,
         a.notes_dropped
     );
+    let _ = writeln!(
+        out,
+        "- Files owners opened that only their authors' nodes were known to hold (amended 2026-12-17): {} questions from viewing endpoints for opened files, {} unanswered, naming {} files; {} said held (each a claimed source), {} not; {} rounds with such files and no peer that could be asked, and {} whose time for these questions ran out with files still to ask about.",
+        a.opened_questions,
+        a.opened_failed,
+        a.opened_files_asked,
+        a.opened_held,
+        a.opened_not_held,
+        a.opened_unasked,
+        a.opened_out_of_time
+    );
     if saved.spread.recover_early {
         let _ = writeln!(
             out,
             "- Peer recovery (amended 2026-12-13, second, part 4): {} of the questions named a file brought forward, {} such files in all; {} of them said held.",
             a.recovery_early, a.recovery_early_files, a.recovery_early_held
-        );
-    }
-    if saved.spread.author_assist {
-        let x = all.assist;
-        let n = all.selection.named;
-        let _ = writeln!(
-            out,
-            "- The author's help (amended 2026-12-13, second, part 5). At authors' nodes: piece checks of new posts' files' copies {} with fewer than 3 checked holders, {} with fewer than 16, {} of others; `who_hosts` about new posts' files answered {}: {} with no checked holder, {} naming one ({} another than the asker had been named that day), {} naming nobody as every one of the day's set had been named to the asker, {} as the day's record was full. At the nodes about to ask an author's node for a file: {} asked first, {} answered ({} naming nobody) with {} names, {} failed; not asked: {} as the file's 2 a day were used, {} as one went less than a round ago, {} past the round's 4, {} as recovery hadn't asked about the file yet. Named hosts offered as sources {} times (part E's names too); {} attempts sent {} files, {} no longer held it, {} couldn't be reached, {} busy. Notifications queued to go at once: {}.",
-            x.checks_first,
-            x.checks_more,
-            x.checks_rest,
-            x.served,
-            x.none_checked,
-            x.named,
-            x.named_another,
-            x.none_left,
-            x.record_full,
-            x.asked,
-            x.answered,
-            x.answered_empty,
-            x.names_received,
-            x.failed,
-            x.day_used,
-            x.same_round,
-            x.round_full,
-            x.waits_recovery,
-            all.selection.offered_named,
-            super::selection::attempts(&n),
-            n.completed,
-            n.not_hosting,
-            n.unreachable,
-            n.busy,
-            x.prompt_notes
         );
     }
     let sent = |t: fn(&Hour) -> &CommunityTraffic| {
@@ -4158,8 +3994,7 @@ fn refusals_line(out: &mut String, whose: &str, r: &Refusals, connections: Optio
 
 /// Each post over its life (ADR 0047, the second amendment of 2026-12-13,
 /// what's measured): its author's node's part of its copies at each stage
-/// of its life, and with the author's help by the holders it had checked;
-/// the copies to fetches that knew another holder; and how soon it reached
+/// of its life; the copies to fetches that knew another holder; and how soon it reached
 /// half, and 95%, of the subscribers. Over the posts with a day left in
 /// the run, Alice's apart from the other authors'.
 fn post_life_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
@@ -4223,43 +4058,6 @@ fn post_life_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
             part(author[3], all[3]),
             part(known, total)
         );
-    }
-    // With the author's help: by the holders its node had checked then.
-    if saved
-        .post_life
-        .values()
-        .any(|l| l.checked_3_min.is_some() || l.all_by_checked[1..].iter().any(|&c| c > 0))
-    {
-        let _ = writeln!(
-            out,
-            "\nWith the author's help, the same copies by the holders' copies its author's node had checked and passed when they came in; and the minutes from the post until it had 3, and 16, median and 90th percentile, with the posts that never had them.\n"
-        );
-        let _ = writeln!(
-            out,
-            "| Posts | Fewer than 3 checked | 3 to 15 | 16 or more | To 3 checked | To 16 checked |"
-        );
-        let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
-        for (name, posts) in &groups {
-            let lives = lives(posts);
-            let mut author = [0u32; 3];
-            let mut all = [0u32; 3];
-            for l in &lives {
-                for i in 0..3 {
-                    author[i] += l.author_by_checked[i];
-                    all[i] += l.all_by_checked[i];
-                }
-            }
-            let _ = writeln!(
-                out,
-                "| {name}, {} | {} | {} | {} | {} | {} |",
-                posts.len(),
-                part(author[0], all[0]),
-                part(author[1], all[1]),
-                part(author[2], all[2]),
-                minutes_quantiles(lives.iter().map(|l| l.checked_3_min)),
-                minutes_quantiles(lives.iter().map(|l| l.checked_16_min))
-            );
-        }
     }
     // Part 8's worlds: how soon each post reached the subscribers.
     if saved.fails.is_some() {
@@ -4615,17 +4413,15 @@ fn failures_section(
     let f = all.failures;
     let _ = writeln!(
         out,
-        "\n- The growing wait: {} first waits (2 h), {} second (4 h), {} third or later (8 h), {} words while waiting. Waits ended early by a claim {}, a checked piece {}, the author's node naming the source {}, the author back {}. Failed files put back in place by a claim {}, by a name {}; {} rounds had failed files waiting, {} of them the guard's, {} with no failed file it could pick; {} failed files picked in their place. Recovered: {}, the longest {:.1} h after its first failure.",
+        "\n- The growing wait: {} first waits (2 h), {} second (4 h), {} third or later (8 h), {} words while waiting. Waits ended early by a claim {}, a checked piece {}, the author back {}. Failed files put back in place by a claim {}; {} rounds had failed files waiting, {} of them the guard's, {} with no failed file it could pick; {} failed files picked in their place. Recovered: {}, the longest {:.1} h after its first failure.",
         f.waits_first,
         f.waits_second,
         f.waits_longest,
         f.waits_again,
         f.ended_claim,
         f.ended_confirmed,
-        f.ended_named,
         f.ended_author_back,
         f.lifted_claim,
-        f.lifted_named,
         f.rounds_waiting,
         f.guard_rounds,
         f.guard_none,
@@ -4661,8 +4457,7 @@ fn states_kept(saved: &Saved) -> bool {
 
 /// The headline numbers for `compare`.
 fn key(saved: &Saved, hours: &[Hour]) -> Key {
-    let variant: Scarcity = saved.scarcity.parse().unwrap_or_default();
-    let mut label = label(variant, saved.seed);
+    let mut label = label(&saved.scarcity, saved.seed);
     if saved.join_days != 3 {
         label.push_str(&format!(", joined by day {}", saved.join_days));
     }
@@ -4674,9 +4469,6 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
     }
     if !saved.counting {
         label.push_str(", no counting");
-        if !saved.notifications {
-            label.push_str(", no hosting notifications");
-        }
         let s = saved.spread;
         if s.announce {
             label.push_str(", announcing");
@@ -4911,12 +4703,8 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         decision_record: true,
         perf_hours: Vec::new(),
         clock_start: None,
-        scarcity: Scarcity::A,
         join_days: saved.join_days,
-        room_files: saved.room_files,
         file_copies: saved.file_copies,
-        counting: saved.counting,
-        notifications: saved.notifications,
         opens: saved.opens,
         fails: None,
         founders: None,
@@ -4951,12 +4739,8 @@ mod tests {
             decision_record: true,
             perf_hours: Vec::new(),
             clock_start: None,
-            scarcity: Scarcity::A,
             join_days,
-            room_files: 1,
             file_copies: 0,
-            counting: false,
-            notifications: true,
             opens: true,
             fails: None,
             founders: None,

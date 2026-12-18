@@ -25,14 +25,13 @@ fn home(root: &Path, name: &str) -> PathBuf {
     root.join(name.to_lowercase())
 }
 
-/// A node aiming for 5 confirmed copies elsewhere.
+/// A node on the simulated network, with announcing off.
 async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     let mut config = Config::local_test(name);
     config.endpoints.enabled = true;
     Node::init(&home(root, name), &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_copies: 5,
         // What this file tests came before ADR 0047's 2026-12-13 amendment,
         // and its fixtures count on peers asked at random for new posts' files.
         community_announce: false,

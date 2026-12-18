@@ -1920,10 +1920,6 @@ pub struct CommunitySubscription {
     /// Files its live records use that this node holds.
     #[serde(default)]
     pub files: u64,
-    /// Files its live records use with fewer copies confirmed elsewhere
-    /// than the target.
-    #[serde(default)]
-    pub files_under_target: u64,
     /// What the owner should know about it, in plain words.
     #[serde(default)]
     pub problems: Vec<String>,

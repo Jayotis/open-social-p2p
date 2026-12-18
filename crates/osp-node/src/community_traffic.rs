@@ -1,11 +1,10 @@
 //! What a node has sent for communities since it started, by kind: records
-//! and their lists, `have` answers, authors' profiles, hosting
-//! notifications and their answers, whole files and other parts of files,
-//! and piece checks (ADR 0047 §4.6). In memory only; the measured run reads
-//! it (`Node::community_traffic`) to tell whose upload a community leans on.
-//! Answers and notifications are counted at their encoded size, files at
-//! the payload sent. With them, what the node's fetches cost in
-//! connections: those opened, and those it couldn't make. And, a
+//! and their lists, `have` answers, authors' profiles, whole files and
+//! other parts of files, and piece checks (ADR 0047 §4.6). In memory only;
+//! the measured run reads it (`Node::community_traffic`) to tell whose
+//! upload a community leans on. Answers are counted at their encoded
+//! size, files at the payload sent. With them, what the node's fetches cost
+//! in connections: those opened, and those it couldn't make. And, a
 //! diagnostic, why the node's server refused files as busy and what it had
 //! free then (`Refusals`).
 
@@ -35,10 +34,6 @@ pub struct CommunityTraffic {
     /// `profiles` answers (ADR 0047 item 5, part D): bytes.
     #[serde(default)]
     pub profile_bytes: u64,
-    /// Hosting notifications sent, and `hosting` and `who_hosts` answers
-    /// (part E): bytes.
-    #[serde(default)]
-    pub hosting_bytes: u64,
     /// Connections the node's downloads opened, whatever for, from its own
     /// endpoints or its viewing endpoints (a pool's connection kept from
     /// before isn't counted again), and attempts that couldn't connect: out
@@ -231,7 +226,6 @@ impl CommunityTraffic {
             check_bytes: self.check_bytes.saturating_sub(earlier.check_bytes),
             checks: self.checks.saturating_sub(earlier.checks),
             profile_bytes: self.profile_bytes.saturating_sub(earlier.profile_bytes),
-            hosting_bytes: self.hosting_bytes.saturating_sub(earlier.hosting_bytes),
             connects: self.connects.saturating_sub(earlier.connects),
             connects_failed: self.connects_failed.saturating_sub(earlier.connects_failed),
             holder_spread_taken: self
@@ -257,7 +251,6 @@ impl CommunityTraffic {
             check_bytes: self.check_bytes + other.check_bytes,
             checks: self.checks + other.checks,
             profile_bytes: self.profile_bytes + other.profile_bytes,
-            hosting_bytes: self.hosting_bytes + other.hosting_bytes,
             connects: self.connects + other.connects,
             connects_failed: self.connects_failed + other.connects_failed,
             holder_spread_taken: self.holder_spread_taken + other.holder_spread_taken,
@@ -281,7 +274,6 @@ pub(crate) struct Counters {
     check_bytes: AtomicU64,
     checks: AtomicU64,
     profile_bytes: AtomicU64,
-    hosting_bytes: AtomicU64,
     connects: AtomicU64,
     connects_failed: AtomicU64,
     holder_spread: [AtomicU64; 2],
@@ -321,10 +313,6 @@ impl Counters {
 
     pub(crate) fn profiles(&self, bytes: usize) {
         self.profile_bytes.fetch_add(bytes as u64, Relaxed);
-    }
-
-    pub(crate) fn hosting(&self, bytes: usize) {
-        self.hosting_bytes.fetch_add(bytes as u64, Relaxed);
     }
 
     /// A download opened a connection.
@@ -381,7 +369,6 @@ impl Counters {
             check_bytes: self.check_bytes.load(Relaxed),
             checks: self.checks.load(Relaxed),
             profile_bytes: self.profile_bytes.load(Relaxed),
-            hosting_bytes: self.hosting_bytes.load(Relaxed),
             connects: self.connects.load(Relaxed),
             connects_failed: self.connects_failed.load(Relaxed),
             holder_spread_taken: self.holder_spread[HolderSpread::Taken as usize].load(Relaxed),
@@ -408,7 +395,6 @@ mod tests {
         c.blob(Sent::Community { whole: false }, 2048);
         c.blob(Sent::Other, 100);
         c.profiles(300);
-        c.hosting(200);
         c.connected();
         c.connect_failed();
         c.holder_spread(HolderSpread::Taken);
@@ -427,7 +413,6 @@ mod tests {
                 check_bytes: 1024,
                 checks: 1,
                 profile_bytes: 300,
-                hosting_bytes: 200,
                 connects: 1,
                 connects_failed: 1,
                 holder_spread_taken: 1,

@@ -412,6 +412,17 @@ impl SimLink {
         })
     }
 
+    /// Whether endpoint `id` goes through this place's connection: one of
+    /// its node's own endpoints, a viewing endpoint among them, while it's
+    /// open. For `osp-sim`, which has a node serve only some nodes
+    /// (`SimSettings::serve_only_to`).
+    pub fn carries(&self, id: &EndpointId) -> bool {
+        self.net
+            .net
+            .port(id)
+            .is_some_and(|port| Arc::ptr_eq(&port.line, &self.line))
+    }
+
     /// Finds the nodes on the network by their IDs
     /// (`Builder::address_lookup`). An endpoint's own address
     /// (`Endpoint::addr`) lists only relays and IP addresses, so what a node
