@@ -304,7 +304,7 @@ impl Db {
                 |r| r.get(0),
             )?
             .collect::<rusqlite::Result<_>>()?;
-        ids.into_iter().map(|id| Ok(id.parse()?)).collect()
+        ids.into_iter().map(|id| id.parse()).collect()
     }
 
     /// One batch of walking `community`'s undecided vouchers, oldest first,
