@@ -429,7 +429,7 @@ Report: `docs/testing/p12-threads.md`. Its marks are written after exploratory s
 | 7 | The stage 4.6 distribution marks and ADR 0028's reply tests, unchanged |
 | 8 | A visitor's reads leave no public identity on any node's records |
 
-Measured alongside: bytes a new reply and a reaction cost each node, how long a reply takes to reach 95% of subscribers, the pending table under missing parents, essential bytes before and after (the aim is: the same), and how many days a newcomer's node takes to earn its first voucher, in a busy community and in a quiet one where members' nodes lack little.
+Measured alongside: bytes a new reply and a reaction cost each node, how long a reply takes to reach 95% of subscribers, the pending table under missing parents, essential bytes before and after (the aim is: the same), and how many days a newcomer's node takes to earn its first voucher, in a busy community and in a quiet one where members' nodes lack little. A first figure is carried in from stage 4.6 (the maintainer, 2026-12-17). In its last run at 1,000 subscribers, a busy community over 6 days, 13 of the 997 subscribers besides the founding members held a valid voucher at the end ([the report](../testing/p12-hosting.md#4-valid-vouchers)). Who may get a voucher doesn't change.
 
 ### 6.6 The app
 

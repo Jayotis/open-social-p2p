@@ -1744,6 +1744,47 @@ These are the vouchers Alice's node had found valid as it walked them. Another n
 
 A pair is a file posted from day 2 on, together with a subscriber that had joined before it was posted. Each pair counts once, at the furthest step it reached by the run's end. "Held" means the subscriber held the file at the end of some hour. That's not copies held at once: at the end, subscribers held 40,000 copies of the 120 files, 40 each. The results above now say so.
 
+#### The maintainer's decisions (2026-12-17)
+
+The maintainer accepted these answers the same day. Every mark and every miss stays as it was. Stage 4.6's acceptance waits on the final reports and on the correction in item 1. The broader distribution architecture isn't reopened.
+
+1. **Alice's upload: a targeted correction.** When an owner opens a file and no usable source but the author's node is known, the node first asks a few established peers in the community whether they hold it. It uses the bounded `have` question that already exists, from the viewing endpoint kept for opened files.
+   - Nothing new in the protocol, no hosting notifications, no lasting record of holders, no longer life for announcements.
+   - The bounds and the fall back to the author stay.
+   - The maintainer sees the change and its tests before it's merged. It's validated in the consolidation's planned validation, not in another run at 1,000.
+2. **The two late posts: a named exception, storage turnover.** No change to what's kept or let go.
+3. **The newcomers: a small reproduction.** It mustn't relax the rule that a peer counts only once it has served checked records, or make up work. If no defect is found, it's an outstanding limitation. [Below](#a-newcomer-whose-first-try-failed-2026-12-17).
+4. **Standing: carried forward.** The first vouchers, 13 of the 997 subscribers besides the founding members, go into [stage 5.6](p12-standing.md#whats-reported) and stage 6's review of participation ([ADR 0049, 6.5](../decisions/0049-community-threads-and-replies.md#65-the-measured-run)). Who may get a voucher doesn't change.
+5. **The rest goes on:** the harness work and the runs already scheduled.
+
+#### A newcomer whose first try failed (2026-12-17)
+
+The maintainer's third decision asked for a small reproduction of a newcomer whose introduction was taken and whose asks for referrals stayed empty. A node test on the simulated network, `community_newcomer_failed_try`, reproduces it by the rules as they stand.
+
+**What the test does.** Alice's node has reached 4 early subscribers. Kim and Jimmy join through her at midday, and her node takes both introductions. Kim's node is cut off for the few seconds of Alice's next round, so her node's first try of Kim fails. It then tries Jimmy, who serves it. Then the hours go by, a post an hour.
+
+| | Jimmy: the first try worked | Kim: the first try failed |
+| --- | --- | --- |
+| Alice's node counts them reachable | In its next round | A day later, at its next try |
+| Their asks for referrals before that | 1, at joining, empty | 14, all empty: 7 on her first UTC day and 7 after midnight |
+| First referrals | At his next ask, an hour after joining | At her first ask after the second midnight, about 36 hours after joining: her 7 asks for that day were spent before Alice's node reached her |
+| 3 reachable peers other than Alice | Within 4 hours of joining | Within 3 hours of her first referrals |
+
+Kim's introduction, sent again a day after it was taken, is answered "known" and changes nothing.
+
+**No defect.** Each wait is one a rule sets ([ADR 0047 §4.2](../decisions/0047-community-subscriptions-and-hosting.md#42-community-peers-and-partners)):
+- a potential peer's 3 tries are a day apart;
+- an introduction that's been tried "waits her day like any lead, so introducing herself again never gives her more tries";
+- a newcomer makes at most 7 unsuccessful asks of a peer a UTC day.
+
+Together they leave a newcomer without referrals for a day and a half when her contact's first try of her fails. That's an outstanding limitation, recorded in [Doc 43](../43-p12-community-distribution-as-built.md#peers).
+
+**What it doesn't settle about the run.**
+- **A failed first try fits the last three's first day.** Tries that failed after connecting rose from 3 to 13 an hour in hours 60 to 64 to 25, 38, 41 and 53 in hours 65 to 68, when they joined: 0.9% to 2.4% of tries.
+- **It doesn't explain the rest of the run.** Sub-0851 and Sub-0873 were online for 77 and 76 hours after joining, and at the end no subscriber counted either a peer. Their contacts' later tries, a day apart, would also have had to fail. Or the contacts would have had to reach them and then let them go again before their next UTC day's asks: a full table of 64 lets go of the peer whose checked answer is oldest.
+- **Never all three tries.** No potential peer was excluded in the run, so no contact's 3 tries of one peer all failed without a busy answer.
+- **The rest was in the deleted homes:** what each contact did, and when.
+
 ### Parts 2, 4, 6 and 9: what the node tests show (2026-12-16)
 
 The maintainer decided on 2026-12-16 that parts 2, 4, 6 and 9 are accepted through the node tests, but only where those tests show what a mark asks. Each mark below is set against the tests that bear on it. **Shown** means a test checks what the mark asks, at a smaller size. **Partly** means a test checks the rule but not the mark's numbers or timing. **Not shown** means no test checks it. A mark that is partly shown or not shown isn't counted as passed. It's a gap, named, and the maintainer decides whether it's tested or deferred.

@@ -94,6 +94,8 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 **A newcomer's way in** (2026-12-16). Bob tries the nodes that introduced themselves, or that his owner added, before the leads referrals brought, oldest first. Of his 256 tries a day, the last 8 are kept for those first tries. A referral that then introduces itself counts as an introduction. Kim's retries count by the UTC day, the day Bob counts his 8 by, so she can try again as soon as his day turns.
 
+**A first try that fails** (an outstanding limitation, 2026-12-17). If Bob's first try of Kim fails, she waits her day like any lead: his next try comes a day later. Until then her asks are answered empty, and by then her 7 for that UTC day are usually spent. In the node test `community_newcomer_failed_try`, her first referrals came about 36 hours after she joined, against an hour when the first try worked ([the report](testing/p12-hosting.md#a-newcomer-whose-first-try-failed-2026-12-17)). Each wait is one a rule sets, and no defect was found.
+
 **Busy peers.** A node with all 32 of its places for strangers taken, or serving all the community requests it takes at once, answers busy. Kim's node then asks that endpoint nothing for 3 minutes, doubled after each further busy answer up to 30 minutes, for every community and protocol alike. Busy changes no evidence: no copy is doubted, no try counts toward an exclusion, and nothing is held against the peer.
 
 **What others can learn.** A node that serves real records to many subscribers collects 8 referrals a day from each, and over time can list a good part of a community's subscribers by media endpoint. The bounds slow it; they don't prevent it. Stage 4 adds no reputation system for it: Sybil resistance in community discovery is reviewed in P15.
@@ -328,17 +330,18 @@ Stage 9b isn't committed to bringing any of it back: preservation's design is de
 
 ## What is still open
 
-As of 2026-12-16. None of it changes what's described above. Three kinds, kept apart: results still awaited, decisions on what the cleanup removes, and investigations put off that hold up neither.
+As of 2026-12-17. None of it changes what's described above. Three kinds, kept apart: results still awaited, decisions on what the cleanup removes, and investigations put off that hold up neither.
 
 ### Results awaited, for stage 4.6's acceptance
 
-- **Still to be written up:** the run at 1,000 subscribers on this architecture; part 8's final fault results; the trial with 32 MiB files; and parts 3, 5 and 7 (founders offline, liars, leaving and coming back).
+- **Still to be written up:** part 8's final fault results and the trial with 32 MiB files. [The run at 1,000](testing/p12-hosting.md#the-last-run-at-1000-subscribers-2026-12-17) and [parts 3, 5 and 7](testing/p12-hosting.md#parts-3-5-and-7-founders-gone-subscribers-telling-lies-leaving-and-coming-back-2026-12-16-and-17) are written up.
 - **Parts 2, 4, 6 and 9** are set against the node tests, with [the maintainer's dispositions](testing/p12-hosting.md#the-maintainers-dispositions-2026-12-16) of 2026-12-16: three short node tests asked for, and three worlds deferred (20 communities catching up at once, 60 posts at once, a catalogue of 20,000 files), each mark kept as not shown. Multi-community responsiveness and ordinary feed performance stay requirements before the alpha.
 - **The founder's mark,** as accepted and unchanged: "From day 3, at most 10% of the records and file bytes subscribers receive each day come from Alice's node." Both halves stand.
   - Records: in the runs at 1,000 of 2026-12-10 to 13, her records were at most 1.0% of what subscribers received. The comparison at 100 and the scaling series report file bytes only.
   - File bytes: missed in every run of that comparison and of the scaling series, at 11 to 27%. From 100 to 250 subscribers her upload grew as fast as the community's or faster, so the aim that her part falls as the community grows isn't met at 250.
-  - The last run at 1,000 reports both halves. The miss may become a named exception after it; the mark isn't rewritten.
-- **One newcomer short of peers** in some runs at 100 and 250, before the correction of 2026-12-16. Whether that correction closes it is one of the results awaited.
+  - The last run at 1,000: records 1.2 to 1.3%, file bytes 11.7 to 16.4% on days 3 to 5, still missed. After a post's first hour, her copies nearly all went to nodes whose own peers held the file but which knew no holder other than her. The maintainer asked for a targeted correction (2026-12-17): before the author's node, a node asks a few established peers about a file its owner opened ([the decisions](testing/p12-hosting.md#the-maintainers-decisions-2026-12-17)). The mark isn't rewritten.
+- **Newcomers short of peers.** After the correction of 2026-12-16, every newcomer found its peers in the two runs at 250, and 994 of 1,000 did in the run at 1,000. 5 of the 6 short had an introduction taken. A node test shows one way that happens by the rules: the contact's first try fails ([Peers](#peers)). No defect was found, so by the maintainer's decision of 2026-12-17 it's an outstanding limitation. The run's own cause isn't established.
+- **Decided on the run at 1,000** ([the maintainer, 2026-12-17](testing/p12-hosting.md#the-maintainers-decisions-2026-12-17)). The 2 late posts are a named exception, storage turnover, with no change to what's kept or let go. The first vouchers, 13 of 997, go into stage 5.6 and stage 6's review of participation. Acceptance waits on the final reports and the correction for the founder's mark.
 
 ### Consolidation decisions
 
