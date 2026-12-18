@@ -71,6 +71,7 @@ mod part1_marks;
 mod part2_marks;
 mod part3_marks;
 mod part4_marks;
+mod part5_marks;
 mod part6_marks;
 mod part7_marks;
 mod part8_marks;
@@ -171,6 +172,14 @@ pub enum Happened {
     },
     Stopped {
         node: String,
+        at_ms: i64,
+    },
+    /// Part 5: as `day` starts, every node stopped in order and the world
+    /// was copied from their homes, the copies run apart while it waited;
+    /// then each node started again from its own home (each node's
+    /// `Restarted` follows), at the same moment on the test clock.
+    Copied {
+        day: i64,
         at_ms: i64,
     },
     /// A node stopped in order and started again from its home (part 9):
@@ -411,6 +420,32 @@ pub struct RunDay {
     pub peak_memory: u64,
     pub nodes: usize,
     pub online: usize,
+}
+
+/// One round of a copied world (part 5), as its `rounds.jsonl` lists it:
+/// each node's wall time on the round and, of that, on its `worker`
+/// questions, in microseconds, by its place in the copy's `nodes.json` (0
+/// for a node away); the questions asked in it; and the nodes whose
+/// questions stopped at the time budget.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RoundLine {
+    pub at_ms: i64,
+    pub round_us: Vec<u64>,
+    pub workers_us: Vec<u64>,
+    pub asked: u64,
+    pub cut_short: u64,
+}
+
+/// How a copied world ran (part 5), as its `copy.json` says: the day of
+/// the world it was copied from, the days it ran from then, and whether
+/// its nodes asked `worker` questions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopyMeta {
+    pub day: i64,
+    pub days: i64,
+    pub ask_workers: bool,
+    pub t0_ms: i64,
+    pub wall_secs: u64,
 }
 
 /// Appends JSON lines to a file.

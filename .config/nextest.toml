@@ -29,6 +29,7 @@ test(=vouching::tests::a_small_run_goes_through)
 | test(=a_small_self_serving_newcomer_serves_only_her_own_posts_and_earns_nothing_by_it)
 | test(=a_small_part_3_shares_one_lying_node_and_sets_three_on_one_connection_beside_it)
 | test(=a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_the_conflict)
+| test(=a_small_part_5_copies_the_world_and_runs_each_copy_with_questions_and_without)
 """
 
 # 40 to 100 s.

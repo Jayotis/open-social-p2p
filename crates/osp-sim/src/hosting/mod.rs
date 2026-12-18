@@ -169,6 +169,18 @@ impl Peer {
         Self::spawned(home, net, link, name, settings).await
     }
 
+    /// Starts the node whose home is `home`, made before: part 5 of stage
+    /// 5's measured run starts copies of a world's nodes from copies of
+    /// their homes.
+    pub async fn open(
+        home: PathBuf,
+        net: &SimNet,
+        name: &str,
+        settings: SimSettings,
+    ) -> Result<Self> {
+        Self::spawned(home, net, net.link(Link::default()), name, settings).await
+    }
+
     /// A node home's place under `root`, and its config.
     fn new_home(root: &Path, name: &str, quota_mb: u64, upload_mbps: u64) -> (PathBuf, Config) {
         let home = root.join(name.to_lowercase());
@@ -259,6 +271,14 @@ impl Peer {
         self,
         settings: SimSettings,
     ) -> Result<(Self, Vec<osp_node::community::Logged>)> {
+        let (parked, events) = self.park().await?;
+        Ok((parked.start(settings).await?, events))
+    }
+
+    /// Stops the node in order, to start again from its home later
+    /// (`Parked::start`). Hands back the standing events the stopped
+    /// session hadn't given yet, its `Stopped` the last.
+    pub async fn park(self) -> Result<(Parked, Vec<osp_node::community::Logged>)> {
         let Self {
             name,
             node,
@@ -272,6 +292,44 @@ impl Peer {
             bail!("{name}'s node is still in use");
         };
         let events = node.shutdown_taking_events().await?;
+        Ok((
+            Parked {
+                name,
+                media,
+                home,
+                net,
+                away,
+                spans,
+            },
+            events,
+        ))
+    }
+}
+
+/// A node stopped in order, its home left as it was: part 5 of stage 5's
+/// measured run copies the homes while the world waits.
+pub struct Parked {
+    pub name: String,
+    media: EndpointId,
+    pub home: PathBuf,
+    net: SimNet,
+    away: bool,
+    spans: Vec<(i64, Option<i64>)>,
+}
+
+impl Parked {
+    /// Starts the node again from its home, on a new connection to the
+    /// network: the same identity and endpoints, and nothing it kept only
+    /// in memory.
+    pub async fn start(self, settings: SimSettings) -> Result<Peer> {
+        let Self {
+            name,
+            media,
+            home,
+            net,
+            away,
+            spans,
+        } = self;
         let settings = SimSettings {
             network: Some(net.link(Link::default())),
             ..settings
@@ -281,18 +339,15 @@ impl Peer {
         if again != media {
             bail!("{name} came back with another media endpoint");
         }
-        Ok((
-            Self {
-                name,
-                node: Arc::new(node),
-                media,
-                home,
-                net,
-                away,
-                spans,
-            },
-            events,
-        ))
+        Ok(Peer {
+            name,
+            node: Arc::new(node),
+            media,
+            home,
+            net,
+            away,
+            spans,
+        })
     }
 }
 
@@ -372,6 +427,22 @@ pub fn memory() -> (u64, u64) {
             .map_or(0, |kb| kb * 1024)
     };
     (field("VmHWM:"), field("VmRSS:"))
+}
+
+/// Copies every file under `from` to the same place under `to`, making
+/// `to` and the directories between.
+pub fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let there = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &there)?;
+        } else {
+            std::fs::copy(e.path(), &there)?;
+        }
+    }
+    Ok(())
 }
 
 /// The bytes of every file under `dir`.

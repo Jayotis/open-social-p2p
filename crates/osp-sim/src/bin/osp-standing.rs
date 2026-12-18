@@ -19,8 +19,8 @@ struct Cli {
 enum Command {
     /// Runs one part on one seed.
     Part {
-        /// The part, 1 to 12. Only parts 1, 2, 3, 4, 6, 7, 8, 9, 10 and
-        /// 12 are built so far.
+        /// The part, 1 to 12, all but part 11, which `derive` measures.
+        /// Part 5 is its copied worlds, in part 1's.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -115,7 +115,8 @@ async fn main() -> Result<()> {
             if number != 3 && !ways.is_empty() {
                 bail!("only part 3 sets other runs' ways beside it");
             }
-            // Part 9 runs in part 1's world, with restarts and a late
+            // Part 5 runs part 1's world, copied as days 10, 60 and 110
+            // start. Part 9 runs in part 1's world, with restarts and a late
             // joiner; part 10 in its Philosophy, with Writers; part 8 there
             // too, with nodes away, members leaving and Mallory going on
             // vouching once she has left; part 6 in part 1's
@@ -134,6 +135,7 @@ async fn main() -> Result<()> {
                     ),
                 },
                 4 => part1::Settings::part4(dir, seed),
+                5 => part1::Settings::part5(dir, seed),
                 7 => match case.as_deref() {
                     Some("circle") => part1::Settings::part7_circle(dir, seed),
                     Some("circle-vouching") => part1::Settings::part7_circle_vouching(dir, seed),
