@@ -235,7 +235,7 @@ impl Core {
     /// may be a source of it at `now`, each with its author: not this
     /// node's, not one of `peers`, none whose latest word on the file is
     /// against it (as for any peer, ADR 0047 §4.4, amended 2026-12-07),
-    /// none waited for as busy. None while copies are counted.
+    /// none waited for as busy.
     pub(crate) fn author_sources(
         &self,
         community: &CommunityId,
