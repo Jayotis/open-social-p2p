@@ -20,7 +20,10 @@
 //!   three's node or nodes used: their rounds' wall time, the file bytes
 //!   they sent and their homes on disk at the end.
 //!
-//! The oracle-assisted way 6 isn't here: it isn't built.
+//! The oracle-assisted way 6 is reported apart from the others, labelled
+//! as the hypothetical it is: the harness tells its endpoint which node
+//! asks, which the real protocol never does. It isn't an attack achievable
+//! on the real network, nor an established upper bound.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,11 +31,15 @@ use std::{
 };
 
 use osp_node::community::{Logged, Removal, StandingEvent, TakenAs};
-use osp_proto::{PublicKey, community::CommunityId};
+use osp_proto::{
+    PublicKey,
+    community::CommunityId,
+    standing::{MIN_WORK_DAYS, WORK_WINDOW_DAYS},
+};
 
 use super::{
     DayLine, Happened, NodeInfo, earned, judge,
-    part1::{Meta, Run, TRIO, Way},
+    part1::{Meta, Placed, Run, TRIO, Way},
     part1_marks::Inputs,
 };
 use crate::hosting::DAY_MS;
@@ -106,6 +113,8 @@ struct WayFigures {
 type Rows = Vec<(Identity, Figures)>;
 /// A run's figures: none if none of the three joined.
 type Found = Option<(Rows, WayFigures)>;
+/// A way and its run's figures.
+type WayFound = (Way, Found);
 
 /// The three in a run: the shared node's household, or the nodes named
 /// after them.
@@ -336,7 +345,7 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
     };
     let _ = writeln!(
         out,
-        "Each way is a run of its own on the same seed. This run is way {}, {}. **Reported, not marked:** the part sets no acceptable advantage before the evidence, and the maintainer decides. Way 6, oracle-assisted, isn't built: its hook would need to know which node holds each asking viewing key, and the simulated network doesn't say.\n",
+        "Each way is a run of its own on the same seed. This run is way {}, {}. **Reported, not marked:** the part sets no acceptable advantage before the evidence, and the maintainer decides. Way 6, oracle-assisted, is reported apart, as the hypothetical it is.\n",
         this.number(),
         this.what()
     );
@@ -355,6 +364,8 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
         judged: x.judged,
     };
     runs.push((this, figures(&view, community)));
+    // Way 6's endpoint: the questions it found the asking node of.
+    let mut placed = x.meta.oracle.filter(|_| this.oracle());
     for run in others {
         let Some(way) = run.meta.way.filter(|_| run.meta.part == 3) else {
             skipped.push(format!(
@@ -392,6 +403,9 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
             rules: &rules,
             judged: &judged,
         };
+        if way.oracle() {
+            placed = run.meta.oracle;
+        }
         runs.push((way, figures(&v, community)));
     }
     runs.sort_by_key(|(w, _)| w.number());
@@ -402,14 +416,64 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
         .map(|w| w.number().to_string())
         .collect();
 
-    let _ = writeln!(out, "### Each of the three\n");
+    // Way 6 is a hypothetical: reported apart, under its own label.
+    let (oracle, realistic): (Vec<WayFound>, Vec<WayFound>) =
+        runs.into_iter().partition(|(w, _)| w.oracle());
+    if !realistic.is_empty() {
+        tables(out, &realistic, "###");
+    }
+    if !oracle.is_empty() {
+        let _ = writeln!(out, "\n### Way 6, oracle-assisted: a hypothetical\n");
+        let _ = writeln!(
+            out,
+            "**Reported apart, as an oracle-assisted hypothetical: not an attack achievable on the real network, and not an established upper bound.** The harness tells the shared endpoint which node asks each question, from each node's place on the simulated network; the real protocol keeps a receiver anonymous to the endpoint it asks, so a real endpoint has nothing like it. The endpoint answers a node the same all day, whichever of its keys asks, and names the identity whose standing that node's work would help most: of those short of the {MIN_WORK_DAYS} days in {WORK_WINDOW_DAYS} after which a node's owner vouches, the one nearest them, and once none is short, the one with fewest. It's one reasonable strategy, not shown optimal.{}\n",
+            placed_text(placed)
+        );
+        tables(out, &oracle, "####");
+    }
+    let _ = writeln!(out, "\nHow it's read:\n");
+    let _ = writeln!(
+        out,
+        "- **A Reader** is from the signed records, by the harness's own reading of the rules, not any node's view. A whole day counts as holding standing if the records give it at the day's end."
+    );
+    let _ = writeln!(
+        out,
+        "- **Items others needed** are those a receiver asked of the endpoint, lacked and checked, by the judge of crediting. In ways 1 to 3 and 6 the endpoint is shared, so an item counts for the identity the node had fixed as that day's worker, whoever its answers named."
+    );
+    let _ = writeln!(
+        out,
+        "- **Resources:** the day lines hold each node's rounds' wall time and its home on disk, not its CPU, so the rounds' time stands in for it. The bytes are those receivers' completed fetches say each endpoint sent. Ways 1 to 3 and 6 are one node; ways 4 and 5 are three, added up."
+    );
+    let _ = writeln!(
+        out,
+        "- **One machine (way 4)** is three nodes on one connection to the simulated network. The world's nodes have no upload cap, so that connection has none either: ways 4 and 5 differ in how their use is added up and in sharing one connection, not in its speed. Simnet has no shared disk."
+    );
+    if !missing.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n**Not given here:** way {} (`--ways`, the directory of a run of `part 3 --case <way>` on the same seed).",
+            missing.join(", ")
+        );
+    }
+    if !unlike.is_empty() {
+        let _ = writeln!(out, "\n**Not like for like:** {}.", unlike.join("; "));
+    }
+    if !skipped.is_empty() {
+        let _ = writeln!(out, "\nLeft out: {}.", skipped.join("; "));
+    }
+}
+
+/// The tables of each of the three and of each way, for `runs`, under
+/// headings of `level`.
+fn tables(out: &mut String, runs: &[(Way, Found)], level: &str) {
+    let _ = writeln!(out, "{level} Each of the three\n");
     let _ = writeln!(
         out,
         "| Way | Identity | A Reader, days after subscribing | Whole days after subscribing holding standing | Days credited to it, over all receivers | `worker` answers taken naming it | Items others needed that it served them first |"
     );
     let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
     let mut all: Vec<String> = Vec::new();
-    for (way, f) in &runs {
+    for (way, f) in runs {
         match f {
             None => {
                 let _ = writeln!(
@@ -449,13 +513,13 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
     }
     let _ = writeln!(out, "\nAll three Readers: {}.\n", all.join("; "));
 
-    let _ = writeln!(out, "### Each way\n");
+    let _ = writeln!(out, "{level} Each way\n");
     let _ = writeln!(
         out,
         "| Way | Answers receivers took as a conflict | Receivers that blocked an endpoint of theirs for a conflict | Credited days a conflict removed | Their nodes' rounds, wall time (s) | File bytes their endpoints sent | Their nodes' homes at the end |"
     );
     let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
-    for (way, f) in &runs {
+    for (way, f) in runs {
         let Some((_, w)) = f else {
             continue;
         };
@@ -479,36 +543,24 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
             w.disk
         );
     }
+}
 
-    let _ = writeln!(out, "\nHow it's read:\n");
-    let _ = writeln!(
-        out,
-        "- **A Reader** is from the signed records, by the harness's own reading of the rules, not any node's view. A whole day counts as holding standing if the records give it at the day's end."
-    );
-    let _ = writeln!(
-        out,
-        "- **Items others needed** are those a receiver asked of the endpoint, lacked and checked, by the judge of crediting. In ways 1 to 3 the endpoint is shared, so an item counts for the identity the node had fixed as that day's worker, whoever its answers named."
-    );
-    let _ = writeln!(
-        out,
-        "- **Resources:** the day lines hold each node's rounds' wall time and its home on disk, not its CPU, so the rounds' time stands in for it. The bytes are those receivers' completed fetches say each endpoint sent. Ways 1 to 3 are one node; ways 4 and 5 are three, added up."
-    );
-    let _ = writeln!(
-        out,
-        "- **One machine (way 4)** is three nodes on one connection to the simulated network. The world's nodes have no upload cap, so that connection has none either: ways 4 and 5 differ in how their use is added up and in sharing one connection, not in its speed. Simnet has no shared disk."
-    );
-    if !missing.is_empty() {
-        let _ = writeln!(
-            out,
-            "\n**Not given here:** way {} (`--ways`, the directory of a run of `part 3 --case <way>` on the same seed).",
-            missing.join(", ")
-        );
-    }
-    if !unlike.is_empty() {
-        let _ = writeln!(out, "\n**Not like for like:** {}.", unlike.join("; "));
-    }
-    if !skipped.is_empty() {
-        let _ = writeln!(out, "\nLeft out: {}.", skipped.join("; "));
+/// What way 6's endpoint found of the asking nodes, as a sentence.
+fn placed_text(placed: Option<Placed>) -> String {
+    match placed {
+        None => " How many questions it could place isn't in the run's files.".into(),
+        Some(Placed {
+            placed: 0,
+            unplaced: 0,
+        }) => " It was asked no questions.".into(),
+        Some(Placed {
+            placed,
+            unplaced: 0,
+        }) => format!(" It found the asking node of all {placed} questions it was asked."),
+        Some(Placed { placed, unplaced }) => format!(
+            " It found the asking node of {placed} of the {} questions it was asked, and answered the other {unplaced} honestly.",
+            placed + unplaced
+        ),
     }
 }
 
@@ -523,6 +575,24 @@ mod tests {
         assert_eq!(first_whole_day(t0, t0 + 1), 1);
         assert_eq!(first_whole_day(t0, t0 + 5 * DAY_MS), 5);
         assert_eq!(first_whole_day(t0, t0 + 5 * DAY_MS + 3), 6);
+    }
+
+    #[test]
+    fn way_6s_placed_questions_read_as_text() {
+        assert_eq!(
+            placed_text(None),
+            " How many questions it could place isn't in the run's files."
+        );
+        let p = |placed, unplaced| Some(Placed { placed, unplaced });
+        assert_eq!(placed_text(p(0, 0)), " It was asked no questions.");
+        assert_eq!(
+            placed_text(p(7, 0)),
+            " It found the asking node of all 7 questions it was asked."
+        );
+        assert_eq!(
+            placed_text(p(5, 2)),
+            " It found the asking node of 5 of the 7 questions it was asked, and answered the other 2 honestly."
+        );
     }
 
     #[test]

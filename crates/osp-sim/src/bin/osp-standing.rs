@@ -44,7 +44,8 @@ enum Command {
         /// serving only her own posts), `oscar` (one node binding 5
         /// identities), and `five` (5 nodes of their own), the run `oscar`
         /// is read beside. Part 3, one way a run: `honest`,
-        /// `least-named`, `per-key`, `one-machine` or `apart`. Part 8:
+        /// `least-named`, `per-key`, `one-machine`, `apart`, or `oracle`
+        /// (way 6, the oracle-assisted hypothetical). Part 8:
         /// `alone`, nobody vouching for Mallory once she has left, read
         /// beside the run as written, which has two colluders.
         #[arg(long)]
@@ -131,7 +132,7 @@ async fn main() -> Result<()> {
                 3 => match case.as_deref().and_then(part1::Way::from_case) {
                     Some(way) => part1::Settings::part3(way, dir, seed),
                     None => bail!(
-                        "part 3 runs one way at a time: --case honest, least-named, per-key, one-machine or apart; the oracle-assisted sixth isn't built"
+                        "part 3 runs one way at a time: --case honest, least-named, per-key, one-machine, apart or oracle"
                     ),
                 },
                 4 => part1::Settings::part4(dir, seed),

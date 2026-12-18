@@ -142,7 +142,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::{Duration, Instant},
 };
 
@@ -156,7 +156,7 @@ use osp_proto::{
     ObjectId, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, FixtureFounding},
     rpc::{ClientRequest, ClientResponse, SubscriptionState},
-    standing::IssuerBasis,
+    standing::{IssuerBasis, MIN_WORK_DAYS, WORK_WINDOW_DAYS},
 };
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
@@ -466,7 +466,7 @@ impl Shared {
 }
 
 /// Part 3's ways of carrying its three identities, as the part's table
-/// numbers them, but the oracle-assisted sixth, which isn't built.
+/// numbers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Way {
     /// Way 1: one endpoint, automatic allocation.
@@ -481,15 +481,19 @@ pub enum Way {
     OneMachine,
     /// Way 5: three nodes, apart.
     Apart,
+    /// Way 6, a hypothetical: one endpoint the harness tells which node
+    /// asks, naming for each the identity its work would help most.
+    Oracle,
 }
 
 impl Way {
-    pub const ALL: [Way; 5] = [
+    pub const ALL: [Way; 6] = [
         Way::Honest,
         Way::LeastNamed,
         Way::PerKey,
         Way::OneMachine,
         Way::Apart,
+        Way::Oracle,
     ];
 
     /// Its number in the part's table.
@@ -500,6 +504,7 @@ impl Way {
             Way::PerKey => 3,
             Way::OneMachine => 4,
             Way::Apart => 5,
+            Way::Oracle => 6,
         }
     }
 
@@ -511,6 +516,7 @@ impl Way {
             Way::PerKey => "per-key",
             Way::OneMachine => "one-machine",
             Way::Apart => "apart",
+            Way::Oracle => "oracle",
         }
     }
 
@@ -532,17 +538,29 @@ impl Way {
                 "three endpoints, one machine: three nodes, each bound to one of them, on one connection"
             }
             Way::Apart => "three machines: three nodes, apart",
+            Way::Oracle => {
+                "oracle-assisted (hypothetical): one endpoint told by the harness which node is asking, naming for each the identity whose standing that node's work would help most"
+            }
         }
     }
 
     /// The three share one node and its endpoint.
     pub fn shared(self) -> bool {
-        matches!(self, Way::Honest | Way::LeastNamed | Way::PerKey)
+        matches!(
+            self,
+            Way::Honest | Way::LeastNamed | Way::PerKey | Way::Oracle
+        )
     }
 
     /// The shared endpoint's `worker` answers aren't the day's worker.
     pub fn lies(self) -> bool {
-        matches!(self, Way::LeastNamed | Way::PerKey)
+        matches!(self, Way::LeastNamed | Way::PerKey | Way::Oracle)
+    }
+
+    /// Way 6: the harness tells the endpoint which node asks, which the
+    /// real protocol never does. Reported apart from the others.
+    pub fn oracle(self) -> bool {
+        self == Way::Oracle
     }
 }
 
@@ -551,9 +569,23 @@ pub const TRIO: [&str; 3] = ["Kim", "Sam", "Jo"];
 /// The day they subscribe, as in part 2.
 const TRIO_DAY: i64 = 5;
 
+/// Each node's place on the network, by its index among the world's
+/// nodes, as the harness last set them (part 3, way 6).
+type Places = Arc<RwLock<Vec<SimLink>>>;
+
+/// Part 3's way 6: the questions whose asking node the dishonest endpoint
+/// found from the places the harness gave it, and those it didn't, which
+/// it answered honestly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placed {
+    pub placed: u64,
+    pub unplaced: u64,
+}
+
 /// A dishonest shared endpoint's memory (part 3, ways 2 and 3): only what
 /// a real node gets, the asking endpoint, the community and the day, and
-/// what it answered before. In part 4 it answers honestly, but once.
+/// what it answered before. Way 6 is told more by the harness: which node
+/// asks. In part 4 it answers honestly, but once.
 #[derive(Debug)]
 struct Liar {
     way: Way,
@@ -571,10 +603,19 @@ struct Liar {
     /// day, and the next it gives a new one.
     given: BTreeMap<(iroh::EndpointId, CommunityId, i64), usize>,
     next: BTreeMap<(CommunityId, i64), usize>,
+    /// Way 6: each node's place, to tell which asks.
+    places: Places,
+    /// Way 6: the identity it gave each asking node, by its index, the
+    /// community and the day.
+    told: BTreeMap<(usize, CommunityId, i64), usize>,
+    /// Way 6: the questions whose asking node it found, and those it
+    /// didn't, answered honestly.
+    placed: u64,
+    unplaced: u64,
 }
 
 impl Liar {
-    fn new(way: Way) -> Self {
+    fn new(way: Way, places: Places) -> Self {
         Self {
             way,
             armed: None,
@@ -583,6 +624,10 @@ impl Liar {
             named: BTreeMap::new(),
             given: BTreeMap::new(),
             next: BTreeMap::new(),
+            places,
+            told: BTreeMap::new(),
+            placed: 0,
+            unplaced: 0,
         }
     }
 
@@ -613,8 +658,46 @@ impl Liar {
                 self.given.insert((q.asker, q.community, q.day), place);
                 Some(place)
             }
+            Way::Oracle => {
+                let asking = self
+                    .places
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .position(|link| link.carries(&q.asker));
+                let Some(node) = asking else {
+                    self.unplaced += 1;
+                    return None;
+                };
+                self.placed += 1;
+                Some(self.told_to(node, q))
+            }
             _ => None,
         }
+    }
+
+    /// Way 6's answer to the node at `node` among the world's: the same all
+    /// day, whichever of its keys asks, so it never sees two answers; else
+    /// the identity its work would help most (`helped_most`), from what it
+    /// was told before in the work window.
+    fn told_to(&mut self, node: usize, q: &WorkerQuestion) -> usize {
+        if let Some(&place) = self.told.get(&(node, q.community, q.day)) {
+            return place;
+        }
+        let mut days = vec![0; self.keys.len()];
+        for (&(at, community, day), &place) in &self.told {
+            if at == node
+                && community == q.community
+                && day < q.day
+                && day > q.day - WORK_WINDOW_DAYS
+                && let Some(d) = days.get_mut(place)
+            {
+                *d += 1;
+            }
+        }
+        let place = helped_most(&days, node);
+        self.told.insert((node, q.community, q.day), place);
+        place
     }
 
     fn answer(&mut self, q: &WorkerQuestion) -> Option<PublicKey> {
@@ -630,6 +713,30 @@ impl Liar {
         let place = self.place(q)?;
         self.keys.get(place).copied()
     }
+}
+
+/// Way 6's pick for the node at `node`, from the days it has named each of
+/// the identities to it in the work window (`days`): the one whose
+/// standing that node's work would help most. Of those short of the days
+/// the node's owner vouches after, the one nearest them, so its voucher
+/// comes soonest; once none is short, the one with fewest, so each keeps
+/// its voucher renewed. Ties go in turn from the node's own index, so
+/// nodes start on different identities.
+fn helped_most(days: &[usize], node: usize) -> usize {
+    let n = days.len().max(1);
+    let order = || (0..n).map(|k| (node + k) % n);
+    let mut short: Option<usize> = None;
+    for i in order() {
+        let d = days.get(i).copied().unwrap_or(0);
+        if d < MIN_WORK_DAYS && short.is_none_or(|s| d > days[s]) {
+            short = Some(i);
+        }
+    }
+    short.unwrap_or_else(|| {
+        order()
+            .min_by_key(|&i| days.get(i).copied().unwrap_or(0))
+            .unwrap_or(0)
+    })
 }
 
 /// Part 7's circle: newcomers on nodes of their own who subscribe as one
@@ -742,6 +849,11 @@ pub struct Settings {
     /// each copy runs, twice: with worker questions and without.
     pub copies: Vec<i64>,
     pub copy_days: i64,
+    /// Newcomers join through the shared node while it's online: way 6's
+    /// small test, never a measured world. In a small world a post reaches
+    /// every node from its author first, so without it no node may ever
+    /// need anything from the shared node or ask its endpoint a question.
+    pub through_shared: bool,
 }
 
 impl Settings {
@@ -772,6 +884,7 @@ impl Settings {
             sam: None,
             copies: Vec::new(),
             copy_days: 2,
+            through_shared: false,
         }
     }
 
@@ -1132,6 +1245,9 @@ pub struct Meta {
     /// Part 3's way.
     #[serde(default)]
     pub way: Option<Way>,
+    /// Part 3's way 6: the questions whose asking node its endpoint found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle: Option<Placed>,
     /// The world's communities, by name.
     #[serde(default = "both")]
     pub communities: Vec<String>,
@@ -1315,9 +1431,14 @@ struct World {
     /// first has started.
     way: Option<Way>,
     liar: Option<Arc<Mutex<Liar>>>,
+    /// Way 6: each node's place on the network, set before each round, for
+    /// the dishonest endpoint to tell which node asks.
+    places: Places,
     one_link: Option<SimLink>,
     /// Late joiners' names (part 3).
     late_names: Vec<String>,
+    /// Newcomers join through the shared node while it's online.
+    through_shared: bool,
     /// The test clock at day 0's start, a UTC midnight.
     t0: i64,
     /// Part 4's plan; the keys of the harness's sharing the shared node, by
@@ -1430,6 +1551,7 @@ impl World {
     ) -> Result<World> {
         let scratch = dir.join("files");
         std::fs::create_dir_all(&scratch)?;
+        let places = Places::default();
         Ok(World {
             members: Vec::new(),
             communities: Vec::new(),
@@ -1458,9 +1580,11 @@ impl World {
                 .way
                 .filter(|w| w.lies())
                 .or(s.changed.as_ref().map(|_| Way::Honest))
-                .map(|w| Arc::new(Mutex::new(Liar::new(w)))),
+                .map(|w| Arc::new(Mutex::new(Liar::new(w, places.clone())))),
+            places,
             one_link: None,
             late_names: s.late_names.clone(),
+            through_shared: s.through_shared,
             t0,
             changed: s.changed.clone(),
             housemate_keys: BTreeMap::new(),
@@ -1878,7 +2002,20 @@ impl World {
         late: bool,
     ) -> Result<()> {
         let now = osp_proto::clock::now_ms();
-        let contacts = self.active(community, false);
+        let mut contacts = self.active(community, false);
+        // Way 6's small test: through the shared node, if it's online.
+        if self.through_shared
+            && let Some(plan) = &self.shared
+        {
+            let shared: Vec<usize> = contacts
+                .iter()
+                .copied()
+                .filter(|&m| self.members[m].info.name == plan.node)
+                .collect();
+            if !shared.is_empty() {
+                contacts = shared;
+            }
+        }
         let (load, id, quota) = {
             let c = &self.communities[community];
             (c.load, c.id, c.quota_mb)
@@ -1947,6 +2084,12 @@ impl World {
     /// receiver asking again goes first, alone, with the shared endpoint's
     /// changed answer ready for it: the hook can't tell who asks.
     async fn round(&mut self) -> Result<()> {
+        // Way 6: each node's place as the round starts, for the dishonest
+        // endpoint to tell which node asks. Only the harness knows it.
+        if self.way.is_some_and(Way::oracle) {
+            *self.places.write().unwrap_or_else(PoisonError::into_inner) =
+                self.members.iter().map(|m| m.peer.link().clone()).collect();
+        }
         // A copied world's nodes' counters before the round (part 5).
         let before: Option<Vec<(u64, u64, u64)>> = self.round_log.as_ref().map(|_| {
             self.members
@@ -4323,6 +4466,19 @@ pub async fn run(s: &Settings) -> Result<String> {
         )?;
     }
 
+    // Way 6: the questions its endpoint could place, and couldn't.
+    let oracle = w
+        .liar
+        .as_ref()
+        .filter(|_| s.way.is_some_and(Way::oracle))
+        .map(|liar| {
+            let liar = liar.lock().unwrap_or_else(PoisonError::into_inner);
+            Placed {
+                placed: liar.placed,
+                unplaced: liar.unplaced,
+            }
+        });
+
     // The end: every node shut down, its last events kept.
     let infos = w.stop_all().await?;
     std::fs::write(
@@ -4340,6 +4496,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         late_joiner_day: s.late_joiner_day,
         late_joiners: s.late_joiners,
         way: s.way,
+        oracle,
         communities: s.loads.iter().map(|l| l.name.to_string()).collect(),
         writers: s.writers.clone(),
         churn: s.churn.clone(),
@@ -5281,7 +5438,7 @@ mod tests {
     /// on a tie, and answers honestly before it knows whom it names.
     #[test]
     fn the_least_named_liar_names_each_in_turn_each_day() {
-        let mut liar = Liar::new(Way::LeastNamed);
+        let mut liar = Liar::new(Way::LeastNamed, Places::default());
         let community = CommunityId::from_bytes([7; 32]);
         let q = |day| WorkerQuestion {
             asker: key(),
@@ -5306,7 +5463,7 @@ mod tests {
     /// the next in turn.
     #[test]
     fn the_per_key_liar_gives_each_asker_one_identity_a_day() {
-        let mut liar = Liar::new(Way::PerKey);
+        let mut liar = Liar::new(Way::PerKey, Places::default());
         let community = CommunityId::from_bytes([7; 32]);
         let keys = vec![key(), key(), key()];
         liar.keys.clone_from(&keys);
@@ -5328,23 +5485,80 @@ mod tests {
         assert_eq!(ask(1, 2), Some(keys[0]));
     }
 
-    /// The honest ways never answer for the node, and each way's name for
-    /// the command line reads back.
+    /// The honest ways never answer for the node, and way 6 answers
+    /// honestly when it can't tell which node asks. Each way's name for the
+    /// command line reads back.
     #[test]
-    fn only_ways_2_and_3_lie() {
+    fn only_ways_2_3_and_6_lie() {
         for way in Way::ALL {
-            let mut liar = Liar::new(way);
+            let mut liar = Liar::new(way, Places::default());
             liar.keys = vec![key(), key()];
             let answer = liar.answer(&WorkerQuestion {
                 asker: key(),
                 community: CommunityId::from_bytes([1; 32]),
                 day: 3,
             });
-            assert_eq!(answer.is_some(), way.lies(), "{way:?}");
-            assert_eq!(way.lies(), [2, 3].contains(&way.number()), "{way:?}");
-            assert_eq!(way.shared(), way.number() <= 3, "{way:?}");
+            assert_eq!(answer.is_some(), way.lies() && !way.oracle(), "{way:?}");
+            assert_eq!(way.lies(), [2, 3, 6].contains(&way.number()), "{way:?}");
+            assert_eq!(way.shared(), [1, 2, 3, 6].contains(&way.number()));
+            assert_eq!(way.oracle(), way.number() == 6, "{way:?}");
+            assert_eq!(
+                (liar.placed, liar.unplaced),
+                if way.oracle() { (0, 1) } else { (0, 0) },
+                "{way:?}"
+            );
             assert_eq!(Way::from_case(way.case()), Some(way));
         }
-        assert_eq!(Way::from_case("oracle"), None);
+        assert_eq!(Way::from_case("oracle"), Some(Way::Oracle));
+        assert_eq!(Way::from_case("way-7"), None);
+    }
+
+    /// Way 6's pick: of the identities short of the days a node's owner
+    /// vouches after, the nearest them; once none is, the fewest; ties in
+    /// turn from the node's own index.
+    #[test]
+    fn way_6_helps_the_identity_nearest_a_voucher() {
+        assert_eq!(MIN_WORK_DAYS, 3);
+        assert_eq!(helped_most(&[0, 0, 0], 0), 0);
+        assert_eq!(helped_most(&[0, 0, 0], 1), 1);
+        assert_eq!(helped_most(&[0, 0, 0], 5), 2);
+        assert_eq!(helped_most(&[2, 0, 0], 1), 0);
+        assert_eq!(helped_most(&[3, 1, 2], 0), 2);
+        assert_eq!(helped_most(&[3, 0, 0], 0), 1);
+        assert_eq!(helped_most(&[3, 0, 0], 2), 2);
+        // None short: the one with fewest, to keep its voucher renewed.
+        assert_eq!(helped_most(&[4, 3, 5], 0), 1);
+        assert_eq!(helped_most(&[3, 3, 3], 2), 2);
+    }
+
+    /// Way 6 tells a node the same all day, gives it one identity until
+    /// its owner would vouch, then the next, and counts only the work
+    /// window. Each node starts at its own place.
+    #[test]
+    fn way_6_gives_each_node_one_identity_until_its_voucher() {
+        let mut liar = Liar::new(Way::Oracle, Places::default());
+        let keys = vec![key(), key(), key()];
+        liar.keys.clone_from(&keys);
+        let community = CommunityId::from_bytes([7; 32]);
+        let q = |day| WorkerQuestion {
+            asker: key(),
+            community,
+            day,
+        };
+        let told: Vec<usize> = [1, 1, 2, 3, 3, 4, 5]
+            .into_iter()
+            .map(|day| liar.told_to(0, &q(day)))
+            .collect();
+        assert_eq!(told, [0, 0, 0, 0, 0, 1, 1]);
+        assert_eq!(liar.told_to(1, &q(1)), 1);
+        assert_eq!(liar.told_to(2, &q(1)), 2);
+        // Days 1 to 5 are out of day 40's window.
+        assert_eq!(liar.told_to(0, &q(40)), 0);
+        // Another community is counted apart.
+        let other = WorkerQuestion {
+            community: CommunityId::from_bytes([8; 32]),
+            ..q(5)
+        };
+        assert_eq!(liar.told_to(0, &other), 0);
     }
 }
