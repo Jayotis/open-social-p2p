@@ -57,7 +57,7 @@
 //!   identities, read beside the same Philosophy with five nodes of their
 //!   own, both run from `part1`; `part7_marks`, its mark and report.
 //!   Part 3's is part 1's Philosophy with Kim, Sam and Jo carried one of
-//!   five ways, a run each, from `part1`; `part3_marks`, its report, with
+//!   six ways, a run each, from `part1`; `part3_marks`, its report, with
 //!   the other ways' runs beside it. Part 4's is part 3's honest shared
 //!   world with Kim's second endpoint, and one answer changed for one
 //!   receiver, run from `part1` too; `part4_marks`, its marks.
