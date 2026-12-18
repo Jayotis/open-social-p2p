@@ -22,13 +22,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     community_copies::{Ranked, SourceTier},
     db::{
-        community_copies::Spent,
         community_distribution::Why,
         community_fill::{Coverage, FillEnd},
         community_peers::Referral,
     },
     introductions::{Answer, Change, Due},
-    store::{AttemptCounts, CheckFailedAt, CheckStage, DownloadFailure, Outcome},
+    store::{AttemptCounts, DownloadFailure, Outcome},
 };
 
 /// Counts by what became of a referral or an introduction.
@@ -314,12 +313,6 @@ pub struct Selection {
     pub offered_author: u64,
     #[serde(default)]
     pub author: AttemptsByOutcome,
-    /// Hosts a busy author's node named (part E), offered after the peers
-    /// and before the authors' nodes, and their attempts.
-    #[serde(default)]
-    pub offered_named: u64,
-    #[serde(default)]
-    pub named: AttemptsByOutcome,
     /// Peers that announced the file (ADR 0047, amended 2026-12-13),
     /// offered after the confirmed and claimed, and their attempts.
     #[serde(default)]
@@ -344,15 +337,13 @@ pub struct ServedFetch {
     pub known_others: usize,
 }
 
-/// A word against a copy, or its end, for `Diag::noted`.
+/// A word against a copy, for `Diag::noted`. Each keeps its place in
+/// `Selection`'s counts; the places between were the survey's and the
+/// piece checks' of the copy-counting design, and stay empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Noted {
-    NoHave = 0,
-    NoCheck = 1,
     NoFetch = 2,
-    UnreachableCheck = 3,
     UnreachableFetch = 4,
-    Superseded = 5,
 }
 
 /// `have` asks, from the asking side; the serving side is in
@@ -532,8 +523,7 @@ pub struct ScarcityCounts {
 
 /// Ordinary distribution's transfers by cause (ADR 0047, amended
 /// 2026-12-10): files of new posts, fetched before anyone looks at them,
-/// apart from files the owner opened. Counted while copies aren't
-/// (`SimSettings::community_counting` off).
+/// apart from files the owner opened.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Distribution {
     /// Files of new posts picked to fetch, fetched from another node, and
@@ -581,6 +571,19 @@ pub struct Distribution {
     pub parts_let_go: u64,
     #[serde(default)]
     pub parts_let_go_bytes: u64,
+    /// Of the files the owner opened that came, those whose last bytes one
+    /// of their authors' nodes sent and those another node's did; and the
+    /// checked bytes of them the authors' nodes and the other nodes sent.
+    /// Counted at each download, for the consolidation validation (ADR
+    /// 0047, amended 2026-12-17), rather than read from posts' ages.
+    #[serde(default)]
+    pub opened_from_authors: u64,
+    #[serde(default)]
+    pub opened_from_others: u64,
+    #[serde(default)]
+    pub opened_author_bytes: u64,
+    #[serde(default)]
+    pub opened_other_bytes: u64,
 }
 
 /// Newcomers' first fills (ADR 0047, amended 2026-12-10): their questions,
@@ -635,55 +638,6 @@ pub struct Profiles {
     /// Authors whose node couldn't be reached where their profile said, so
     /// their peers are asked for a newer one.
     pub stale: u64,
-}
-
-/// Hosting notifications and the holders a busy author names (ADR 0047,
-/// amended 2026-12-10, stage 4 part E).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Hosting {
-    /// As a subscriber: notifications queued, and dropped as the queue was
-    /// full; sent, answered, and kept by the author's node; tried again;
-    /// dropped as the file wasn't held for the community any more, as the
-    /// author's profile didn't come in time, or after the last try; and
-    /// waits for a profile.
-    pub queued: u64,
-    pub queue_full: u64,
-    pub sent: u64,
-    pub answered: u64,
-    pub kept: u64,
-    pub retried: u64,
-    pub not_held: u64,
-    pub no_profile: u64,
-    pub out_of_tries: u64,
-    pub profile_waits: u64,
-    /// As an author: notifications received; given nothing as not from a
-    /// bound media endpoint, or not of the owner's file; announcers new and
-    /// announced again; piece checks passed, failed, and deferred (out of
-    /// reach or busy); announcements expired, and of those never checked.
-    pub received: u64,
-    pub unbound: u64,
-    pub not_own: u64,
-    pub announcers_new: u64,
-    pub announcers_renewed: u64,
-    pub checks_passed: u64,
-    pub checks_failed: u64,
-    pub checks_deferred: u64,
-    pub expired: u64,
-    pub expired_unchecked: u64,
-    /// As an author: `who_hosts` answered, the names given, questions given
-    /// none (unbound, not the owner's file), and names held back by the
-    /// day's limits (an asker's 8, a file's 16).
-    pub who_hosts_served: u64,
-    pub names_given: u64,
-    pub who_hosts_refused: u64,
-    pub names_held_back: u64,
-    /// As a subscriber: `who_hosts` made due by a busy author's node, asked,
-    /// answered, failed, and the names received.
-    pub who_hosts_due: u64,
-    pub who_hosts_asked: u64,
-    pub who_hosts_answered: u64,
-    pub who_hosts_failed: u64,
-    pub names_received: u64,
 }
 
 /// Holders announce (ADR 0047, amended 2026-12-13): what a node announced,
@@ -759,6 +713,21 @@ pub struct Announcements {
     pub recovery_early: u64,
     pub recovery_early_files: u64,
     pub recovery_early_held: u64,
+    /// The files the owner opened that no peer but their authors' nodes
+    /// was known to hold (amended 2026-12-17), as the asker: questions
+    /// sent from the viewing endpoints for opened files, and those with no
+    /// answer, cut short by the round's time among them; files named in
+    /// them, those the peer said it holds (each then a claimed source of
+    /// it) and those it said it doesn't; rounds with such files and no
+    /// peer that could be asked; and rounds whose time for these questions
+    /// ran out with files still to ask about.
+    pub opened_questions: u64,
+    pub opened_failed: u64,
+    pub opened_files_asked: u64,
+    pub opened_held: u64,
+    pub opened_not_held: u64,
+    pub opened_unasked: u64,
+    pub opened_out_of_time: u64,
     /// As the peer asked: files noted for an established peer that asked
     /// about them, notes pushed out by the bounds, and peers told first
     /// in an announcement because of a note.
@@ -811,82 +780,19 @@ pub(crate) enum AnnounceCount {
     RecoveryEarly,
     RecoveryEarlyFiles,
     RecoveryEarlyHeld,
+    OpenedQuestions,
+    OpenedFailed,
+    OpenedFilesAsked,
+    OpenedHeld,
+    OpenedNotHeld,
+    OpenedUnasked,
+    OpenedOutOfTime,
     NotesKept,
     NotesDropped,
     NotedFirst,
 }
 
 const ANNOUNCE_COUNTS: usize = AnnounceCount::NotedFirst as usize + 1;
-
-/// The author's help, a variant (ADR 0047, amended 2026-12-13, second, part
-/// 5): what authors' nodes did for their new posts' files, and what the
-/// nodes about to ask them for one did first.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Assist {
-    /// As an author: piece checks of announced copies of new posts' files
-    /// with fewer than 3 checked holders, with fewer than 16, and of any
-    /// other file.
-    pub checks_first: u64,
-    pub checks_more: u64,
-    pub checks_rest: u64,
-    /// As an author: `who_hosts` about new posts' files answered; of them,
-    /// those with no checked holder to name, those that named one, and of
-    /// those, the ones naming another than the asker was named before for
-    /// the file that day; those that named nobody as the asker had been
-    /// named every one of the day's set, and as the day's record of names
-    /// given was full.
-    pub served: u64,
-    pub none_checked: u64,
-    pub named: u64,
-    pub named_another: u64,
-    pub none_left: u64,
-    pub record_full: u64,
-    /// As the node about to ask an author's node for a new post's file:
-    /// `who_hosts` asked first, answered, answered with nobody, names
-    /// received, and failed (no answer, or busy). Not asked: the file's 2
-    /// a day were used, one went less than a round ago, the round's 4
-    /// were used, or recovery hadn't asked about the file yet (peer
-    /// recovery on).
-    pub asked: u64,
-    pub answered: u64,
-    pub answered_empty: u64,
-    pub names_received: u64,
-    pub failed: u64,
-    pub day_used: u64,
-    pub same_round: u64,
-    pub round_full: u64,
-    pub waits_recovery: u64,
-    /// As a holder: hosting notifications queued to go at once, for new
-    /// posts' files that came by automatic distribution.
-    pub prompt_notes: u64,
-}
-
-/// Each count of `Assist`, in its order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AssistCount {
-    ChecksFirst,
-    ChecksMore,
-    ChecksRest,
-    Served,
-    NoneChecked,
-    Named,
-    NamedAnother,
-    NoneLeft,
-    RecordFull,
-    Asked,
-    Answered,
-    AnsweredEmpty,
-    NamesReceived,
-    Failed,
-    DayUsed,
-    SameRound,
-    RoundFull,
-    WaitsRecovery,
-    PromptNotes,
-}
-
-const ASSIST_COUNTS: usize = AssistCount::PromptNotes as usize + 1;
 
 /// The route community files are fetched by (ADR 0047, the route's
 /// correction): viewing endpoints leased for them, what that cost, and the
@@ -961,19 +867,16 @@ pub struct Failures {
     pub waits_longest: u64,
     pub waits_again: u64,
     /// Waits ended before their time: by a claim, a checked piece, the
-    /// author's node naming the source, the author back (a newer post or
-    /// profile of hers).
+    /// author back (a newer post or profile of hers).
     pub ended_claim: u64,
     pub ended_confirmed: u64,
-    pub ended_named: u64,
     pub ended_author_back: u64,
     /// Fetches that failed: a file's first, and again.
     pub files_failed: u64,
     pub files_failed_again: u64,
     /// Failed files put back in their place by fresh word that someone
-    /// holds them: a peer's claim, a name from the author's node.
+    /// holds them: a peer's claim.
     pub lifted_claim: u64,
-    pub lifted_named: u64,
     /// Failed files that came at last; from their first failure to coming,
     /// in milliseconds, summed, and the longest.
     pub recovered: u64,
@@ -1021,12 +924,10 @@ pub(crate) enum FailureCount {
     WaitsAgain,
     EndedClaim,
     EndedConfirmed,
-    EndedNamed,
     EndedAuthorBack,
     FilesFailed,
     FilesFailedAgain,
     LiftedClaim,
-    LiftedNamed,
     Recovered,
     RecoveredMs,
     RecoveredMostMs,
@@ -1046,42 +947,6 @@ pub(crate) enum FailureCount {
 
 const FAILURE_COUNTS: usize = FailureCount::WaitedForBusy as usize + 1;
 
-/// Each count of `Hosting`, in its order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HostingCount {
-    Queued,
-    QueueFull,
-    Sent,
-    Answered,
-    Kept,
-    Retried,
-    NotHeld,
-    NoProfile,
-    OutOfTries,
-    ProfileWaits,
-    Received,
-    Unbound,
-    NotOwn,
-    AnnouncersNew,
-    AnnouncersRenewed,
-    ChecksPassed,
-    ChecksFailed,
-    ChecksDeferred,
-    Expired,
-    ExpiredUnchecked,
-    WhoHostsServed,
-    NamesGiven,
-    WhoHostsRefused,
-    NamesHeldBack,
-    WhoHostsDue,
-    WhoHostsAsked,
-    WhoHostsAnswered,
-    WhoHostsFailed,
-    NamesReceived,
-}
-
-const HOSTING_COUNTS: usize = HostingCount::NamesReceived as usize + 1;
-
 /// What became of one profile in an answer to `profiles`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProfileTaken {
@@ -1089,35 +954,6 @@ pub(crate) enum ProfileTaken {
     NotNewer,
     Refused,
 }
-
-/// Each count of `ScarcityCounts`, in its order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScarcityCount {
-    Enough,
-    Investigate,
-    ToCopy,
-    Unknown,
-    Eligible,
-    EligibleNoHolder,
-    Aged,
-    Early,
-    DeferralsBegun,
-    EligibleToCopy,
-    EligibleWaited,
-    ClosedConfirmed,
-    ClosedHeld,
-    ClosedGone,
-    ChecksInvestigate,
-    ChecksExpiring,
-    ChecksOther,
-    NotHosting,
-    NotHostingFresh,
-    Partial,
-    UnreachableKept,
-}
-
-/// Kinds of `ScarcityCount`.
-const SCARCITY_COUNTS: usize = ScarcityCount::UnreachableKept as usize + 1;
 
 /// What a busy answer, or a wait for a busy peer, came in, for `Diag::busy`
 /// and `Diag::busy_skipped`.
@@ -1127,8 +963,8 @@ pub(crate) enum BusyPath {
     Try = 1,
     Have = 2,
     Referral = 3,
-    Check = 4,
-    /// An endpoint of a fetch; skipped, a source left out.
+    /// An endpoint of a fetch; skipped, a source left out. 4 was a piece
+    /// check of the copy-counting design: its place stays, empty.
     Fetch = 5,
 }
 
@@ -1186,9 +1022,6 @@ pub struct ConnsByKind {
     /// `profiles` questions: from the media endpoint.
     #[serde(default)]
     pub profile: Conns,
-    /// Hosting notifications and `who_hosts`: from the media endpoint.
-    #[serde(default)]
-    pub hosting: Conns,
     /// Announcements and recovery's questions: from the media endpoint
     /// (ADR 0047, amended 2026-12-13).
     #[serde(default)]
@@ -1271,13 +1104,9 @@ pub struct CommunityDiag {
     #[serde(default)]
     pub profiles: Profiles,
     #[serde(default)]
-    pub hosting: Hosting,
-    #[serde(default)]
     pub failures: Failures,
     #[serde(default)]
     pub announcements: Announcements,
-    #[serde(default)]
-    pub assist: Assist,
     #[serde(default)]
     pub route: FetchRoute,
 }
@@ -1336,7 +1165,7 @@ pub(crate) struct Diag {
     fetch_attempts: [[AtomicU64; Outcome::COUNT]; 2],
     haves: [AtomicU64; 6],
     work: [AtomicU64; 11],
-    conns: [ConnCounters; 6],
+    conns: [ConnCounters; 5],
     phases: [PhaseCounters; 11],
     /// Each potential peer's failed tries since its last success.
     failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
@@ -1352,10 +1181,9 @@ pub(crate) struct Diag {
     /// Failed fetches by their best source, then by the sources offered.
     failed_best: [AtomicU64; SOURCE_KINDS],
     failed_by_sources: [AtomicU64; 5],
-    piece_checks: [AtomicU64; 9],
     /// `Selection`'s counts, in its order, then its attempts by tier.
-    selection: [AtomicU64; 17],
-    selection_attempts: [[AtomicU64; Outcome::COUNT]; 6],
+    selection: [AtomicU64; 16],
+    selection_attempts: [[AtomicU64; Outcome::COUNT]; 5],
     /// Whole files fetched and who sent them, while decisions are
     /// recorded, until `osp-sim` takes them.
     served: Mutex<Vec<ServedFetch>>,
@@ -1366,24 +1194,17 @@ pub(crate) struct Diag {
     /// `Busy`'s counts, in its order, and its most.
     busy: [AtomicU64; 23],
     most_strangers: AtomicU64,
-    /// `IntroductionsSent`'s, `CheckAllowance`'s and `Eligible`'s counts,
-    /// each in its order.
+    /// `IntroductionsSent`'s and `Eligible`'s counts, each in its order.
     intros_sent: [AtomicU64; 11],
-    allowance: [AtomicU64; 8],
     eligible: [AtomicU64; 9],
-    scarcity: [AtomicU64; SCARCITY_COUNTS],
     /// `Distribution`'s counts, in its order.
-    distribution: [AtomicU64; 19],
+    distribution: [AtomicU64; 23],
     /// `Fills`' counts, in its order.
     fills: [AtomicU64; 13],
     /// `Profiles`' counts, in its order.
     profiles: [AtomicU64; 12],
-    /// `Hosting`'s counts, in `HostingCount`'s order.
-    hosting: [AtomicU64; HOSTING_COUNTS],
     /// `Announcements`' counts, in `AnnounceCount`'s order.
     announce: Counters<ANNOUNCE_COUNTS>,
-    /// `Assist`'s counts, in `AssistCount`'s order.
-    assist: Counters<ASSIST_COUNTS>,
     /// `FetchRoute`'s counts, in `RouteCount`'s order, and its longest wait.
     route: Counters<ROUTE_COUNTS>,
     most_lease_wait_ms: AtomicU64,
@@ -1400,24 +1221,20 @@ const MAX_SERVED_KEPT: usize = 4096;
 const SOURCE_KINDS: usize = 5;
 /// Most pairs of peer and file `Diag::evidence` keeps.
 const MAX_EVIDENCE: usize = 1 << 16;
-/// How recent a claim is "lately": the least time between two `have`s.
-const LATELY_MS: i64 = crate::db::community_copies::HAVE_EVERY_MS;
-
 /// What was last heard of a peer's copy of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Heard {
-    Claimed,
     Confirmed,
     SaidNo,
-    /// A piece check that couldn't reach it: what it holds is unknown.
-    Unanswered,
 }
 
 /// What a fetching node knew of a source's copy when the fetch started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SourceKnown {
     Confirmed = 0,
-    ClaimedLately = 1,
+    /// A copy confirmed longer ago than a confirmation counts. 1 was a
+    /// claim heard lately, which only the survey of copies noted: its
+    /// place in the counts stays, empty.
     ClaimedEarlier = 2,
     SaidNo = 3,
     Unknown = 4,
@@ -1545,8 +1362,7 @@ pub(crate) enum ConnKind {
     Have = 1,
     Referral = 2,
     Profile = 3,
-    Hosting = 4,
-    Announce = 5,
+    Announce = 4,
 }
 
 /// How a connection attempt ended.
@@ -1911,15 +1727,19 @@ impl Diag {
         self.distribution[18].fetch_add(bytes, Relaxed);
     }
 
+    /// A file the owner opened came: its last bytes sent by one of its
+    /// authors' nodes if `by_author`, by another node if not; and the
+    /// checked bytes of it the authors' nodes and the others sent.
+    pub(crate) fn opened_came(&self, by_author: bool, author_bytes: u64, other_bytes: u64) {
+        bump(&self.distribution[if by_author { 19 } else { 20 }]);
+        self.distribution[21].fetch_add(author_bytes, Relaxed);
+        self.distribution[22].fetch_add(other_bytes, Relaxed);
+    }
+
     /// A file not picked to fetch, as every peer that might send it was
     /// waited for.
     pub(crate) fn file_waiting(&self) {
         bump(&self.busy[16]);
-    }
-
-    /// A busy piece check of a copy confirmed then.
-    pub(crate) fn confirmation_kept(&self) {
-        bump(&self.busy[17]);
     }
 
     /// A stranger's connection closed as busy, all their places taken.
@@ -2021,18 +1841,9 @@ impl Diag {
     }
 
     /// Notes what was heard of `peer`'s copy of `blob` at `at_ms`.
-    /// A claim keeps a confirmation still counted, as the node's table
-    /// does; an unanswered check turns a confirmation back into a claim.
     pub(crate) fn heard(&self, peer: &EndpointId, blob: &BlobHash, what: Heard, at_ms: i64) {
-        let confirmed_for = crate::db::community_copies::CONFIRMED_FOR_MS;
         let k = key(peer, blob);
         let mut e = lock(&self.evidence);
-        let (at_ms, what) = match (e.get(&k), what) {
-            (Some((t, Heard::Confirmed)), Heard::Claimed) if *t >= at_ms - confirmed_for => return,
-            (Some((t, Heard::Confirmed)), Heard::Unanswered) => (*t, Heard::Claimed),
-            (_, Heard::Unanswered) => return,
-            _ => (at_ms, what),
-        };
         if e.len() >= MAX_EVIDENCE && !e.contains_key(&k) {
             bump(&self.evidence_dropped);
             return;
@@ -2047,7 +1858,6 @@ impl Diag {
             None => SourceKnown::Unknown,
             Some((_, Heard::SaidNo)) => SourceKnown::SaidNo,
             Some((at, Heard::Confirmed)) if *at >= now - confirmed_for => SourceKnown::Confirmed,
-            Some((at, Heard::Claimed)) if *at >= now - LATELY_MS => SourceKnown::ClaimedLately,
             Some(_) => SourceKnown::ClaimedEarlier,
         }
     }
@@ -2082,43 +1892,6 @@ impl Diag {
         );
     }
 
-    /// A piece check of a community copy: `None` if it passed, otherwise
-    /// what its failure says, and where it stopped.
-    pub(crate) fn piece_check(
-        &self,
-        failure: Option<crate::store::PieceFailure>,
-        at: Option<CheckFailedAt>,
-    ) {
-        use crate::store::PieceFailure as F;
-        let i = match (failure, at) {
-            (None, _) => 0,
-            (Some(F::BadData), _) => 1,
-            (Some(F::NotHeld), _) => 2,
-            (Some(F::Busy), _) => 3,
-            (
-                Some(F::Unreachable),
-                Some(CheckFailedAt {
-                    stage,
-                    timed_out: true,
-                    ..
-                }),
-            ) => match stage {
-                CheckStage::Connecting => 4,
-                CheckStage::Asking => 5,
-                CheckStage::Answering => 6,
-            },
-            (
-                Some(F::Unreachable),
-                Some(CheckFailedAt {
-                    stage: CheckStage::Connecting,
-                    ..
-                }),
-            ) => 7,
-            (Some(F::Unreachable), _) => 8,
-        };
-        bump(&self.piece_checks[i]);
-    }
-
     /// A file passed over when picking: no reachable peer ready may be a
     /// source of it.
     pub(crate) fn no_source(&self) {
@@ -2130,29 +1903,10 @@ impl Diag {
         self.selection[14].fetch_add(n as u64, Relaxed);
     }
 
-    /// Named hosts offered as sources of a download (part E).
-    pub(crate) fn offered_named(&self, n: usize) {
-        self.selection[15].fetch_add(n as u64, Relaxed);
-    }
-
-    /// One more of `what` (part E's hosting notifications).
-    pub(crate) fn hosting(&self, what: HostingCount, n: u64) {
-        if n > 0 {
-            self.hosting[what as usize].fetch_add(n, Relaxed);
-        }
-    }
-
     /// `n` more of `what` (holders' announcements).
     pub(crate) fn announce(&self, what: AnnounceCount, n: u64) {
         if n > 0 {
             self.announce[what as usize].fetch_add(n, Relaxed);
-        }
-    }
-
-    /// `n` more of `what` (the author's help, part 5).
-    pub(crate) fn assist(&self, what: AssistCount, n: u64) {
-        if n > 0 {
-            self.assist[what as usize].fetch_add(n, Relaxed);
         }
     }
 
@@ -2232,7 +1986,7 @@ impl Diag {
         self.selection[5].fetch_add(explored, Relaxed);
         self.selection[6].fetch_add(r.avoided as u64, Relaxed);
         self.selection[7].fetch_add(r.unexplored as u64, Relaxed);
-        self.selection[16].fetch_add(announced, Relaxed);
+        self.selection[15].fetch_add(announced, Relaxed);
         bump(&self.eligible[known.min(3) as usize]);
         bump(
             &self.eligible[match r.sources.len() + r.unexplored {
@@ -2279,32 +2033,6 @@ impl Diag {
         );
     }
 
-    /// A round's look for claims to check: `files_due` files with a claim
-    /// due a check, `at_two` of them with their 2 had today, and whether
-    /// the node's 600 were spent, which leaves every one of them out.
-    pub(crate) fn allowance_round(&self, files_due: u64, at_two: u64, node_spent: bool) {
-        bump(&self.allowance[0]);
-        self.allowance[2].fetch_add(files_due, Relaxed);
-        if node_spent {
-            bump(&self.allowance[1]);
-            self.allowance[3].fetch_add(files_due, Relaxed);
-        } else {
-            self.allowance[4].fetch_add(at_two, Relaxed);
-        }
-    }
-
-    /// A chosen check taken from the allowance, or refused as the node's
-    /// or the file's was spent.
-    pub(crate) fn allowance_take(&self, refused: Option<Spent>) {
-        bump(
-            &self.allowance[match refused {
-                None => 5,
-                Some(Spent::Node) => 6,
-                Some(Spent::File) => 7,
-            }],
-        );
-    }
-
     /// A download's attempts, each by the tier of its source.
     pub(crate) fn selection_attempts(&self, attempts: &[(SourceTier, Outcome)]) {
         for (t, o) in attempts {
@@ -2313,13 +2041,6 @@ impl Diag {
     }
 
     /// `n` words against copies, or their ends.
-    /// `n` more of `what` (ADR 0051's variants).
-    pub(crate) fn scarcity(&self, what: ScarcityCount, n: u64) {
-        if n > 0 {
-            self.scarcity[what as usize].fetch_add(n, Relaxed);
-        }
-    }
-
     pub(crate) fn noted(&self, what: Noted, n: u64) {
         if n > 0 {
             self.selection[8 + what as usize].fetch_add(n, Relaxed);
@@ -2505,20 +2226,9 @@ impl Diag {
                     evidence_dropped: self.evidence_dropped.load(Relaxed),
                 }
             },
-            piece_checks: {
-                let c = load(&self.piece_checks);
-                PieceChecks {
-                    passed: c[0],
-                    bad_data: c[1],
-                    not_held: c[2],
-                    busy: c[3],
-                    timed_out_connecting: c[4],
-                    timed_out_asking: c[5],
-                    timed_out_answering: c[6],
-                    failed_connecting: c[7],
-                    failed_later: c[8],
-                }
-            },
+            // Nothing counts these since copy counting went: the sections
+            // stay, empty, so saved runs and reports read as before.
+            piece_checks: PieceChecks::default(),
             selection: {
                 let c = load(&self.selection);
                 let by = |t: usize| outcomes(&load(&self.selection_attempts[t]));
@@ -2542,10 +2252,8 @@ impl Diag {
                     superseded: c[13],
                     offered_author: c[14],
                     author: by(3),
-                    offered_named: c[15],
-                    named: by(4),
-                    offered_announced: c[16],
-                    announced: by(5),
+                    offered_announced: c[15],
+                    announced: by(4),
                 }
             },
             haves: Haves {
@@ -2574,8 +2282,7 @@ impl Diag {
                 have: conn(1),
                 referral: conn(2),
                 profile: conn(3),
-                hosting: conn(4),
-                announce: conn(5),
+                announce: conn(4),
             },
             phases: Phases {
                 expire: phase(0),
@@ -2635,19 +2342,7 @@ impl Diag {
                     resumed: i[10],
                 }
             },
-            allowance: {
-                let a = load(&self.allowance);
-                CheckAllowance {
-                    rounds: a[0],
-                    rounds_node_spent: a[1],
-                    files_due: a[2],
-                    left_node: a[3],
-                    left_file: a[4],
-                    taken: a[5],
-                    refused_node: a[6],
-                    refused_file: a[7],
-                }
-            },
+            allowance: CheckAllowance::default(),
             eligible: {
                 let e = load(&self.eligible);
                 Eligible {
@@ -2662,32 +2357,7 @@ impl Diag {
                     all_16: e[8],
                 }
             },
-            scarcity: {
-                let c = load(&self.scarcity);
-                ScarcityCounts {
-                    enough: c[0],
-                    investigate: c[1],
-                    to_copy: c[2],
-                    unknown: c[3],
-                    eligible: c[4],
-                    eligible_no_holder: c[5],
-                    aged: c[6],
-                    early: c[7],
-                    deferrals_begun: c[8],
-                    eligible_to_copy: c[9],
-                    eligible_waited: c[10],
-                    closed_confirmed: c[11],
-                    closed_held: c[12],
-                    closed_gone: c[13],
-                    checks_investigate: c[14],
-                    checks_expiring: c[15],
-                    checks_other: c[16],
-                    not_hosting: c[17],
-                    not_hosting_fresh: c[18],
-                    partial: c[19],
-                    unreachable_kept: c[20],
-                }
-            },
+            scarcity: ScarcityCounts::default(),
             distribution: {
                 let d = load(&self.distribution);
                 Distribution {
@@ -2710,6 +2380,10 @@ impl Diag {
                     parts_kept: d[16],
                     parts_let_go: d[17],
                     parts_let_go_bytes: d[18],
+                    opened_from_authors: d[19],
+                    opened_from_others: d[20],
+                    opened_author_bytes: d[21],
+                    opened_other_bytes: d[22],
                 }
             },
             fills: {
@@ -2770,12 +2444,10 @@ impl Diag {
                     waits_again: n(C::WaitsAgain),
                     ended_claim: n(C::EndedClaim),
                     ended_confirmed: n(C::EndedConfirmed),
-                    ended_named: n(C::EndedNamed),
                     ended_author_back: n(C::EndedAuthorBack),
                     files_failed: n(C::FilesFailed),
                     files_failed_again: n(C::FilesFailedAgain),
                     lifted_claim: n(C::LiftedClaim),
-                    lifted_named: n(C::LiftedNamed),
                     recovered: n(C::Recovered),
                     recovered_ms: n(C::RecoveredMs),
                     recovered_most_ms: n(C::RecoveredMostMs),
@@ -2791,42 +2463,6 @@ impl Diag {
                     file_waits_ended: n(C::FileWaitsEnded),
                     short_waits: n(C::ShortWaits),
                     waited_for_busy: n(C::WaitedForBusy),
-                }
-            },
-            hosting: {
-                let h = load(&self.hosting);
-                let n = |c: HostingCount| h[c as usize];
-                use HostingCount as C;
-                Hosting {
-                    queued: n(C::Queued),
-                    queue_full: n(C::QueueFull),
-                    sent: n(C::Sent),
-                    answered: n(C::Answered),
-                    kept: n(C::Kept),
-                    retried: n(C::Retried),
-                    not_held: n(C::NotHeld),
-                    no_profile: n(C::NoProfile),
-                    out_of_tries: n(C::OutOfTries),
-                    profile_waits: n(C::ProfileWaits),
-                    received: n(C::Received),
-                    unbound: n(C::Unbound),
-                    not_own: n(C::NotOwn),
-                    announcers_new: n(C::AnnouncersNew),
-                    announcers_renewed: n(C::AnnouncersRenewed),
-                    checks_passed: n(C::ChecksPassed),
-                    checks_failed: n(C::ChecksFailed),
-                    checks_deferred: n(C::ChecksDeferred),
-                    expired: n(C::Expired),
-                    expired_unchecked: n(C::ExpiredUnchecked),
-                    who_hosts_served: n(C::WhoHostsServed),
-                    names_given: n(C::NamesGiven),
-                    who_hosts_refused: n(C::WhoHostsRefused),
-                    names_held_back: n(C::NamesHeldBack),
-                    who_hosts_due: n(C::WhoHostsDue),
-                    who_hosts_asked: n(C::WhoHostsAsked),
-                    who_hosts_answered: n(C::WhoHostsAnswered),
-                    who_hosts_failed: n(C::WhoHostsFailed),
-                    names_received: n(C::NamesReceived),
                 }
             },
             announcements: {
@@ -2875,35 +2511,16 @@ impl Diag {
                     recovery_early: n(C::RecoveryEarly),
                     recovery_early_files: n(C::RecoveryEarlyFiles),
                     recovery_early_held: n(C::RecoveryEarlyHeld),
+                    opened_questions: n(C::OpenedQuestions),
+                    opened_failed: n(C::OpenedFailed),
+                    opened_files_asked: n(C::OpenedFilesAsked),
+                    opened_held: n(C::OpenedHeld),
+                    opened_not_held: n(C::OpenedNotHeld),
+                    opened_unasked: n(C::OpenedUnasked),
+                    opened_out_of_time: n(C::OpenedOutOfTime),
                     notes_kept: n(C::NotesKept),
                     notes_dropped: n(C::NotesDropped),
                     noted_first: n(C::NotedFirst),
-                }
-            },
-            assist: {
-                let a = load(&self.assist);
-                let n = |c: AssistCount| a[c as usize];
-                use AssistCount as C;
-                Assist {
-                    checks_first: n(C::ChecksFirst),
-                    checks_more: n(C::ChecksMore),
-                    checks_rest: n(C::ChecksRest),
-                    served: n(C::Served),
-                    none_checked: n(C::NoneChecked),
-                    named: n(C::Named),
-                    named_another: n(C::NamedAnother),
-                    none_left: n(C::NoneLeft),
-                    record_full: n(C::RecordFull),
-                    asked: n(C::Asked),
-                    answered: n(C::Answered),
-                    answered_empty: n(C::AnsweredEmpty),
-                    names_received: n(C::NamesReceived),
-                    failed: n(C::Failed),
-                    day_used: n(C::DayUsed),
-                    same_round: n(C::SameRound),
-                    round_full: n(C::RoundFull),
-                    waits_recovery: n(C::WaitsRecovery),
-                    prompt_notes: n(C::PromptNotes),
                 }
             },
             route: {
@@ -3010,14 +2627,12 @@ tally!(PieceChecks { passed, bad_data, not_held, busy, timed_out_connecting, tim
 tally!(IntroductionsSent { sent, accepted, known, deferred, unanswered, unsaid, not_needed, acknowledged, not_yet, stopped, resumed } max {});
 tally!(CheckAllowance { rounds, rounds_node_spent, files_due, left_node, left_file, taken, refused_node, refused_file } max {});
 tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8, all_16 } max {});
-tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room, for_records, for_records_bytes, records_passed_over, own_refused, parts_kept, parts_let_go, parts_let_go_bytes } max {});
+tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room, for_records, for_records_bytes, records_passed_over, own_refused, parts_kept, parts_let_go, parts_let_go_bytes, opened_from_authors, opened_from_others, opened_author_bytes, opened_other_bytes } max {});
 tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
-tally!(Hosting { queued, queue_full, sent, answered, kept, retried, not_held, no_profile, out_of_tries, profile_waits, received, unbound, not_own, announcers_new, announcers_renewed, checks_passed, checks_failed, checks_deferred, expired, expired_unchecked, who_hosts_served, names_given, who_hosts_refused, names_held_back, who_hosts_due, who_hosts_asked, who_hosts_answered, who_hosts_failed, names_received } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
-tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, notes_kept, notes_dropped, noted_first } max {});
+tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, opened_out_of_time, notes_kept, notes_dropped, noted_first } max {});
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
-tally!(Assist { checks_first, checks_more, checks_rest, served, none_checked, named, named_another, none_left, record_full, asked, answered, answered_empty, names_received, failed, day_used, same_round, round_full, waits_recovery, prompt_notes } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
@@ -3031,12 +2646,10 @@ impl Tally for Failures {
             waits_again: n(self.waits_again, o.waits_again),
             ended_claim: n(self.ended_claim, o.ended_claim),
             ended_confirmed: n(self.ended_confirmed, o.ended_confirmed),
-            ended_named: n(self.ended_named, o.ended_named),
             ended_author_back: n(self.ended_author_back, o.ended_author_back),
             files_failed: n(self.files_failed, o.files_failed),
             files_failed_again: n(self.files_failed_again, o.files_failed_again),
             lifted_claim: n(self.lifted_claim, o.lifted_claim),
-            lifted_named: n(self.lifted_named, o.lifted_named),
             recovered: n(self.recovered, o.recovered),
             recovered_ms: n(self.recovered_ms, o.recovered_ms),
             recovered_most_ms: self.recovered_most_ms.max(o.recovered_most_ms),
@@ -3102,7 +2715,6 @@ tally_of!(ConnsByKind {
     have,
     referral,
     profile,
-    hosting,
     announce
 });
 tally_of!(Phases {
@@ -3141,8 +2753,6 @@ impl Tally for Selection {
             superseded: n(self.superseded, o.superseded),
             offered_author: n(self.offered_author, o.offered_author),
             author: self.author.combine(&o.author, sub),
-            offered_named: n(self.offered_named, o.offered_named),
-            named: self.named.combine(&o.named, sub),
             offered_announced: n(self.offered_announced, o.offered_announced),
             announced: self.announced.combine(&o.announced, sub),
         }
@@ -3173,10 +2783,8 @@ tally_of!(CommunityDiag {
     distribution,
     fills,
     profiles,
-    hosting,
     failures,
     announcements,
-    assist,
     route
 });
 
@@ -3208,33 +2816,27 @@ mod tests {
     fn a_source_is_known_by_the_latest_heard_of_its_copy() {
         let d = Diag::default();
         let (p, b) = (peer(1), blob(9));
-        let hour = LATELY_MS;
+        let hour = 60 * 60 * 1000;
         let week = crate::db::community_copies::CONFIRMED_FOR_MS;
         assert_eq!(d.known(&p, &b, 0), SourceKnown::Unknown);
-        d.heard(&p, &b, Heard::Claimed, 10 * hour);
-        assert_eq!(d.known(&p, &b, 10 * hour), SourceKnown::ClaimedLately);
-        assert_eq!(d.known(&p, &b, 12 * hour), SourceKnown::ClaimedEarlier);
         d.heard(&p, &b, Heard::Confirmed, 12 * hour);
-        // A claim keeps the confirmation, as the node's table does.
-        d.heard(&p, &b, Heard::Claimed, 13 * hour);
         assert_eq!(d.known(&p, &b, 13 * hour), SourceKnown::Confirmed);
+        // Past its week it's as an old claim.
         assert_eq!(
             d.known(&p, &b, 12 * hour + week + 1),
             SourceKnown::ClaimedEarlier
         );
-        // An unanswered check makes it a claim again; a no is a no.
-        d.heard(&p, &b, Heard::Unanswered, 14 * hour);
-        assert_eq!(d.known(&p, &b, 14 * hour), SourceKnown::ClaimedEarlier);
+        // A no is a no, until a checked download says otherwise.
         d.heard(&p, &b, Heard::SaidNo, 15 * hour);
         assert_eq!(d.known(&p, &b, 15 * hour), SourceKnown::SaidNo);
-        // Unanswered says nothing of a copy never heard of.
-        d.heard(&peer(2), &b, Heard::Unanswered, 0);
+        d.heard(&p, &b, Heard::Confirmed, 16 * hour);
+        assert_eq!(d.known(&p, &b, 16 * hour), SourceKnown::Confirmed);
+        // Nothing was heard of another peer's copy.
         assert_eq!(d.known(&peer(2), &b, 0), SourceKnown::Unknown);
     }
 
     #[test]
-    fn fetch_sources_and_piece_checks_are_counted() {
-        use crate::store::PieceFailure as F;
+    fn fetch_sources_are_counted() {
         let d = Diag::default();
         d.fetch_sources(
             false,
@@ -3251,23 +2853,6 @@ mod tests {
             Some(SourceKnown::Confirmed),
             9,
         );
-        d.piece_check(None, None);
-        d.piece_check(
-            Some(F::Unreachable),
-            Some(CheckFailedAt {
-                stage: CheckStage::Asking,
-                timed_out: true,
-                closure: None,
-            }),
-        );
-        d.piece_check(
-            Some(F::Unreachable),
-            Some(CheckFailedAt {
-                stage: CheckStage::Connecting,
-                timed_out: false,
-                closure: None,
-            }),
-        );
         let now = d.now();
         let f = now.fetch_sources;
         assert_eq!(f.of_failed.claimed_earlier.not_hosting, 1);
@@ -3276,11 +2861,6 @@ mod tests {
         assert_eq!(f.failed_best.claimed_earlier, 1);
         assert_eq!(f.failed_best.confirmed, 0);
         assert_eq!(f.failed_by_sources.two_or_three, 1);
-        let c = now.piece_checks;
-        assert_eq!(
-            (c.passed, c.timed_out_asking, c.failed_connecting),
-            (1, 1, 1)
-        );
         assert_eq!(now.since(&now), CommunityDiag::default());
     }
 

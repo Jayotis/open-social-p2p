@@ -233,19 +233,28 @@ impl Db {
     /// founding record if `keep_founding`. It shows nothing once resumed
     /// until it has caught up, and takes in its whole voucher chain again
     /// if there's room. Returns the bytes freed.
+    ///
+    /// `needed` is what its essential records take, in bytes. It's kept
+    /// for a subscription that was active, which the node resumes once the
+    /// room has returned (`room_returned`). One paused already keeps what
+    /// it had: the owner's own pause stays hers to end, and a second pass
+    /// over a paused one, with only its founding record left, doesn't
+    /// lower what it needs.
     pub(crate) fn pause_for_room(
         &self,
         community: &CommunityId,
         keep_founding: bool,
+        needed: u64,
     ) -> Result<u64> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
         tx.execute(
             "UPDATE community_subscriptions
-             SET state = 'paused', room_paused = 1, behind = 0, history_from_ms = NULL
+             SET room_needed = CASE WHEN state = 'active' THEN ?2 ELSE room_needed END,
+                 state = 'paused', room_paused = 1, behind = 0, history_from_ms = NULL
              WHERE community = ?1 AND state != 'checking'",
-            params![c],
+            params![c, needed.clamp(1, i64::MAX as u64) as i64],
         )?;
         let keep = if keep_founding {
             "r.id = r.community"
@@ -262,10 +271,45 @@ impl Db {
     }
 
     /// Takes the room pause off `community`'s subscription, if it had one.
+    /// What it needed stays until it has caught up (`settle_room_needs`),
+    /// so the budget reckons with it while its records come back.
     pub(crate) fn clear_room_pause(&self, community: &CommunityId) -> Result<()> {
         self.conn().execute(
             "UPDATE community_subscriptions SET room_paused = 0 WHERE community = ?1",
             params![community.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The owner paused `community` herself: the node doesn't resume it,
+    /// whether or not it had paused it for room. If it had, her resume
+    /// still finds it paused for room, and has it catch up.
+    pub(crate) fn keep_room_pause(&self, community: &CommunityId) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_subscriptions SET room_needed = NULL WHERE community = ?1",
+            params![community.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Notes that the node resumed `community` by itself at `now`.
+    pub(crate) fn note_room_resumed(&self, community: &CommunityId, now: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_subscriptions SET room_resumed_ms = ?2 WHERE community = ?1",
+            params![community.to_string(), now],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets what the subscriptions resumed after a room pause needed,
+    /// once each is active and has caught up: its records are back, and
+    /// say what it needs.
+    pub(crate) fn settle_room_needs(&self) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_subscriptions SET room_needed = NULL
+             WHERE state = 'active' AND room_needed IS NOT NULL
+               AND community NOT IN (SELECT community FROM community_catch_up)",
+            [],
         )?;
         Ok(())
     }
@@ -700,10 +744,6 @@ pub(super) fn release_copies_in(
         }
         tx.execute(
             "DELETE FROM holds WHERE kind = 'community' AND post = ?1 AND hash = ?2",
-            params![c, hash],
-        )?;
-        tx.execute(
-            "DELETE FROM community_releases WHERE community = ?1 AND blob = ?2",
             params![c, hash],
         )?;
         gone.bytes += size.max(0) as u64;

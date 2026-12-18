@@ -356,14 +356,12 @@ pub struct Traced {
     pub fails: u32,
     /// Turned over and part let go: the file it made room for.
     pub wanted: Option<usize>,
-    /// Named: how many hosts the author's node named.
-    pub hosts: usize,
 }
 
 /// Node `node`'s decision `d` as a trace's line, if a trace keeps it: what
 /// it fetched, who it asked and how each ended, failed files picked again,
 /// what it passed over (files posted in the last `TRACE_PASSED_HOURS`),
-/// what it let go and for what, and hosts named.
+/// and what it let go and for what.
 pub fn traced(
     node: usize,
     d: &CommunityDecision,
@@ -450,12 +448,6 @@ pub fn traced(
             wanted: wanted.as_ref().and_then(file),
             ..l("part_let_go", blob, *at_ms)
         },
-        CommunityDecision::Named {
-            blob, hosts, at_ms, ..
-        } => Traced {
-            hosts: hosts.len(),
-            ..l("named", blob, *at_ms)
-        },
         _ => return None,
     })
 }
@@ -503,7 +495,7 @@ fn report(runs: &BTreeMap<Case, Run>) -> String {
     let s = &any.saved;
     let _ = writeln!(
         out,
-        "Seed {}, {} subscribers all joined during day 0, {} days, test clock from {}. Alice posts {} files a day, one an hour; subscribers 1 to {AUTHORS} post {AUTHOR_FILES} a day each at random hours; Tom (subscriber {TOM}) posts one file at hour {TOM_FIRST_HOUR}. Most whole copies of one file a node sends an hour: {}. Hosting notifications: {}. ADR 0047's amendment of 2026-12-13: {}. Media: {}. Runs here: {}. Each run's own report (`<case>/report.md`) has the whole catalogue, transfers by cause and what asking costs; part 1's marks in it aren't this part's.\n",
+        "Seed {}, {} subscribers all joined during day 0, {} days, test clock from {}. Alice posts {} files a day, one an hour; subscribers 1 to {AUTHORS} post {AUTHOR_FILES} a day each at random hours; Tom (subscriber {TOM}) posts one file at hour {TOM_FIRST_HOUR}. Most whole copies of one file a node sends an hour: {}. ADR 0047's amendment of 2026-12-13: {}. Media: {}. Runs here: {}. Each run's own report (`<case>/report.md`) has the whole catalogue, transfers by cause and what asking costs; part 1's marks in it aren't this part's.\n",
         s.seed,
         s.subscribers,
         s.days,
@@ -513,7 +505,6 @@ fn report(runs: &BTreeMap<Case, Run>) -> String {
             0 => "no limit".to_string(),
             n => n.to_string(),
         },
-        if s.notifications { "sent" } else { "none" },
         s.spread.describe(),
         s.media.describe(),
         runs.keys()

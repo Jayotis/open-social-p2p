@@ -35,7 +35,7 @@ pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
 pub(crate) mod community_first_spread;
 pub(crate) mod community_holds;
-pub(crate) mod community_hosting;
+pub(crate) mod community_lacked;
 pub(crate) mod community_peers;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
@@ -50,12 +50,12 @@ mod likes;
 pub(crate) mod membership_outbox;
 #[cfg(test)]
 mod migration_tests;
+mod online;
 mod opened;
 pub(crate) mod partners;
 mod profiles;
 mod replies;
 mod reply_backup;
-pub(crate) mod scarcity;
 mod sent_replies;
 pub(crate) mod subscriptions;
 pub(crate) mod tags;
@@ -139,6 +139,25 @@ pub type DeviceRow = (EndpointId, Option<String>, String, bool);
 
 /// Changes to the schema above, applied in order to every database, old or
 /// new. SQLite's `user_version` records how many have run. Only ever append.
+///
+/// **A migration's place is the order its change merged in, never the
+/// order it was written in.** A database that ran this list as it stood
+/// on main between two merges has counted up to the first one's last
+/// migration, and runs only what comes after that count: one put in
+/// before it would never run there. A new database can't show the
+/// mistake, as it runs them all. The first 88 are as they stood when
+/// stage 4's cleanup began, and stay so. From 89 on (the maintainer,
+/// 2026-12-18): 89 to 92 are the cleanup, in the order its parts merged
+/// (copy counting's tables, `community_peers.unreached_ms`, the author's
+/// help, hosting notifications); 93 is the room a paused subscription
+/// needed; 94 makes the tag index. `migration_tests` holds them to those
+/// places.
+///
+/// Before 94, one that drops or renames a column, or renames a table,
+/// failed on a new database unless the two triggers that name the tag
+/// index stepped aside for it: see 90, which drops
+/// `community_peers.unreached_ms`. From 94 on the migrations make the tag
+/// index themselves, and a later one needs no such step.
 const MIGRATIONS: &[&str] = &[
     // 1: when each follower last answered or subscribed, so long-silent ones can be dropped.
     "ALTER TABLE followers ADD COLUMN seen_ms INTEGER",
@@ -1640,11 +1659,12 @@ const MIGRATIONS: &[&str] = &[
     // A potential peer's tries that it answered busy (ADR 0047 §4.2, busy peers): one
     // that ran out of tries with any of them busy is dropped, not excluded.
     "ALTER TABLE community_peers ADD COLUMN busy_tries INTEGER NOT NULL DEFAULT 0;",
-    // ADR 0051's exploratory variants (`db::scarcity`): the node's own
-    // running time; a deferral clock, in that time, for each community file
-    // it lacks and can't yet tell is scarce; the estimating checks of the
-    // last 24 hours, for the rolling allowances; and when each community
-    // peer was last out of reach, not as busy.
+    // ADR 0051's exploratory variants, removed since: the node's own
+    // running time, which stays (`db::online`); a deferral clock, in
+    // that time, for each community file it lacks and can't yet tell is
+    // scarce; the estimating checks of the last 24 hours, for the rolling
+    // allowances; and when each community peer was last out of reach, not
+    // as busy.
     "CREATE TABLE node_online (
         id        INTEGER PRIMARY KEY CHECK (id = 0),
         online_ms INTEGER NOT NULL,
@@ -1871,6 +1891,62 @@ const MIGRATIONS: &[&str] = &[
     // The author's first spread went (the maintainer, 2026-12-15), and with
     // it the times her files were first posted.
     "DROP TABLE IF EXISTS community_first_posted;",
+    // Stage 4's cleanup (Doc 43, "Removed"): the design tried first counted
+    // each file's copies. Its estimating checks, by day and of the last 24
+    // hours, its queue of copies to let go and its deferral clocks go. No
+    // code reads or writes them.
+    "DROP TABLE IF EXISTS community_checks;
+    DROP TABLE IF EXISTS community_check_times;
+    DROP TABLE IF EXISTS community_releases;
+    DROP TABLE IF EXISTS community_deferrals;",
+    // And when each community peer was last out of reach, which that
+    // design's variants read, and nothing a node does since.
+    //
+    // SQLite checks every trigger of the database before it drops a
+    // column, and refuses if one names a table that isn't there. The two
+    // triggers on `refs` name the tag index, `post_tags`, which isn't made
+    // by a migration: it's built once they have run
+    // (`tags::build_tag_index`), so a new database doesn't have it yet
+    // here. The two step aside and are made again, word for word as their
+    // migration made them. A later migration that drops or renames a
+    // column, or renames a table, has to do the same.
+    "DROP TRIGGER tags_due_on_reshare;
+    DROP TRIGGER tags_due_on_unshare;
+    ALTER TABLE community_peers DROP COLUMN unreached_ms;
+    CREATE TRIGGER tags_due_on_reshare AFTER INSERT ON refs
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM post_tags WHERE post = new.ref;
+    END;
+    CREATE TRIGGER tags_due_on_unshare AFTER DELETE ON refs
+    BEGIN
+        INSERT OR IGNORE INTO tags_due (tag)
+            SELECT tag FROM post_tags WHERE post = old.ref;
+    END;",
+    // The author's help went (the maintainer, 2026-12-17: the retention
+    // criterion set for it beforehand wasn't met), and with it its counts
+    // of the `who_hosts` asked before an author's node. It ran in the
+    // simulator only.
+    "DROP TABLE IF EXISTS community_assist_asks;",
+    // Hosting notifications went with it (the maintainer, 2026-12-17):
+    // those waiting to go, the copies announced to an author's node and
+    // their piece checks, the authors' nodes to ask `who_hosts`, and the
+    // hosts they named.
+    "DROP TABLE IF EXISTS community_hosting_out;
+    DROP TABLE IF EXISTS community_announcers;
+    DROP TABLE IF EXISTS community_who_hosts;
+    DROP TABLE IF EXISTS community_named;",
+    // ADR 0047, amended 2026-12-17: a subscription the node paused for room
+    // is resumed by the node once the room has returned. `room_needed` is
+    // what its essential records took when it was paused, in bytes: none
+    // when it isn't paused for room, or once the owner paused it herself,
+    // so the node leaves it paused. `room_resumed_ms` is when the node last
+    // resumed it, as it does so once a day at most. One paused for room
+    // before this is resumed at the first room.
+    "ALTER TABLE community_subscriptions ADD COLUMN room_needed INTEGER;
+    ALTER TABLE community_subscriptions ADD COLUMN room_resumed_ms INTEGER;
+    UPDATE community_subscriptions SET room_needed = 1
+        WHERE room_paused = 1 AND state = 'paused';",
     // The tag index, `post_tags` (ADR 0046), which the node built after
     // its migrations until now. Two triggers above name it
     // (`tags_due_on_reshare`, `tags_due_on_unshare`), and SQLite checks
@@ -2078,6 +2154,12 @@ pub enum BlobClass {
     Distribute,
     /// Media I chose to host by resharing. Served to anyone.
     Replica,
+    /// A file I imported to post in a community, until its post is written
+    /// (ADR 0047, amended 2026-12-17), one hold per file and community.
+    /// Mine from the import: nothing that makes room lets it go. Not served
+    /// for being this. It becomes `Own` with its post, and goes after a day
+    /// if no post of mine names it.
+    ToPost,
     /// Media of my own posts. Served to anyone; never evicted.
     Own,
 }
@@ -2090,6 +2172,7 @@ impl BlobClass {
             BlobClass::Community => "community",
             BlobClass::Distribute => "distribute",
             BlobClass::Replica => "replica",
+            BlobClass::ToPost => "to_post",
             BlobClass::Own => "own",
         }
     }
@@ -2101,6 +2184,7 @@ impl BlobClass {
             "community" => BlobClass::Community,
             "distribute" => BlobClass::Distribute,
             "replica" => BlobClass::Replica,
+            "to_post" => BlobClass::ToPost,
             "own" => BlobClass::Own,
             other => anyhow::bail!("unknown blob class {other}"),
         })
@@ -2156,6 +2240,15 @@ impl BlobHold {
     pub fn community(community: &osp_proto::CommunityId) -> Self {
         Self {
             class: BlobClass::Community,
+            post: Some(community.founding()),
+        }
+    }
+
+    /// Holding a file its owner imported to post in `community`, until the
+    /// post is written.
+    pub fn to_post(community: &osp_proto::CommunityId) -> Self {
+        Self {
+            class: BlobClass::ToPost,
             post: Some(community.founding()),
         }
     }
@@ -2310,6 +2403,8 @@ pub struct Db {
     conn: Mutex<Connection>,
     /// The standing event log, off but in `osp-sim` (ADR 0048 §5.6).
     events: crate::standing_events::EventLog,
+    /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
+    fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
 }
 
 /// The current time in Unix milliseconds, from the one clock (ADR 0045).
@@ -2335,7 +2430,35 @@ impl Db {
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
+            fixture_posters: Default::default(),
         })
+    }
+
+    /// The database's bytes, every table and index, and of them those of
+    /// `tables` with their indexes. For `osp-sim`'s reports (part 11).
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn db_bytes(&self, tables: &[&str]) -> Result<(u64, u64)> {
+        let conn = self.conn();
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let mut named = 0i64;
+        for table in tables {
+            let btrees: Vec<String> = conn
+                .prepare(
+                    "SELECT name FROM sqlite_schema
+                     WHERE tbl_name = ?1 AND type IN ('table', 'index')",
+                )?
+                .query_map(params![table], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for btree in btrees {
+                named += conn.query_row(
+                    "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = ?1",
+                    params![btree],
+                    |r| r.get::<_, i64>(0),
+                )?;
+            }
+        }
+        Ok(((pages * size).max(0) as u64, named.max(0) as u64))
     }
 
     /// The standing event log (`SimSettings::record_standing_events`).
@@ -2343,9 +2466,32 @@ impl Db {
         &self.events
     }
 
+    /// Sets `SimSettings::fixture_posters`, once, as the node starts.
+    pub(crate) fn set_fixture_posters(&self, posters: Vec<iroh::PublicKey>) {
+        *self
+            .fixture_posters
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = posters;
+    }
+
+    /// Whether `identity` may write `fixture_note`s though it isn't a
+    /// member by the founding record (`SimSettings::fixture_posters`).
+    pub(crate) fn fixture_poster(&self, identity: &iroh::PublicKey) -> bool {
+        self.fixture_posters
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(identity)
+    }
+
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves SQLite itself consistent, so keep going.
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        let lock = || self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        if self.events.on() {
+            // Part 5's database time leaves a work call's wait out.
+            crate::standing_events::waiting_for(lock)
+        } else {
+            lock()
+        }
     }
 
     // ---- objects ----
@@ -6147,8 +6293,12 @@ fn add_hold(tx: &Connection, hash: &str, hold: BlobHold) -> Result<()> {
             params![hash],
         )?;
     }
+    // A hold already there stays as it is, but for a file imported to post
+    // once more, whose day starts again.
     tx.execute(
-        "INSERT OR IGNORE INTO holds (hash, kind, post, added_ms) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO holds (hash, kind, post, added_ms) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(hash, kind, post) DO UPDATE SET added_ms = excluded.added_ms
+         WHERE holds.kind = 'to_post'",
         params![hash, hold.class.as_str(), hold.post_key(), now_ms()],
     )?;
     Ok(())
@@ -9405,8 +9555,7 @@ pub(crate) mod tests {
                      DROP TABLE community_cursors; DROP TABLE community_subscriptions;
                      DROP TABLE community_peers; DROP TABLE community_excluded;
                      DROP TABLE community_referred; DROP TABLE community_tries;
-                     DROP TABLE community_copies; DROP TABLE community_checks;
-                     DROP TABLE community_releases; DROP TABLE community_doubted;
+                     DROP TABLE community_copies; DROP TABLE community_doubted;
                      DROP TABLE community_deps; DROP TABLE community_catch_up;
                      DROP TABLE community_former; DROP TABLE community_tombstones;
                      DROP TABLE community_founding; DROP TABLE community_members;
@@ -9434,20 +9583,16 @@ pub(crate) mod tests {
                      DROP TABLE tag_act_counts;
                      DROP TRIGGER tag_act_copies_held_again;
                      DROP TABLE tag_pairs_marked;
-                     DROP TABLE node_online; DROP TABLE community_deferrals;
-                     DROP TABLE community_check_times;
+                     DROP TABLE node_online;
                      DROP TABLE community_use;
                      DROP TABLE community_fill; DROP TABLE community_fill_answers;
                      DROP TABLE community_authors; DROP TABLE community_author_asks;
-                     DROP TABLE community_hosting_out; DROP TABLE community_announcers;
-                     DROP TABLE community_who_hosts; DROP TABLE community_named;
                      DROP TABLE community_failed;
                      DROP TABLE community_file_waits; DROP TABLE community_file_evidence;
                      DROP TABLE community_announce_out; DROP TABLE community_announced;
                      DROP TABLE community_announce_unseen;
                      DROP TABLE community_busy_wait_ends;
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
-                     DROP TABLE community_assist_asks;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

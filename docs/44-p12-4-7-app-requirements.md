@@ -33,7 +33,7 @@ The node does all the work. The phone shows state and carries her decisions, and
 Four things found while checking §4.7 against the code:
 
 1. **No request reads or changes the budget.** §4.7 says "the quota goes through the existing config request". There isn't one for storage. The node can change the budget while running, and fits its copies to it at once, but only tests call that, and nothing saves the new value. The nearest thing built is Carrying's settings, which apply at once and are saved in the node's config file. Decided: two requests modelled on those ([R4](#r4-what-the-phone-needs-from-the-node)).
-2. **"Files under the target" belongs to the design tried first.** The list still counts, for every subscription, the files with fewer than 3 copies confirmed elsewhere. Nobody confirms copies that way any more, so the number means nothing. The app never shows it, and it's removed from the node with that design.
+2. **"Files under the target" belonged to the design tried first.** The list counted, for every subscription, the files with fewer than 3 copies confirmed elsewhere. Nobody confirms copies that way any more, so the number meant nothing. The app never shows it, and it was removed from the node with that design.
 3. **"Copies will be released, the scarcest last" is no longer true.** A lowered budget lets go at once of the copies used least lately.
 4. **The messages are English sentences made on the node.** Elsewhere the app writes the words from what the node reports, as the Carrying screen does. Decided: the node reports named conditions and the app writes the words.
 
@@ -100,7 +100,7 @@ A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be
 
 | Condition on the node | What the app says | What she can do |
 | --- | --- | --- |
-| Its records alone need more room than its share | "Paused: its posts and records need more room than its share" | Raise the budget, raise its limit, or unsubscribe from something |
+| Its records alone need more room than its share | "Paused: its posts and records need more room than its share. It resumes by itself when there's room" | Nothing, or raise the budget or its limit, or unsubscribe from something, for room sooner. If she pauses it herself, it stays paused until her Resume |
 | An essential record found no room | "Out of date: it needs more room to stay up to date" | The same |
 | A wanted file doesn't fit | "Wants more room than its share" | The same, or nothing: the node carries on with what fits |
 | The oldest membership vouchers went for room | "Keeps only recent membership history" | Raise the budget |
@@ -142,7 +142,7 @@ Under You → Home node, a row "Communities: 3.1 of 10 GB" that opens the screen
 | Change the budget | Nothing saved; a runtime call for tests only | A request modelled on Carrying's: applied at once, saved in the node's config file, and still in force after a restart |
 | Whether unsubscribing would sign a public withdrawal | Nothing | A field on each subscription: recognized member or not |
 | Each subscription's conditions | English sentences from the node | A named value for each condition. The node keeps its sentences for the command line and its log |
-| "Files under the target" | Computed on every list | Removed from the node with the design tried first |
+| "Files under the target" | Gone: removed from the node with the design tried first | Nothing |
 | The subscribe sheet's facts: the community's name, and that its founding record checks | The founding record, once pulled | Enough of it in the answer to subscribe to show a name |
 
 The app–node interface is the project's own and versioned with the app. None of this changes the protocol between nodes.

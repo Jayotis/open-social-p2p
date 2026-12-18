@@ -14,6 +14,14 @@
 //! hold per file whose ID is the post's. Turnover, the community budget and
 //! the disk floor pass them over; only the post's delete by its author lets
 //! them go.
+//!
+//! **A file imported to post** (amended 2026-12-17) is its owner's from the
+//! import, before any record names it: a `to_post` hold, whose ID is the
+//! community's. The same paths pass it over. The post's `own` hold takes
+//! its place when the post is stored. A file no post of the owner's names
+//! within [`TO_POST_FOR_MS`] loses it (`expire_to_post`), so a post given
+//! up, an import cut short or a post the node refused leaves nothing held
+//! for good.
 
 use anyhow::Result;
 use iroh::PublicKey;
@@ -22,23 +30,31 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{BlobClass, BlobHold, Db, add_hold, refresh_class};
 
-/// A condition on a `holds` row `h`: no `own` hold keeps its file. The
-/// community release paths take it, so they pass the author's own files
-/// over.
-pub(crate) const NOT_OWN: &str =
-    "NOT EXISTS (SELECT 1 FROM holds o WHERE o.hash = h.hash AND o.kind = 'own')";
+/// A condition on a `holds` row `h`: no `own` hold keeps its file, and
+/// none of a file imported to post. The community release paths take it, so
+/// they pass the author's own files over.
+pub(crate) const NOT_OWN: &str = "NOT EXISTS (SELECT 1 FROM holds o WHERE o.hash = h.hash
+                 AND o.kind IN ('own', 'to_post'))";
+
+/// How long a file imported to post is kept for a post that hasn't come: a
+/// day. Posting takes moments, so only a post given up, or one that failed,
+/// waits this long.
+pub(crate) const TO_POST_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Db {
     /// Holds those of `blobs` this node has as its own, for `post`, a
-    /// community record written through it. Returns those held; one not
-    /// here is skipped.
+    /// record of `community` written through it. Returns those held; one
+    /// not here is skipped. A file imported to post in `community` is no
+    /// longer waiting for its post.
     pub(crate) fn hold_own_post_files(
         &self,
         post: &ObjectId,
+        community: &CommunityId,
         blobs: &[BlobHash],
     ) -> Result<Vec<BlobHash>> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
+        let waiting = BlobHold::to_post(community);
         let mut held = Vec::new();
         for blob in blobs {
             let hex = blob.to_string();
@@ -55,11 +71,51 @@ impl Db {
                 post: Some(*post),
             };
             add_hold(&tx, &hex, hold)?;
+            tx.execute(
+                "DELETE FROM holds WHERE hash = ?1 AND kind = ?2 AND post = ?3",
+                params![hex, waiting.class.as_str(), waiting.post_key()],
+            )?;
             refresh_class(&tx, &hex)?;
             held.push(*blob);
         }
         tx.commit()?;
         Ok(held)
+    }
+
+    /// Lets go of the files imported to post before `now_ms` less
+    /// [`TO_POST_FOR_MS`] that no post has taken, and with each the hold of
+    /// the community it was to be posted in, unless a live record of that
+    /// community uses the file after all. Returns those no hold keeps now,
+    /// whose bytes may go.
+    pub(crate) fn expire_to_post(&self, now_ms: i64) -> Result<Vec<BlobHash>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let dropped: Vec<(String, String)> = tx
+            .prepare(
+                "DELETE FROM holds WHERE kind = 'to_post' AND added_ms <= ?1
+                 RETURNING hash, post",
+            )?
+            .query_map(params![now_ms - TO_POST_FOR_MS], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut freed: Vec<BlobHash> = Vec::new();
+        for (hash, community) in dropped {
+            tx.execute(
+                "DELETE FROM holds WHERE kind = 'community' AND post = ?2 AND hash = ?1
+                   AND NOT EXISTS (SELECT 1 FROM community_media m
+                                   WHERE m.community = ?2 AND m.blob = ?1)",
+                params![hash, community],
+            )?;
+            let blob: BlobHash = hash.parse()?;
+            // A file imported for two communities had two holds: it's
+            // counted once.
+            if !refresh_class(&tx, &hash)? && !freed.contains(&blob) {
+                freed.push(blob);
+            }
+        }
+        tx.commit()?;
+        Ok(freed)
     }
 
     /// Lets go of the `own` holds for `post`, as on its author's delete.

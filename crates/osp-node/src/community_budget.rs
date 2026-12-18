@@ -58,6 +58,22 @@ use crate::{
 /// over. Each record is let in by its own size.
 const SMALL_RECORD: u64 = 1024;
 
+/// How often, at most, the node resumes by itself one subscription it
+/// paused for room: once a day.
+pub(crate) const ROOM_RESUME_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Whether the room has returned for a subscription the node paused for
+/// room (ADR 0047, amended 2026-12-17): `ceiling`, the share it could have
+/// now, is at least a quarter more than `needed`, what its essential
+/// records took when it was paused. The quarter keeps a community from
+/// being resumed into the share that just failed it: if it's paused again,
+/// what it needs is the larger figure, and the next resume asks for a
+/// quarter more than that.
+pub(crate) fn room_returned(needed: u64, ceiling: u64) -> bool {
+    let needed = needed.max(1);
+    ceiling >= needed.saturating_add(needed / 4)
+}
+
 /// A community's room for records in one round, in bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RecordRoom {
@@ -635,9 +651,7 @@ impl Core {
     ) -> Result<CommunitySubscription> {
         let c = sub.community;
         let share = budget.shares.get(&c).copied().unwrap_or_default();
-        let (files, under) =
-            self.db
-                .community_files(&c, now_ms(), self.sim.community_copies.max(1))?;
+        let files = self.db.community_files_held(&c)?;
         let catch_up = match self.db.catching_up(&c)? {
             false => None,
             true if sub.out_of_date => Some(CatchUp::OutOfDate),
@@ -679,7 +693,6 @@ impl Core {
             share_bytes: share.share,
             limit_mb: sub.limit_mb,
             files,
-            files_under_target: under,
             problems,
         })
     }
@@ -729,6 +742,22 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A subscription paused for room comes back at a quarter more than it
+    /// needed, not at what it needed, and never into no room at all.
+    #[test]
+    fn room_has_returned_at_a_quarter_more_than_was_needed() {
+        assert!(!room_returned(4000, 3999));
+        assert!(!room_returned(4000, 4000));
+        assert!(!room_returned(4000, 4999));
+        assert!(room_returned(4000, 5000));
+        assert!(room_returned(4000, u64::MAX));
+        // Paused before the need was kept: the first room will do.
+        assert!(!room_returned(1, 0));
+        assert!(!room_returned(0, 0));
+        assert!(room_returned(1, 1));
+        assert!(!room_returned(u64::MAX, u64::MAX - 1));
+    }
 
     fn rooms(room: u64, records: u64, essential: u64, left: u64) -> (CommunityId, RecordRooms) {
         let c = CommunityId::from_bytes([1; 32]);

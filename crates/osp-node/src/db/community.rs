@@ -287,7 +287,8 @@ impl Db {
             Some(t) => stored(&tx, &t)?,
             None => None,
         };
-        eligible(&tx, &record, &community, target_row.as_ref(), now)?;
+        let poster = self.fixture_poster(&record.actor);
+        eligible(&tx, &record, &community, target_row.as_ref(), poster, now)?;
         if let Some(v) = &voucher
             && !community_walk::admit(&tx, &community, v)?
         {
@@ -550,29 +551,48 @@ impl Db {
         after: u64,
         limit: usize,
     ) -> Result<Vec<HeldRecord>> {
+        self.community_ids_by(community, scope, after, limit, None)
+    }
+
+    /// `community_ids`, of `author`'s records alone if given: `osp-sim`'s
+    /// node that serves only its owner's (`SimSettings::serve_own_only`).
+    pub(crate) fn community_ids_by(
+        &self,
+        community: &CommunityId,
+        scope: Scope,
+        after: u64,
+        limit: usize,
+        author: Option<&iroh::PublicKey>,
+    ) -> Result<Vec<HeldRecord>> {
+        use rusqlite::types::Value;
         let conn = self.conn();
+        let mut args = vec![
+            Value::Text(community.to_string()),
+            Value::Text(scope.as_str().to_string()),
+            Value::Integer(i64::try_from(after).unwrap_or(i64::MAX)),
+            Value::Integer(limit as i64),
+        ];
+        let by = match author {
+            Some(a) => {
+                args.push(Value::Text(a.to_string()));
+                "AND r.actor = ?5"
+            }
+            None => "",
+        };
         let sql = format!(
             "SELECT r.seq, r.id, r.kind FROM community_records r
-             WHERE r.community = ?1 AND r.scope = ?2 AND r.seq > ?3 AND {SERVABLE}
+             WHERE r.community = ?1 AND r.scope = ?2 AND r.seq > ?3 AND {SERVABLE} {by}
              ORDER BY r.seq LIMIT ?4"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(
-                params![
-                    community.to_string(),
-                    scope.as_str(),
-                    i64::try_from(after).unwrap_or(i64::MAX),
-                    limit as i64
-                ],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                },
-            )?
+            .query_map(rusqlite::params_from_iter(args), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
             .map(|(seq, id, kind)| {
@@ -808,14 +828,20 @@ fn next_seq(tx: &Transaction) -> Result<i64> {
     )?)
 }
 
-/// Step 4 for each kind.
+/// Step 4 for each kind. `poster`: the author may write `fixture_note`s
+/// though the founding record doesn't name them a member (`osp-sim`'s
+/// `SimSettings::fixture_posters`).
 fn eligible(
     tx: &Transaction,
     record: &CommunityRecord,
     community: &CommunityId,
     target: Option<&Stored>,
+    poster: bool,
     now: i64,
 ) -> Result<()> {
+    // Only a fixture note reads it, and only tests have those.
+    #[cfg(not(feature = "community-fixtures"))]
+    let _ = poster;
     match &record.body {
         // Only its author may take a record back. A delete that comes before
         // its target is kept: when the target comes, it's never live if
@@ -1017,7 +1043,7 @@ fn eligible(
         #[cfg(feature = "community-fixtures")]
         CommunityBody::FixtureNote(_) => {
             ensure!(
-                is_member(tx, community, &record.actor)?,
+                poster || is_member(tx, community, &record.actor)?,
                 "{} isn't one of the community's members",
                 record.actor.fmt_short()
             );
@@ -1713,8 +1739,9 @@ mod tests {
             receive(&db, obj, T0).unwrap();
         }
         let mut wanted: Vec<_> = db
-            .wanted_by_scarcity(&gardeners, T0, 5, 10)
+            .lacked_files(&gardeners, T0)
             .unwrap()
+            .1
             .into_iter()
             .map(|f| (f.blob, f.size))
             .collect();
@@ -1731,11 +1758,7 @@ mod tests {
             .unwrap();
         db.put_blob(&only_here.blob, BlobHold::community(&gardeners), 1_000)
             .unwrap();
-        assert!(
-            db.wanted_by_scarcity(&gardeners, T0, 5, 10)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(db.lacked_files(&gardeners, T0).unwrap().1.is_empty());
         let one_row: i64 = db
             .conn()
             .query_row(
@@ -2339,7 +2362,7 @@ mod tests {
         receive(&db, &note(&alice, gardeners, "Beans"), T0).unwrap();
 
         let remains = db.paused_remains_bytes(&gardeners).unwrap();
-        db.pause_for_room(&gardeners, true).unwrap();
+        db.pause_for_room(&gardeners, true, 5000).unwrap();
         let sub = db.subscription(&gardeners).unwrap().unwrap();
         assert_eq!(sub.state, SubscriptionState::Paused);
         assert!(sub.room_paused);
@@ -2406,9 +2429,58 @@ mod tests {
             "a rebuild forgot the tombstone"
         );
 
-        db.pause_for_room(&gardeners, false).unwrap();
+        db.pause_for_room(&gardeners, false, 1).unwrap();
         assert_eq!(db.community_record_bytes(&gardeners).unwrap().all, 0);
         assert!(!db.community_founded(&gardeners).unwrap());
+    }
+
+    /// What a subscription paused for room needs is kept from the pause
+    /// that took it from active, for the node to resume it by (ADR 0047,
+    /// amended 2026-12-17). A second pass over it, with only its founding
+    /// record left, doesn't lower it. Once the owner pauses it herself the
+    /// node has nothing to resume it by, and another pass gives it nothing.
+    /// A subscription the owner paused before the node found it too large
+    /// is never the node's to resume.
+    #[test]
+    fn what_a_room_pause_needs_is_kept_only_for_a_pause_the_node_made() {
+        let (_dir, db) = open();
+        let alice = key(1);
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        receive(&db, &founded, T0).unwrap();
+        db.activate_subscription(&gardeners, T0).unwrap();
+        let shown = || {
+            let sub = db.subscription(&gardeners).unwrap().unwrap();
+            (sub.state, sub.room_paused, sub.room_needed)
+        };
+        assert_eq!(shown(), (SubscriptionState::Active, false, None));
+
+        db.pause_for_room(&gardeners, true, 5000).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, Some(5000)));
+        db.pause_for_room(&gardeners, true, 300).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, Some(5000)));
+
+        // The owner pauses it herself.
+        db.keep_room_pause(&gardeners).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, None));
+        db.pause_for_room(&gardeners, true, 300).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, None));
+
+        // Resumed by her, then paused by her before the node finds it too
+        // large.
+        db.clear_room_pause(&gardeners).unwrap();
+        for (from, to) in [
+            (SubscriptionState::Paused, SubscriptionState::Active),
+            (SubscriptionState::Active, SubscriptionState::Paused),
+        ] {
+            assert!(db.move_subscription(&gardeners, from, to).unwrap());
+        }
+        assert_eq!(shown(), (SubscriptionState::Paused, false, None));
+        db.pause_for_room(&gardeners, true, 7000).unwrap();
+        assert_eq!(shown(), (SubscriptionState::Paused, true, None));
+
+        db.note_room_resumed(&gardeners, T0 + 5).unwrap();
+        let sub = db.subscription(&gardeners).unwrap().unwrap();
+        assert_eq!(sub.room_resumed_ms, Some(T0 + 5));
     }
 
     /// Former subscriptions keep their founding record and the owner's own
