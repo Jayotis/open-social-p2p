@@ -157,6 +157,37 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
         diag.work.conflicts + diag.work.refused + diag.work.declined,
         0
     );
+    // Its work tables as osp-sim reads them: Kim, one subject with 3 days,
+    // an assignment a day, nothing waiting or blocked.
+    let tables = alices_node.community_work_tables(&gardeners).unwrap();
+    assert_eq!(
+        (
+            tables.subjects,
+            tables.rows,
+            tables.waiting,
+            tables.assignments,
+            tables.blocks
+        ),
+        (1, 3, 0, 3, 0),
+        "{tables:?}"
+    );
+    // Its database, and of it the vouchers' tables with their indexes.
+    let (all, vouchers) = alices_node
+        .db_bytes(&["community_walk", "community_deps"])
+        .unwrap();
+    assert!(0 < vouchers && vouchers < all, "{vouchers} of {all}");
+    // Its writes to the work tables, timed with the log on (part 5's
+    // database time): Kim's work noted each day, and her assignments asked
+    // for and taken.
+    let time = alices_node.take_work_db_time();
+    assert!(
+        time.noting.calls >= 3 && time.settling.calls >= 3,
+        "{time:?}"
+    );
+    assert!(
+        time.noting.most_us <= time.noting.us && time.settling.most_us <= time.settling.us,
+        "{time:?}"
+    );
 
     // The log, from asking to the voucher.
     let kims_endpoint = media(&kim).await;
@@ -165,6 +196,36 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
     assert!(matches!(logged[0].event, StandingEvent::Started { .. }));
     assert!(logged.iter().enumerate().all(|(i, l)| l.seq == i as u64));
     let log: Vec<_> = logged.into_iter().map(|l| l.event).collect();
+    // Each round its pull of Gardeners, timed in wall time within the
+    // round, with nothing left out (part 5's mark). Its own loop may have
+    // run one too.
+    let rounds: Vec<_> = log
+        .iter()
+        .filter_map(|e| match e {
+            StandingEvent::Round {
+                done,
+                took_us,
+                pulls,
+                not_pulled,
+                ..
+            } => Some((*done, *took_us, pulls, not_pulled)),
+            _ => None,
+        })
+        .collect();
+    assert!(rounds.len() >= 3, "{rounds:?}");
+    for (done, took_us, pulls, not_pulled) in &rounds {
+        assert!(*done && not_pulled.is_empty(), "{rounds:?}");
+        assert_eq!(
+            pulls.iter().map(|p| p.community).collect::<Vec<_>>(),
+            [gardeners]
+        );
+        assert!(
+            pulls
+                .iter()
+                .all(|p| p.done && p.after_us + p.took_us <= *took_us),
+            "{rounds:?}"
+        );
+    }
     for id in &notes {
         // What came is tied to the `get` that asked for it.
         let request = log

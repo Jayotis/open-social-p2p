@@ -33,7 +33,12 @@ pub use crate::community_traffic::{CommunityTraffic, Refusals};
 pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
 pub use crate::db::community_lacked::FileState;
-pub use crate::standing_events::{CameAs, Logged, Noted, Removal, StandingEvent, TakenAs};
+#[cfg(feature = "community-fixtures")]
+pub use crate::db::community_work::WorkTables;
+use crate::standing_events::RoundRecord;
+pub use crate::standing_events::{
+    CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed, WorkDbTime,
+};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
@@ -472,6 +477,28 @@ impl Core {
         Ok(resp)
     }
 
+    /// Whether this node answers `asker` for its communities' records and
+    /// files: anyone, unless `osp-sim` has it serve only some nodes
+    /// (`SimSettings::serve_only_to`, part 7's circle).
+    fn serves(&self, asker: &EndpointId) -> bool {
+        #[cfg(feature = "sim")]
+        if let Some(only) = &self.sim.serve_only_to {
+            return only
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|place| place.carries(asker));
+        }
+        let _ = asker;
+        true
+    }
+
+    /// The owner, if `osp-sim` has this node serve its owner's records
+    /// alone (`SimSettings::serve_own_only`, part 7's Sam).
+    fn own_only(&self) -> Option<iroh::PublicKey> {
+        self.sim.serve_own_only.then(|| self.signer.identity())
+    }
+
     fn answer_community_unmeasured(
         &self,
         req: &CommunityRequest,
@@ -486,6 +513,9 @@ impl Core {
                     blobs.len() <= MAX_HAVE_BLOBS,
                     "ask about at most {MAX_HAVE_BLOBS} files at once"
                 );
+                if !self.serves(asker) || self.sim.serve_own_only {
+                    return Ok(CommunityResponse::Have { blobs: Vec::new() });
+                }
                 let mut held = self.db.holds_for_community(community, blobs)?;
                 // An established peer's question about new posts' files
                 // this node lacks: noted, to tell it first (ADR 0047,
@@ -533,10 +563,26 @@ impl Core {
                 epoch,
             } => {
                 let mine = self.db.community_epoch()?;
+                if !self.serves(asker) {
+                    return Ok(CommunityResponse::Ids {
+                        epoch: mine,
+                        records: Vec::new(),
+                        more: false,
+                    });
+                }
                 let after = if *epoch == mine { *after } else { 0 };
-                let mut records =
-                    self.db
-                        .community_ids(community, *scope, after, MAX_IDS_PAGE + 1)?;
+                let mut records = match self.own_only() {
+                    Some(owner) => self.db.community_ids_by(
+                        community,
+                        *scope,
+                        after,
+                        MAX_IDS_PAGE + 1,
+                        Some(&owner),
+                    )?,
+                    None => self
+                        .db
+                        .community_ids(community, *scope, after, MAX_IDS_PAGE + 1)?,
+                };
                 let more = records.len() > MAX_IDS_PAGE;
                 records.truncate(MAX_IDS_PAGE);
                 Ok(CommunityResponse::Ids {
@@ -550,12 +596,23 @@ impl Core {
                     ids.len() <= MAX_GET_IDS,
                     "ask for at most {MAX_GET_IDS} records at once"
                 );
+                if !self.serves(asker) {
+                    return Ok(CommunityResponse::Records {
+                        records: Vec::new(),
+                    });
+                }
+                let owner = self.own_only();
                 let mut records = Vec::new();
                 let mut bytes = 0;
                 for id in ids {
                     let Some(obj) = self.db.community_servable(community, id)? else {
                         continue;
                     };
+                    if let Some(owner) = &owner
+                        && self.db.community_record_actor(id)?.as_ref() != Some(owner)
+                    {
+                        continue;
+                    }
                     let size = serde_json::to_vec(&obj)?.len();
                     if !records.is_empty() && bytes + size > MAX_GET_PAGE_BYTES {
                         break;
@@ -585,13 +642,24 @@ impl Core {
     pub(crate) async fn pull_communities(&self) -> Result<Pulled> {
         let _one = self.pulling_communities.lock().await;
         let round = Instant::now();
-        let pulled = self.pull_communities_phases().await;
+        // Each community's pull, for part 5's mark, while the standing
+        // event log is on (ADR 0048 §5.6); a round a restart cuts short
+        // logs nothing.
+        let mut record = RoundRecord::begin(self.db.standing_log());
+        let pulled = self.pull_communities_phases(record.as_mut()).await;
         self.community_diag.phase(PhaseKind::Round, round.elapsed());
+        if let Some(record) = record {
+            self.db.standing_log().push(|| record.event(pulled.is_ok()));
+        }
         pulled
     }
 
-    /// `pull_communities`, each phase timed.
-    async fn pull_communities_phases(&self) -> Result<Pulled> {
+    /// `pull_communities`, each phase timed, and each community's pull and
+    /// the worker questions in `record`, if there is one.
+    async fn pull_communities_phases(
+        &self,
+        mut record: Option<&mut RoundRecord>,
+    ) -> Result<Pulled> {
         let mut timer = Timer::new(&self.community_diag);
         // The node's own running time, for ADR 0051's deferrals.
         self.db.advance_online(now_ms())?;
@@ -644,8 +712,16 @@ impl Core {
             let first = round % active.len();
             active.rotate_left(first);
         }
+        if let Some(r) = record.as_deref_mut() {
+            r.active(&active);
+        }
         for community in &active {
-            let answered = self.pull_places(community, &mut pulled).await?;
+            let began = record.is_some().then(Instant::now);
+            let answered = self.pull_places(community, &mut pulled).await;
+            if let (Some(r), Some(began)) = (record.as_deref_mut(), began) {
+                r.pulled(*community, began, answered.is_ok());
+            }
+            let answered = answered?;
             // Files that missed every announcement, asked about from one
             // of the peers just pulled (ADR 0047, amended 2026-12-13, item
             // 9).
@@ -689,7 +765,12 @@ impl Core {
         self.db
             .fix_day_workers(|c| self.day_candidates(c), now_ms())?;
         let credited = if self.sim.ask_workers {
-            self.ask_workers().await?
+            let asking = record.is_some().then(Instant::now);
+            let credited = self.ask_workers().await;
+            if let (Some(r), Some(asking)) = (record, asking) {
+                r.workers(asking.elapsed());
+            }
+            credited?
         } else {
             0
         };
@@ -1840,6 +1921,21 @@ impl Core {
         Ok(())
     }
 
+    /// Signs a record in `community` with the node's identity, dated now,
+    /// and stores nothing.
+    pub(crate) fn sign_community_record(
+        &self,
+        community: &CommunityId,
+        body: CommunityBody,
+    ) -> Result<SignedObject> {
+        self.signer.sign(&Payload::Community(CommunityRecord {
+            actor: self.signer.identity(),
+            published: rfc3339_from_ms(now_ms() as u64),
+            community: Some(*community),
+            body,
+        }))
+    }
+
     /// Signs a record in `community` with the node's identity and stores it
     /// through the checking path.
     pub(crate) fn sign_community(
@@ -1847,12 +1943,7 @@ impl Core {
         community: &CommunityId,
         body: CommunityBody,
     ) -> Result<ObjectId> {
-        let obj = self.signer.sign(&Payload::Community(CommunityRecord {
-            actor: self.signer.identity(),
-            published: rfc3339_from_ms(now_ms() as u64),
-            community: Some(*community),
-            body,
-        }))?;
+        let obj = self.sign_community_record(community, body)?;
         match self.receive_community(&obj, None)? {
             Received::Stored { .. } | Received::Had => Ok(obj.id()),
             Received::NoRoom { .. } => bail!(NO_ROOM_FOR_OWN),
@@ -2091,27 +2182,37 @@ impl Core {
     /// Pushes one withdrawal to one peer, from the media endpoint: it's
     /// one endpoint, so the peer can take one at a time from it.
     async fn push_withdrawal(&self, due: &OutboxDue) -> Result<CommunityResponse> {
-        let media = self
-            .endpoints
-            .as_ref()
-            .and_then(|e| e.media.as_ref())
-            .context("no media endpoint to deliver from")?;
-        let conn = tokio::time::timeout(
-            network_wait(PULL_WAIT),
-            media
-                .endpoint
-                .connect(EndpointAddr::new(due.peer), COMMUNITY_ALPN),
-        )
-        .await
-        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
-        let answer = ask(
-            &conn,
+        self.ask_once(
+            due.peer,
             &CommunityRequest::Deliver {
                 community: due.community,
                 record: due.record.clone(),
             },
         )
-        .await;
+        .await
+    }
+
+    /// One request to `peer`'s media endpoint, from this node's, on a
+    /// connection of its own, and the answer.
+    async fn ask_once(
+        &self,
+        peer: EndpointId,
+        req: &CommunityRequest,
+    ) -> Result<CommunityResponse> {
+        let media = self
+            .endpoints
+            .as_ref()
+            .and_then(|e| e.media.as_ref())
+            .context("no media endpoint to ask from")?;
+        let conn = tokio::time::timeout(
+            network_wait(PULL_WAIT),
+            media
+                .endpoint
+                .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
+        )
+        .await
+        .map_err(|_| anyhow!("its media endpoint didn't answer in time"))??;
+        let answer = ask(&conn, req).await;
         conn.close(0u32.into(), b"done");
         answer
     }
@@ -2963,6 +3064,13 @@ impl Node {
         self.core.db.standing_log().take()
     }
 
+    /// The time this node's writes to its work tables took since the last
+    /// call, with `SimSettings::record_standing_events` (part 5's database
+    /// time). For `osp-sim`.
+    pub fn take_work_db_time(&self) -> WorkDbTime {
+        self.core.db.standing_log().take_work_time()
+    }
+
     /// The community decisions recorded since the last call, with
     /// `SimSettings::record_community_decisions`. For `osp-sim`.
     pub fn take_community_decisions(&self) -> Vec<CommunityDecision> {
@@ -3065,6 +3173,34 @@ impl Node {
         self.core.db.work_days_by_subject(community)
     }
 
+    /// The sizes of `community`'s work tables at this node, each against its
+    /// bound (`WorkTables::BOUNDS`). For `osp-sim`'s reports, which change
+    /// nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_work_tables(&self, community: &CommunityId) -> Result<WorkTables> {
+        self.core.db.work_tables(community)
+    }
+
+    /// The vouchers of `community` this node keeps only as another's basis:
+    /// past their own 60 days, and kept because a held record names them or
+    /// a walk waits on them (ADR 0048, "Keeping the chain"). For `osp-sim`'s
+    /// reports, which change nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn community_vouchers_kept_as_basis(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<ObjectId>> {
+        self.core.db.vouchers_kept_as_basis(community, now_ms())
+    }
+
+    /// This node's database in bytes, every table and index, and of them
+    /// those of `tables` with their indexes. For `osp-sim`'s reports, which
+    /// change nothing.
+    #[cfg(feature = "community-fixtures")]
+    pub fn db_bytes(&self, tables: &[&str]) -> Result<(u64, u64)> {
+        self.core.db.db_bytes(tables)
+    }
+
     /// The vouchers of `community` this node's walk found valid, as
     /// `(issuer, subject)`, in one query. For `osp-sim`'s reports, which
     /// change nothing.
@@ -3114,6 +3250,17 @@ impl Node {
                 record,
             })
             .await
+    }
+
+    /// Asks `peer`'s media endpoint one community request, from this
+    /// node's media endpoint, and returns the answer. For tests.
+    #[cfg(feature = "community-fixtures")]
+    pub async fn ask_community(
+        &self,
+        peer: EndpointId,
+        request: CommunityRequest,
+    ) -> Result<CommunityResponse> {
+        self.core.ask_once(peer, &request).await
     }
 
     /// Signs the owner's reactivation in `community` now if it's due, as a
