@@ -2301,6 +2301,8 @@ pub struct Db {
     conn: Mutex<Connection>,
     /// The standing event log, off but in `osp-sim` (ADR 0048 §5.6).
     events: crate::standing_events::EventLog,
+    /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
+    fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
 }
 
 /// The current time in Unix milliseconds, from the one clock (ADR 0045).
@@ -2326,12 +2328,30 @@ impl Db {
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
+            fixture_posters: Default::default(),
         })
     }
 
     /// The standing event log (`SimSettings::record_standing_events`).
     pub(crate) fn standing_log(&self) -> &crate::standing_events::EventLog {
         &self.events
+    }
+
+    /// Sets `SimSettings::fixture_posters`, once, as the node starts.
+    pub(crate) fn set_fixture_posters(&self, posters: Vec<iroh::PublicKey>) {
+        *self
+            .fixture_posters
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = posters;
+    }
+
+    /// Whether `identity` may write `fixture_note`s though it isn't a
+    /// member by the founding record (`SimSettings::fixture_posters`).
+    pub(crate) fn fixture_poster(&self, identity: &iroh::PublicKey) -> bool {
+        self.fixture_posters
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(identity)
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {

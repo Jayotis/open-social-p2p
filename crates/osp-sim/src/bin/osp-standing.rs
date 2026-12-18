@@ -19,8 +19,8 @@ struct Cli {
 enum Command {
     /// Runs one part on one seed.
     Part {
-        /// The part, 1 to 12. Only parts 1, 2, 3, 4, 6, 8, 9, 10 and 12
-        /// are built so far, and part 7's third case.
+        /// The part, 1 to 12. Only parts 1, 2, 3, 4, 6, 7, 8, 9, 10 and
+        /// 12 are built so far.
         number: u32,
         #[arg(long)]
         seed: u64,
@@ -38,9 +38,12 @@ enum Command {
         beside: Option<PathBuf>,
         /// Part 12, which runs one case at a time: `flood` (50 sponsorships
         /// on day 60) or `churn` (a sponsorship signed and withdrawn 20
-        /// times a day, from day 60 to day 75). Part 7: `oscar` (one node
-        /// binding 5 identities), and `five` (5 nodes of their own), the
-        /// run `oscar` is read beside. Part 3, one way a run: `honest`,
+        /// times a day, from day 60 to day 75). Part 7: `circle` (10
+        /// newcomers serving each other alone), `circle-vouching` (the
+        /// same, vouching for each other anyway), `sam` (a newcomer
+        /// serving only her own posts), `oscar` (one node binding 5
+        /// identities), and `five` (5 nodes of their own), the run `oscar`
+        /// is read beside. Part 3, one way a run: `honest`,
         /// `least-named`, `per-key`, `one-machine` or `apart`. Part 8:
         /// `alone`, nobody vouching for Mallory once she has left, read
         /// beside the run as written, which has two colluders.
@@ -132,10 +135,13 @@ async fn main() -> Result<()> {
                 },
                 4 => part1::Settings::part4(dir, seed),
                 7 => match case.as_deref() {
+                    Some("circle") => part1::Settings::part7_circle(dir, seed),
+                    Some("circle-vouching") => part1::Settings::part7_circle_vouching(dir, seed),
+                    Some("sam") => part1::Settings::part7_sam(dir, seed),
                     Some("oscar") => part1::Settings::part7_oscar(dir, seed),
                     Some("five") => part1::Settings::part7_five(dir, seed),
                     _ => bail!(
-                        "part 7's third case runs as --case oscar, read beside --case five; its circle and its self-serving case aren't built"
+                        "part 7 runs one case at a time: --case circle, circle-vouching or sam; or oscar, read beside --case five"
                     ),
                 },
                 6 => part1::Settings::part6(dir, seed),

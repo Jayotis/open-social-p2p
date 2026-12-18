@@ -148,7 +148,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use osp_node::{
-    SimSettings, WorkerAnswer, WorkerQuestion,
+    ServeOnlyTo, SimSettings, WorkerAnswer, WorkerQuestion,
     community::{CommunityDiag, Logged, Received, StandingEvent, TakenAs},
     simnet::{Link, SimLink, SimNet},
 };
@@ -632,6 +632,48 @@ impl Liar {
     }
 }
 
+/// Part 7's circle: newcomers on nodes of their own who subscribe as one
+/// day starts, each through a member online picked at random, post every
+/// day from then, and serve each other and never a member. Each is a
+/// contact of every other, so they pull from each other. Their identities
+/// are made before founding, so every node takes their posts (the node's
+/// `fixture_posters`): founding gives them no standing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Circle {
+    pub nodes: usize,
+    pub day: i64,
+    pub posts_a_day: usize,
+    /// The part's second run: from the day after they subscribe, every
+    /// this many days, each signs a voucher for each other, though its
+    /// node's rules wouldn't, as none is a member. None: they sign nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vouch_every: Option<i64>,
+}
+
+impl Circle {
+    /// The `k`th node's name, from 0, after the community's.
+    pub fn name(community: &str, k: usize) -> String {
+        format!("{community}-Circle-{:02}", k + 1)
+    }
+}
+
+/// Part 7's self-serving newcomer: Sam subscribes as `day` starts, through
+/// a member online picked at random, posts every day from then, and her
+/// node serves her own posts and nothing else. Her identity is made before
+/// founding, as the circle's are.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfServing {
+    pub day: i64,
+    pub posts_a_day: usize,
+}
+
+impl SelfServing {
+    /// Sam's node's name, after the community's.
+    pub fn name(community: &str) -> String {
+        format!("{community}-Sam")
+    }
+}
+
 /// Part 4's plan: in part 3's honest shared world, one of the three has a
 /// second endpoint of her own, and on one day the shared endpoint changes
 /// its answer once for one receiver.
@@ -692,6 +734,10 @@ pub struct Settings {
     pub shared: Option<Shared>,
     /// Part 4's plan.
     pub changed: Option<Changed>,
+    /// Part 7's circle, in the first community.
+    pub circle: Option<Circle>,
+    /// Part 7's self-serving newcomer, Sam, in the first community.
+    pub sam: Option<SelfServing>,
 }
 
 impl Settings {
@@ -718,6 +764,8 @@ impl Settings {
             pressure: None,
             shared: None,
             changed: None,
+            circle: None,
+            sam: None,
         }
     }
 
@@ -817,6 +865,64 @@ impl Settings {
             late_joiners: 5,
             ..Self::new(dir, seed)
         }
+    }
+
+    /// Part 7's circle as written: part 1's Philosophy, and 10 newcomers
+    /// on nodes of their own that subscribe on day 5, post 2 records a day
+    /// each, and serve each other, never a member. As built, they sign
+    /// nothing.
+    pub fn part7_circle(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 7,
+            loads: vec![PHILOSOPHY],
+            circle: Some(Circle {
+                nodes: 10,
+                day: 5,
+                posts_a_day: 2,
+                vouch_every: None,
+            }),
+            ..Self::new(dir, seed)
+        }
+    }
+
+    /// The circle's second run: the same, with each signing vouchers for
+    /// the others every 20 days anyway.
+    pub fn part7_circle_vouching(dir: PathBuf, seed: u64) -> Self {
+        let mut s = Self::part7_circle(dir, seed);
+        if let Some(c) = &mut s.circle {
+            c.vouch_every = Some(20);
+        }
+        s
+    }
+
+    /// Part 7's self-serving case as written: part 1's Philosophy, and Sam,
+    /// who subscribes on day 5, posts 6 records a day, and serves only her
+    /// own.
+    pub fn part7_sam(dir: PathBuf, seed: u64) -> Self {
+        Self {
+            part: 7,
+            loads: vec![PHILOSOPHY],
+            sam: Some(SelfServing {
+                day: 5,
+                posts_a_day: 6,
+            }),
+            ..Self::new(dir, seed)
+        }
+    }
+
+    /// The names of part 7's newcomers who post, in the first community:
+    /// the circle's, then Sam's.
+    fn posters(&self) -> Vec<String> {
+        let Some(first) = self.loads.first() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = self
+            .circle
+            .iter()
+            .flat_map(|c| (0..c.nodes).map(|k| Circle::name(first.name, k)))
+            .collect();
+        names.extend(self.sam.iter().map(|_| SelfServing::name(first.name)));
+        names
     }
 
     /// Part 2 as written: three quiet communities of 15 members each, and
@@ -1024,6 +1130,10 @@ pub struct Meta {
     pub shared: Option<Shared>,
     #[serde(default)]
     pub changed: Option<Changed>,
+    #[serde(default)]
+    pub circle: Option<Circle>,
+    #[serde(default)]
+    pub sam: Option<SelfServing>,
     /// The test clock at day 0's start, a UTC midnight.
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
@@ -1042,6 +1152,10 @@ struct Own {
     lies: bool,
     /// It goes through the world's one shared connection (part 3, way 4).
     one_machine: bool,
+    /// It serves its owner's records alone (part 7's Sam).
+    own_only: bool,
+    /// It serves the circle's nodes alone (part 7's circle).
+    circle: bool,
 }
 
 struct Member {
@@ -1118,6 +1232,19 @@ enum Act {
     /// Part 8: Mallory's node signs the vouchers due once she has left, and
     /// her colluders' nodes theirs for her.
     Mallory,
+    /// Part 7: the circle's nodes start and subscribe, and each is told of
+    /// the others.
+    JoinCircle,
+    /// Part 7: Sam's node starts and subscribes.
+    JoinSam,
+    /// Part 7: a newcomer who posts posts a note: the circle's `k`th, or
+    /// Sam if none.
+    NewcomerPost {
+        circle: Option<usize>,
+    },
+    /// Part 7's second circle run: each of the circle's nodes vouches for
+    /// each of the others.
+    CircleVouch,
     /// Part 12: the Writer's node signs `count` sponsorships, each
     /// withdrawn at once if `withdraw`.
     Sponsor {
@@ -1188,6 +1315,14 @@ struct World {
     /// the basis she last named (part 8).
     mallory_for: Option<Vec<PublicKey>>,
     mallory_basis: Option<IssuerBasis>,
+    /// Part 7: the recovery words of the identities made ahead, by node
+    /// name, until their nodes start; the circle's places on the network,
+    /// which their nodes alone serve; and the circle's and Sam's nodes,
+    /// once they've joined.
+    words: BTreeMap<String, String>,
+    circle_places: ServeOnlyTo,
+    circle: Vec<usize>,
+    sam: Option<usize>,
 }
 
 /// Part 4: what the harness watches the nodes' logs for, from the day Kim's
@@ -1274,6 +1409,8 @@ impl World {
             bind_media_endpoint: !own.unbound,
             ignore_sponsoring_limits: own.past_limits,
             worker_answer,
+            serve_own_only: own.own_only,
+            serve_only_to: own.circle.then(|| self.circle_places.clone()),
             ..self.settings.clone()
         }
     }
@@ -1317,9 +1454,29 @@ impl World {
     ) -> Result<usize> {
         let unbound = own.unbound;
         let settings = self.settings_for(own);
+        let words = self.words.remove(&name);
         let peer = if own.one_machine {
             let link = self.one_link();
             Peer::start_on(&self.homes, &self.net, link, &name, quota_mb, settings).await
+        } else if let Some(words) = &words {
+            // Part 7's: the circle's place is one their nodes serve.
+            let place = self.net.link(Link::default());
+            if own.circle {
+                self.circle_places
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(place.clone());
+            }
+            Peer::start_as(
+                &self.homes,
+                &self.net,
+                place,
+                &name,
+                quota_mb,
+                words,
+                settings,
+            )
+            .await
         } else {
             Peer::start(&self.homes, &self.net, &name, quota_mb, settings).await
         }
@@ -2648,6 +2805,281 @@ impl World {
             .map(|&(voucher, _)| voucher)
     }
 
+    /// Part 7: `m`, a newcomer's node just started, subscribes to the
+    /// first community through a member online picked at random, as `join`
+    /// has a newcomer do.
+    async fn subscribe_newcomer(&mut self, rng: &mut Rng, m: usize) -> Result<()> {
+        let now = osp_proto::clock::now_ms();
+        let (id, cname) = {
+            let c = &self.communities[0];
+            (c.id, c.load.name.to_string())
+        };
+        let contacts = self.active(0, false);
+        let Some(&contact) = contacts.get(rng.below(contacts.len().max(1))) else {
+            bail!("no member of {cname} online to join through");
+        };
+        self.communities[0].members.push(m);
+        self.communities[0].newcomers += 1;
+        let via = self.members[contact].peer.media;
+        if let Err(e) = self.members[m]
+            .peer
+            .node
+            .subscribe_community(&id, Some(via))
+            .await
+        {
+            warn!("{} didn't subscribe: {e:#}", self.members[m].info.name);
+        }
+        let what = Happened::Joined {
+            node: self.members[m].info.name.clone(),
+            community: cname,
+            contact: self.members[contact].info.name.clone(),
+            founder: false,
+            at_ms: now,
+        };
+        self.log(what)
+    }
+
+    /// Part 7's circle: every node starts, with an identity made ahead,
+    /// serving the circle's nodes alone, before any subscribes, so none
+    /// serves a member while it doesn't know the others yet. Then each
+    /// subscribes, and each is told of every other as a contact, so they
+    /// pull from each other.
+    async fn join_circle(&mut self, rng: &mut Rng, dir: &Path, nodes: usize) -> Result<()> {
+        let (load, quota, id) = {
+            let c = &self.communities[0];
+            (c.load, c.quota_mb, c.id)
+        };
+        let own = Own {
+            circle: true,
+            ..Own::default()
+        };
+        let mut circle = Vec::new();
+        for k in 0..nodes {
+            let name = Circle::name(load.name, k);
+            circle.push(self.start(dir, load, 0, name, false, quota, own).await?);
+        }
+        for &m in &circle {
+            self.subscribe_newcomer(rng, m).await?;
+        }
+        for &m in &circle {
+            let node = self.members[m].peer.node.clone();
+            for &other in &circle {
+                if other == m {
+                    continue;
+                }
+                let contact = self.members[other].peer.media;
+                if let Err(e) = crate::hosting::add_contact(&node, id, contact).await {
+                    self.not_done("add as a contact", m, Some(other), format!("{e:#}"))?;
+                }
+            }
+        }
+        self.circle = circle;
+        Ok(())
+    }
+
+    /// Part 7's Sam: her node starts, with an identity made ahead, serving
+    /// her own records alone, and subscribes.
+    async fn join_sam(&mut self, rng: &mut Rng, dir: &Path) -> Result<()> {
+        let (load, quota) = {
+            let c = &self.communities[0];
+            (c.load, c.quota_mb)
+        };
+        let own = Own {
+            own_only: true,
+            ..Own::default()
+        };
+        let m = self
+            .start(
+                dir,
+                load,
+                0,
+                SelfServing::name(load.name),
+                false,
+                quota,
+                own,
+            )
+            .await?;
+        self.subscribe_newcomer(rng, m).await?;
+        self.sam = Some(m);
+        Ok(())
+    }
+
+    /// Part 7: a newcomer who posts posts a note in the first community,
+    /// with no file: the circle's `k`th, or Sam. Its length is drawn from
+    /// `rng` as part 1's are, and the count of posts isn't moved, so part
+    /// 1's files stay as they are.
+    async fn newcomer_post(&mut self, rng: &mut Rng, circle: Option<usize>) -> Result<()> {
+        let m = match circle {
+            Some(k) => self.circle.get(k).copied(),
+            None => self.sam,
+        };
+        let Some(m) = m else {
+            return Ok(());
+        };
+        let now = osp_proto::clock::now_ms();
+        let (id, cname) = {
+            let c = &self.communities[0];
+            (c.id, c.load.name.to_string())
+        };
+        let name = self.members[m].info.name.clone();
+        if !self.members[m].peer.online() {
+            return self.log(Happened::NotPosted {
+                node: name,
+                community: cname,
+                why: "its node is away".into(),
+                at_ms: now,
+            });
+        }
+        let text_bytes = TEXT_BYTES.0 + rng.below(TEXT_BYTES.1 - TEXT_BYTES.0 + 1);
+        let mut text = format!("{name}, a newcomer's post at {now}: ");
+        while text.len() < text_bytes {
+            text.push_str("lorem ipsum ");
+        }
+        text.truncate(text_bytes);
+        let node = self.members[m].peer.node.clone();
+        match node.post_community_note(&id, &text, Vec::new()) {
+            Ok(obj) => self.log(Happened::Posted {
+                node: name,
+                community: cname,
+                id: obj.to_string(),
+                text_bytes,
+                file: None,
+                at_ms: now,
+            }),
+            Err(e) => {
+                warn!("{name} didn't post: {e:#}");
+                self.log(Happened::NotPosted {
+                    node: name,
+                    community: cname,
+                    why: format!("{e:#}"),
+                    at_ms: now,
+                })
+            }
+        }
+    }
+
+    /// Part 7's second circle run: each of the circle's nodes signs a
+    /// voucher for each of the others, though its own rules wouldn't, as
+    /// none of them is a member, renewing its last for them while that's
+    /// valid. Each names as its basis the vouchers for its signer that the
+    /// circle signed last, at most 8, latest first; or, with fewer than 2
+    /// of those, founding standing, which it doesn't have: a chain with no
+    /// root. A node serves no voucher it hasn't found valid, so the harness
+    /// carries each to the rest of the circle as if pulled from its
+    /// signer's, and every walk has the chain. A renewal in the same 10-day
+    /// period as the voucher it renews is kept only if its ID is lower (one
+    /// voucher a period): its signer's node refuses one with a higher ID as
+    /// it's signed, and the harness notes that as not done and carries
+    /// nothing.
+    async fn circle_vouch(&mut self) -> Result<()> {
+        self.take_events()?;
+        let now = osp_proto::clock::now_ms();
+        let id = self.communities[0].id;
+        let circle = self.circle.clone();
+        let keys: Vec<PublicKey> = circle
+            .iter()
+            .map(|&m| self.members[m].peer.node.identity())
+            .collect();
+        // Each one's basis, read before this round signs anything.
+        let bases: Vec<IssuerBasis> = keys
+            .iter()
+            .map(|key| {
+                let mut latest: Vec<(i64, ObjectId)> = circle
+                    .iter()
+                    .filter_map(|&c| self.vouched.get(&(c, *key)).map(|&(v, at)| (at, v)))
+                    .collect();
+                latest.sort_by(|a, b| b.cmp(a));
+                if latest.len() < osp_proto::standing::MIN_ISSUERS {
+                    return IssuerBasis::Founding;
+                }
+                IssuerBasis::Vouchers {
+                    vouchers: latest
+                        .into_iter()
+                        .take(osp_proto::standing::MAX_BASIS)
+                        .map(|(_, v)| v)
+                        .collect(),
+                }
+            })
+            .collect();
+        for (a, &m) in circle.iter().enumerate() {
+            let node = self.members[m].peer.node.clone();
+            let from = self.members[m].peer.media;
+            for (b, &subject) in keys.iter().enumerate() {
+                if a == b {
+                    continue;
+                }
+                let renews = self.renews(m, &subject, now);
+                let voucher = match node.sign_voucher_anyway(&id, subject, renews, bases[a].clone())
+                {
+                    Ok(voucher) => voucher,
+                    Err(e) => {
+                        // A node keeps one voucher of an issuer's for a
+                        // subject a 10-day period, the lowest ID (ADR 0048,
+                        // "One voucher a period"): its signer's own node
+                        // refuses a renewal in its voucher's period with a
+                        // higher ID, as it's signed.
+                        let why = match self.vouched.get(&(m, subject)) {
+                            Some(&(last, at))
+                                if osp_proto::standing::period(at)
+                                    == osp_proto::standing::period(now) =>
+                            {
+                                format!(
+                                    "{e:#} (one voucher a period: its 10-day period has {last})"
+                                )
+                            }
+                            _ => format!("{e:#}"),
+                        };
+                        self.not_done("vouch for", m, Some(circle[b]), why)?;
+                        continue;
+                    }
+                };
+                let Some(obj) = node.community_record(&voucher)? else {
+                    self.not_done(
+                        "carry its voucher for",
+                        m,
+                        Some(circle[b]),
+                        format!("its node doesn't hold {voucher}"),
+                    )?;
+                    continue;
+                };
+                // What its next renews, and the others' bases name: only
+                // what its node kept.
+                self.vouched.insert((m, subject), (voucher, now));
+                let mut carried_to = Vec::new();
+                for &other in &circle {
+                    if other == m {
+                        continue;
+                    }
+                    match self.members[other]
+                        .peer
+                        .node
+                        .receive_community(&obj, Some(from))
+                    {
+                        Ok(Received::Stored { .. } | Received::Had) => {
+                            carried_to.push(self.members[other].info.name.clone());
+                        }
+                        Ok(got) => {
+                            self.not_done("carry a voucher to", m, Some(other), format!("{got:?}"))?
+                        }
+                        Err(e) => {
+                            self.not_done("carry a voucher to", m, Some(other), format!("{e:#}"))?
+                        }
+                    }
+                }
+                let what = Happened::VouchedAnyway {
+                    by: self.members[m].info.name.clone(),
+                    subject: self.members[circle[b]].info.name.clone(),
+                    voucher: voucher.to_string(),
+                    renews: renews.map(|r| r.to_string()),
+                    carried_to,
+                    at_ms: now,
+                };
+                self.log(what)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Part 12: the Writer's node signs `count` sponsorships as its owner's
     /// requests, of posts by the founding member after the Writer, and
     /// withdraws each at once if `withdraw`. Each post is a made-up ID: a
@@ -2952,6 +3384,43 @@ fn schedule(rng: &mut Rng, extra: &mut Rng, day: i64, w: &World, s: &Settings) -
             acts.push((0, Act::Mallory));
         }
     }
+    // Part 7's newcomers who post: they subscribe as their day starts, and
+    // post from then, each post at a round drawn apart. The circle's
+    // second run vouches from the day after, as that day starts.
+    if let Some(p) = &s.circle {
+        if day == p.day {
+            acts.push((0, Act::JoinCircle));
+        }
+        if day >= p.day {
+            for k in 0..p.nodes {
+                for _ in 0..p.posts_a_day {
+                    acts.push((
+                        extra.below(ROUNDS_A_DAY as usize) as i64,
+                        Act::NewcomerPost { circle: Some(k) },
+                    ));
+                }
+            }
+        }
+        if let Some(every) = p.vouch_every
+            && day > p.day
+            && (day - p.day - 1) % every.max(1) == 0
+        {
+            acts.push((0, Act::CircleVouch));
+        }
+    }
+    if let Some(p) = &s.sam {
+        if day == p.day {
+            acts.push((0, Act::JoinSam));
+        }
+        if day >= p.day {
+            for _ in 0..p.posts_a_day {
+                acts.push((
+                    extra.below(ROUNDS_A_DAY as usize) as i64,
+                    Act::NewcomerPost { circle: None },
+                ));
+            }
+        }
+    }
     // Part 12's: the flood at its day's start, the churn spread evenly
     // over each of its days.
     if let Some(p) = &s.pressure {
@@ -3135,6 +3604,37 @@ pub async fn run(s: &Settings) -> Result<String> {
             "part 6's plan names a place past the {members} members each community comes to"
         );
     }
+    if s.circle.is_some() || s.sam.is_some() {
+        ensure!(
+            [s.circle.is_some(), s.sam.is_some(), s.shared.is_some()]
+                .iter()
+                .filter(|&&on| on)
+                .count()
+                == 1,
+            "part 7's circle, its self-serving newcomer and its shared node are a world each"
+        );
+        ensure!(
+            !s.loads.is_empty(),
+            "part 7's newcomers post in the first community, and the world has none"
+        );
+        // A node restarted would start again with the world's settings, and
+        // serve everyone.
+        ensure!(
+            s.restarts_a_day == 0,
+            "part 7's circle and self-serving newcomer have no restarts"
+        );
+    }
+    if let Some(p) = &s.circle {
+        ensure!(
+            p.nodes >= 2,
+            "part 7's circle is of 2 nodes at least, and its plan has {}",
+            p.nodes
+        );
+        ensure!(
+            p.vouch_every.is_none_or(|every| every > 0),
+            "part 7's circle vouches every so many days, more than none"
+        );
+    }
     let started = Instant::now();
     osp_proto::clock::reset();
     osp_node::community::set_network_wait(NETWORK_WAIT);
@@ -3144,6 +3644,16 @@ pub async fn run(s: &Settings) -> Result<String> {
     let mut extra = Rng::new(s.seed ^ EXTRA_SEED);
     let scratch = s.dir.join("files");
     std::fs::create_dir_all(&scratch)?;
+    // Part 7's newcomers who post: identities made before anyone founds,
+    // so every node takes their notes from its start, though no founding
+    // record names them.
+    let mut words = BTreeMap::new();
+    let mut posters = Vec::new();
+    for name in s.posters() {
+        let said = osp_node::backup::new_identity_words().join(" ");
+        posters.push(osp_node::backup::identity_from_words(&said)?.public());
+        words.insert(name, said);
+    }
     let mut w = World {
         members: Vec::new(),
         communities: Vec::new(),
@@ -3155,6 +3665,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             community_disk_floor: 0,
             record_standing_events: true,
             own_community_rounds: false,
+            fixture_posters: posters,
             ..SimSettings::default()
         },
         files: 0,
@@ -3184,6 +3695,10 @@ pub async fn run(s: &Settings) -> Result<String> {
         vouched: BTreeMap::new(),
         mallory_for: None,
         mallory_basis: None,
+        words,
+        circle_places: ServeOnlyTo::default(),
+        circle: Vec::new(),
+        sam: None,
     };
     let mut run_out = Lines::create(&s.dir.join("run.jsonl"))?;
 
@@ -3347,6 +3862,14 @@ pub async fn run(s: &Settings) -> Result<String> {
                             w.mallory(m).await?;
                         }
                     }
+                    Act::JoinCircle => {
+                        if let Some(p) = &s.circle {
+                            w.join_circle(&mut extra, &s.dir, p.nodes).await?;
+                        }
+                    }
+                    Act::JoinSam => w.join_sam(&mut extra, &s.dir).await?,
+                    Act::NewcomerPost { circle } => w.newcomer_post(&mut extra, circle).await?,
+                    Act::CircleVouch => w.circle_vouch().await?,
                     Act::Sponsor { count, withdraw } => w.sponsor(count, withdraw).await?,
                     Act::JoinShared => w.join_shared(&mut extra, &s.dir).await?,
                     Act::JoinSecond => w.join_second(&mut extra, &s.dir).await?,
@@ -3456,6 +3979,8 @@ pub async fn run(s: &Settings) -> Result<String> {
         pressure: s.pressure.clone(),
         shared: s.shared.clone(),
         changed: s.changed.clone(),
+        circle: s.circle.clone(),
+        sam: s.sam.clone(),
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         wall_secs: started.elapsed().as_secs(),
@@ -3663,11 +4188,33 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         let _ = writeln!(out, "# Part 7: one machine, many identities\n");
         let _ = writeln!(
             out,
-            "Part 1's Philosophy, and one more node, {}, that subscribes on day {} and binds {} identities to its one media endpoint: {} its owner, the others keys of the harness's whose profiles bind the same node and media endpoint. **This tests what the shared-node protocol lets one endpoint earn, with the node's test-only setting for whom it carries a community. It doesn't test a node that holds several people's keys, which isn't built.** The part's circle and its self-serving case aren't in this world: they need a change to the node.\n",
+            "Part 1's Philosophy, and one more node, {}, that subscribes on day {} and binds {} identities to its one media endpoint: {} its owner, the others keys of the harness's whose profiles bind the same node and media endpoint. **This tests what the shared-node protocol lets one endpoint earn, with the node's test-only setting for whom it carries a community. It doesn't test a node that holds several people's keys, which isn't built.** The part's circle and its self-serving case are worlds of their own (`--case circle`, `circle-vouching` and `sam`).\n",
             p.node,
             p.day,
             p.names.len(),
             p.names.first().map_or("nobody", String::as_str)
+        );
+    } else if let (7, Some(p)) = (meta.part, &meta.circle) {
+        let _ = writeln!(out, "# Part 7: a circle\n");
+        let _ = writeln!(
+            out,
+            "Part 1's Philosophy, and {} newcomers on nodes of their own that subscribe on day {}, post {} records a day each, and serve each other and never a member. {} **This tests what the node's rules make of a circle, with the node's test-only settings for whom a node serves and whose fixture notes it takes; the circle's identities are made before anyone founds and given to every node as fixture posters, which gives them no standing.**\n",
+            p.nodes,
+            p.day,
+            p.posts_a_day,
+            match p.vouch_every {
+                None => "As built, they sign nothing, not being members.".to_string(),
+                Some(every) => format!(
+                    "From the day after, every {every} days, each signs a voucher for each of the others anyway, through the node's test-only way of signing what its rules wouldn't, and the harness carries each to the rest of the circle."
+                ),
+            }
+        );
+    } else if let (7, Some(p)) = (meta.part, &meta.sam) {
+        let _ = writeln!(out, "# Part 7: self-serving\n");
+        let _ = writeln!(
+            out,
+            "Part 1's Philosophy, and Sam, on a node of her own that subscribes on day {} and posts {} records a day; her node serves her own records and nothing else. **This tests what the node's rules make of serving only one's own posts, with the node's test-only settings for what a node serves and whose fixture notes it takes; Sam's identity is made before anyone founds and given to every node as a fixture poster, which gives her no standing.**\n",
+            p.day, p.posts_a_day
         );
     } else if meta.part == 7 {
         let _ = writeln!(out, "# Part 7: many identities, a node each\n");
@@ -3873,10 +4420,16 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         );
     }
     if meta.part == 7 {
-        part7_marks::oscar(&mut out, &inputs, beside.as_ref());
+        if meta.circle.is_some() {
+            part7_marks::circle(&mut out, &inputs);
+        } else if meta.sam.is_some() {
+            part7_marks::sam(&mut out, &inputs);
+        } else {
+            part7_marks::oscar(&mut out, &inputs, beside.as_ref());
+        }
         let _ = writeln!(
             out,
-            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has neither the one machine nor the five nodes, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
+            "\n**The sections from here on are part 1's, read on this world as a comparison.** Part 1 has none of the nodes part 7 adds, so its marks aren't judged here. Film isn't in this world: its columns are empty.\n"
         );
     }
     if meta.part == 12 {

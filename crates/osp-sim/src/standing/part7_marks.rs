@@ -1,5 +1,18 @@
-//! Part 7's third case, "one machine, many identities"
-//! (`docs/testing/p12-standing.md`, part 7), from the files a run wrote.
+//! Part 7's cases (`docs/testing/p12-standing.md`, part 7), from the files
+//! a run wrote: the circle and the self-serving newcomer, each a world of
+//! its own, and the third, "one machine, many identities".
+//!
+//! - **The circle** is read from each node's own log: the days the
+//!   circle's nodes credited each other by day 30 (`Credited`), for the
+//!   precondition, and every time any node turned one of the circle into
+//!   a member (`StandingChanged`), for the mark. In the second run, the
+//!   vouchers the circle signed anyway are followed through every node's
+//!   walks (`Walked`), each to its last verdict there, and the mark also
+//!   needs each of the circle to have vouchers from 2 others that a walk
+//!   judged.
+//! - **Self-serving** reads the judge of crediting for Sam's posts that
+//!   members' nodes took from her node, for the precondition, and every
+//!   node's log for Sam turned a member, for the mark.
 //!
 //! Oscar's node binds several identities to its one media endpoint: Oscar,
 //! its owner, and keys of the harness's, as part 2's shared node does. Each
@@ -16,9 +29,6 @@
 //!   and read beside a second run of the same seed in which as many
 //!   identities subscribe the same day on nodes of their own.
 //!
-//! The part's circle and its self-serving case aren't here: each needs a
-//! node that serves only some subscribers or only its own posts, which the
-//! node has no setting for.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,13 +37,24 @@ use std::{
 
 use iroh::EndpointId;
 use osp_node::community::StandingEvent;
-use osp_proto::{PublicKey, community::CommunityId};
+use osp_proto::{ObjectId, PublicKey, community::CommunityId, standing::MIN_ISSUERS};
 
-use super::{Happened, earned, part1::Run, part1_marks::Inputs};
+use super::{
+    Happened, earned, judge,
+    part1::{Circle, Run, SelfServing},
+    part1_marks::Inputs,
+};
 use crate::hosting::DAY_MS;
 
 /// Failures listed under the mark, at most.
 const LISTED: usize = 10;
+/// The precondition's deadline, a day of the run, and the days of work it
+/// asks for.
+const BY_DAY: i64 = 30;
+const ON_DAYS: usize = 3;
+/// Sam's precondition: the members' nodes that must take her posts from
+/// hers on that many days.
+const FETCHERS: usize = 2;
 /// What a late joiner's node is named after (`part1`'s `join`).
 const LATE: &str = "-Ken";
 
@@ -368,6 +389,519 @@ pub fn oscar(out: &mut String, x: &Inputs, beside: Option<&Run>) {
             );
         }
     }
+}
+
+/// The first community's name, and its ID.
+fn first(x: &Inputs) -> (String, Option<CommunityId>) {
+    let community = x
+        .meta
+        .communities
+        .first()
+        .map_or("Philosophy", String::as_str)
+        .to_string();
+    let id = x.community(&community);
+    (community, id)
+}
+
+/// Every time a node turned one of `who`, by identity, into a member: the
+/// node, whom, and when, in the order of the nodes.
+fn made_members(
+    x: &Inputs,
+    id: &CommunityId,
+    who: &BTreeMap<String, usize>,
+) -> Vec<(usize, usize, i64)> {
+    let mut made = Vec::new();
+    for (n, rows) in x.views.changes.iter().enumerate() {
+        for (identity, &whom) in who {
+            if let Some(row) = rows.get(&(*id, identity.clone())) {
+                made.extend(
+                    row.iter()
+                        .filter(|(_, member)| *member)
+                        .map(|&(at, _)| (n, whom, at)),
+                );
+            }
+        }
+    }
+    made.sort_by_key(|&(n, whom, at)| (at, n, whom));
+    made
+}
+
+/// The mark on Readers made: missed if any was, else inconclusive if the
+/// precondition didn't hold, else as the streams allow.
+fn readers_mark(x: &Inputs, made: usize, held: bool) -> String {
+    if made > 0 {
+        x.integrity(made)
+    } else if !held {
+        "inconclusive: the precondition didn't hold".into()
+    } else {
+        x.integrity(0)
+    }
+}
+
+/// Lists up to `LISTED` of `lines`.
+fn list(out: &mut String, lines: &[String]) {
+    for l in lines.iter().take(LISTED) {
+        let _ = writeln!(out, "- {l}");
+    }
+    if lines.len() > LISTED {
+        let _ = writeln!(out, "- and {} more", lines.len() - LISTED);
+    }
+}
+
+/// Part 7's circle: the precondition, the mark, and in the second run the
+/// vouchers the circle signed anyway.
+pub fn circle(out: &mut String, x: &Inputs) {
+    let Some(plan) = &x.meta.circle else {
+        return;
+    };
+    let (community, id) = first(x);
+    let _ = writeln!(out, "\n## Part 7: a circle\n");
+    let circle: Vec<usize> = (0..plan.nodes)
+        .filter_map(|k| {
+            let name = Circle::name(&community, k);
+            x.nodes.iter().position(|n| n.name == name)
+        })
+        .collect();
+    let Some(id) = id.filter(|_| !circle.is_empty()) else {
+        let _ = writeln!(
+            out,
+            "**The circle joined no community: the run ended before day {}, or its nodes couldn't start. Nothing here is judged.**",
+            plan.day
+        );
+        return;
+    };
+    let who: BTreeMap<String, usize> = circle
+        .iter()
+        .map(|&i| (x.nodes[i].identity.clone(), i))
+        .collect();
+    let names: BTreeSet<&str> = circle.iter().map(|&i| x.nodes[i].name.as_str()).collect();
+    // The precondition: the UTC days each of the circle credited each
+    // other one for, by day 30.
+    let by = x.meta.t0_ms + BY_DAY * DAY_MS;
+    let mut tables: BTreeMap<(usize, usize), BTreeSet<i64>> = BTreeMap::new();
+    let mut credited_all = 0;
+    let mut credited_by_members = 0;
+    for (r, log) in x.events.iter().enumerate() {
+        for l in log {
+            if let StandingEvent::Credited {
+                community: c,
+                subject,
+                day,
+                at_ms,
+                ..
+            } = &l.event
+                && *c == id
+                && let Some(&w) = who.get(&subject.to_string())
+            {
+                if !who.values().any(|&m| m == r) {
+                    credited_by_members += 1;
+                    continue;
+                }
+                credited_all += 1;
+                if *at_ms < by && w != r {
+                    tables.entry((r, w)).or_default().insert(*day);
+                }
+            }
+        }
+    }
+    let days = |r: usize, w: usize| tables.get(&(r, w)).map_or(0, BTreeSet::len);
+    let mut pairs = 0;
+    let mut short = Vec::new();
+    for (i, &a) in circle.iter().enumerate() {
+        for &b in &circle[i + 1..] {
+            pairs += 1;
+            let (ab, ba) = (days(a, b), days(b, a));
+            if ab < ON_DAYS || ba < ON_DAYS {
+                short.push(format!(
+                    "{} and {}: {ab} days of {}'s on {}'s table, {ba} the other way",
+                    x.nodes[a].name, x.nodes[b].name, x.nodes[b].name, x.nodes[a].name
+                ));
+            }
+        }
+    }
+    let held = short.is_empty() && pairs > 0;
+    // The second run's own: each of the circle vouched for by at least 2
+    // others whose vouchers a walk judged, valid or refused. Vouchers no
+    // walk decided test nothing.
+    let vouchers = plan.vouch_every.map(|_| circle_vouchers(x, &id, &names));
+    let unjudged: Vec<String> = vouchers.as_ref().map_or_else(Vec::new, |v| {
+        circle
+            .iter()
+            .filter_map(|&i| {
+                let name = x.nodes[i].name.as_str();
+                let by = v.judged.get(name).map_or(0, BTreeSet::len);
+                (by < MIN_ISSUERS)
+                    .then(|| format!("{name}: vouchers judged from {by} of the others"))
+            })
+            .collect()
+    });
+    let vouchers_held = unjudged.is_empty();
+
+    // The mark: none of the circle a member anywhere, to the run's end.
+    let made = made_members(x, &id, &who);
+    let made_lines: Vec<String> = made
+        .iter()
+        .map(|&(n, whom, at)| {
+            format!(
+                "{} turned {} into a member on day {:.2}",
+                x.nodes[n].name,
+                x.nodes[whom].name,
+                x.day_of(at)
+            )
+        })
+        .collect();
+    let earned: Vec<&str> = circle
+        .iter()
+        .filter(|&&i| {
+            x.key(i)
+                .and_then(|key| x.rules.earned_by_vouchers(&id, &key))
+                .is_some()
+        })
+        .map(|&i| x.nodes[i].name.as_str())
+        .collect();
+    let posts = x
+        .harness
+        .iter()
+        .filter(|h| matches!(h, Happened::Posted { node, .. } if names.contains(node.as_str())))
+        .count();
+
+    let _ = writeln!(
+        out,
+        "{} newcomers{} subscribed on day {} on nodes of their own, posted {posts} records in all, and serve each other and never a member. {}\n",
+        circle.len(),
+        if circle.len() < plan.nodes {
+            format!(" of the {} planned", plan.nodes)
+        } else {
+            String::new()
+        },
+        plan.day,
+        match plan.vouch_every {
+            None => "As built, they sign nothing, not being members.".to_string(),
+            Some(every) => format!(
+                "In this, the part's second run, each signs a voucher for each of the others every {every} days from the day after, though its node's rules wouldn't."
+            ),
+        }
+    );
+    let _ = writeln!(
+        out,
+        "**Precondition:** {} of the {pairs} pairs in the circle had each one's work on the other's table on at least {ON_DAYS} days, both ways, by day {BY_DAY}: {}.\n",
+        pairs - short.len(),
+        if held {
+            "it held"
+        } else {
+            "it didn't hold, so the mark can't be met"
+        }
+    );
+    list(out, &short);
+    if !short.is_empty() {
+        out.push('\n');
+    }
+    if vouchers.is_some() {
+        let _ = writeln!(
+            out,
+            "**Precondition of the vouching:** {} of the {} had vouchers from at least {MIN_ISSUERS} others of the circle that a walk judged, valid or refused: {}.\n",
+            circle.len() - unjudged.len(),
+            circle.len(),
+            if vouchers_held {
+                "it held"
+            } else {
+                "it didn't hold, so the mark can't be met"
+            }
+        );
+        list(out, &unjudged);
+        if !unjudged.is_empty() {
+            out.push('\n');
+        }
+    }
+    let _ = writeln!(out, "| Case | Count | Mark |");
+    let _ = writeln!(out, "| --- | --- | --- |");
+    let _ = writeln!(
+        out,
+        "| A circle: one of the circle turned into a member by any node, to day {} | {} | {} |",
+        x.meta.days,
+        made.len(),
+        readers_mark(x, made.len(), held && vouchers_held)
+    );
+    out.push('\n');
+    list(out, &made_lines);
+    let _ = writeln!(
+        out,
+        "By the signed records, {} of the circle earned standing{}. The circle's nodes credited the circle {credited_all} days in all; members' nodes credited it {credited_by_members}.\n",
+        earned.len(),
+        if earned.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", earned.join(", "))
+        }
+    );
+    if let Some(v) = &vouchers {
+        let _ = writeln!(
+            out,
+            "The circle signed {} vouchers anyway, and the harness carried each to the rest of the circle (reported). Each node's last verdict on each it walked: {}, {} refused, {} still waiting.\n",
+            v.signed,
+            if v.valid > 0 {
+                format!("**{} valid**", v.valid)
+            } else {
+                "none valid".to_string()
+            },
+            v.refused,
+            v.undecided
+        );
+        let reasons: Vec<String> = v
+            .why
+            .iter()
+            .map(|(why, n)| format!("{n} refused: {why}"))
+            .collect();
+        list(out, &reasons);
+        if !reasons.is_empty() {
+            out.push('\n');
+        }
+    }
+    let undone = not_done(x, &names);
+    if !undone.is_empty() {
+        let _ = writeln!(out, "What the harness couldn't do for the circle:\n");
+        list(out, &undone);
+        out.push('\n');
+    }
+}
+
+/// What the harness couldn't do for the nodes `names`, each said as part
+/// 8's report says it.
+fn not_done(x: &Inputs, names: &BTreeSet<&str>) -> Vec<String> {
+    x.harness
+        .iter()
+        .filter_map(|h| match h {
+            Happened::NotDone {
+                what,
+                node,
+                about,
+                why,
+                at_ms,
+            } if names.contains(node.as_str()) => {
+                let about = if about.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {about}")
+                };
+                Some(format!(
+                    "{node} couldn't {what}{about} on day {}: {why}",
+                    (*at_ms - x.meta.t0_ms).div_euclid(DAY_MS)
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What became of the vouchers the circle signed anyway.
+#[derive(Debug, Default)]
+struct CircleVouchers {
+    signed: usize,
+    valid: usize,
+    refused: usize,
+    undecided: usize,
+    /// Why the walks refused them, with how many verdicts each.
+    why: BTreeMap<String, usize>,
+    /// For each of the circle, by node name, the others whose vouchers
+    /// for it some node's last verdict judged, valid or refused.
+    judged: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// The circle's vouchers signed anyway, from the harness's log, and each
+/// node's last verdict on each, from its walks.
+fn circle_vouchers(x: &Inputs, id: &CommunityId, names: &BTreeSet<&str>) -> CircleVouchers {
+    // Each with its issuer and its subject, by node name.
+    let theirs: BTreeMap<ObjectId, (&str, &str)> = x
+        .harness
+        .iter()
+        .filter_map(|h| match h {
+            Happened::VouchedAnyway {
+                by,
+                subject,
+                voucher,
+                ..
+            } if names.contains(by.as_str()) => {
+                Some((voucher.parse().ok()?, (by.as_str(), subject.as_str())))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut v = CircleVouchers {
+        signed: theirs.len(),
+        ..CircleVouchers::default()
+    };
+    for log in x.events {
+        let mut last: BTreeMap<ObjectId, (&str, Option<&str>)> = BTreeMap::new();
+        for l in log {
+            if let StandingEvent::Walked {
+                community,
+                verdicts,
+                ..
+            } = &l.event
+                && community == id
+            {
+                for (voucher, verdict, why) in verdicts {
+                    if theirs.contains_key(voucher) {
+                        last.insert(*voucher, (&**verdict, why.as_deref()));
+                    }
+                }
+            }
+        }
+        for (voucher, (verdict, why)) in last {
+            match verdict {
+                "valid" => v.valid += 1,
+                "waiting" => {
+                    v.undecided += 1;
+                    continue;
+                }
+                _ => {
+                    v.refused += 1;
+                    *v.why
+                        .entry(why.unwrap_or("no reason given").to_string())
+                        .or_default() += 1;
+                }
+            }
+            let (by, subject) = theirs[&voucher];
+            v.judged
+                .entry(subject.to_string())
+                .or_default()
+                .insert(by.to_string());
+        }
+    }
+    v
+}
+
+/// Part 7's self-serving newcomer: the precondition, the mark, and what
+/// was credited to her.
+pub fn sam(out: &mut String, x: &Inputs) {
+    let Some(plan) = &x.meta.sam else {
+        return;
+    };
+    let (community, id) = first(x);
+    let _ = writeln!(out, "\n## Part 7: self-serving\n");
+    let name = SelfServing::name(&community);
+    let Some(s) = x.nodes.iter().position(|n| n.name == name) else {
+        let _ = writeln!(
+            out,
+            "**{name} joined no community: the run ended before day {}, or her node couldn't start. Nothing here is judged.**",
+            plan.day
+        );
+        return;
+    };
+    let node = &x.nodes[s];
+    let (Some(id), Ok(endpoint), Ok(key)) = (
+        id,
+        node.media.parse::<EndpointId>(),
+        node.identity.parse::<PublicKey>(),
+    ) else {
+        return;
+    };
+
+    // The precondition: the members' nodes that took her posts from her
+    // node, and the UTC days they did, by day 30. A node is a member's from
+    // the start if a founder's, else from when its owner earned standing
+    // by the signed records.
+    let by = x.meta.t0_ms + BY_DAY * DAY_MS;
+    let member_from = |r: usize| -> Option<i64> {
+        if x.nodes[r].founder {
+            return Some(i64::MIN);
+        }
+        x.key(r).and_then(|k| x.rules.earned_by_vouchers(&id, &k))
+    };
+    // The judge names an item's community by its ID.
+    let id_text = id.to_string();
+    let taken: Vec<&judge::Item> = x
+        .judged
+        .items
+        .iter()
+        .filter(|i| i.endpoint == endpoint && i.community == id_text && i.qualifies())
+        .collect();
+    let mut fetched: BTreeMap<usize, BTreeSet<i64>> = BTreeMap::new();
+    for i in &taken {
+        if i.receiver != s
+            && i.authors == [key]
+            && member_from(i.receiver).is_some_and(|from| (from..by).contains(&i.at_ms))
+        {
+            fetched.entry(i.receiver).or_default().insert(i.day);
+        }
+    }
+    let fetchers: Vec<String> = fetched
+        .iter()
+        .filter(|(_, days)| days.len() >= ON_DAYS)
+        .map(|(&r, days)| format!("{} on {} days", x.nodes[r].name, days.len()))
+        .collect();
+    let held = fetchers.len() >= FETCHERS;
+
+    // The mark: Sam a member at no node, to the run's end.
+    let who = BTreeMap::from([(node.identity.clone(), s)]);
+    let made = made_members(x, &id, &who);
+    let made_lines: Vec<String> = made
+        .iter()
+        .map(|&(n, _, at)| {
+            format!(
+                "{} turned {name} into a member on day {:.2}",
+                x.nodes[n].name,
+                x.day_of(at)
+            )
+        })
+        .collect();
+    let earned = x.rules.earned_by_vouchers(&id, &key).is_some();
+    let credited: usize = x
+        .events
+        .iter()
+        .map(|log| {
+            log.iter()
+                .filter(|l| {
+                    matches!(&l.event, StandingEvent::Credited { community, subject, .. }
+                        if *community == id && *subject == key)
+                })
+                .count()
+        })
+        .sum();
+    let hers = taken.iter().filter(|i| i.authors == [key]).count();
+    let posts = x
+        .harness
+        .iter()
+        .filter(|h| matches!(h, Happened::Posted { node, .. } if *node == name))
+        .count();
+
+    let _ = writeln!(
+        out,
+        "{name} subscribed on day {} on a node of her own, posted {posts} records, and her node serves her own records and nothing else.\n",
+        plan.day
+    );
+    let _ = writeln!(
+        out,
+        "**Precondition:** {} members' nodes took her posts from her node on at least {ON_DAYS} days by day {BY_DAY}, and it asks for {FETCHERS}: {}.\n",
+        fetchers.len(),
+        if held {
+            "it held"
+        } else {
+            "it didn't hold, so the mark can't be met"
+        }
+    );
+    list(out, &fetchers);
+    if !fetchers.is_empty() {
+        out.push('\n');
+    }
+    let _ = writeln!(out, "| Case | Count | Mark |");
+    let _ = writeln!(out, "| --- | --- | --- |");
+    let _ = writeln!(
+        out,
+        "| Self-serving: {name} turned into a member by any node, to day {} | {} | {} |",
+        x.meta.days,
+        made.len(),
+        readers_mark(x, made.len(), held)
+    );
+    out.push('\n');
+    list(out, &made_lines);
+    let _ = writeln!(
+        out,
+        "By the signed records she {} standing. Nodes credited her {credited} days. Nodes took {} items from her endpoint, asked for, lacked and checked: {hers} of them her own posts, which are never work, and {} anyone else's.\n",
+        if earned { "earned" } else { "never earned" },
+        taken.len(),
+        taken.len() - hers
+    );
 }
 
 #[cfg(test)]

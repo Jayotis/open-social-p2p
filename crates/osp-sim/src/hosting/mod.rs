@@ -146,12 +146,47 @@ impl Peer {
         upload_mbps: u64,
         settings: SimSettings,
     ) -> Result<Self> {
+        let (home, config) = Self::new_home(root, name, quota_mb, upload_mbps);
+        Node::init(&home, &config)?;
+        Self::spawned(home, net, link, name, settings).await
+    }
+
+    /// The same as `start_on`, for the identity `words` stand for, made
+    /// ahead (`osp_node::backup::new_identity_words`): part 7 of stage 5's
+    /// measured run has every node take posts from identities no founding
+    /// record names, so they're known before any node starts.
+    pub async fn start_as(
+        root: &Path,
+        net: &SimNet,
+        link: SimLink,
+        name: &str,
+        quota_mb: u64,
+        words: &str,
+        settings: SimSettings,
+    ) -> Result<Self> {
+        let (home, config) = Self::new_home(root, name, quota_mb, 0);
+        Node::init_with_words(&home, &config, words)?;
+        Self::spawned(home, net, link, name, settings).await
+    }
+
+    /// A node home's place under `root`, and its config.
+    fn new_home(root: &Path, name: &str, quota_mb: u64, upload_mbps: u64) -> (PathBuf, Config) {
         let home = root.join(name.to_lowercase());
         let mut config = Config::local_test(name);
         config.endpoints.enabled = true;
         config.storage.community_quota_mb = quota_mb;
         config.serving.max_upload_mbps = upload_mbps;
-        Node::init(&home, &config)?;
+        (home, config)
+    }
+
+    /// Starts the node made at `home`, on `link`.
+    async fn spawned(
+        home: PathBuf,
+        net: &SimNet,
+        link: SimLink,
+        name: &str,
+        settings: SimSettings,
+    ) -> Result<Self> {
         let settings = SimSettings {
             network: Some(link),
             ..settings
