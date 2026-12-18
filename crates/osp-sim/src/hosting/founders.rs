@@ -946,15 +946,8 @@ impl World {
                 };
                 self.checked(peer_of(announcer), "an author's", how);
             }
-            CommunityDecision::Check { peer, failed, .. } => {
-                let how = failed.clone().unwrap_or_else(|| "passed".into());
-                self.checked(peer_of(peer), "a node's", &how);
-            }
             CommunityDecision::AtOnce { blob, .. } => self.went(by, blob, by_blob, "at once"),
             CommunityDecision::PartLetGo { blob, .. } => self.went(by, blob, by_blob, "part"),
-            CommunityDecision::Retire {
-                blob, went: true, ..
-            } => self.went(by, blob, by_blob, "retired"),
             _ => {}
         }
     }

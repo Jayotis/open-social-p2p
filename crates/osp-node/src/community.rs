@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use crate::community_copies::{CommunityDecision, FileEstimate, PassedWhy, SourceTier};
+pub use crate::community_copies::{CommunityDecision, PassedWhy, SourceTier};
 pub use crate::community_diag::{
     Announcements, AskOutcomes, Assist, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources,
     CommunityDiag, Distribution, Exclusion, Failures, FetchAttempts, FetchFailures, FetchSources,
@@ -29,13 +29,13 @@ pub use crate::community_diag::{
     TryFailure,
 };
 pub use crate::community_distribution::FetchWhy;
+pub use crate::community_lacked::LackedSeen;
 pub use crate::community_traffic::{CommunityTraffic, Refusals};
 pub use crate::db::community_distribution::RoomSplit;
 pub use crate::db::community_fill::FillEnd;
+pub use crate::db::community_lacked::FileState;
 #[cfg(feature = "community-fixtures")]
 pub use crate::db::community_work::WorkTables;
-pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
-pub use crate::scarcity::{LackedSeen, Scarcity};
 use crate::standing_events::RoundRecord;
 pub use crate::standing_events::{
     CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed, WorkDbTime,
@@ -521,8 +521,6 @@ impl Core {
                     return Ok(CommunityResponse::Have { blobs: Vec::new() });
                 }
                 let mut held = self.db.holds_for_community(community, blobs)?;
-                // Told now: none of these copies goes for a while.
-                self.note_claimed(community, &held, now_ms());
                 // An established peer's question about new posts' files
                 // this node lacks: noted, to tell it first (ADR 0047,
                 // amended 2026-12-13, item 9).
@@ -755,13 +753,9 @@ impl Core {
                 debug!("hosting notifications: {e:#}");
             }
             timer.lap(PhaseKind::PullPlaces);
-            // Counting copies is for preservation now (ADR 0047, amended
-            // 2026-12-10): ordinary subscribers ask only in a first fill.
-            if self.sim.community_counting {
-                self.survey_copies(community).await?;
-            } else {
-                self.fill_survey(community).await?;
-            }
+            // Nobody counts copies (ADR 0047, amended 2026-12-10): a
+            // subscriber asks what peers hold only in a first fill.
+            self.fill_survey(community).await?;
             timer.lap(PhaseKind::SurveyCopies);
             // One batch of its vouchers' walks a round, so a long walk
             // takes turns with sync and never crowds it out (ADR 0048,
@@ -807,8 +801,8 @@ impl Core {
         self.vouch_if_due(now_ms())?;
         // The owner's withdrawals from communities it left, pushed.
         self.deliver_withdrawals().await?;
-        // Shares by what each community wants now, with the copies just
-        // counted; then each community's scarcest files in turn.
+        // Shares by what each community wants now; then each community's
+        // wanted files in turn.
         let mut budget = self.community_budget(now_ms())?;
         // As an author: announced copies of the owner's files checked,
         // within the hour's allowance (ADR 0047, part E).
@@ -830,9 +824,8 @@ impl Core {
             }
         }
         timer.lap(PhaseKind::FetchFiles);
-        if self.sim.community_counting {
-            self.run_due_releases().await?;
-        }
+        // Nothing runs in this lap since copy counting went; its place in
+        // the diagnostics stays so saved runs read as before.
         timer.lap(PhaseKind::Releases);
         Ok(pulled)
     }
@@ -1040,11 +1033,12 @@ impl Core {
 
     /// Fetches files live records of `community` use that this node doesn't
     /// hold for it (ADR 0047 §4.3), at most `MAX_FILES_AT_ONCE` at once for
-    /// the whole node, as rounds take the communities in turn: the scarcest
-    /// first, within its share of `budget` (§4.4). One already here for
-    /// another reason is only held for the community too. Each comes from
-    /// the community's reachable peers, one at a time, known holders first
-    /// and a few peers nothing current is known of after them
+    /// the whole node, as rounds take the communities in turn: those
+    /// `files_to_distribute` picks, within its share of `budget`. One
+    /// already here for another reason is only held for the community too.
+    /// Each comes from the community's reachable peers, one at a time,
+    /// known holders first and a few peers nothing current is known of
+    /// after them
     /// (`rank_sources`, ADR 0047 §4.4, amended 2026-12-07), then named
     /// hosts, then the nodes of its authors, whatever is known of them
     /// (amended 2026-12-13, second, part 2), and is checked against its
@@ -1064,7 +1058,7 @@ impl Core {
         // The author's help's `who_hosts` left this round (part 5).
         let mut assist_left = crate::community_hosting::WHO_HOSTS_A_ROUND;
         for (f, room_for) in self
-            .files_to_fetch(community, budget, MAX_FILES_AT_ONCE)
+            .files_to_distribute(community, budget, MAX_FILES_AT_ONCE)
             .await?
         {
             let (blob, size) = (f.blob, f.size);
@@ -1116,21 +1110,10 @@ impl Core {
                 .into_iter()
                 .filter(|p| !authors_of.contains(p))
                 .collect();
-            // ADR 0051's variants B to E: known holders only, none out of
-            // reach lately.
-            let (ready, explore) = if self.sim.scarcity.states() {
-                let away = self.db.peers_away(community, now)?;
-                let mut ready = ready;
-                ready.retain(|p| !away.contains(p));
-                (ready, 0)
-            } else {
-                (ready, crate::community_copies::EXPLORE_A_FETCH)
-            };
             // A new post's file comes only from sources known to hold it,
             // never from peers asked at random (ADR 0047, amended
             // 2026-12-13).
-            let explore = if explore > 0
-                && self.announcing()
+            let explore = if self.announcing()
                 && self.db.file_is_new(
                     community,
                     &blob,
@@ -1138,7 +1121,7 @@ impl Core {
                 )? {
                 0
             } else {
-                explore
+                crate::community_copies::EXPLORE_A_FETCH
             };
             let (waited, ready): (Vec<EndpointId>, Vec<EndpointId>) =
                 ready.into_iter().partition(|p| self.busy.waiting(p, now));
@@ -1149,11 +1132,7 @@ impl Core {
             }
             // The known sources left out only for their busy delays: busy,
             // if the fetch brings nothing (amended 2026-12-12).
-            let left_out = if self.sim.community_counting {
-                Vec::new()
-            } else {
-                self.busy_left_out(community, &blob, &waited, &evidence, now)?
-            };
+            let left_out = self.busy_left_out(community, &blob, &waited, &evidence, now)?;
             let ranked = rank_sources(ready, &evidence, now, explore);
             let mut tiers: Vec<(EndpointId, SourceTier)> = ranked.sources.clone();
             // Then the hosts a busy author's node named for it (ADR 0047,
@@ -1187,7 +1166,7 @@ impl Core {
             tiers.extend(authors.iter().map(|(e, _)| (*e, SourceTier::Author)));
             // A cycle asks at most so many sources, however large the
             // community (ADR 0047, amended 2026-12-11: a file's own wait).
-            if !self.sim.community_counting && tiers.len() > self.sim.community_cycle_sources {
+            if tiers.len() > self.sim.community_cycle_sources {
                 tiers.truncate(self.sim.community_cycle_sources);
                 diag.failures(FailureCount::CyclesCut, 1);
             }
@@ -1227,7 +1206,6 @@ impl Core {
             // distribution's, or those for the files the owner opened
             // (ADR 0047, the route's correction).
             let wanted = self.db.wanted_why(community, &blob)?;
-            let why = (!self.sim.community_counting).then_some(wanted);
             let opened = wanted == crate::db::community_distribution::Why::Opened;
             let sources = Sources::one_at_a_time(peers.into_iter().map(Source::from).collect());
             // Copies go for it only as its checked bytes come (ADR 0047,
@@ -1258,8 +1236,7 @@ impl Core {
                     }
                     // What it showed of the file (amended 2026-12-11): its
                     // evidence first, as a short wait counts on it.
-                    if why.is_some()
-                        && seen.result.is_err()
+                    if seen.result.is_err()
                         && let Err(e) = self.note_file_wait(community, &blob, &seen, &left_out)
                     {
                         debug!("noting a file's own wait: {e:#}");
@@ -1267,9 +1244,7 @@ impl Core {
                     if let Err(e) = self.note_sources(community, &blob, &tiers, &seen) {
                         debug!("noting a fetch's sources: {e:#}");
                     }
-                    if let Some(why) = why {
-                        diag.failed_asks(why, seen.per_source.iter().map(|(_, o)| *o));
-                    }
+                    diag.failed_asks(wanted, seen.per_source.iter().map(|(_, o)| *o));
                     if let Err(e) = self.note_author_sources(&authors, &seen) {
                         debug!("noting a fetch's authors' nodes: {e:#}");
                     }
@@ -1287,13 +1262,11 @@ impl Core {
                             self.drop_part(&blob);
                             let came_why = match self.db.note_community_fetched(community, &blob, now_ms()) {
                                 // Transfers by cause (ADR 0047, amended
-                                // 2026-12-10), while nobody's copies are
-                                // counted.
-                                Ok(why) if !self.sim.community_counting => {
+                                // 2026-12-10).
+                                Ok(why) => {
                                     diag.distribution_done(why, size);
                                     Some(why)
                                 }
-                                Ok(why) => Some(why),
                                 Err(e) => {
                                     debug!("noting a community file's coming: {e:#}");
                                     None
@@ -1326,9 +1299,7 @@ impl Core {
                             ));
                             // What came is kept for the next try, counted
                             // in the budget (ADR 0047, amended 2026-12-11).
-                            if why.is_some() {
-                                self.keep_part(community, &blob, size).await;
-                            }
+                            self.keep_part(community, &blob, size).await;
                             // It waits behind the files not failed on
                             // (part F), unless a source answered busy: a
                             // holder busy now isn't a file nobody can send.
@@ -1336,7 +1307,7 @@ impl Core {
                                 .per_source
                                 .iter()
                                 .any(|(_, o)| *o == crate::store::Outcome::Busy);
-                            if why.is_some() && !busy {
+                            if !busy {
                                 match self.db.note_fetch_failed(community, &blob, now_ms()) {
                                     Ok(1) => diag.failures(FailureCount::FilesFailed, 1),
                                     Ok(_) => diag.failures(FailureCount::FilesFailedAgain, 1),
@@ -1416,7 +1387,6 @@ impl Core {
             .collect();
         diag.selection_attempts(&attempts);
         let now = now_ms();
-        let states = self.sim.scarcity.states();
         for (n, o) in &seen.per_source {
             // Busy says nothing of its copy: it waits out its delay (§4.2, busy peers).
             match o {
@@ -1438,33 +1408,12 @@ impl Core {
                 | Outcome::Busy => self.note_reach(community, n, true),
                 Outcome::Failed | Outcome::HandedOn | Outcome::NotTried => {}
             }
-            // ADR 0051's variants B to E: the endpoint offered as a holder
-            // answered that it doesn't host the file. Its copy goes, and
-            // within 10 minutes of its claim its claims aren't taken for 7
-            // days, as a failed check rules. A peer that sent part, then
-            // lacked a chunk, holds part of it: counted apart.
-            if states && *o == Outcome::NotHosting {
-                use crate::community_diag::ScarcityCount;
-                if seen.partial.contains(n) {
-                    diag.scarcity(ScarcityCount::Partial, 1);
-                } else {
-                    diag.scarcity(ScarcityCount::NotHosting, 1);
-                    let fresh_since = now - crate::db::community_copies::FRESH_CLAIM_MS;
-                    if self.db.note_not_hosting(community, blob, n, fresh_since)? {
-                        self.db.doubt_claims(community, n, now)?;
-                        diag.scarcity(ScarcityCount::NotHostingFresh, 1);
-                    }
-                }
-            }
             // An attempt that failed otherwise, on a connection kept from
             // before that no longer answers say, didn't reach it either:
             // the file waits for it as for one out of reach (part F).
             // A new post's file known to exist: a short wait for a peer
             // that may not have fetched it yet (amended 2026-12-11).
-            if *o == Outcome::NotHosting
-                && !self.sim.community_counting
-                && self.short_wait(community, blob, n, now)?
-            {
+            if *o == Outcome::NotHosting && self.short_wait(community, blob, n, now)? {
                 diag.noted(Noted::NoFetch, 1);
                 continue;
             }
@@ -3042,15 +2991,9 @@ impl Node {
         self.core.db.behind(community)
     }
 
-    /// The estimating checks this node has had today (UTC), and the files
-    /// that have had their 2. For `osp-sim`.
-    pub fn community_checks_today(&self) -> Result<(u64, u64)> {
-        self.core.db.estimate_checks_today(now_ms())
-    }
-
     /// Each of `community`'s files with copies elsewhere this node has
-    /// confirmed in the last 7 days, and how many: its estimate. For
-    /// `osp-sim`.
+    /// confirmed in the last 7 days, by receiving checked bytes from
+    /// their holders, and how many. For `osp-sim`.
     pub fn community_confirmed_copies(
         &self,
         community: &CommunityId,
@@ -3181,23 +3124,6 @@ impl Node {
         self.core.most_community_fetches()
     }
 
-    /// Copies of `blob` confirmed elsewhere for `community`, as this node
-    /// estimates them. For tests and `osp-sim`.
-    pub fn community_copies(
-        &self,
-        community: &CommunityId,
-        blob: &osp_proto::BlobHash,
-    ) -> Result<usize> {
-        self.core.db.copies_elsewhere(community, blob, now_ms())
-    }
-
-    /// Every file `community`'s live records use, with the peers whose
-    /// copies this node counts confirmed elsewhere, and when each was
-    /// confirmed. For `osp-sim` (ADR 0047 §4.6).
-    pub fn community_estimates(&self, community: &CommunityId) -> Result<Vec<FileEstimate>> {
-        self.core.db.community_estimates(community, now_ms())
-    }
-
     /// The files this node holds whole for `community`. For `osp-sim`.
     pub fn community_held(&self, community: &CommunityId) -> Result<Vec<osp_proto::BlobHash>> {
         Ok(self
@@ -3248,15 +3174,9 @@ impl Node {
         )
     }
 
-    /// The deferral clocks the node keeps (ADR 0051, variants B to E):
-    /// for `osp-sim`, to show they stay bounded.
-    pub fn community_deferrals(&self) -> Result<usize> {
-        self.core.db.deferral_count()
-    }
-
-    /// Every file this node lacks for `community`: what it knows of each,
-    /// its state and its deferral (ADR 0051), read without moving anything
-    /// on. For `osp-sim`, to follow files step by step.
+    /// Every file this node lacks for `community` and what it knows of
+    /// each, read without moving anything on. For `osp-sim`, to follow
+    /// files step by step.
     pub fn community_lacked(&self, community: &CommunityId) -> Result<Vec<LackedSeen>> {
         self.core.lacked_seen(community, now_ms())
     }
@@ -3267,21 +3187,6 @@ impl Node {
     /// anything on. For `osp-sim`'s hourly room split.
     pub fn community_room_split(&self, community: &CommunityId) -> Result<RoomSplit> {
         self.core.room_split(community, now_ms())
-    }
-
-    /// Notes `peer` as a confirmed copy of `blob` for `community` now, as
-    /// a passed piece check does.
-    #[cfg(feature = "community-fixtures")]
-    pub fn note_community_copy(
-        &self,
-        community: &CommunityId,
-        blob: &osp_proto::BlobHash,
-        peer: &EndpointId,
-    ) -> Result<()> {
-        self.core
-            .db
-            .note_confirmed(community, blob, peer, now_ms())
-            .map(|_| ())
     }
 
     /// Notes that `peer` claims to hold `blob` for `community`, as an
@@ -3315,13 +3220,6 @@ impl Node {
         peer: &EndpointId,
     ) -> Result<bool> {
         Ok(self.core.db.claimed_at(community, blob, peer)?.is_some())
-    }
-
-    /// Makes every copy waiting to be let go due now, as if its random wait
-    /// had passed. Returns how many there are.
-    #[cfg(feature = "community-fixtures")]
-    pub fn community_releases_due_now(&self) -> Result<usize> {
-        self.core.db.releases_due_now(now_ms())
     }
 
     /// Sets the free disk below which community copies go at once.

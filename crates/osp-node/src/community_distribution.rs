@@ -75,14 +75,6 @@ use crate::{
 /// Why a file was planned to be fetched, recorded with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FetchWhy {
-    /// Variant A: under the target.
-    Scarce,
-    /// Eligible: to copy, or its deferral ended.
-    Eligible,
-    /// Eligible for 24 hours of the node online or more.
-    Aged,
-    /// Unknown, posted in the last day, a known holder ready (variant E).
-    Early,
     /// Ordinary distribution (ADR 0047, amended 2026-12-10): a post
     /// published lately, fetched as its record arrives.
     New,
