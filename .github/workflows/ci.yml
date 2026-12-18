@@ -172,9 +172,11 @@ jobs:
     # their own, the same tests the shards ran before; the shards leave them
     # out. Four worlds at once on one runner slow each other (five took 21
     # minutes, 2026-12-17), so each runner gets about the same minutes: the
-    # second parts 2, 6 and 10, the third part 7's three worlds and part 8,
-    # and the first every other, so a new program lands there. (Split by
-    # count, nextest put all of them on the first runner.)
+    # second parts 2, 6 and 10 and part 3's way 6, the third part 7's three
+    # worlds and part 8, and the first every other, so a new program lands
+    # there. (Split by count, nextest put all of them on the first runner.)
+    # With parts 5 and 3's way 6 there, the first took 39 of its 45 minutes
+    # (2026-12-17), so way 6 went to the second.
     name: standing-worlds (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -188,12 +190,14 @@ jobs:
             worlds: >-
               binary_id(/^osp-sim::standing/)
               and not (binary_id(=osp-sim::standing_part2)
+              | binary_id(=osp-sim::standing_part3_oracle)
               | binary_id(=osp-sim::standing_part6)
               | binary_id(=osp-sim::standing_part10)
               | binary_id(/^osp-sim::standing_part[78]/))
           - shard: 2
             worlds: >-
               binary_id(=osp-sim::standing_part2)
+              | binary_id(=osp-sim::standing_part3_oracle)
               | binary_id(=osp-sim::standing_part6)
               | binary_id(=osp-sim::standing_part10)
           - shard: 3
