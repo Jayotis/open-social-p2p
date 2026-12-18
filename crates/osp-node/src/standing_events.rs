@@ -5,8 +5,12 @@
 //! it credited was work the rules allow: what it asked peers for, what came
 //! and what became of it, the work it noted, its questions about each day's
 //! worker, each day credited or taken away and why, the vouchers it signed,
-//! its walks, and every change in the standing it derives. The harness
-//! takes them with `Node::take_standing_events`.
+//! its walks, every change in the standing it derives, and each round's
+//! pull of each community, timed (part 5's mark). The harness
+//! takes them with `Node::take_standing_events`. Beside them, apart from
+//! the events, it keeps the time its writes to the work tables took (part
+//! 5's database time), which the harness takes with
+//! `Node::take_work_db_time`.
 //!
 //! **Complete or not, the harness can tell.** Every event has a sequence
 //! number, one after another from 0 in each run of the node (a session,
@@ -22,7 +26,9 @@
 
 use std::{
     borrow::Cow,
+    cell::Cell,
     collections::{BTreeMap, HashMap, HashSet},
+    marker::PhantomData,
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
@@ -326,6 +332,147 @@ pub enum StandingEvent {
         after: Option<String>,
         at_ms: i64,
     },
+    /// One round of the node's community work (`pull_communities`), for
+    /// part 5's mark: every community pulled at least once every 2 rounds.
+    /// `began_ms`, on the test clock, is when the simulation ran it; every
+    /// other time is wall time, what the work itself took, so the two are
+    /// never mixed. `pulls` are each active subscription's pull of records
+    /// from its peers, in the round's order. `not_pulled` are those active
+    /// as the round began that it never pulled, the round having stopped
+    /// first. A round a restart cuts short leaves no event.
+    Round {
+        began_ms: i64,
+        took_us: u64,
+        /// False if it stopped on an error. One that stopped before it
+        /// listed its subscriptions has no pulls and none not pulled.
+        done: bool,
+        /// Its time on `worker` questions (ADR 0048 §5.1).
+        workers_us: u64,
+        pulls: Vec<CommunityPull>,
+        not_pulled: Vec<CommunityId>,
+    },
+}
+
+/// One community's pull of records from its peers in a round
+/// (`StandingEvent::Round`), in wall time: how far into the round it began
+/// and how long it took.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityPull {
+    pub community: CommunityId,
+    pub after_us: u64,
+    pub took_us: u64,
+    /// False if the pull failed, which stops the round.
+    pub done: bool,
+}
+
+/// Calls of one kind and their wall time: how many; their processing in
+/// all, and the longest; and apart from it, their waits for the node's
+/// database while another of its tasks held it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timed {
+    pub calls: u64,
+    pub us: u64,
+    pub most_us: u64,
+    pub waited_us: u64,
+}
+
+impl Timed {
+    fn add(&mut self, us: u64, waited_us: u64) {
+        self.calls += 1;
+        self.us = self.us.saturating_add(us);
+        self.most_us = self.most_us.max(us);
+        self.waited_us = self.waited_us.saturating_add(waited_us);
+    }
+
+    /// The two together.
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            calls: self.calls + other.calls,
+            us: self.us.saturating_add(other.us),
+            most_us: self.most_us.max(other.most_us),
+            waited_us: self.waited_us.saturating_add(other.waited_us),
+        }
+    }
+}
+
+/// The time a node's calls writing its work tables took to process, in
+/// wall time (part 5's database time): each call from its start to its
+/// end, less its waits for the node's database, which another of its tasks
+/// held, kept apart. Noting an item of work as it comes is `noting`; everything after
+/// it is `settling`: choosing the waiting work to ask about, which expires
+/// what waited too long, noting it asked, taking an answer, and a penalty
+/// for bad data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkDbTime {
+    pub noting: Timed,
+    pub settling: Timed,
+}
+
+impl WorkDbTime {
+    /// The two together.
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            noting: self.noting.and(other.noting),
+            settling: self.settling.and(other.settling),
+        }
+    }
+}
+
+/// Which of `WorkDbTime`'s two a call is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkCall {
+    Noting,
+    Settling,
+}
+
+thread_local! {
+    /// Whether a work call is timed on this thread, and the time this
+    /// thread has waited for a node's database while one was.
+    static TIMING: Cell<bool> = const { Cell::new(false) };
+    static WAITED_US: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Takes a node's database with `lock`, noting the wait if a work call is
+/// timed on this thread, so its time leaves the wait out (`Db::conn`, with
+/// the log on).
+pub(crate) fn waiting_for<T>(lock: impl FnOnce() -> T) -> T {
+    if !TIMING.with(Cell::get) {
+        return lock();
+    }
+    let began = Instant::now();
+    let taken = lock();
+    let us = micros(began.elapsed());
+    WAITED_US.with(|w| w.set(w.get().wrapping_add(us)));
+    taken
+}
+
+/// Times one call writing the work tables until it drops, on every way out
+/// of the call, less its waits for the node's database
+/// (`EventLog::time_work`). The calls are synchronous and don't nest.
+pub(crate) struct WorkTimer<'a> {
+    log: &'a EventLog,
+    call: WorkCall,
+    began: Instant,
+    /// This thread's waits so far as the call began, and whether a call
+    /// was timed on it already.
+    waited: u64,
+    outer: bool,
+    /// Made and dropped on one thread: the waits it leaves out are this
+    /// thread's.
+    _here: PhantomData<*const ()>,
+}
+
+impl Drop for WorkTimer<'_> {
+    fn drop(&mut self) {
+        let waited = WAITED_US.with(Cell::get).wrapping_sub(self.waited);
+        TIMING.with(|t| t.set(self.outer));
+        let us = micros(self.began.elapsed()).saturating_sub(waited);
+        let mut time = self.log.work_time.lock().unwrap_or_else(|e| e.into_inner());
+        match self.call {
+            WorkCall::Noting => time.noting.add(us, waited),
+            WorkCall::Settling => time.settling.add(us, waited),
+        }
+    }
 }
 
 /// An event with its number in the session.
@@ -364,6 +511,8 @@ pub(crate) struct EventLog {
     /// changed. Empty after a restart, so a restarted node's first refresh
     /// logs every row as new.
     standing: Mutex<HashMap<CommunityId, BTreeMap<String, String>>>,
+    /// The work tables' writes since the harness last took their time.
+    work_time: Mutex<WorkDbTime>,
 }
 
 impl EventLog {
@@ -421,6 +570,26 @@ impl EventLog {
         std::mem::take(&mut self.lock().events)
     }
 
+    /// Times one call writing the work tables, from now until what this
+    /// returns drops, less its waits for the node's database, if the log
+    /// is on. Hold it in a named binding (`let _timer`), so it lasts the
+    /// call.
+    pub(crate) fn time_work(&self, call: WorkCall) -> Option<WorkTimer<'_>> {
+        self.on().then(|| WorkTimer {
+            log: self,
+            call,
+            began: Instant::now(),
+            waited: WAITED_US.with(Cell::get),
+            outer: TIMING.with(|t| t.replace(true)),
+            _here: PhantomData,
+        })
+    }
+
+    /// The time the work tables' writes took since the last time.
+    pub(crate) fn take_work_time(&self) -> WorkDbTime {
+        std::mem::take(&mut *self.work_time.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// A batch for one write, collecting only if the log is on.
     pub(crate) fn batch(&self) -> Batch {
         Batch {
@@ -447,6 +616,72 @@ impl Batch {
             self.events.push(event());
         }
     }
+}
+
+/// A round of community work as it goes, for `StandingEvent::Round`: made
+/// only while the log is on.
+#[derive(Debug)]
+pub(crate) struct RoundRecord {
+    began_ms: i64,
+    began: Instant,
+    active: Vec<CommunityId>,
+    pulls: Vec<CommunityPull>,
+    workers_us: u64,
+}
+
+impl RoundRecord {
+    /// A record of the round beginning now, if `log` is on.
+    pub(crate) fn begin(log: &EventLog) -> Option<Self> {
+        log.on().then(|| Self {
+            began_ms: now_ms(),
+            began: Instant::now(),
+            active: Vec::new(),
+            pulls: Vec::new(),
+            workers_us: 0,
+        })
+    }
+
+    /// The subscriptions active as the round began, in the round's order.
+    pub(crate) fn active(&mut self, active: &[CommunityId]) {
+        active.clone_into(&mut self.active);
+    }
+
+    /// `community`'s pull, which began at `began` and has just ended.
+    pub(crate) fn pulled(&mut self, community: CommunityId, began: Instant, done: bool) {
+        self.pulls.push(CommunityPull {
+            community,
+            after_us: micros(began.saturating_duration_since(self.began)),
+            took_us: micros(began.elapsed()),
+            done,
+        });
+    }
+
+    /// Time the round spent on `worker` questions.
+    pub(crate) fn workers(&mut self, took: std::time::Duration) {
+        self.workers_us += micros(took);
+    }
+
+    /// The round's event, as it ends, `done` or stopped on an error.
+    pub(crate) fn event(self, done: bool) -> StandingEvent {
+        let not_pulled = self
+            .active
+            .iter()
+            .filter(|c| !self.pulls.iter().any(|p| p.community == **c))
+            .copied()
+            .collect();
+        StandingEvent::Round {
+            began_ms: self.began_ms,
+            took_us: micros(self.began.elapsed()),
+            done,
+            workers_us: self.workers_us,
+            pulls: self.pulls,
+            not_pulled,
+        }
+    }
+}
+
+fn micros(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
 }
 
 impl Core {
@@ -588,5 +823,56 @@ pub(crate) fn came_as(received: Result<&Received, &anyhow::Error>) -> CameAs {
         },
         Ok(Received::Unneeded) => CameAs::Unneeded,
         Err(e) => CameAs::Refused(format!("{e:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call writing the work tables is timed only with the log on, on
+    /// whichever way it leaves, and taking the time starts it again.
+    #[test]
+    fn work_table_writes_are_timed_only_with_the_log_on() {
+        let log = EventLog::default();
+        drop(log.time_work(WorkCall::Noting));
+        assert_eq!(log.take_work_time(), WorkDbTime::default());
+        log.set(true);
+        {
+            let _timer = log.time_work(WorkCall::Noting);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let stopped = || -> Result<()> {
+            let _timer = log.time_work(WorkCall::Settling);
+            anyhow::bail!("stopped on an error")
+        };
+        assert!(stopped().is_err());
+        let time = log.take_work_time();
+        assert_eq!((time.noting.calls, time.settling.calls), (1, 1), "{time:?}");
+        assert!(
+            time.noting.us >= 2_000 && time.noting.most_us == time.noting.us,
+            "{time:?}"
+        );
+        assert_eq!(log.take_work_time(), WorkDbTime::default());
+    }
+
+    /// A call's waits for the node's database are left out of its time:
+    /// only its processing counts. A wait outside a timed call is no
+    /// call's.
+    #[test]
+    fn a_work_calls_wait_for_the_database_is_left_out() {
+        let log = EventLog::default();
+        log.set(true);
+        {
+            let _timer = log.time_work(WorkCall::Noting);
+            waiting_for(|| std::thread::sleep(std::time::Duration::from_millis(50)));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        waiting_for(|| std::thread::sleep(std::time::Duration::from_millis(5)));
+        let time = log.take_work_time();
+        assert_eq!((time.noting.calls, time.settling.calls), (1, 0), "{time:?}");
+        assert!((2_000..40_000).contains(&time.noting.us), "{time:?}");
+        // The wait, kept apart.
+        assert!(time.noting.waited_us >= 50_000, "{time:?}");
     }
 }

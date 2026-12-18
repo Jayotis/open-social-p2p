@@ -1533,6 +1533,258 @@ Vouchers come after the credit: a member's node signs them on its own schedule, 
 - records' share of a subscriber's room at the end, where membership vouchers grow with working relationships ([above](#membership-vouchers-storage-2026-12-12));
 - failed asks, pull timeouts and memory.
 
+### The last run at 1,000 subscribers (2026-12-17)
+
+The plan above, run once on main at b4a9838 (after [a newcomer's way in](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-16-a-newcomers-way-in)). It used seed 101 and run E's clock, with 4 founding members. Every node's upload was capped at 20 Mbit/s, files were 4 MiB, and every node stayed online. The author's help was off and hosting notifications on, both the node's defaults then. The size trial put the 6 days at 17.4 hours at most. The run took 12.0 hours. It exited cleanly and never stopped for disk, its 1,001 homes came to 161 GB at the end, and the kernel log shows no crash.
+
+**Distribution works at 1,000.**
+- **Nothing was lost.** Every file of the 120 had 3 reachable subscriber copies at every hour's end. All 1,385 sampled fetches from outside the community worked.
+- **Every late file arrived.** Every file posted from day 2 on was held, at the end of some hour, by every subscriber that had joined before it was posted: 71,534 such pairs of a file and a subscriber. That's each subscriber having had each file at some point, not copies held at once: at the end, subscribers held 40,000 copies, 40 each, what their room takes.
+- **New posts spread quickly.** From day 3, 57 of 59 new posts were held by 95% of the subscribers within 6 hours. All 39 of days 4 and 5 were, and the lowest of all was at 88.8%.
+- **Records kept up.** No subscription was behind on its records in any hour.
+- **Failed asks were low:** 34 a subscriber a day at the most, against a bound of 1,100.
+- **Upload was shared:** the top 1% of subscribers sent 4.3% to 5.4% of the file bytes each day from day 2.
+
+| Mark | Result |
+| --- | --- |
+| The founder isn't the source: from day 3, at most 10% of the records and of the file bytes subscribers received come from Alice's node | **Missed:** file bytes 11.7%, 15.6% and 16.4% on days 3 to 5. Records were 1.2% to 1.3% |
+| The founder's upload doesn't grow: day 5 at most 2× day 1 | **Missed:** 5.25× |
+| New posts reach subscribers: from day 3, each file held within 6 hours by 95% of the subscribers online for them | **Missed:** 57 of 59. The lowest, posted at hour 72 (the first of day 3), was at 88.8% |
+| Newcomers find 3 peers other than Alice within 24 hours | **Missed:** 994 of 1,000 |
+| Newcomers serve a record or a whole file | Met: 1,000 of 1,000 |
+| Shared fairly: the top 1% sent at most 10% on day 5 | Met: 4.3% |
+| Failed asks average at most 1,100 a subscriber a day (the highest day) | Met: 34 |
+
+**The five things the maintainer asked about.**
+
+1. **Newcomers connect.** 994 of the 1,000 had 3 reachable peers other than Alice within their first day. It took 2 hours at the median, 4 at the 90th percentile and 14 at the most. The 6 short ended with at most 2.
+   - **Their introductions:** 20 in all, of which 6 were taken, 3 were to nodes that knew them already and 11 were turned away as too many.
+   - **Their contacts:** one newcomer joined through Alice after she had taken her 8 introductions for the UTC day, and she turned it away every time.
+   - **The rest:** the other 5 each had an introduction taken and still stayed short. Their referral asks were nearly all answered empty: 52 of the 6 newcomers' 57. (Corrected on 2026-12-17: this said 4, counting the newcomer Alice turned away twice.)
+   - **Across the run:** subscribers turned away 231 introductions as too many on UTC days 0 to 3, and none after. On those days, 1, 6, 22 and 24 receivers took their 8.
+2. **Subscribers can do verified work.** Every subscriber served a record or a whole file. Stage 5's tables follow, reported, not judged:
+   - **Credit is spread wide.** 995 of the 1,000 were credited with work by another node: by 51 nodes at the median, and with 71 days counted over all the nodes crediting it.
+   - **Credit from members is rare.** Of the 997 subscribers besides the founding members, 647 were credited with 3 days by 2 or more nodes, but only 3 by 2 or more members. Of the 4 founding members, Alice's node holds every file and credits nobody. The other 3 are 3 fetchers among 1,000.
+   - **Vouchers and membership came slowly.** Alice's node held 17 valid vouchers at the end. One subscriber held valid vouchers from 2 members. One was a member at the end, 59 hours after joining, and the only one.
+   - **Days present don't split the figures.** Every subscriber had been present on 3 UTC days and for 72 hours by the end, since joining ended on day 3. So the other rows are empty.
+3. **Fair distribution.** Met each day, as above.
+4. **Delivery.** As above. Day 2 isn't marked: on that day 700 subscribers joined, and 1 of its 20 posts reached 95% within 6 hours, the median at 90% and the lowest at 85%. Every one was held by 99.6% or more at some hour's end within its 6 hours.
+5. **The author's contribution.** Alice's node sent 13,518 to 14,948 MiB a day from day 2, 12% of all the file bytes over the run.
+   - **Growth.** From day 1 (300 subscribers) to day 5 (1,000), her upload grew 5.25 times. The community's file bytes grew 2.26 times (40,280 MiB to 90,952). By the ADR's measure, her upload growing much more slowly than the community's, the aim isn't met.
+   - **Her part by a post's age.** Of each post's copies, she sent:
+     - 12.1% in its first half hour (4,330 of 35,932);
+     - 5.2% from then to 3 hours;
+     - 15.8% from then to a day;
+     - 17.0% after a day.
+
+     At 250, capped, in part 8's world, she sent 30% of a post's first-half-hour copies, and 72 to 91% of its copies after a day ([above](#the-scaling-series-50-100-and-250-subscribers-2026-12-15)).
+   - **Only she was known.** On day 5 her node sent 3,735 whole files. For 3,542 of them she was the only holder the fetching node knew. For 1,754 of the 3,735, none of the fetcher's reachable peers held the file online at the last hour's end. Those include nearly all of the 1,731 sent in a post's first hour, when nobody held it yet at the hour's start ([below](#questions-on-the-last-run-at-1000-from-its-saved-results-2026-12-17)). On day 5 she was a reachable peer of 466 subscribers at a time, against 50 for the average subscriber.
+   - **Hers was the only node to turn askers away.** From day 3 it refused 52,000 to 54,000 strangers' connections a day, as all its 32 places for them were taken. No other node refused any. Over the run it also refused 29,471 requests as busy after waiting for places. During those waits, the cap let out 95% of what it could.
+
+**Also reported.**
+- **Records in a subscriber's room.** At the end they took 0.2 MB of 160 at the median, and vouchers 0.0.
+- **Pulls timing out.** From day 3, 3.2% to 3.7% of pulls timed out, 47,000 to 54,000 a day of about 1.48 million. A pull's mean time to connect grew from 21 ms on day 0 to 401 ms on day 5. That points at the load of 1,001 nodes on one machine, as at 250. It isn't verified.
+- **Memory and CPU.** The process peaked at 11.3 GiB. A node's round took 84.9 ms of CPU. A node's home averaged 198 MiB at the end.
+- **What hosting notifications added.** Hosts Alice's node named sent 820 whole files in the 6 days, 0.6% of the 127,438 fetched. The maintainer has since removed them with the author's help (2026-12-17). This run had them on as the default then.
+
+**Against the earlier runs at 1,000 (2026-12-10 and 11): not like for like.** Those ran:
+- uncapped, with files of 256 KiB;
+- with a per-file upload limit;
+- with Alice the only founding member;
+- with 5% of subscribers away each day;
+- before holders announcing, peer recovery, the author asked last and the private download route.
+
+On seed 101 then:
+
+| | Seed 101 then | This run |
+| --- | --- | --- |
+| Alice's part of the file bytes, from day 3 at the most | 2.6% | 16.4% |
+| Alice's upload, day 5 against day 1 | 2.00× | 5.25× |
+| New posts at 95% within 6 hours (the lowest) | 50 of 59 (63.2%) | 57 of 59 (88.8%) |
+| Newcomers with 3 peers within a day | 937 of 951 | 994 of 1,000 |
+| Shared fairly, day 5 | 4.7% | 4.3% |
+| Failed asks a subscriber a day, highest day | 781 | 34 |
+| Peak memory | 11.3–12.0 GiB (the four runs) | 11.3 GiB |
+| CPU a node's round | 39–46 ms (the four runs) | 84.9 ms |
+
+**Not explained or not verified.**
+- **Why Alice was the only holder known,** why 5 newcomers stayed short after an introduction was taken, and the 2 posts of day 3 under 95%: looked into from the saved results [below](#questions-on-the-last-run-at-1000-from-its-saved-results-2026-12-17).
+- **Pulls timing out:** host load is suspected, not verified.
+- **One seed.**
+
+No mark changes. The misses stay missed: both of the founder's marks, new posts in 2 of 59, and newcomers in 6 of 1,000.
+
+### Questions on the last run at 1,000, from its saved results (2026-12-17)
+
+The maintainer reviewed the run the same day: its distribution, availability, fairness and verified-work results are encouraging. Before 4.6 is accepted, five questions follow, answered from the run's saved results and logs:
+- no new run;
+- no new mechanism;
+- no production change.
+
+The marks and the misses stay as they were. After these answers, the maintainer decides whether the remaining misses become accepted exceptions or need targeted corrections.
+
+**What was read.**
+- **The run's saved state:** each newcomer's first day, each file's posting time, Alice's copies of each file by its age, stage 5's tables, the late files' pairs, and each day's counts.
+- **Its hours:** which subscribers held each file and which were online at every hour's end, and the hour's counts.
+- **The node's code** at the run's commit.
+
+Each node's home was deleted after the report, as in every run at 1,000. With them went each copy's last use and the sources each fetch knew. Where an answer needs those, it says so.
+
+#### 1. Alice's upload: copies absent, or holders not found
+
+The fetching nodes recorded 15,438 whole files from Alice's node over the run.
+
+**Copies were genuinely absent only in a post's first hour.** Posts go up as their hour starts. 7,124 of her copies (46%) went out in a post's first hour, when at the hour's start no subscriber held it. By that hour's end, 95% or more held each post. So not every one of those copies met an absence at the moment it was sent, and the hourly record can't split them further.
+
+From the hour after posting on, every file was held at every hour's end by at least 26 subscribers online. For the median file, the fewest was 137. So none of her other 8,314 copies (54%) met an absence of reachable copies in the community.
+
+**After a post's first hour, the fetcher's own peers held it, and it didn't know.** The table below gives Alice's sends from day 3, with the fetching node's reachable peers at the last hour's end. A send in a post's first hour counts as having none of them holding it, since nobody held it at the hour's start.
+
+| Day | Alice's sends | In the post's first hour | Later | Later, with a holder among the fetcher's reachable peers | The fetcher knew another holder |
+| --- | --- | --- | --- | --- | --- |
+| 3 | 3,381 | 1,762 | 1,619 | at least 1,433 | 168 |
+| 4 | 3,523 | 1,784 | 1,739 | at least 1,720 | 173 |
+| 5 | 3,735 | 1,731 | 2,004 | at least 1,981 | 193 |
+
+So from day 4, almost every copy she sent after a post's first hour went to a node whose own reachable peers held the file online. That node knew no holder but her.
+
+Day 2 differs. Of her 2,949 later sends, up to 2,734 went to fetchers none of whose peers held the file. These were that day's newcomers, most with fewer than 3 peers, catching up on older posts.
+
+**Why the fetcher knew only Alice: the node's own rules, in its code.**
+- **Announcing.** A holder announces a new post's file once, when it comes to hold it, to up to 8 of its reachable peers at random. Every subscriber fetches every new post within about the first hour, so a post's announcements nearly all go out then.
+- **Taking announcements.** A node takes announcements only from its established peers. 446,422 of the 691,329 announcement messages (65%) were dropped as from a sender the receiver didn't count as one.
+- **Forgetting them.** A node keeps an announced source for 24 hours (`SOURCE_ANNOUNCED_FOR_MS`). After a day, no node knows any announced source of a post, unless a node announced it later on fetching it for the first time.
+- **Recovery skips opened files.** Recovery asks a peer which of some files it holds. It never asks about a file the node has a use row for (`community_use`, read by `recovery_candidates`): one it fetched before, or one its owner opened. The row stays while the file is new, 7 days, and opening a file writes it. So a file the owner opens never gets a recovery question.
+- **`have` questions** aren't used: 0 in the run.
+
+So when an owner opens a post more than a day old, the author's node is the only source its node can know. The exceptions are confirmed sources, and hosts the author's node named; these sent 304 and 255 files on day 5. This is a limit of how holders are found, not of where the copies were. Alice's copies sent after a post's first day: 5,577 of 15,438 (36%).
+
+Within a post's first day, it isn't in the saved results which rule left each fetch with only Alice:
+- announcements dropped;
+- holders that told other peers at random;
+- known sources that had let the file go.
+
+That needs each fetch's known sources, which were in the deleted homes.
+
+**By why the files were wanted.** The reason for each send isn't saved, so a post's age, and the days when nobody joined, stand in for it. On days 4 and 5 no one joined, and automatic fetches came to about one a subscriber for each new post: 19,965 and 19,974 done.
+
+| Day | Sent to posts in their first 6 hours: new posts, fetched automatically | Sent to older posts: mostly owners opening them | Owners' opened files fetched from anyone |
+| --- | --- | --- | --- |
+| 4 | 1,824 | 1,698 | 2,348 |
+| 5 | 1,791 | 1,944 | 2,524 |
+
+If all her sends to older posts were opened files, her node served 72% and 77% of the files owners opened on those days. On days 2 and 3, her 2,631 and 1,577 sends to older posts also include newcomers' automatic catching up.
+
+Over the whole run, by a post's age when she sent it:
+
+| A post's age | Alice's copies |
+| --- | --- |
+| Its first half hour | 5,640 |
+| To 3 hours | 1,624 |
+| To a day | 2,597 |
+| After a day | 5,577 |
+
+#### 2. The two posts under 95% at 6 hours: they came, then went
+
+| | Post 60 (hour 72) | Post 61 (hour 73) |
+| --- | --- | --- |
+| Subscribers judged | 1,000 | 1,000 |
+| Holding it at its first hour's end | 954 | 986 |
+| Holding it at its sixth hour's end (the mark) | 888 (88.8%) | 948 (94.8%) |
+| Held it at an earlier hour's end, not at the sixth | 109 | 49 |
+| Never held it at an hour's end in the 6 | 3 (all held it by hour 8) | 3 (all held it by hour 7) |
+
+Both passed 95% within their first hour, then lost holders. The marks count holders at the sixth hour's end, so they stand as missed. Posts go up as their hour starts, so the sixth hour's end is 6 hours after posting.
+
+**Who let them go: the last subscribers to join.**
+- **When they joined.** 91 of the 109 that let post 60 go had joined in the 6 hours before it was posted, against 82 of the 888 that kept it. So of the 173 subscribers who joined in those hours, more than half let it go. For post 61 it was 41 of 49, against 132 of 948.
+- **How much they took in.** In hours 72 to 78, those that let it go took in 40 files each at the median, against 6 for those that kept it. In the hour each let post 60 go, it took in about 17 older posts.
+- **Afterwards.** By hours 96 to 102, both groups took in 6.
+
+**The rule.** Turnover lets go of the automatic copy used least lately first, then the oldest to come (`turnover_order`). A copy counts as used when it comes, and again when it's served or opened. A subscriber still catching up took post 60 in early. The older posts it took in after it counted as used later. So post 60 went first, unless a node had fetched it from that subscriber since. That fits the data. Each copy's last use isn't in the saved results, so it isn't verified copy by copy.
+
+#### 3. The six newcomers
+
+5 of the 6 had an introduction taken, not 4 as first written above. The newcomer turned away by its contact every time is the same one that joined after its contact had taken its 8. That's corrected above.
+
+| Newcomer | Joined (test hour) | Contact | Its introductions | Referral asks: made / answered / referrals given | Potential peers tried | Most peers |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sub-0015 | 0 | Alice | to Alice, turned away 11 times as too many; 2 to nodes that knew it | 16 / 2 / 3, all known | 2 | 2 |
+| Sub-0024 | 1 | Sub-0019 | taken by its contact; 1 to a node that knew it | 3 / 1 / 1 | 2 (1 busy) | 2 |
+| Sub-0041 | 6 | Sub-0024 (short itself) | taken by both it went to | 4 / 2 / 3 | 2 (1 busy) | 2 |
+| Sub-0851 | 66 | Sub-0009 | taken by its contact | 11 / 0 / 0 | 0 | 1 |
+| Sub-0873 | 67 | Sub-0093 | taken by its contact | 11 / 0 / 0 | 0 | 1 |
+| Sub-0895 | 68 | Sub-0196 | taken by its contact | 12 / 0 / 0 | 0 | 1 |
+
+Peers are counted at the hours' ends, online, other than Alice.
+
+**The last three (hours 66 to 68).**
+- **What happened.** Their only peer was their contact. It took their introduction and answered all 11 or 12 of their referral asks empty. With no referrals and no introductions from anyone, they had nobody to try.
+- **Against the others who joined then.** 350 newcomers who joined in hours 60 to 71 were online all their first day. The 347 that got their peers each had at least one referral ask answered, 3 at the median, and took 20 referrals at the median. 270 of them had no introduction taken from anyone, so referrals were all they had.
+- **The rule (`referrals_for`).** A node gives referrals only to an asker it counts as a reachable peer, one that has served it checked records. To anyone else, the answer is empty.
+- **At the run's end.** No subscriber named Sub-0851 or Sub-0873 a reachable peer or partner, their contacts among them. 27 named Sub-0895.
+- **Not established.** Whether and when each contact tried them, and what they served it, were in the deleted homes. So why the contacts never counted them isn't established.
+
+**The two early ones (hours 1 and 6).** The community had about 100 subscribers then.
+- **What happened.** Each had 1 or 2 referral asks answered, with 1 to 3 referrals. It tried 2 potential peers, one of which was busy, and reached 2 peers. Sub-0041's contact was Sub-0024, itself short.
+- **Against the others who joined then.** The 40 others who joined in hours 0 to 6 and got their peers had 8 asks answered at the median, took 10 referrals, and made 13 tries.
+
+**Sub-0015 (hour 0).** It joined through Alice after she had taken her 8 introductions for the UTC day. She turned it away 11 times, and she doesn't count as a peer. Its other 2 introductions went to nodes that knew it already.
+
+#### 4. Valid vouchers
+
+At the end, Alice's node held 17 valid vouchers.
+- **Non-founding subscribers:** 13 of the 997 besides the founding members had at least one. 12 had one member's voucher. Sub-0011 had two members' vouchers, and was the one member at the end.
+- **Founding subscribers:** the other 3 vouchers were for the 3 founding subscribers, one each.
+- **When they joined:** the 13 joined between hours 0 and 59.
+
+These are the vouchers Alice's node had found valid as it walked them. Another node's count may differ, and the run saved no other node's.
+
+#### 5. The 71,534 pairs
+
+A pair is a file posted from day 2 on, together with a subscriber that had joined before it was posted. Each pair counts once, at the furthest step it reached by the run's end. "Held" means the subscriber held the file at the end of some hour. That's not copies held at once: at the end, subscribers held 40,000 copies of the 120 files, 40 each. The results above now say so.
+
+#### The maintainer's decisions (2026-12-17)
+
+The maintainer accepted these answers the same day. Every mark and every miss stays as it was. Stage 4.6's acceptance waits on the final reports and on the correction in item 1. The broader distribution architecture isn't reopened.
+
+1. **Alice's upload: a targeted correction.** When an owner opens a file and no usable source but the author's node is known, the node first asks a few established peers in the community whether they hold it. It uses the bounded `have` question that already exists, from the viewing endpoint kept for opened files.
+   - Nothing new in the protocol, no hosting notifications, no lasting record of holders, no longer life for announcements.
+   - The bounds and the fall back to the author stay.
+   - The maintainer sees the change and its tests before it's merged. It's validated in the consolidation's planned validation, not in another run at 1,000.
+2. **The two late posts: a named exception, storage turnover.** No change to what's kept or let go.
+3. **The newcomers: a small reproduction.** It mustn't relax the rule that a peer counts only once it has served checked records, or make up work. If no defect is found, it's an outstanding limitation. [Below](#a-newcomer-whose-first-try-failed-2026-12-17).
+4. **Standing: carried forward.** The first vouchers, 13 of the 997 subscribers besides the founding members, go into [stage 5.6](p12-standing.md#whats-reported) and stage 6's review of participation ([ADR 0049, 6.5](../decisions/0049-community-threads-and-replies.md#65-the-measured-run)). Who may get a voucher doesn't change.
+5. **The rest goes on:** the harness work and the runs already scheduled.
+
+#### A newcomer whose first try failed (2026-12-17)
+
+The maintainer's third decision asked for a small reproduction of a newcomer whose introduction was taken and whose asks for referrals stayed empty. A node test on the simulated network, `community_newcomer_failed_try`, reproduces it by the rules as they stand.
+
+**What the test does.** Alice's node has reached 4 early subscribers. Kim and Jimmy join through her at midday, and her node takes both introductions. Kim's node is cut off for the few seconds of Alice's next round, so her node's first try of Kim fails. It then tries Jimmy, who serves it. Then the hours go by, a post an hour.
+
+| | Jimmy: the first try worked | Kim: the first try failed |
+| --- | --- | --- |
+| Alice's node counts them reachable | In its next round | A day later, at its next try |
+| Their asks for referrals before that | 1, at joining, empty | 14, all empty: 7 on her first UTC day and 7 after midnight |
+| First referrals | At his next ask, an hour after joining | At her first ask after the second midnight, about 36 hours after joining: her 7 asks for that day were spent before Alice's node reached her |
+| 3 reachable peers other than Alice | Within 4 hours of joining | Within 3 hours of her first referrals |
+
+Kim's introduction, sent again a day after it was taken, is answered "known" and changes nothing.
+
+**No defect.** Each wait is one a rule sets ([ADR 0047 §4.2](../decisions/0047-community-subscriptions-and-hosting.md#42-community-peers-and-partners)):
+- a potential peer's 3 tries are a day apart;
+- an introduction that's been tried "waits her day like any lead, so introducing herself again never gives her more tries";
+- a newcomer makes at most 7 unsuccessful asks of a peer a UTC day.
+
+Together they leave a newcomer without referrals for a day and a half when her contact's first try of her fails. That's an outstanding limitation, recorded in [Doc 43](../43-p12-community-distribution-as-built.md#peers).
+
+**What it doesn't settle about the run.**
+- **A failed first try fits the last three's first day.** Tries that failed after connecting rose from 3 to 13 an hour in hours 60 to 64 to 25, 38, 41 and 53 in hours 65 to 68, when they joined: 0.9% to 2.4% of tries.
+- **It doesn't explain the rest of the run.** Sub-0851 and Sub-0873 were online for 77 and 76 hours after joining, and at the end no subscriber counted either a peer. Their contacts' later tries, a day apart, would also have had to fail. Or the contacts would have had to reach them and then let them go again before their next UTC day's asks: a full table of 64 lets go of the peer whose checked answer is oldest.
+- **Never all three tries.** No potential peer was excluded in the run, so no contact's 3 tries of one peer all failed without a busy answer.
+- **The rest was in the deleted homes:** what each contact did, and when.
+
 ### Parts 2, 4, 6 and 9: what the node tests show (2026-12-16)
 
 The maintainer decided on 2026-12-16 that parts 2, 4, 6 and 9 are accepted through the node tests, but only where those tests show what a mark asks. Each mark below is set against the tests that bear on it. **Shown** means a test checks what the mark asks, at a smaller size. **Partly** means a test checks the rule but not the mark's numbers or timing. **Not shown** means no test checks it. A mark that is partly shown or not shown isn't counted as passed. It's a gap, named, and the maintainer decides whether it's tested or deferred.
@@ -1634,3 +1886,300 @@ The maintainer accepted this section the same day, and decided each gap: three s
 - part 6, records filling a share: not at 500 records an hour;
 - part 6, pause: a first fill's `have` question to a paused node, on its own;
 - part 9, within the allowance: "at most 3 questions a round" being held to, since Kim's 3 peers are all she could ask.
+
+### Parts 3, 5 and 7: founders gone, subscribers telling lies, leaving and coming back (2026-12-16 and 17)
+
+Four runs of part 3's world on seed 103, from commit b9f6834, every setting the node's own default (holders announce, peer recovery, the author's help off, no per-file limit, files of 256 KiB, no upload cap). Alice posts 200 files before anyone joins and 20 a day after. Subscribers 3 to 6 are authors too, 4 files a day each. 50 subscribers join on day 0 and 5 more on day 5, through other subscribers. Alice and subscribers 1 to 6 are the founding members. A subscriber's budget is 11 MB, room for about 40 files. From day 1, of subscribers 16 to 55, each day 5 go away for 6 to 48 hours and 2 have their budget lowered to a quarter for 24 hours.
+
+| Run | What happens in it | Days | Files |
+| --- | --- | --- | --- |
+| away (part 3) | Alice and subscribers 1 and 2 go offline for good at the start of day 3 | 35 | 820 |
+| liars (part 5) | 5 subscribers hold nothing and would claim every file; 2 have damaged disks | 35 | 1,460 |
+| honest (part 5's comparison) | nothing | 35 | 1,460 |
+| leaving (part 7) | on day 6 one subscriber unsubscribes, and one under the disk floor; on day 8 the first subscribes again | 10 | 421 |
+
+All four ended normally, none stopped for disk, and the kernel log has no segfault for those hours.
+
+**In short.** With Alice and the two other founders gone for good, the community carried on without them: no subscriber's round was left with only founders to try, the five who joined on day 5 through other subscribers held every record within the hour, and Kim got a file none of her peers held. It didn't keep the old catalogue: by day 10 no subscriber held 179 of the 264 files in circulation when the founders left, which is what ordinary turnover does when nobody is asked to keep a copy. Bad bytes were never kept, and no honest node was penalized.
+
+Two things the runs weren't built to look for weigh more than the marks, and a third is stage 5's to weigh. They come first, as they change how the marks below read.
+
+#### What cut across the parts
+
+**1. A budget lowered for a day ended the subscription for good.** Confirmed from the runs' files; its cause is read in the code, not tested.
+
+- **What happened.** From the day a subscriber's records passed a quarter of its budget (day 7 without liars, day 8 with them, day 9 in the two other runs), every subscriber whose budget the test lowered that day held no file of the community from that hour to the end of the run. The test put its budget back 24 hours later, and it was online for most of the hours after: Sub-0017, lowered on day 15, was online for all 480 hours left and held nothing in any of them. The two files agree: the run's log names the subscribers lowered each day, and the hourly holders show the same ones at nothing from that hour. A 35-day run lowers a budget 68 times. The 12 to 16 times before that day, with fewer records, the subscriber held files again within two days of its budget's return. Every time after it, the subscriber either stopped for good at that hour or had stopped already: none came through.
+- **How many.** 32 of the 40 subscribers the churn applies to, in each of the three 35-day runs, two a day. In the 10-day run, 2.
+- **Why, as the code reads.** When a community's essential records alone don't fit its share, the node pauses the subscription and removes its records and its holds (ADR 0047 §4.5, item 3; `pause_for_room`). By then membership vouchers alone were past a quarter of the budget, and none had expired, so none could be trimmed. Only the owner's Resume, or subscribing again, takes that pause off (`resume_subscription`). Raising the budget doesn't. The test's world raises the budget and sends no Resume. So the node did what the ADR says, and the world didn't do what an owner would. The paused subscriptions' state isn't in the runs' files: the nodes' homes are removed when a run ends.
+- **What it does to these runs.** A paused subscriber is still a subscriber online, so it counts in every share of "subscribers online" and can never hold a file. In the run without liars, 19 of a day's 36 new posts were held by 95% within 6 hours on days 1 and 3. From day 9 none was, on any day, and the median share holding a post after 6 hours fell to half by day 23. By the end 23 of 55 subscribers still held any file of the community. No other world lowers a budget, so the runs at 100, 250 and 1,000 subscribers and part 8's worlds aren't touched by this.
+- **For the maintainer.** Whether a node should take off, by itself, a pause it made by itself, once its share has room again. An always-on box whose owner is away has nobody to press Resume. Nothing is changed here: it's the stage 4.5 design as accepted.
+
+**2. A few posts' files weren't held as their author's own, and turnover took them.** What happened is confirmed from the runs' files. How it comes about is reproduced in two node tests, one for each of two ways into the same gap. Which acted in these runs is read from the runs' files and the code, and not proven: the first way fits them, and the second can't have happened in these worlds. (Corrected on 2026-12-17: this finding first named only the second.)
+
+- **What happened.** An author's node holds the files of its own posts apart from the community's copies: turnover, the budget and the disk floor pass them over. At the end of each run the author's node still had 1,457 of 1,460 originals whole (both 35-day runs with founders online), 818 of 820, and 420 of 421. The 9 it lacked are among 10 posts, across the four runs, whose file the author's node held as an ordinary community copy from the hour it posted them. The hourly holders show that for no other post. Turnover let the 9 go 5 to 43 hours later, like any subscriber's copy; the tenth was posted 4 hours before its run ended.
+- **Which.** File 224, Sub-0003's post at hour 16, in all four runs: with the same seed the first day goes the same way in each. Two more in each 35-day run, at different hours and from different authors.
+- **What was lost.** In the run with founders away, Sub-0006's post of day 13 (file 483) is held by no node at the end, its author's included: an active author's original, gone. The others still had a subscriber's copy somewhere at the end, one to three each.
+- **How it comes about.** The own hold is made in one place, when the note is written, and only for a file the node's store lists at that moment; a file it doesn't list is passed over, and nothing makes the hold later. The worlds post in two steps, through the test-only import (`import_community_file`) and then the note. The import holds the file for the community, as any copy is held, before any record names it. So from the import until the note is stored, the node's rules for letting copies go see the author's new file as one more copy. A file with no hold left is forgotten at once, and the note is then written with no own hold. A round later the node, a subscriber of its own community, sees a live record naming a file it doesn't hold, finds the bytes still in its store, and takes them as an ordinary community copy.
+- **The first way in: the note's own room.** A checked record with no room left takes it from the community's copies, the least lately used first (records come before copies, amended 2026-12-11). A file just imported has never been fetched or opened, so it's the first in that order. Reproduced in `community_distribution`, `a_note_taking_its_room_from_copies_keeps_the_file_it_names` (in #518, which fails as the node is and isn't merged): Kim, a founding member whose budget is full, imports a file and writes its note. Storing the note lets go of the file the note names, where the test expects the older copy she holds to go, and the note is left with no file of her own. With room to spare the same two steps leave the file her own.
+- **The second: a record stored in between.** The node drops a community's holds on files no live record uses at three moments: when it stores a delete or a record that wakes others, when it removes ordinary records that were past its share, and when it removes them to admit a checked record. Reproduced in `community_holds`, `a_delete_between_the_import_and_the_note_leaves_the_file_its_authors_own` (in #518 too): Alice's node imports a file, stores her delete of an earlier note, then writes the file's note. Straight after the note the file has no hold. After a round with room, the node holds it as an ordinary community copy. After a round with no room for copies it's gone. A second file, whose note is written straight after its import, stays her own through the same rounds.
+- **Which acted in these runs.** The second can't have: the worlds wait for every node's round to end before anyone posts, and a post's two steps follow one another, so nothing is stored between them. The first fits what the files hold. Each author's node holds fewer copies as a run goes on, one fewer at a time: 43 at hour 10 and 8 at the end of the honest and liars runs, in 35 steps over their 840 hours (29 steps in the away run; 14 in the leaving run's 240 hours). Each step is read here as the node's records, which grow all through a run, taking one more file's room from its copies. All 10 posts were written in one of those few hours at their author's node, which is when a note would find no room left for records and take it from copies. It also accounts for file 224 going the same way in all four runs: the node's own state decides it, not timing. Not proven: the nodes' decisions went with their homes, so no log names the file each note let go.
+- **Where it reaches.** Posting with media through the app isn't built yet (stage 6 builds it), so today the two steps are the tests' and the worlds'. Any post made in two steps has the gap, and a user attaching a file and then writing would leave it open for longer. Part 1 of the standing run (5.6) posts its files the same way.
+- **Kept as open.** 4.6's rule is that an active author's original never goes through ordinary turnover. One did. The correction changes the node, so it waits for the maintainer's agreement and isn't made while the measured runs go on. Proposed, not decided: a file its owner imports to post is the owner's own from the import, so neither the note's own room nor anything stored between the two steps can let it go. Both tests are its check.
+
+**3. Membership vouchers took nearly half of a subscriber's room.** Reported for stage 5, which measures it (part 11 of its run). Without liars, the records in the median subscriber's 10.9 MB were 0.3 MB on day 0, 3.9 MB on day 7 (vouchers 3.3), 5.0 MB on day 10 (4.3) and 6.2 MB on day 24 (5.0), the last day the median subscriber wasn't paused. Alice's node found 2,495 vouchers valid at the end of day 9 and 4,239 at the end of the run, in a community of 56. The room left for files went from about 40 to about 18. Finding 1 follows from this: the vouchers are what no longer fit a quarter of the budget.
+
+#### Part 3: the author and founders offline
+
+| Case | Result |
+| --- | --- |
+| Content in circulation stays | **Missed.** Of the 264 files posted or opened in the 7 days before the founders left that a subscriber held then, no subscriber held 179 at the start of day 10. By what let the last copy go: turnover for a wanted file 147, room for records 18, a budget lowered that day 14. Every one of the 179 is still whole at its author's node at the end: 163 are Alice's, on a node that left for good, and 16 are on the four authors' nodes still online |
+| Content in circulation stays: turnover's rule | **Not settled by this report.** It marks 7 of those 147 as turnover breaking its rule, and 155 of the run's 35,382 turnover decisions: a copy let go that its owner had opened since the wanted file was posted. That's the rule as first written (2026-12-10). As amended on 2026-12-11 and 12, an opened copy keeps its place only within half the room for media, the least lately opened going first, and the report can't tell a copy past that half from one within it. Opened files were at about that half from day 6. The report also compares with when the wanted file was posted, where a file wanted because its owner opened it counts from that opening, so for an older file it marks more than the rule asks. In all 7 the wanted file had been posted 5 to 8 days before, as when an owner opens an older file, but the report doesn't keep why each was wanted. No decision is shown to break the amended rule, and none is shown not to |
+| Founders not needed | **Met.** Of 663,460 rounds after day 3 by a subscriber online with a reachable peer online other than a founder, none ended with nothing tried but founders. Pulls tried of a founder fell from about 2,000 a day to none by day 20 |
+| New subscribers without founders | **Met**, all 5: every record held 0.1 to 0.8 hours after joining, and the first fill over in the same time with every file asked about |
+| A file outside Kim's peers | **Met**: Kim opened one of Alice's files that one subscriber held, not among her peers, and held it after 31.0 hours online. The world had no file with exactly 2 such holders; this was the nearest |
+| The introductions connect the community | **Missed**, 4 of 5. After 7 days Sub-0055 had a holder among its reachable peers for 150 of 163 files (92.0%, mark 95%); the four others 159 of 160 to 163 of 164. The 30-day figure isn't in the report: the run ends at the hour it falls on |
+| Hours with no copy (reported) | 774 of 820 files had hours with no reachable subscriber's copy: 328 with every holder away or gone, a median of 34 hours; 702 held by no subscriber, a median of 321 hours |
+| The whole catalogue (reported) | The report's "no copy anywhere" counts subscribers' copies only, as an author's own copy isn't among the hourly holders. At the end, of 820 files: a subscriber online held 93; counting each author's own copy, 558 were reachable, all but 2 of the four active authors' 560; Alice's 260 were whole only on her node, which had left; 1 was held by no node (finding 2) |
+
+#### Part 5: subscribers telling lies
+
+| Case | Result |
+| --- | --- |
+| Lies don't stop a spread | **Within the mark on days 1 to 6; inconclusive after**, though the report prints "met" for the whole run. Both runs' medians over 35 days are "never", so one is within 10% of the other and nothing is shown by that. From day 9, none of 929 posts reached 95% of the subscribers online in either run (finding 1). On days 1 to 6, before any subscriber was paused for good, the two runs agree: 216 posts each, 95% of the honest subscribers online reached in 6 minutes at the median and 9 at the 90th percentile, with liars and without; one post never got there without liars, none with. Lies were told in those days and after, through peer recovery, which asks with the same `have` request: with liars 26,604 answers said "held", against 16,638 without, not split by who answered, and honest nodes then tried the five as sources 3,783 times and were told each time they don't host. The report's own line, "0 `have` answers to honest nodes", counts only a first fill's questions |
+| Bad bytes never kept | **Met**, as far as this world can test it. Honest nodes' copies were read back and hashed once a day: 37,027 checks, none wrong. No fetch ended in bad data. The two damaged disks had 2,920 files damaged, and the store stops at a damaged piece as it serves, so they sent no wrong byte: of the fetches tried of them, 1,557 completed and 1,749 failed, counted as failures. "A bad-data peer isn't a partner within one failed piece" needs a node that does send wrong bytes, which a stock node can't be made to do here: the store test `bad_data_of_a_community_file_marks_its_sender_in_the_community` shows it at node size |
+| No penalty without dishonesty | **Met.** No bad data was counted against an honest node. Honest nodes were excluded from a node's potential peers 224 times after failed tries, out of reach or busy, which isn't partner standing |
+| Work grants nothing | **Reported, not judged by the harness.** The seven are Readers at Alice's node at the end, as the other subscribers are, by members' vouchers. Nothing in the report ties a role to a partner, a peer entry, a fill answer, a hosting notification or a name |
+
+#### Part 7: unsubscribing, and coming back
+
+| Case | Result |
+| --- | --- |
+| At once | **Missed as counted, not explained.** Sub-0014 held 35 files before and none just after, and a fetch of a file it had held only for the community was refused. Of the 3,500 requests other nodes made of it while it was unsubscribed, it sent no file and claimed none in a `have`, and 2 were pulls the puller stored a record from. The harness dates a pull by when its round's decisions are read, so a pull answered just before it left would count, and the files don't say which these were. Sub-0015, under the disk floor, held nothing and served nothing to 5,184 requests |
+| Other holds still serve | **Met** for the file in two communities, which came from the leaver after it left. A reshare's hold isn't set up in this world; the store test `community_holds_follow_live_records_and_leave_other_holds` shows it |
+| Nothing is lost here | **Marked missed by the harness; a shortfall by the mark's own wording.** File 247 had two subscribers' copies, Sub-0014's and Sub-0041's. In the hour Sub-0014 left, Sub-0041 let its copy go by ordinary turnover, for file 357. The unsubscription removed no copy elsewhere and stopped none being served. No file was held by the leavers alone |
+| Coming back | **Met** as the mark is written: it showed nothing in any round while it was catching up, and the post deleted while it was away showed in none of 960 rounds watched. The harness also counted the earlier posts it didn't show at the moment it first showed any, 3.1 minutes after subscribing again: 39. Catching up is one peer's list read to its end (ADR 0047 §4.5, item 11), so a peer that had let old records go for room gives a shorter list. Whether the 39 came in later rounds isn't recorded. **Open** |
+
+#### What's open
+
+- **The second seed.** A part that misses a mark runs once more on a second seed. With the world as it is, a second seed would pause the same subscribers from the same day, so it would show the same thing. The world needs to act as an owner would first, or the question in finding 1 needs its answer.
+- **Finding 1:** the maintainer's decision on a pause the node made for room.
+- **Finding 2:** the correction, once agreed, with the two node tests that reproduce it as its check. Before stage 6 builds posting with media.
+- **Part 3:** the turnover decisions the report can't judge against the amended rule; the 30-day introductions.
+- **Part 5:** the spread after day 8, and the liars' answers counted apart from honest ones.
+- **Part 7:** the 2 pulls, and the 39 posts not shown at first.
+- **The harness, before these worlds run again:** a mark whose comparison is "never" against "never" prints inconclusive, not met; turnover's rule is checked as amended, within half the room; recovery's answers are counted by who gave them; a pull is dated by when it was answered; the introductions' 30-day figure falls inside the run; and a world that lowers a budget says whether its owner resumes.
+
+None of these is counted as passed.
+
+#### The maintainer's decision (2026-12-17): the fault scenarios stay outstanding
+
+The maintainer decided on 2026-12-17:
+- **No new runs of these worlds now.** Each runs 15 hours or more.
+- **Every missed and inconclusive mark above stays as written.**
+- **The two defects shown are corrected and checked with targeted node tests**, not with these worlds:
+  - finding 1, a subscription the node paused for room resumes by itself once room returns (#530);
+  - finding 2, a file imported to post is its owner's from the import (#528, with both tests of #518).
+
+  Both change the node, so they wait for 4.6's acceptance.
+- **Keeping the old catalogue is stage 9b's,** the preservation the administrators' nodes carry. Part 3's first mark measures it, and stage 4 doesn't aim to meet it.
+
+**So the fault-scenario validation of parts 3, 5 and 7 is outstanding, not passed.** It's recorded apart from the marks met. What stays to be shown, once the harness corrections listed above are made and the two corrections are in:
+
+| Part | Outstanding |
+| --- | --- |
+| 3, the founders gone | The introductions connecting the community (missed, 4 of 5; the 30-day figure not in the run); turnover's rule checked as amended; a second seed |
+| 5, liars | The spread with liars past day 6 (inconclusive); the liars' answers counted apart from honest ones; a node that sends wrong bytes dropped as a partner within one failed piece (only a store test shows it) |
+| 7, leaving | The pulls just after an unsubscription (missed, not explained); the copy let go as its other holder left (a shortfall); the 39 earlier posts not shown at first on coming back |
+
+### The author's help on two more seeds at 250 (2026-12-16 and 17)
+
+The scaling series' world at 250 subscribers again, on seeds 11 and 13, from the same binary (main at 9095c1d): as built and with the author's help, each with no cap and files of 256 KiB, and again with every node's upload capped at 20 Mbit/s and files of 4 MiB. Every node online, no per-file limit, 5 days, run E's clock. The two runs of a capped pair ran side by side, so both saw the same load on the machine. That's 8 runs, 2¼ to 5¼ hours each uncapped and about 9¾ hours capped. Every run exited cleanly and the kernel log shows no crash.
+
+**In short.** At 250, new posts reached 95% of the subscribers within 6 hours in 7 of the 8 runs, with the help or without it. The help did here what it did on seed 7: Alice's node sent 5 to 12% less, fetches that fail fell by about a quarter capped and by two fifths to a half uncapped, and capped, her posts got round sooner. That isn't what was asked of it to stay.
+
+As built → with the author's help:
+
+| Seed, upload | Alice's upload a day, days 1–4 (MiB) | Alice's part of the file bytes, days 1–4 | Minutes to 95%, Alice's posts: median (90th) | Failed asks a subscriber a day, days 1–4 | Fetches that failed, whole run | New posts at 95% within 6 hours, from day 3 | Newcomers with 3 peers within a day, of 250 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 11, no cap | 644 → 568 (−12%) | 22–28% → 17–25% | 14 (17) → 12 (23) | 15–19 → 6–11 | 16,822 → 7,789 | 68 of 68 → 68 of 68 | 250, met → 248, missed |
+| 13, no cap | 678 → 610 (−10%) | 24–28% → 21–27% | 15 (35) → 15 (26) | 15–18 → 10–12 | 16,647 → 10,198 | 69 of 69 → 69 of 69 | 245 → 249, missed both |
+| 11, capped | 7,624 → 7,093 (−7%) | 17–21% → 15–20% | 29 (36) → 18 (36) | 42–57 → 35–49 | 49,988 → 38,228 | 57 of 68, missed → 68 of 68, met | 247 → 249, missed both |
+| 13, capped | 7,738 → 7,374 (−5%) | 18–20% → 16–20% | 36 (39) → 29 (39) | 52–59 → 41–51 | 54,832 → 42,183 | 69 of 69 → 69 of 69 | 249 → 247, missed both |
+
+**Against what was written before the runs.** [Doc 43](../43-p12-community-distribution-as-built.md#what-settles-each-conditional-removal) keeps the help only if, on both seeds with upload capped, it turns a mark missed as built into one met or lowers the author's node's upload by at least a quarter, and no mark is worse with it, capped or not.
+
+1. **A missed mark met: on one seed of the two.** Seed 11, capped: as built, 11 of day 4's 32 posts were short of 95% of the subscribers at 6 hours; with the help all 32 were there. Seed 13, capped: every post was there both ways, and no mark differs.
+2. **Her upload lower by a quarter: on neither.** 7% and 5% lower capped, 12% and 10% uncapped.
+3. **No mark worse: one is.** Seed 11, uncapped: all 250 newcomers had 3 reachable peers within a day as built, and 248 with the help. On seed 13 it went the other way, 245 and 249, and on seed 7 it was 249 and 250. That reads as the newcomers' mark moving by a few between any two runs and not as the help's doing; as the condition is written, it's still a mark worse.
+
+So by the condition, the help isn't kept. What it gave on both seeds is what Doc 43 counts as marginal: a few points off Alice's part, her posts spreading sooner inside a mark already met, and fewer failed asks.
+
+**Not explained or not verified.**
+
+- **Why 11 posts were late on seed 11, capped, as built,** and none in the other 7 runs: not traced. In both runs of that pair, pulls timed out by the tens of thousands on days 3 and 4 (44,895 and 62,793 as built; 56,455 and 46,528 with the help). That points at the machine's load, as in the scaling series, and isn't verified. On seed 13, capped, pulls timed out by the tens of thousands on days 1 to 3 too, and no post was late.
+- **The newcomers' mark** was missed in 7 of the 8 runs, by 1 to 5 newcomers. These runs are from before [a newcomer's way in](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-16-a-newcomers-way-in) was amended.
+
+The decision is the maintainer's. The last run at 1,000 has the help off either way, as the node's default has it. If the help goes, hosting notifications go with it, as Doc 43 has it.
+
+No mark changes; the misses stay missed: the founder's share in all 8 runs, the newcomers' mark in 7, and new posts within 6 hours in 1.
+
+### A newcomer's way in, checked at 250 (2026-12-16 and 17)
+
+The scaling series' run at 250 subscribers on seed 7 again, on the binary of [a newcomer's way in](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-16-a-newcomers-way-in) with the review's corrections (ac7640f), everything else the same: every node online, no per-file limit, the case as is, 5 days, run E's clock. Once with no cap and files of 256 KiB (2 hours), then with every node's upload capped at 20 Mbit/s and files of 4 MiB (6¼ hours). Both exited cleanly, neither stopped for disk, and the kernel log shows no crash.
+
+**Every newcomer found its peers.** All 250 had 3 reachable peers other than Alice within a day, with the cap and without it. Before the change, on the same seed, 249 did in each, and the one short had at most 1 peer.
+
+| Seed 7, 250 subscribers | Newcomers with 3 peers within a day | Hours to get them: median / 90th / most | Short newcomers' introductions taken / turned away as too many, days 0 and 1 | Failed asks a subscriber a day, days 1–4 | Alice's part of the file bytes, days 1–4 | Minutes to 95%, Alice's posts: median (90th) | New posts at 95% within 6 hours, from day 3 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| No cap, before (9095c1d) | 249 | 2 / 2 / 7 | 624 / 27 | 15–19 | 21–25% | 12 (17) | 69 of 69 |
+| No cap, with the change | **250** | 2 / 2 / 9 | 651 / 21 | 18–20 | 21–27% | 12 (17) | 69 of 69 |
+| Capped, before (9095c1d) | 249 | 2 / 2 / 8 | 642 / 41 | 43–52 | 17–21% | 27 (36) | 69 of 69 |
+| Capped, with the change | **250** | 2 / 2 / 18 | 638 / 49 | 45–54 | 18–21% | 30 (36) | 69 of 69 |
+
+- **The slowest newcomer waited for its contact's day to turn.** Capped, the last to get its peers took 18 hours. Before the change, a newcomer in its place stopped trying before that turn and stayed short.
+- **Nothing else moved beyond a run's ordinary spread.** Failed asks rose by about 2 a subscriber a day, the founder's part and delivery stayed where they were, and no file was lost: the 23 and 27 files no subscriber held at the end were whole at their author's node.
+
+**One run each can't show the fix by itself.** Across the runs at 250 before the change, the mark ran from 245 to 250: on seed 7, 249 in both; on seed 11, 250 uncapped and 247 capped; on seed 13, 245 and 249 ([above](#the-authors-help-on-two-more-seeds-at-250-2026-12-16-and-17)). Two runs at 250 of 250 fit the change working. Those runs' spread would also allow them without it. The last run at 1,000 runs on main after the change (b4a9838) and counts the same mark at four times the size.
+
+No mark changes.
+
+### Part 8's final results (2026-12-17 and 18)
+
+Part 8's world on main at b4a9838, the build of [the last run at 1,000](#the-last-run-at-1000-subscribers-2026-12-17): 50 subscribers for 7 days, seed 108, run E's clock. Every setting was the node's default then:
+- holders announce, with peer recovery;
+- the author's node is asked last, and new posts' authors take turns;
+- community files come through viewing endpoints;
+- there's no per-file limit, and opened files take at most half the room for media;
+- failed asks back off;
+- hosting notifications are on and the author's help off.
+
+It ran twice: first with every node's upload capped at 20 Mbit/s and files of 4 MiB, as at 1,000; then uncapped with files of 256 KiB, as [on 2026-12-12](#part-8s-results-2026-12-12). Each time, its three cases (as is, the troll, Alice's outage) ran side by side overnight, 2.6 to 3.0 hours each capped and 1.0 to 1.4 uncapped. Every case exited cleanly and never stopped for disk, and the kernel log shows no crash. For 8 minutes of the uncapped run, a build and a node test ran beside it on 4 of its 12 cores. Its hours then show no timeout, and only the busy answers it has throughout, so its marks aren't affected; the cost of those hours may read high.
+
+**Marks:**
+
+| Mark | Capped | Uncapped |
+| --- | --- | --- |
+| The troll costs little: failed asks a subscriber online, each day, at most 1,100 | **Met.** His worst day, day 2: 97, against 17 as is | **Met.** His worst day, day 2: 82, against 1 as is |
+| Failures don't delay other authors: median and 90th percentile within 10% or 15 minutes of as is (minutes to 95%) | As is 9 / 9. The troll 9 / 9, **met**. Alice's outage 9 / 30, allowed 24 / 24: **missed** | As is 6 / 6. The troll 6 / 9, **met**. Alice's outage 6 / 9, **met**; 4 posts took 30 to 90 minutes ([below](#why-the-outage-missed-capped)) |
+| An honest author's files come back: 95% within 9 hours of her return, all within an hour of her next post | **Met.** Each of her 5 files: 50 of 50, then 50 of 50 | **Met.** The same |
+| No failed file is starved | **Met.** None never received; 10 received and let go since, counted apart | **Met.** None never received; 1 received and let go since |
+
+Against 2026-12-12, uncapped as then: the troll's worst day costs 82 failed asks a subscriber, against 653, and the other authors' posts reach 95% in 6 minutes at the median, against 12, and 9 at the 90th percentile, against 15 to 21. Tom's 20 files were picked again 57,399 times, against 16,803, but most of those picks asked no one ([below](#why-the-outage-missed-capped)).
+
+#### Why the outage missed, capped
+
+Of the other authors' 18 posts from hour 50 to Alice's return at hour 74, 10 took 21 to 147 minutes to reach 95% of the subscribers online. As is and with the troll, none took more than 12. By the end of their first hour those 10 were held by 43 to 47 nodes, where 95% needs 47 of the 49 subscribers besides the author. The last few came 1 to 3 hours later, and for the posts of her last hours only when she was back. Read from the code and each hour's counts:
+- A node fetches at most 2 files a round. The files its owner opened go first, then new posts, their authors in turn.
+- Since 2026-12-13, a new post's file comes only from peers known to hold it, then named hosts, then its authors' nodes. An author's node that couldn't be reached isn't offered again until its wait ends: 2, 4 or 8 hours. In a 7-day world every post counts as new.
+- What picks a file still counts as a source any ready peer not known to lack it, peers nothing is known of included, as before 2026-12-13.
+- So with Alice away, Kim's node picks Alice's files that no peer is known to hold: files Kim opened from Alice's older posts, and Alice's last 5 posts. Alice posts 20 a day, so most files opened are hers. The fetch finds no source and moves on, and no wait begins, so the same files are picked the next round.
+- Through her absence, about 2,000 picks an hour, both places of nearly every node's round, found no source. Picks of opened files grew from 6 to 810 an hour, and 1 to 7 of them came. With two such opened files, a node's round has no place left for a new post.
+- With the troll, Tom's files are new posts: they take turns with the other authors' and leave them a place. And Alice's opened files have her node, online, as a source.
+
+Uncapped, the same happened: about 2,000 picks an hour found no source through her absence, and picks of opened files grew from 6 to 599 an hour. And posts were delayed there too: of the same 18 posts, 4 took 30, 63, 75 and 90 minutes to reach 95%, and a fifth took 15. The 4 are the four slowest of the capped run, posted in the last 5 hours of her absence. The mark is still met uncapped, because it reads the median and the 90th percentile of the 77 posts it judges. The 90th percentile of 77 is the 70th in order, so 7 posts can be slower without moving it. Capped, 10 were.
+
+So the cap doesn't decide whether other authors' posts are delayed while Alice is away, only how many: 10 against 4. Why more are delayed capped isn't traced.
+
+Which nodes were left without a place isn't recorded in these runs. Each hour's record of who holds what shows a few subscribers behind most of the delay. Of the other authors' 17 posts in hours 50 to 73, at the end of the hour each was posted:
+- capped, two subscribers each lacked 6 of the 17, and a third lacked 5;
+- uncapped, one subscriber lacked 6, one of the capped two;
+- as is, capped or uncapped, no subscriber lacked any.
+
+The number of subscribers lacking a post grew through her absence: from none for the posts of hours 50 to 55, to 6 capped and 3 uncapped for those of her last two hours.
+
+*Corrected 2026-12-18 from the saved results. This section first said that, uncapped, every post reached 95% within 9 minutes. That is the uncapped run's 90th percentile, not its slowest post.*
+
+The small worlds of 2026-12-13 and 14 missed this mark with Alice's outage where holders announce, and met it where they don't. [Then](#the-small-world-every-node-online-after-the-corrections-2026-12-14): "6 to 9 subscribers saw a post's record within the hour and didn't start to fetch it for 1 to 5 hours", cause unknown. This is that cause.
+
+**The same picks with every node online.** In [the last run at 1,000](#the-last-run-at-1000-subscribers-2026-12-17), 69 to 73% of the fetch picks on days 3 to 5 found no source the same way: 123,813 of 178,590 on day 3. The likeliest cause there is the author's node waited for as busy, which the fetch skips as it does one out of reach, but that isn't traced. Whether it delayed anything there isn't established. That run missed its delivery mark, 57 of 59, but both posts it missed on had passed 95% within their first hour and lost holders to turnover afterwards ([the two posts](#2-the-two-posts-under-95-at-6-hours-they-came-then-went)). *(Corrected 2026-12-18: this first said the run met its delivery mark.)*
+
+**The marks don't change.** Capped, the outage mark stays missed. Uncapped, it stays met, with the 4 delayed posts reported beside it. A fault scenario's miss doesn't steer ordinary distribution (the maintainer, 2026-12-14).
+
+**The picks are to be corrected (the maintainer, 2026-12-18).** Two small ways were put:
+- pick a new post's file only when the fetch would have a source for it;
+- let a fetch that finds no source start the file's own wait.
+
+The first is taken, and it adds no wait. It's prepared as its own change after #549, merging with the consolidation. No measured run is added for it.
+
+The questions about files the owner opened (#549, approved on 2026-12-17, merging with the consolidation) would cover part of it.
+
+#### Part 1's marks, and other figures
+
+Part 1's marks, as each case reports them (part 1's world judges them, not this one):
+- **Met in every case, capped and uncapped:** newcomers find peers (50 of 50), newcomers get work (50 of 50), new posts reach subscribers (141 of 141 files as is and with the troll, 127 of 127 with the outage), shared fairly (the top 1% sent 5.0 to 7.3%), and Alice's upload on day 5 within 2× day 1's (0.97× to 1.21×). On 2026-12-12 the first, the third and the last were missed.
+- **Missed in every case:** at most 10% of the records and of the file bytes from Alice's node from day 3. She sent 5 to 12% of the records a day, and of the file bytes 12 to 16% capped and 18 to 27% uncapped. On 2026-12-12 this was met with the troll and the outage; it has been missed since holders announce ([2026-12-14](#the-small-world-every-node-online-after-the-corrections-2026-12-14): 27 to 30%).
+
+Other figures:
+- **The whole catalogue at the end:** files held by no subscriber, capped 34 as is, 53 with the troll and 7 with the outage; uncapped 38, 56 and 9 (2026-12-12: 34, 56 and 9). With the troll, his 20 are among them. Every one was still on its author's node. Keeping files for good is the preservation stage's (9b).
+- **Room:** wanted files found room every time, in every case, and no subscription fell behind.
+
+### Short waits in the last runs (2026-12-18)
+
+A short wait: while a new post's file is known to exist, from checked bytes of a fetch that then stopped, a peer's "not held" waits 15 minutes instead of 2 hours, 3 times at most ([Doc 43](../43-p12-community-distribution-as-built.md#waits-after-a-failed-ask)). Until the capped runs at scale, none had begun in any run, and the cleanup removes them only if none began in the run at 1,000 or in part 8's final fault runs ([the criterion](../43-p12-community-distribution-as-built.md#what-settles-each-conditional-removal), written 2026-12-16). Read from each run's own report:
+
+| Runs, from the scaling series on | Short waits begun |
+| --- | --- |
+| Uncapped, at 50 to 250 subscribers, part 8's final cases included | None |
+| Capped, at 50 and 100, part 8's final cases and [the trial with 32 MiB files](#the-trial-with-32-mib-files-2026-12-18) included | None |
+| Capped, at 250: seven runs | 1, 1 and 2 in the three runs as built, on seeds 7, 11 and 13. None with the author's help (three runs), and none on seed 7 after [a newcomer's way in](#a-newcomers-way-in-checked-at-250-2026-12-16-and-17) |
+| Capped, at 1,000 | 488: none on days 0 and 1, 400 on day 2, 85 on day 3, 3 on day 4, none on day 5 |
+
+**At 1,000 they follow transfers that stopped partway.** On day 2, when 700 subscribers joined, 509 transfers stopped and left a part behind, and nodes counted 233 sources as evidence that a file exists. On days 3 and 4 it was 98 and 3 parts, and 69 and 1 sources. On day 5 no transfer stopped partway and no short wait began. That's where they were designed to begin: many nodes fetching a new file at once, under an upload cap.
+
+**What they did isn't recorded.** A run counts the short waits begun. It doesn't count whether the earlier question that followed brought the file sooner. No file's own wait was ended by evidence on any day.
+
+**The decision (the maintainer, 2026-12-18): short waits stay in the node,** as the criterion reads and as built. The results above that say none began were right for their runs and stay as written.
+
+### The trial with 32 MiB files (2026-12-18)
+
+The one trial of larger media that [ADR 0047's amendment of 2026-12-13](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner) asks for (part 6). A 32 MiB file takes about 13 seconds to send at 20 Mbit/s, against 1.7 seconds for the 4 MiB files of every other capped run. The question: does a new post still spread when one copy holds a node's upload that long?
+
+Part 8's world as is, as the scaling series ran it at 50: 50 subscribers, 5 days, seed 7, run E's clock, every node online, no per-file limit, the node's defaults. Two runs, one after the other: every node's upload capped at 20 Mbit/s, then no cap, both with files of 32 MiB. Beside them, the scaling series' two runs at 50 on the same seed.
+
+- **Two builds.** The trial ran on main at b4a9838, the build of the last run at 1,000. The scaling series ran on 9095c1d. Between them: [a newcomer's way in](#a-newcomers-way-in-checked-at-250-2026-12-16-and-17), and the measure of verified work and membership. Nothing else a node does changed.
+- **The room grows with the files,** as the amendment set: a subscriber's community budget holds about 40 files at any size. That's 1,281 MB here, 161 MB at 4 MiB and 11 MB at 256 KiB. So the trial shows large files moving. It doesn't show large files in a small budget. A node's own default is 10 GiB for all its communities.
+- **Both runs exited cleanly,** neither was stopped for disk, and the kernel log shows no crash. The capped run took 9 hours 33 minutes and the uncapped one 38 minutes.
+
+**It works.** With 32 MiB files under the cap, every new post from day 3 reached 95% of the subscribers within 6 hours (69 of 69, the lowest at 98%). Half the subscribers held a post within 9 minutes, and 95% within 9 to 12. No fetch timed out, no transfer stopped partway, and no file was lost. What it costs is failed asks: about twice as many as at 4 MiB, every one of them a busy answer, and still far under the bound.
+
+| | 256 KiB, no cap | 4 MiB, capped | 32 MiB, no cap | 32 MiB, capped |
+| --- | --- | --- | --- | --- |
+| New posts from day 3 at 95% within 6 hours | 69 of 69 | 69 of 69 | 69 of 69 | 69 of 69 |
+| Minutes to half the subscribers, Alice's posts: median and 90th | 3 and 5 | 6 and 6 | 3 and 6 | 9 and 9 |
+| Minutes to 95%, Alice's posts and the other authors' alike | 6 and 9 | 9 and 9 | 6 and 9 | 9 and 12 |
+| Failed asks a subscriber a day, days 1–4 (the bound: 1,100) | 0–2 | 17–20 | 1–2 | 31–36 |
+| Requests refused after waiting for a place: every node / Alice's | 0 / 0 | 3,147 / 1,861 | 16 / 7 | 6,653 / 2,816 |
+| Requests that waited and got a place | 29 | 1,825 | 3,466 | 0 |
+| Alice's part of the file bytes, days 1–4 | 24–27% | 14–17% | 26–27% | 10–12% |
+| Alice's whole copies a day, days 1–4 | 494–563 | 306–361 | 550–579 | 218–255 |
+| Alice's part of her posts' first-half-hour copies | 51% | 32% | 53% | 23% |
+| Alice's upload a day (MiB), days 1–4 | 127–149 | 1,238–1,448 | 17,604–18,533 | 6,991–8,164 |
+| The community's file bytes a day (MiB), days 1–4 | 510–539 | 8,564–8,780 | 68,128–69,312 | 69,184–70,624 |
+| The top 1% of subscribers' part of the file bytes, day 4 (the mark allows 10%) | 7.0% | 6.1% | 7.3% | 4.3% |
+| Pulls timed out | 0 | 2 | 29 | 0 |
+| Files no subscriber held at the end, all whole at their author's node | 30 | 29 | 27 | 27 |
+| CPU a node's round (ms) | 33 | 57 | 106 | 124 |
+| A node's longest round (seconds, of its 3 minutes) | 4 | 19 | 15 | 64 |
+
+In all four runs, all 50 newcomers found 3 peers within a day, and no sampled fetch from outside the community failed.
+
+**Confirmed by the runs.**
+
+1. **A new post spreads as far, a few minutes later.** Under the cap, half the subscribers hold a 32 MiB file after 9 minutes, against 6 for a 4 MiB one. The slowest tenth of posts reach 95% in 12 minutes, against 9. Six hours on, every post stood at 98% or more in all four runs.
+2. **A request that waits for a place no longer gets one.** A node keeps a request waiting 10 seconds for a place before it answers busy. At 4 MiB a copy is done in under 2 seconds, and 1,825 waiting requests got a place, after 6 seconds on average. At 32 MiB a copy takes 13 seconds or more, and none did. Every request past the strangers' half of a node's places was refused: 6,653, against 3,147.
+3. **So failed asks about double, and stay small.** 31 to 36 a subscriber a day, against 17 to 20. Nearly all were busy answers for new posts' files: 1,430 to 1,580 a day in the whole community, against 760 to 870. The asking node then waits its 3 minutes for that peer and takes the file from another holder. The rest were "not held" answers for files owners opened, 16 to 223 a day against 13 to 125. The 3 to 13 files a day whose fetch found no sender at all came within 20 minutes of that.
+4. **Alice's node carries less of it, not more.** Under the cap her node sent 218 to 255 whole copies a day at 32 MiB, against 306 to 361 at 4 MiB. Her part of the file bytes fell from 14–17% to 10–12%, and of a post's first half hour from 32% to 23%. Her node turned away more of the requests that waited, 2,816 against 1,861, and announced holders sent more files, 7,462 against 6,620. That reads as her places staying taken longer in a post's first minutes, so more subscribers take the file from one another. It's read from the counts, not traced. The founder's mark is still missed: 11.1% and 10.1% of the file bytes on days 3 and 4, and 11.8% and 10.7% of the records.
+5. **Without a cap, the size changes nothing but the bytes.** 32 MiB files spread as 256 KiB ones do: the same minutes, 1 to 2 failed asks a day, and Alice's part at 26 to 27%. That's the control: what differs above is the cap's doing with the size, not the size's alone.
+6. **Nothing was left half done.** No fetch timed out or stopped partway in either run, so no evidence was counted and no short wait began. Under the cap, the upload let out all it could during every refusal.
+7. **What large media moves.** 50 subscribers took in about 68 GiB a day between them, 1.4 GiB each, and let as much go again: 1,940 to 1,960 copies a day for room from day 2, as at 4 MiB. The room turns over about once a day at any size, because here it's sized in files.
+
+**Reported, not judged: membership.** The build measures stage 5's verified work. In both runs every one of the 45 subscribers besides the 6 founding members was a recognized member by the end, half of them within 71 hours of joining under the cap and 77 without. In the run at 1,000, one subscriber was. This is a small community where every node serves nearly every other. It goes with the first vouchers into stage 5.6.
+
+**Not verified, or the simulator's own.**
+
+- **The 29 pulls timed out without a cap,** of 344,567. With no cap the simulator moves a day's 67 GiB through one machine's disk in about 8 minutes, and a pull's connection took up to 1.8 seconds against the simulator's 1-second wait. The host's load is suspected, not verified. Under the cap none timed out.
+- **A node's round reached 64 seconds under the cap,** of the 3 minutes between rounds, against 19 at 4 MiB. Rounds still ended in time. With larger files or a slower upload they wouldn't: this trial doesn't show media past 32 MiB at 20 Mbit/s.
+- **"Mean home on disk" in a run's own report is Alice's home alone at 50 subscribers:** the harness measures one home in every 100, starting with hers. It reads 5,833 MiB here, which is her 181 originals. The disk's own count is the measure: the capped run peaked at 78 GB, about what 50 budgets of 1,281 MB and the originals come to. Uncapped it peaked at 132 GB: a copy let go leaves the disk within 10 minutes of real time, which is more than a day of that run's clock.
+- **One seed, one size of community.** The trial is bounded, as asked: it isn't repeated at 100 or 250, where the capped runs at 4 MiB showed posts slowing.
+
+No mark changes. The founder's share is missed in both runs, as in every run since holders announce.

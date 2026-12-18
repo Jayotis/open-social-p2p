@@ -10,10 +10,11 @@ use std::{
 };
 
 use iroh::PublicKey;
+use osp_node::community::Logged;
 use osp_proto::community::CommunityId;
 
 use super::{
-    DayLine, Happened, NodeInfo, earned::Rules, earned::Views, is_member, judge, part1::Meta,
+    DayLine, Happened, NodeInfo, cost, earned::Rules, earned::Views, is_member, judge, part1::Meta,
 };
 use crate::hosting::{DAY_MS, HOUR_MS, quantile, show};
 
@@ -32,6 +33,8 @@ pub struct Inputs<'a> {
     pub nodes: &'a [NodeInfo],
     pub harness: &'a [Happened],
     pub days: &'a BTreeMap<String, Vec<DayLine>>,
+    /// Each node's events, in `nodes`' order.
+    pub events: &'a [Vec<Logged>],
     pub world: &'a judge::World<'a>,
     pub judged: &'a judge::Judged,
     pub rules: &'a Rules,
@@ -42,34 +45,34 @@ pub struct Inputs<'a> {
 }
 
 impl Inputs<'_> {
-    fn community(&self, name: &str) -> Option<CommunityId> {
+    pub(super) fn community(&self, name: &str) -> Option<CommunityId> {
         self.harness.iter().find_map(|h| match h {
             Happened::Founded { community, id, .. } if community == name => id.parse().ok(),
             _ => None,
         })
     }
 
-    fn day_at(&self, day: i64) -> i64 {
+    pub(super) fn day_at(&self, day: i64) -> i64 {
         self.meta.t0_ms + day * DAY_MS
     }
 
-    fn day_of(&self, t: i64) -> f64 {
+    pub(super) fn day_of(&self, t: i64) -> f64 {
         (t - self.meta.t0_ms) as f64 / DAY_MS as f64
     }
 
-    fn of(&self, community: &str) -> Vec<usize> {
+    pub(super) fn of(&self, community: &str) -> Vec<usize> {
         (0..self.nodes.len())
             .filter(|&i| self.nodes[i].community == community)
             .collect()
     }
 
-    fn key(&self, node: usize) -> Option<PublicKey> {
+    pub(super) fn key(&self, node: usize) -> Option<PublicKey> {
         self.nodes[node].identity.parse().ok()
     }
 
     /// An integrity mark's state: missed if any failed, inconclusive on an
     /// incomplete stream, else met.
-    fn integrity(&self, failed: usize) -> String {
+    pub(super) fn integrity(&self, failed: usize) -> String {
         if failed > 0 {
             "**missed**".into()
         } else if !self.incomplete.is_empty() {
@@ -687,8 +690,44 @@ fn quiet_costs(out: &mut String, x: &Inputs) {
             bytes as f64 / per
         );
     }
+    other_records(out, x);
+}
+
+/// The mark "records made for standing other than vouchers: 0", from what
+/// each node held at each day's end.
+fn other_records(out: &mut String, x: &Inputs) {
+    if !cost::kinds_recorded(x.days) {
+        let _ = writeln!(
+            out,
+            "\nRecords made for standing other than vouchers (mark 0): not judged; these files were written before the harness recorded what each node holds by kind.\n"
+        );
+        return;
+    }
+    let most = cost::most_held(x.days);
+    let other: usize = cost::STANDING_OTHER
+        .iter()
+        .filter_map(|kind| most.get(*kind))
+        .map(|m| m.records)
+        .sum();
     let _ = writeln!(
         out,
-        "\nRecords made for standing other than vouchers (mark 0): not judged yet; the nodes don't log signing them, and part 1 makes no withdrawals.\n"
+        "\nRecords made for standing other than vouchers (mark 0): {other}, {}. Counted from the live records each node held at each day's end: withdrawals of membership and returns from them, nominations, Writers' recognitions, acceptances and resignations, sponsorships and their withdrawals.\n",
+        if other == 0 { "met" } else { "**missed**" }
     );
+    let _ = writeln!(
+        out,
+        "| Kind of record | Most at one node's day's end | KiB | Node | Day |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    for (kind, m) in &most {
+        let _ = writeln!(
+            out,
+            "| `{kind}` | {} | {:.1} | {} | {} |",
+            m.records,
+            m.bytes as f64 / 1024.0,
+            m.node,
+            m.day
+        );
+    }
+    out.push('\n');
 }

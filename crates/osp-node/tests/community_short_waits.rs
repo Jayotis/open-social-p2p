@@ -139,11 +139,14 @@ async fn a_file_known_to_exist_gets_three_short_waits() {
         node.take_community_decisions();
     }
 
-    // Bob's node says no; Alice's sends part of b and goes away.
+    // Bob's node says no; Alice's sends part of b and goes away. All of b
+    // takes 8.4 seconds at 2 Mbit/s, so 3 real seconds leave it far from
+    // whole. A single second was too little on a busy runner: a node had
+    // asked Alice's but had no checked part of b yet (#534).
     let b = post(&alice, &id, root, "b", 2048).await;
     bob.pull_communities().await.unwrap();
     let (k, l, ()) = tokio::join!(kim.pull_communities(), lee.pull_communities(), async {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(net.set_online(alices, false));
     });
     k.unwrap();

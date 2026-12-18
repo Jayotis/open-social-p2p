@@ -367,9 +367,10 @@ impl crate::Node {
     }
 
     /// Signs a membership voucher for `subject` whatever the node's own
-    /// rules say: a circle's or a withdrawn member's (§5.6, parts 7 and 8).
-    /// It goes through the checking path, and the walk decides it, as for
-    /// any voucher.
+    /// rules say: a circle's, or a colluder's for a withdrawn member (§5.6,
+    /// parts 7 and 8). It goes through the checking path, and the walk
+    /// decides it, as for any voucher. It's logged as the node's own
+    /// vouchers are, so the harness's judge of standing has it.
     pub fn sign_voucher_anyway(
         &self,
         community: &CommunityId,
@@ -377,18 +378,86 @@ impl crate::Node {
         renews: Option<osp_proto::ObjectId>,
         issuer_basis: osp_proto::standing::IssuerBasis,
     ) -> Result<osp_proto::ObjectId> {
-        self.core.sign_community(
-            community,
-            osp_proto::community::CommunityBody::MembershipVoucher(
-                osp_proto::standing::MembershipVoucher {
-                    subject,
-                    renews,
-                    issuer_basis,
-                    policy: osp_proto::standing::POLICY,
-                },
-            ),
-        )
+        let body = voucher(subject, renews, issuer_basis.clone());
+        let id = self.core.sign_community(community, body)?;
+        if let Some(obj) = self.core.db.community_record(&id)? {
+            self.log_signed(community, &obj, subject, renews, issuer_basis);
+        }
+        Ok(id)
     }
+
+    /// Signs a membership voucher as `sign_voucher_anyway` does, and
+    /// stores nothing: a withdrawn member's (§5.6, part 8), whose node let
+    /// the community go when she left and serves nothing of it. The
+    /// harness carries it to other nodes, which take it as from a peer and
+    /// walk it as any voucher. It's logged as the node's own vouchers are.
+    pub fn sign_voucher_unstored(
+        &self,
+        community: &CommunityId,
+        subject: PublicKey,
+        renews: Option<osp_proto::ObjectId>,
+        issuer_basis: osp_proto::standing::IssuerBasis,
+    ) -> Result<SignedObject> {
+        let body = voucher(subject, renews, issuer_basis.clone());
+        let obj = self.core.sign_community_record(community, body)?;
+        self.log_signed(community, &obj, subject, renews, issuer_basis);
+        Ok(obj)
+    }
+
+    /// Why `identity` is a recognized member of `community` now by what
+    /// this node holds, as a voucher signed now would name it: founding
+    /// standing, or the vouchers for it this node has walked and found
+    /// valid. None if neither. Withdrawals don't enter it, as they don't
+    /// enter the issuer check (ADR 0048 §5.2, rule 5): this is a withdrawn
+    /// member's basis as her colluders' nodes read it (§5.6, part 8).
+    pub fn issuer_basis(
+        &self,
+        community: &CommunityId,
+        identity: &PublicKey,
+    ) -> Result<Option<osp_proto::standing::IssuerBasis>> {
+        self.core.db.issuer_basis(community, identity, now_ms())
+    }
+
+    /// Logs `obj`, a voucher signed with the owner's key, as the node logs
+    /// its own vouchers: the signed record as evidence, then what it says
+    /// was signed.
+    fn log_signed(
+        &self,
+        community: &CommunityId,
+        obj: &SignedObject,
+        subject: PublicKey,
+        renews: Option<osp_proto::ObjectId>,
+        issuer_basis: osp_proto::standing::IssuerBasis,
+    ) {
+        let log = self.core.db.standing_log();
+        if !log.on() {
+            return;
+        }
+        let id = log.evidence(obj);
+        log.push(|| StandingEvent::VoucherSigned {
+            community: *community,
+            id,
+            subject,
+            renews,
+            issuer_basis,
+            at_ms: now_ms(),
+        });
+    }
+}
+
+/// A membership voucher's body, as the node signs its own.
+#[cfg(feature = "sim")]
+fn voucher(
+    subject: PublicKey,
+    renews: Option<osp_proto::ObjectId>,
+    issuer_basis: osp_proto::standing::IssuerBasis,
+) -> osp_proto::community::CommunityBody {
+    osp_proto::community::CommunityBody::MembershipVoucher(osp_proto::standing::MembershipVoucher {
+        subject,
+        renews,
+        issuer_basis,
+        policy: osp_proto::standing::POLICY,
+    })
 }
 
 #[cfg(test)]
