@@ -96,6 +96,13 @@ impl std::fmt::Debug for FalseClaims {
     }
 }
 
+/// `SimSettings::serve_only_to`: the places on the simulated network whose
+/// nodes a node answers `ids`, `get` and `have` for, by any of their
+/// endpoints, viewing endpoints among them. Shared with the harness, which
+/// fills it once those nodes have started.
+#[cfg(feature = "sim")]
+pub type ServeOnlyTo = Arc<std::sync::RwLock<Vec<crate::simnet::SimLink>>>;
+
 /// `SimSettings::worker_answer`.
 #[derive(Clone)]
 pub struct WorkerAnswer(pub Arc<WorkerAnswerFn>);
@@ -300,6 +307,23 @@ pub struct SimSettings {
     /// founding record when it wasn't asked for. The receiver logs it as
     /// unasked and drops it (ADR 0048 §5.6, the standing event log).
     pub send_unasked: bool,
+    /// Identities whose `fixture_note`s the node takes in any community,
+    /// though the founding record doesn't name them members (ADR 0048
+    /// §5.6, part 7): the circle's newcomers and Sam, who post. It gives
+    /// them no standing, as being named there does. Empty, as built.
+    pub fixture_posters: Vec<iroh::PublicKey>,
+    /// Answer `ids`, `get` and `have` with the owner's own records only,
+    /// and nothing else of a community (§5.6, part 7: Sam, who serves only
+    /// her own posts).
+    pub serve_own_only: bool,
+    /// Answer `ids`, `get` and `have` only from the nodes at these places
+    /// on the simulated network, and any other as a node holding nothing
+    /// (§5.6, part 7: the circle, who serve each other and never a
+    /// member). A node asks from viewing endpoints, which nobody else can
+    /// tie to it, so only the network knows whose they are. None, as
+    /// built: anyone.
+    #[cfg(feature = "sim")]
+    pub serve_only_to: Option<ServeOnlyTo>,
     /// Run a community round every few minutes of real time. `osp-sim`
     /// turns it off to run every round itself, on the test clock.
     pub own_community_rounds: bool,
@@ -379,6 +403,10 @@ impl Default for SimSettings {
             worker_answer: None,
             ignore_sponsoring_limits: false,
             send_unasked: false,
+            fixture_posters: Vec::new(),
+            serve_own_only: false,
+            #[cfg(feature = "sim")]
+            serve_only_to: None,
             own_community_rounds: true,
             gather_side_daily: true,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
@@ -791,6 +819,7 @@ impl Node {
         let node_key = keys::load(&home.node_key())?;
         let db = Arc::new(Db::open(&home.db())?);
         db.standing_log().set(sim.record_standing_events);
+        db.set_fixture_posters(sim.fixture_posters.clone());
         // Posts held back from the feed waited for prefetches the last run
         // planned, which are forgotten now: show them.
         db.show_all_held()?;
