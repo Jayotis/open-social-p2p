@@ -44,6 +44,18 @@ async fn a_small_part_1_keeps_complete_logs() {
             && report.contains("Mark 0: 0 missed turns, met."),
         "{report}"
     );
+    // So is its mark on what's displaced and declined, and part 11's
+    // readings are under Cost.
+    let displaced = report
+        .split("## Displaced and declined (part 5's mark)")
+        .nth(1)
+        .expect("the section on what's displaced and declined");
+    let displaced = &displaced[..displaced.find("\n## ").unwrap_or(displaced.len())];
+    assert!(displaced.contains("Mark 0: 0, met."), "{displaced}");
+    assert!(
+        report.contains("### The work table, the vouchers kept for others, and the database"),
+        "{report}"
+    );
 
     let nodes: Vec<NodeInfo> =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("nodes.json")).unwrap())
@@ -73,6 +85,16 @@ async fn a_small_part_1_keeps_complete_logs() {
         }
         let days: Vec<DayLine> = read_lines(&home.join("days.jsonl")).unwrap();
         assert_eq!(days.len(), 1, "{}", n.name);
+        // What it keeps beside its records (part 11): nothing is 60 days
+        // old, and its database holds the vouchers' tables.
+        let kept = days[0].kept.expect("the harness read its tables");
+        assert_eq!(kept.basis_only.records, 0, "{}", n.name);
+        assert!(
+            0 < kept.voucher_db_bytes && kept.voucher_db_bytes < kept.db_bytes,
+            "{}: {kept:?}",
+            n.name
+        );
+        assert!(kept.work.subjects <= kept.work.rows, "{}: {kept:?}", n.name);
         let held: usize = days[0].kinds.values().map(|h| h.records).sum();
         assert!(
             held >= days[0].scope_records,

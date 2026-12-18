@@ -2332,6 +2332,33 @@ impl Db {
         })
     }
 
+    /// The database's bytes, every table and index, and of them those of
+    /// `tables` with their indexes. For `osp-sim`'s reports (part 11).
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn db_bytes(&self, tables: &[&str]) -> Result<(u64, u64)> {
+        let conn = self.conn();
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        let mut named = 0i64;
+        for table in tables {
+            let btrees: Vec<String> = conn
+                .prepare(
+                    "SELECT name FROM sqlite_schema
+                     WHERE tbl_name = ?1 AND type IN ('table', 'index')",
+                )?
+                .query_map(params![table], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for btree in btrees {
+                named += conn.query_row(
+                    "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = ?1",
+                    params![btree],
+                    |r| r.get::<_, i64>(0),
+                )?;
+            }
+        }
+        Ok(((pages * size).max(0) as u64, named.max(0) as u64))
+    }
+
     /// The standing event log (`SimSettings::record_standing_events`).
     pub(crate) fn standing_log(&self) -> &crate::standing_events::EventLog {
         &self.events

@@ -8,11 +8,13 @@
 //! records. Part 5's counts of `worker` questions come from each node's day
 //! lines.
 //!
-//! Not here: part 5's mark on rounds (`part5_marks::turns`, its own
-//! section) and its comparison with a copied world; the rows of the work
-//! table, the vouchers kept only as another's
-//! basis and the database with its indexes, none of which the files hold;
-//! and the time to derive 1,000 members, which is run apart.
+//! Part 11's work table, the vouchers kept only as another's basis and
+//! the database with its indexes come from what the harness read at each
+//! node (`Kept` in its day lines).
+//!
+//! Not here: part 5's marks on rounds and on what's displaced and declined
+//! (`part5_marks`, sections of their own) and its comparison with a copied
+//! world; and the time to derive 1,000 members, which is run apart.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -83,12 +85,100 @@ pub fn cost(out: &mut String, x: &Inputs, quota_mb: &[u64]) {
     let _ = writeln!(out, "\n## Cost (parts 5 and 11, from this run's files)\n");
     let _ = writeln!(
         out,
-        "Reported, not marked. Part 11 reads its measures from part 1's communities. Vouchers and their bytes a member a month are under \"Quiet costs little\" above. Not reported yet: the rows of the work table at their highest, the vouchers kept only as another's basis, and the database with its indexes, none of which these files hold. The time to derive 1,000 members is run apart.\n"
+        "Reported, not marked. Part 11 reads its measures from part 1's communities. Vouchers and their bytes a member a month are under \"Quiet costs little\" above. The time to derive 1,000 members is run apart.\n"
     );
     working_pairs(out, x);
     vouchers_keep(out, x, quota_mb);
+    kept(out, x);
     membership_work(out, x);
     questions(out, x);
+}
+
+/// Part 11's work table at its highest, the vouchers kept only as
+/// another's basis, and the database with its indexes, from what the
+/// harness read at each node.
+fn kept(out: &mut String, x: &Inputs) {
+    let _ = writeln!(
+        out,
+        "### The work table, the vouchers kept for others, and the database\n"
+    );
+    let _ = writeln!(
+        out,
+        "The work table is read every hour and at each day's end; its rows are a subject's UTC day each. The rest is read at each day's end. A voucher kept only as another's basis is past its own 60 days and kept because a held record names it, or a walk waits on it; its bytes are counted as the vouchers' above. The database is the node's whole file, every table and index, from its pages. The vouchers' tables are each voucher's verdict, the vouchers walks wait on, and what each record needs (mostly vouchers' bases), with their indexes.\n"
+    );
+    let read = x.days.values().flatten().any(|l| l.kept.is_some());
+    if !read {
+        let _ = writeln!(
+            out,
+            "These files were written before the harness read them, so they aren't given.\n"
+        );
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "| Community | Work table at its highest: rows | Subjects | Node, day | Kept only as another's basis at the end: median | Most at a day's end | Their KiB | Node, day | Database at the end, MiB: median | Largest | Vouchers' tables and indexes at the end, KiB: median | Most |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    for name in x.communities {
+        let mut rows: Option<(u64, u64, &str, i64)> = None;
+        let mut basis: Option<(usize, u64, &str, i64)> = None;
+        let (mut basis_end, mut db_end, mut voucher_end) = (Vec::new(), Vec::new(), Vec::new());
+        for n in x.of(name) {
+            let node = &x.nodes[n];
+            let Some(lines) = x.days.get(&node.name) else {
+                continue;
+            };
+            for l in lines {
+                let Some(k) = &l.kept else {
+                    continue;
+                };
+                if rows.is_none_or(|r| k.work.rows > r.0) {
+                    rows = Some((k.work.rows, k.work.subjects, node.name.as_str(), l.day));
+                }
+                if basis.is_none_or(|b| k.basis_only.records > b.0) {
+                    basis = Some((
+                        k.basis_only.records,
+                        k.basis_only.bytes,
+                        node.name.as_str(),
+                        l.day,
+                    ));
+                }
+            }
+            if let Some(k) = lines.last().and_then(|l| l.kept) {
+                basis_end.push(k.basis_only.records as f64);
+                db_end.push(k.db_bytes as f64 / (1u64 << 20) as f64);
+                voucher_end.push(k.voucher_db_bytes as f64 / 1024.0);
+            }
+        }
+        for v in [&mut basis_end, &mut db_end, &mut voucher_end] {
+            v.sort_by(f64::total_cmp);
+        }
+        let (rows, subjects, rows_at) = match rows {
+            Some((r, s, node, day)) => (r.to_string(), s.to_string(), format!("{node}, day {day}")),
+            None => ("–".into(), "–".into(), "–".into()),
+        };
+        let (most, kib, basis_at) = match basis {
+            Some((records, bytes, node, day)) => (
+                records.to_string(),
+                format!("{:.1}", bytes as f64 / 1024.0),
+                format!("{node}, day {day}"),
+            ),
+            None => ("–".into(), "–".into(), "–".into()),
+        };
+        let _ = writeln!(
+            out,
+            "| {name} | {rows} | {subjects} | {rows_at} | {} | {most} | {kib} | {basis_at} | {} | {} | {} | {} |",
+            show(quantile(&basis_end, 0.5)),
+            show(quantile(&db_end, 0.5)),
+            show(db_end.last().copied()),
+            show(quantile(&voucher_end, 0.5)),
+            show(voucher_end.last().copied())
+        );
+    }
+    out.push('\n');
 }
 
 /// Part 11's working pairs: each day, issuers and members joined by a

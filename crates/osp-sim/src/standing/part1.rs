@@ -149,7 +149,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use osp_node::{
     ServeOnlyTo, SimSettings, WorkerAnswer, WorkerQuestion,
-    community::{CommunityDiag, Logged, Received, StandingEvent, TakenAs},
+    community::{CommunityDiag, Logged, Received, StandingEvent, TakenAs, WorkTables},
     simnet::{Link, SimLink, SimNet},
 };
 use osp_proto::{
@@ -162,10 +162,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    CopyMeta, DayLine, Happened, Housemate, Lines, NodeInfo, Room, RoundLine, RunDay, ScheduleLine,
-    check_stream, cost, earned, is_member, judge, part1_marks, part2_marks, part3_marks,
-    part4_marks, part5_marks, part6_marks, part7_marks, part8_marks, part9_marks, part10_marks,
-    part12_marks, read_events, read_lines, records_of, write_events,
+    CopyMeta, DayLine, Happened, Housemate, Kept, Lines, NodeInfo, Room, RoundLine, RunDay,
+    ScheduleLine, VOUCHER_TABLES, check_stream, cost, earned, is_member, judge, part1_marks,
+    part2_marks, part3_marks, part4_marks, part5_marks, part6_marks, part7_marks, part8_marks,
+    part9_marks, part10_marks, part12_marks, read_events, read_lines, records_of, write_events,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Parked, Peer, ROUND_MS, call, clock_to, copy_dir, cpu_secs,
@@ -2172,6 +2172,19 @@ impl World {
         Ok(())
     }
 
+    /// Each node's work tables now, kept at their highest of the day (parts
+    /// 5 and 11).
+    fn read_tables(&mut self) -> Result<()> {
+        for m in &mut self.members {
+            let id = self.communities[m.community].id;
+            let now = m.peer.node.community_work_tables(&id)?;
+            let kept = m.today.kept.get_or_insert_with(Kept::default);
+            kept.work = highest(kept.work, now);
+            kept.at_bound.count(&now);
+        }
+        Ok(())
+    }
+
     /// Writes each node's events taken since the last time, noting each
     /// voucher signed in the first community and what part 4 watches for.
     fn take_events(&mut self) -> Result<()> {
@@ -3683,6 +3696,12 @@ impl World {
                 }
             }
             let diag = node.community_diag();
+            let mut kept = m.today.kept.take().unwrap_or_default();
+            let tables = node.community_work_tables(&id)?;
+            kept.work = highest(kept.work, tables);
+            kept.at_bound.count(&tables);
+            kept.basis_only = held.basis_only;
+            (kept.db_bytes, kept.voucher_db_bytes) = node.db_bytes(VOUCHER_TABLES)?;
             let line = DayLine {
                 day,
                 at_ms: now,
@@ -3697,6 +3716,7 @@ impl World {
                 links: held.links,
                 room,
                 carried,
+                kept: Some(kept),
                 diag: diag.since(&m.diag_at),
                 disk_bytes: dir_bytes(&m.peer.home),
                 ..std::mem::take(&mut m.today)
@@ -4021,6 +4041,18 @@ async fn run_copy(s: &Settings, snap: &Snapshot, ask_workers: bool) -> Result<()
     Ok(())
 }
 
+/// Each of two readings of a community's work tables at its highest.
+fn highest(a: WorkTables, b: WorkTables) -> WorkTables {
+    WorkTables {
+        subjects: a.subjects.max(b.subjects),
+        rows: a.rows.max(b.rows),
+        waiting: a.waiting.max(b.waiting),
+        most_sets: a.most_sets.max(b.most_sets),
+        assignments: a.assignments.max(b.assignments),
+        blocks: a.blocks.max(b.blocks),
+    }
+}
+
 /// One day of a world: its acts at their rounds, every round, and the
 /// day's lines. A copied world's days (part 5) are run by it too, with the
 /// draws the world had as the copy was made.
@@ -4108,6 +4140,7 @@ async fn run_day(
         w.round(at + ROUND_MS).await?;
         if (r + 1) % ROUNDS_AN_HOUR == 0 {
             w.take_events()?;
+            w.read_tables()?;
             // Part 4: on its day, from the first hour a receiver holds
             // the day's assignment.
             w.ask_again(day)?;
@@ -5013,6 +5046,7 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         .then(|| read_lines(&schedule))
         .transpose()?;
     part5_marks::turns(&mut out, &inputs, schedule.as_deref());
+    part5_marks::displaced(&mut out, &inputs);
     let quotas: Vec<u64> = loads.iter().map(|l| l.quota_mb(meta.file_bytes)).collect();
     cost::cost(&mut out, &inputs, &quotas);
 
