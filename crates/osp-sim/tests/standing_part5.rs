@@ -10,13 +10,16 @@
 //! milliseconds.) With questions off, no node asks one. Every node of the
 //! world stops and starts again once, as the copy is made, and the world
 //! goes on to its last day. The report's counts are the copies' own round
-//! logs. It moves the test clock, so it's a test file of its own.
+//! logs. Each node logs every round the harness ran on it once, and the
+//! harness its own schedule apart, a line a round, none begun before it
+//! was due. It moves the test clock, so it's a test file of its own.
 
 use std::path::Path;
 
 use osp_node::community::StandingEvent;
 use osp_sim::standing::{
-    CopyMeta, Happened, NodeInfo, RoundLine, check_stream, part1, read_events, read_lines,
+    CopyMeta, Happened, NodeInfo, RoundLine, ScheduleLine, check_stream, part1, read_events,
+    read_lines,
 };
 
 const DAY_MS: i64 = 86_400_000;
@@ -146,6 +149,14 @@ async fn a_world_copied() {
         let last = days.last().and_then(|d| d["day"].as_i64());
         assert_eq!(last, Some(3), "{}", n.name);
     }
+    // The harness's own schedule: a line for each of the world's rounds,
+    // due every 3 minutes of test clock, none begun before it was due.
+    let schedule: Vec<ScheduleLine> = read_lines(&dir.path().join("schedule.jsonl")).unwrap();
+    assert_eq!(schedule.len(), 4 * 480);
+    for (i, l) in schedule.iter().enumerate() {
+        assert_eq!(l.due_ms, t0 + (i as i64 + 1) * ROUND_MS, "{i}");
+        assert!(l.began_ms >= l.due_ms, "{i}: {l:?}");
+    }
 
     // Each copy: the world's acts of days 1 and 2, the same; its own nodes,
     // the world's and the newcomers; a round line for each round.
@@ -186,6 +197,27 @@ async fn a_world_copied() {
             if ask_workers { "on" } else { "off" }
         );
         assert!(report.contains(&row), "no {row:?}:\n{report}");
+        // Each of those rounds logged once by its node, and the copy's
+        // schedule a line a round.
+        let mut logged = 0;
+        for n in &copied_nodes {
+            let (events, _) = read_events(
+                &copy
+                    .join("nodes")
+                    .join(n.name.to_lowercase())
+                    .join("events.jsonl"),
+            )
+            .unwrap();
+            for l in &events {
+                if let StandingEvent::Round { workers_us, .. } = l.event {
+                    logged += 1;
+                    assert!(ask_workers || workers_us == 0, "{name}: {}", n.name);
+                }
+            }
+        }
+        assert_eq!(logged, node_rounds, "{name}");
+        let schedule: Vec<ScheduleLine> = read_lines(&copy.join("schedule.jsonl")).unwrap();
+        assert_eq!(schedule.len(), 2 * 480, "{name}");
 
         // With questions off, no node asks one.
         if !ask_workers {
@@ -213,6 +245,15 @@ async fn a_world_copied() {
             }
         }
     }
+
+    // Part 5's mark on rounds is read here as a comparison, from the
+    // nodes' own rounds.
+    assert!(
+        report.contains("## Rounds not held up (part 5's mark)")
+            && report
+                .contains("**Read as a comparison:** the mark is judged in parts 1 to 3's runs."),
+        "{report}"
+    );
 
     // The report is the same made again from the files.
     assert_eq!(part1::table(dir.path()).unwrap(), report);

@@ -8,8 +8,9 @@
 //! records. Part 5's counts of `worker` questions come from each node's day
 //! lines.
 //!
-//! Not here: part 5's marks on rounds and its comparison with a copied
-//! world; the rows of the work table, the vouchers kept only as another's
+//! Not here: part 5's mark on rounds (`part5_marks::turns`, its own
+//! section) and its comparison with a copied world; the rows of the work
+//! table, the vouchers kept only as another's
 //! basis and the database with its indexes, none of which the files hold;
 //! and the time to derive 1,000 members, which is run apart.
 
@@ -295,7 +296,7 @@ fn questions(out: &mut String, x: &Inputs) {
     let _ = writeln!(out, "### Worker questions (part 5's counts)\n");
     let _ = writeln!(
         out,
-        "From each node's day lines, over the run. Part 5's mark on rounds not held up and its comparison with a copied world aren't judged here; its mark on endpoint-days that expired uncredited is under \"Missed credit\" above.\n"
+        "From each node's day lines, over the run. Part 5's mark on rounds not held up is in its own section above, and its comparison with a copied world in part 5's report; its mark on endpoint-days that expired uncredited is under \"Missed credit\" above.\n"
     );
     let _ = writeln!(
         out,

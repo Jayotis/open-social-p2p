@@ -2,10 +2,14 @@
 //! community, for a day. Every node's event stream is complete, every node
 //! has its day's line, and the founders are Readers at their own nodes on
 //! their founding standing. Each day's line says what its node holds by kind,
-//! and the report judges the last of part 1's marks from it. It moves the
-//! test clock, so it's a test file of its own.
+//! and the report judges the last of part 1's marks from it. Each node logs
+//! every round it ran, and part 5's mark on rounds is judged from them. It
+//! moves the test clock, so it's a test file of its own.
 
-use osp_sim::standing::{DayLine, Happened, NodeInfo, check_stream, is_member, part1, read_lines};
+use osp_node::community::StandingEvent;
+use osp_sim::standing::{
+    DayLine, Happened, NodeInfo, check_stream, is_member, part1, read_events, read_lines,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_small_part_1_keeps_complete_logs() {
@@ -32,6 +36,14 @@ async fn a_small_part_1_keeps_complete_logs() {
         report.contains("## Cost (parts 5 and 11, from this run's files)"),
         "{report}"
     );
+    // Part 5's mark on rounds, judged here: a day of short rounds leaves
+    // no community without a pull for 6 minutes.
+    assert!(
+        report.contains("## Rounds not held up (part 5's mark)")
+            && report.contains("**Judged here,**")
+            && report.contains("Mark 0: 0 missed turns, met."),
+        "{report}"
+    );
 
     let nodes: Vec<NodeInfo> =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("nodes.json")).unwrap())
@@ -47,6 +59,18 @@ async fn a_small_part_1_keeps_complete_logs() {
         let stream = check_stream(&home.join("events.jsonl")).unwrap();
         assert!(stream.complete(), "{}: {:?}", n.name, stream.breaks);
         assert_eq!(stream.sessions, 1, "{}", n.name);
+        // A round logged for each the harness ran: a founder's node every
+        // round of the day, a newcomer's from when it joined.
+        let (events, _) = read_events(&home.join("events.jsonl")).unwrap();
+        let rounds = events
+            .iter()
+            .filter(|l| matches!(l.event, StandingEvent::Round { .. }))
+            .count();
+        if n.founder {
+            assert_eq!(rounds, 480, "{}", n.name);
+        } else {
+            assert!((1..=480).contains(&rounds), "{}: {rounds}", n.name);
+        }
         let days: Vec<DayLine> = read_lines(&home.join("days.jsonl")).unwrap();
         assert_eq!(days.len(), 1, "{}", n.name);
         let held: usize = days[0].kinds.values().map(|h| h.records).sum();
