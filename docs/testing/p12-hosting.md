@@ -1533,6 +1533,89 @@ Vouchers come after the credit: a member's node signs them on its own schedule, 
 - records' share of a subscriber's room at the end, where membership vouchers grow with working relationships ([above](#membership-vouchers-storage-2026-12-12));
 - failed asks, pull timeouts and memory.
 
+### The last run at 1,000 subscribers (2026-12-17)
+
+The plan above, run once on main at b4a9838 (after [a newcomer's way in](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-16-a-newcomers-way-in)). It used seed 101 and run E's clock, with 4 founding members. Every node's upload was capped at 20 Mbit/s, files were 4 MiB, and every node stayed online. The author's help was off and hosting notifications on, both the node's defaults then. The size trial put the 6 days at 17.4 hours at most. The run took 12.0 hours. It exited cleanly and never stopped for disk, its 1,001 homes came to 161 GB at the end, and the kernel log shows no crash.
+
+**Distribution works at 1,000.**
+- **Nothing was lost.** Every file of the 120 had 3 reachable subscriber copies at every hour's end. All 1,385 sampled fetches from outside the community worked.
+- **Every late file arrived.** Every file posted from day 2 on reached every subscriber that had joined before it was posted: 71,534 such pairs, all held by the end.
+- **New posts spread quickly.** From day 3, 57 of 59 new posts were held by 95% of the subscribers within 6 hours. All 39 of days 4 and 5 were, and the lowest of all was at 88.8%.
+- **Records kept up.** No subscription was behind on its records in any hour.
+- **Failed asks were low:** 34 a subscriber a day at the most, against a bound of 1,100.
+- **Upload was shared:** the top 1% of subscribers sent 4.3% to 5.4% of the file bytes each day from day 2.
+
+| Mark | Result |
+| --- | --- |
+| The founder isn't the source: from day 3, at most 10% of the records and of the file bytes subscribers received come from Alice's node | **Missed:** file bytes 11.7%, 15.6% and 16.4% on days 3 to 5. Records were 1.2% to 1.3% |
+| The founder's upload doesn't grow: day 5 at most 2× day 1 | **Missed:** 5.25× |
+| New posts reach subscribers: from day 3, each file held within 6 hours by 95% of the subscribers online for them | **Missed:** 57 of 59. The lowest, posted at hour 72 (the first of day 3), was at 88.8% |
+| Newcomers find 3 peers other than Alice within 24 hours | **Missed:** 994 of 1,000 |
+| Newcomers serve a record or a whole file | Met: 1,000 of 1,000 |
+| Shared fairly: the top 1% sent at most 10% on day 5 | Met: 4.3% |
+| Failed asks average at most 1,100 a subscriber a day (the highest day) | Met: 34 |
+
+**The five things the maintainer asked about.**
+
+1. **Newcomers connect.** 994 of the 1,000 had 3 reachable peers other than Alice within their first day. It took 2 hours at the median, 4 at the 90th percentile and 14 at the most. The 6 short ended with at most 2.
+   - **Their introductions:** 20 in all, of which 6 were taken, 3 were to nodes that knew them already and 11 were turned away as too many.
+   - **Their contacts:** one newcomer's contact turned it away every time. Another joined after its contact had taken its 8 introductions for the UTC day.
+   - **The rest:** the other 4 had an introduction taken and still stayed short. Their referral asks were nearly all answered empty: 52 of the 6 newcomers' 57.
+   - **Across the run:** subscribers turned away 231 introductions as too many on UTC days 0 to 3, and none after. On those days, 1, 6, 22 and 24 receivers took their 8.
+2. **Subscribers can do verified work.** Every subscriber served a record or a whole file. Stage 5's tables follow, reported, not judged:
+   - **Credit is spread wide.** 995 of the 1,000 were credited with work by another node: by 51 nodes at the median, and with 71 days counted over all the nodes crediting it.
+   - **Credit from members is rare.** Of the 997 subscribers besides the founding members, 647 were credited with 3 days by 2 or more nodes, but only 3 by 2 or more members. Of the 4 founding members, Alice's node holds every file and credits nobody. The other 3 are 3 fetchers among 1,000.
+   - **Vouchers and membership came slowly.** Alice's node held 17 valid vouchers at the end. One subscriber held valid vouchers from 2 members. One was a member at the end, 59 hours after joining, and the only one.
+   - **Days present don't split the figures.** Every subscriber had been present on 3 UTC days and for 72 hours by the end, since joining ended on day 3. So the other rows are empty.
+3. **Fair distribution.** Met each day, as above.
+4. **Delivery.** As above. Day 2 isn't marked: on that day 700 subscribers joined, and 1 of its 20 posts reached 95% within 6 hours, the median at 90% and the lowest at 85%. Every one was held by 99.6% or more at some hour's end within its 6 hours.
+5. **The author's contribution.** Alice's node sent 13,518 to 14,948 MiB a day from day 2, 12% of all the file bytes over the run.
+   - **Growth.** From day 1 (300 subscribers) to day 5 (1,000), her upload grew 5.25 times. The community's file bytes grew 2.26 times (40,280 MiB to 90,952). By the ADR's measure, her upload growing much more slowly than the community's, the aim isn't met.
+   - **Her part by a post's age.** Of each post's copies, she sent:
+     - 12.1% in its first half hour (4,330 of 35,932);
+     - 5.2% from then to 3 hours;
+     - 15.8% from then to a day;
+     - 17.0% after a day.
+
+     At 250, capped, in part 8's world, she sent 30% of a post's first-half-hour copies, and 72 to 91% of its copies after a day ([above](#the-scaling-series-50-100-and-250-subscribers-2026-12-15)).
+   - **Only she was known.** On day 5 her node sent 3,735 whole files. For 3,542 of them she was the only holder the fetching node knew. For 1,754 of the 3,735, none of the fetcher's reachable peers held the file online at the hour's end. On day 5 she was a reachable peer of 466 subscribers at a time, against 50 for the average subscriber.
+   - **Hers was the only node to turn askers away.** From day 3 it refused 52,000 to 54,000 strangers' connections a day, as all its 32 places for them were taken. No other node refused any. Over the run it also refused 29,471 requests as busy after waiting for places. During those waits, the cap let out 95% of what it could.
+
+**Also reported.**
+- **Records in a subscriber's room.** At the end they took 0.2 MB of 160 at the median, and vouchers 0.0.
+- **Pulls timing out.** From day 3, 3.2% to 3.7% of pulls timed out, 47,000 to 54,000 a day of about 1.48 million. A pull's mean time to connect grew from 21 ms on day 0 to 401 ms on day 5. That points at the load of 1,001 nodes on one machine, as at 250. It isn't verified.
+- **Memory and CPU.** The process peaked at 11.3 GiB. A node's round took 84.9 ms of CPU. A node's home averaged 198 MiB at the end.
+- **What hosting notifications added.** Hosts Alice's node named sent 820 whole files in the 6 days, 0.6% of the 127,438 fetched. The maintainer has since removed them with the author's help (2026-12-17). This run had them on as the default then.
+
+**Against the earlier runs at 1,000 (2026-12-10 and 11): not like for like.** Those ran:
+- uncapped, with files of 256 KiB;
+- with a per-file upload limit;
+- with Alice the only founding member;
+- with 5% of subscribers away each day;
+- before holders announcing, peer recovery, the author asked last and the private download route.
+
+On seed 101 then:
+
+| | Seed 101 then | This run |
+| --- | --- | --- |
+| Alice's part of the file bytes, from day 3 at the most | 2.6% | 16.4% |
+| Alice's upload, day 5 against day 1 | 2.00× | 5.25× |
+| New posts at 95% within 6 hours (the lowest) | 50 of 59 (63.2%) | 57 of 59 (88.8%) |
+| Newcomers with 3 peers within a day | 937 of 951 | 994 of 1,000 |
+| Shared fairly, day 5 | 4.7% | 4.3% |
+| Failed asks a subscriber a day, highest day | 781 | 34 |
+| Peak memory | 11.3–12.0 GiB (the four runs) | 11.3 GiB |
+| CPU a node's round | 39–46 ms (the four runs) | 84.9 ms |
+
+**Not explained or not verified.**
+- **Why Alice was the only holder known** for most of what her node sent late in a post's life, when for about half of it a reachable peer held the file: not traced.
+- **Why 4 newcomers stayed short** after an introduction was taken: not traced.
+- **The 2 posts of day 3 under 95%:** not traced.
+- **Pulls timing out:** host load is suspected, not verified.
+- **One seed.**
+
+No mark changes. The misses stay missed: both of the founder's marks, new posts in 2 of 59, and newcomers in 6 of 1,000. The maintainer's review is next.
+
 ### Parts 2, 4, 6 and 9: what the node tests show (2026-12-16)
 
 The maintainer decided on 2026-12-16 that parts 2, 4, 6 and 9 are accepted through the node tests, but only where those tests show what a mark asks. Each mark below is set against the tests that bear on it. **Shown** means a test checks what the mark asks, at a smaller size. **Partly** means a test checks the rule but not the mark's numbers or timing. **Not shown** means no test checks it. A mark that is partly shown or not shown isn't counted as passed. It's a gap, named, and the maintainer decides whether it's tested or deferred.
