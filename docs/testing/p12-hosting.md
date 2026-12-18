@@ -2001,3 +2001,58 @@ The scaling series' run at 250 subscribers on seed 7 again, on the binary of [a 
 **One run each can't show the fix by itself.** Across the runs at 250 before the change, the mark ran from 245 to 250: on seed 7, 249 in both; on seed 11, 250 uncapped and 247 capped; on seed 13, 245 and 249 ([above](#the-authors-help-on-two-more-seeds-at-250-2026-12-16-and-17)). Two runs at 250 of 250 fit the change working. Those runs' spread would also allow them without it. The last run at 1,000 runs on main after the change (b4a9838) and counts the same mark at four times the size.
 
 No mark changes.
+
+### Part 8's final results (2026-12-17 and 18)
+
+Part 8's world on main at b4a9838, the build of [the last run at 1,000](#the-last-run-at-1000-subscribers-2026-12-17): 50 subscribers for 7 days, seed 108, run E's clock. Every setting was the node's default then:
+- holders announce, with peer recovery;
+- the author's node is asked last, and new posts' authors take turns;
+- community files come through viewing endpoints;
+- there's no per-file limit, and opened files take at most half the room for media;
+- failed asks back off;
+- hosting notifications are on and the author's help off.
+
+It ran twice: first with every node's upload capped at 20 Mbit/s and files of 4 MiB, as at 1,000; then uncapped with files of 256 KiB, as [on 2026-12-12](#part-8s-results-2026-12-12). Each time, its three cases (as is, the troll, Alice's outage) ran side by side overnight, 2.6 to 3.0 hours each capped and 1.0 to 1.4 uncapped. Every case exited cleanly and never stopped for disk, and the kernel log shows no crash. For 8 minutes of the uncapped run, a build and a node test ran beside it on 4 of its 12 cores. Its hours then show no timeout, and only the busy answers it has throughout, so its marks aren't affected; the cost of those hours may read high.
+
+**Marks:**
+
+| Mark | Capped | Uncapped |
+| --- | --- | --- |
+| The troll costs little: failed asks a subscriber online, each day, at most 1,100 | **Met.** His worst day, day 2: 97, against 17 as is | **Met.** His worst day, day 2: 82, against 1 as is |
+| Failures don't delay other authors: median and 90th percentile within 10% or 15 minutes of as is (minutes to 95%) | As is 9 / 9. The troll 9 / 9, **met**. Alice's outage 9 / 30, allowed 24 / 24: **missed** | As is 6 / 6. The troll 6 / 9, **met**. Alice's outage 6 / 9, **met** |
+| An honest author's files come back: 95% within 9 hours of her return, all within an hour of her next post | **Met.** Each of her 5 files: 50 of 50, then 50 of 50 | **Met.** The same |
+| No failed file is starved | **Met.** None never received; 10 received and let go since, counted apart | **Met.** None never received; 1 received and let go since |
+
+Against 2026-12-12, uncapped as then: the troll's worst day costs 82 failed asks a subscriber, against 653, and the other authors' posts reach 95% in 6 minutes at the median, against 12, and 9 at the 90th percentile, against 15 to 21. Tom's 20 files were picked again 57,399 times, against 16,803, but most of those picks asked no one ([below](#why-the-outage-missed-capped)).
+
+#### Why the outage missed, capped
+
+Of the other authors' 18 posts from hour 50 to Alice's return at hour 74, 10 took 21 to 147 minutes to reach 95% of the subscribers online. As is and with the troll, none took more than 12. By the end of their first hour those 10 were held by 43 to 47 nodes, where 95% needs 47 of the 49 subscribers besides the author. The last few came 1 to 3 hours later, and for the posts of her last hours only when she was back. Read from the code and each hour's counts:
+- A node fetches at most 2 files a round. The files its owner opened go first, then new posts, their authors in turn.
+- Since 2026-12-13, a new post's file comes only from peers known to hold it, then named hosts, then its authors' nodes. An author's node that couldn't be reached isn't offered again until its wait ends: 2, 4 or 8 hours. In a 7-day world every post counts as new.
+- What picks a file still counts as a source any ready peer not known to lack it, peers nothing is known of included, as before 2026-12-13.
+- So with Alice away, Kim's node picks Alice's files that no peer is known to hold: files Kim opened from Alice's older posts, and Alice's last 5 posts. Alice posts 20 a day, so most files opened are hers. The fetch finds no source and moves on, and no wait begins, so the same files are picked the next round.
+- Through her absence, about 2,000 picks an hour, both places of nearly every node's round, found no source. Picks of opened files grew from 6 to 810 an hour, and 1 to 7 of them came. With two such opened files, a node's round has no place left for a new post.
+- With the troll, Tom's files are new posts: they take turns with the other authors' and leave them a place. And Alice's opened files have her node, online, as a source.
+
+Uncapped, the same happened: about 2,000 picks an hour found no source through her absence, and picks of opened files grew from 6 to 599 an hour. But every post still reached 95% within 9 minutes. Why the cap makes the difference isn't traced. Which nodes were left without a place isn't recorded in these runs.
+
+The small worlds of 2026-12-13 and 14 missed this mark with Alice's outage where holders announce, and met it where they don't. [Then](#the-small-world-every-node-online-after-the-corrections-2026-12-14): "6 to 9 subscribers saw a post's record within the hour and didn't start to fetch it for 1 to 5 hours", cause unknown. This is that cause.
+
+**The same picks with every node online.** In [the last run at 1,000](#the-last-run-at-1000-subscribers-2026-12-17), 69 to 73% of the fetch picks on days 3 to 5 found no source the same way: 123,813 of 178,590 on day 3. The likeliest cause there is the author's node waited for as busy, which the fetch skips as it does one out of reach, but that isn't traced. Whether it delayed anything there isn't established: that run met its delivery mark.
+
+**Not changed.** The mark stays missed: a fault scenario's miss doesn't steer ordinary distribution (the maintainer, 2026-12-14). Whether picks with no source are a defect to correct before 4.6 closes is the maintainer's decision. Two small ways, neither built:
+- pick a new post's file only when the fetch would have a source for it;
+- let a fetch that finds no source start the file's own wait.
+
+The questions about files the owner opened (#549, approved on 2026-12-17, merging with the consolidation) would cover part of it.
+
+#### Part 1's marks, and other figures
+
+Part 1's marks, as each case reports them (part 1's world judges them, not this one):
+- **Met in every case, capped and uncapped:** newcomers find peers (50 of 50), newcomers get work (50 of 50), new posts reach subscribers (141 of 141 files as is and with the troll, 127 of 127 with the outage), shared fairly (the top 1% sent 5.0 to 7.3%), and Alice's upload on day 5 within 2× day 1's (0.97× to 1.21×). On 2026-12-12 the first, the third and the last were missed.
+- **Missed in every case:** at most 10% of the records and of the file bytes from Alice's node from day 3. She sent 5 to 12% of the records a day, and of the file bytes 12 to 16% capped and 18 to 27% uncapped. On 2026-12-12 this was met with the troll and the outage; it has been missed since holders announce ([2026-12-14](#the-small-world-every-node-online-after-the-corrections-2026-12-14): 27 to 30%).
+
+Other figures:
+- **The whole catalogue at the end:** files held by no subscriber, capped 34 as is, 53 with the troll and 7 with the outage; uncapped 38, 56 and 9 (2026-12-12: 34, 56 and 9). With the troll, his 20 are among them. Every one was still on its author's node. Keeping files for good is the preservation stage's (9b).
+- **Room:** wanted files found room every time, in every case, and no subscription fell behind.
