@@ -113,6 +113,8 @@ struct WayFigures {
 type Rows = Vec<(Identity, Figures)>;
 /// A run's figures: none if none of the three joined.
 type Found = Option<(Rows, WayFigures)>;
+/// A way and its run's figures.
+type WayFound = (Way, Found);
 
 /// The three in a run: the shared node's household, or the nodes named
 /// after them.
@@ -415,7 +417,7 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
         .collect();
 
     // Way 6 is a hypothetical: reported apart, under its own label.
-    let (oracle, realistic): (Vec<(Way, Found)>, Vec<(Way, Found)>) =
+    let (oracle, realistic): (Vec<WayFound>, Vec<WayFound>) =
         runs.into_iter().partition(|(w, _)| w.oracle());
     if !realistic.is_empty() {
         tables(out, &realistic, "###");

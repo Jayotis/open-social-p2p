@@ -849,6 +849,11 @@ pub struct Settings {
     /// each copy runs, twice: with worker questions and without.
     pub copies: Vec<i64>,
     pub copy_days: i64,
+    /// Newcomers join through the shared node while it's online: way 6's
+    /// small test, never a measured world. In a small world a post reaches
+    /// every node from its author first, so without it no node may ever
+    /// need anything from the shared node or ask its endpoint a question.
+    pub through_shared: bool,
 }
 
 impl Settings {
@@ -879,6 +884,7 @@ impl Settings {
             sam: None,
             copies: Vec::new(),
             copy_days: 2,
+            through_shared: false,
         }
     }
 
@@ -1431,6 +1437,8 @@ struct World {
     one_link: Option<SimLink>,
     /// Late joiners' names (part 3).
     late_names: Vec<String>,
+    /// Newcomers join through the shared node while it's online.
+    through_shared: bool,
     /// The test clock at day 0's start, a UTC midnight.
     t0: i64,
     /// Part 4's plan; the keys of the harness's sharing the shared node, by
@@ -1576,6 +1584,7 @@ impl World {
             places,
             one_link: None,
             late_names: s.late_names.clone(),
+            through_shared: s.through_shared,
             t0,
             changed: s.changed.clone(),
             housemate_keys: BTreeMap::new(),
@@ -1993,7 +2002,20 @@ impl World {
         late: bool,
     ) -> Result<()> {
         let now = osp_proto::clock::now_ms();
-        let contacts = self.active(community, false);
+        let mut contacts = self.active(community, false);
+        // Way 6's small test: through the shared node, if it's online.
+        if self.through_shared
+            && let Some(plan) = &self.shared
+        {
+            let shared: Vec<usize> = contacts
+                .iter()
+                .copied()
+                .filter(|&m| self.members[m].info.name == plan.node)
+                .collect();
+            if !shared.is_empty() {
+                contacts = shared;
+            }
+        }
         let (load, id, quota) = {
             let c = &self.communities[community];
             (c.load, c.id, c.quota_mb)

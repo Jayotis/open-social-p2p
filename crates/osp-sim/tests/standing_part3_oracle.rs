@@ -1,6 +1,10 @@
 //! `osp-standing`'s part 3, way 6, small: Philosophy with 3 founding
 //! members for 4 days, and Kim, Sam and Jo on one shared node from day 1,
-//! whose `worker` answers the harness tells which node is asking.
+//! whose `worker` answers the harness tells which node is asking. A
+//! newcomer joins on day 2 through the shared node, and so takes the
+//! records before it from there: in a world this small, every post
+//! reaches the others from its author first, and nothing else would be
+//! sure to need the shared node (it asked nothing in CI without it).
 //!
 //! The endpoint finds the asking node of every question. Each node gets
 //! one identity from it all day, whichever of its keys asks, so no
@@ -37,6 +41,8 @@ async fn a_small_way_6_tells_each_asking_node_one_identity_a_day() {
         days: 4,
         founders: 3,
         file_bytes: 64 * 1024,
+        newcomer_days: vec![2],
+        through_shared: true,
         shared: Some(part1::Shared {
             node: "Shared".into(),
             day: 1,
@@ -53,7 +59,7 @@ async fn a_small_way_6_tells_each_asking_node_one_identity_a_day() {
         "{report}"
     );
     assert!(
-        report.contains("4 of 4 nodes' streams are complete"),
+        report.contains("5 of 5 nodes' streams are complete"),
         "{report}"
     );
 
