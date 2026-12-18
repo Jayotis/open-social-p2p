@@ -140,9 +140,22 @@ pub type DeviceRow = (EndpointId, Option<String>, String, bool);
 /// Changes to the schema above, applied in order to every database, old or
 /// new. SQLite's `user_version` records how many have run. Only ever append.
 ///
-/// One that drops or renames a column, or renames a table, fails on a new
-/// database unless the two triggers that name the tag index step aside for
-/// it: see the one that drops `community_peers.unreached_ms`.
+/// **A migration's place is the order its change merged in, never the
+/// order it was written in.** A database that ran this list as it stood
+/// on main between two merges has counted up to the first one's last
+/// migration, and runs only what comes after that count: one put in
+/// before it would never run there. A new database can't show the
+/// mistake, as it runs them all. From 89 on (the maintainer, 2026-12-18):
+/// 89 to 92 are stage 4's cleanup, in the order its parts merge (copy
+/// counting's tables, `community_peers.unreached_ms`, the author's help,
+/// hosting notifications); 93 is the room a paused subscription needed;
+/// 94 makes the tag index. `migration_tests` holds them to those places.
+///
+/// Before 94, one that drops or renames a column, or renames a table,
+/// failed on a new database unless the two triggers that name the tag
+/// index stepped aside for it: see 90, which drops
+/// `community_peers.unreached_ms`. From 94 on the migrations make the tag
+/// index themselves, and a later one needs no such step.
 const MIGRATIONS: &[&str] = &[
     // 1: when each follower last answered or subscribed, so long-silent ones can be dropped.
     "ALTER TABLE followers ADD COLUMN seen_ms INTEGER",

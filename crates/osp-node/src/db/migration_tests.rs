@@ -341,6 +341,50 @@ const DROPPED_BY_CLEANUP: &[&str] = &[
 /// a database from before held in them isn't looked for after either.
 const COLUMNS_DROPPED_BY_CLEANUP: &[(&str, &str)] = &[("community_peers", "unreached_ms")];
 
+/// Columns a migration added since those databases were made, each with
+/// its table. A row from before holds nothing in them, so they're left out
+/// of what's compared and looked at on their own: each starts empty.
+const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
+    ("community_subscriptions", "room_needed"),
+    ("community_subscriptions", "room_resumed_ms"),
+];
+
+/// How many migrations those databases had run: main's when the cleanup
+/// began. Every migration since runs on them here.
+const MIGRATIONS_BEFORE_CLEANUP: i64 = 88;
+
+/// The migrations since then are each in the place its change merges in
+/// (the maintainer, 2026-12-18; `MIGRATIONS`): the cleanup's four, then
+/// the room a paused subscription needed, then the tag index. A database
+/// that ran main between two of those merges finds the rest after its
+/// count only if none was put in before it, and a new database, which
+/// runs them all, can't show a wrong order. So each is looked for in its
+/// place by what it does.
+#[test]
+fn the_migrations_since_the_cleanup_began_are_in_their_merge_order() {
+    let places: [(usize, &str); 6] = [
+        (89, "DROP TABLE IF EXISTS community_checks"),
+        (90, "ALTER TABLE community_peers DROP COLUMN unreached_ms"),
+        (91, "DROP TABLE IF EXISTS community_assist_asks"),
+        (92, "DROP TABLE IF EXISTS community_hosting_out"),
+        (
+            93,
+            "ALTER TABLE community_subscriptions ADD COLUMN room_needed",
+        ),
+        (94, tags::TAG_INDEX_STEP),
+    ];
+    assert_eq!(places[0].0 as i64, MIGRATIONS_BEFORE_CLEANUP + 1);
+    for (number, does) in places {
+        let sql = MIGRATIONS
+            .get(number - 1)
+            .unwrap_or_else(|| panic!("there's no migration {number}"));
+        assert!(
+            sql.contains(does),
+            "migration {number} isn't the one with {does:?}: {sql}"
+        );
+    }
+}
+
 /// A database from before the cleanup opens in this build with all it
 /// held (the cleanup's safeguard: Doc 43, "Consolidation decisions"): the
 /// subscription, the file held for the community and, at its author's
@@ -361,7 +405,11 @@ fn a_database_from_before_the_cleanup_opens_with_all_it_held() {
         std::fs::copy(fixtures.join(format!("{who}.db")), &path).unwrap();
         let before = {
             let conn = open_raw(&path);
-            assert!(version(&conn) <= MIGRATIONS.len() as i64, "{who}");
+            assert_eq!(
+                version(&conn),
+                MIGRATIONS_BEFORE_CLEANUP,
+                "{who}: the migrations it had run"
+            );
             contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP)
         };
         let mine = &facts[who];
@@ -452,7 +500,17 @@ fn a_database_from_before_the_cleanup_opens_with_all_it_held() {
 fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<String>>) {
     let conn = open_raw(path);
     assert_eq!(version(&conn), MIGRATIONS.len() as i64, "{who}");
-    let after = contents(&conn);
+    let after = contents_but(&conn, COLUMNS_ADDED_SINCE);
+    for (table, column) in COLUMNS_ADDED_SINCE {
+        let filled: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{column}\" IS NOT NULL"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(filled, 0, "{who}: {table}.{column} was to start empty");
+    }
     for (table, rows) in before {
         if DROPPED_BY_CLEANUP.contains(&table.as_str()) {
             assert!(!after.contains_key(table), "{who}: {table} was to go");
