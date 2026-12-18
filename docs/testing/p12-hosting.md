@@ -2112,3 +2112,74 @@ Part 1's marks, as each case reports them (part 1's world judges them, not this 
 Other figures:
 - **The whole catalogue at the end:** files held by no subscriber, capped 34 as is, 53 with the troll and 7 with the outage; uncapped 38, 56 and 9 (2026-12-12: 34, 56 and 9). With the troll, his 20 are among them. Every one was still on its author's node. Keeping files for good is the preservation stage's (9b).
 - **Room:** wanted files found room every time, in every case, and no subscription fell behind.
+
+### Short waits in the last runs (2026-12-18)
+
+A short wait: while a new post's file is known to exist, from checked bytes of a fetch that then stopped, a peer's "not held" waits 15 minutes instead of 2 hours, 3 times at most ([Doc 43](../43-p12-community-distribution-as-built.md#waits-after-a-failed-ask)). Until the capped runs at scale, none had begun in any run, and the cleanup removes them only if none began in the run at 1,000 or in part 8's final fault runs ([the criterion](../43-p12-community-distribution-as-built.md#what-settles-each-conditional-removal), written 2026-12-16). Read from each run's own report:
+
+| Runs, from the scaling series on | Short waits begun |
+| --- | --- |
+| Uncapped, at 50 to 250 subscribers, part 8's final cases included | None |
+| Capped, at 50 and 100, part 8's final cases and [the trial with 32 MiB files](#the-trial-with-32-mib-files-2026-12-18) included | None |
+| Capped, at 250: seven runs | 1, 1 and 2 in the three runs as built, on seeds 7, 11 and 13. None with the author's help (three runs), and none on seed 7 after [a newcomer's way in](#a-newcomers-way-in-checked-at-250-2026-12-16-and-17) |
+| Capped, at 1,000 | 488: none on days 0 and 1, 400 on day 2, 85 on day 3, 3 on day 4, none on day 5 |
+
+**At 1,000 they follow transfers that stopped partway.** On day 2, when 700 subscribers joined, 509 transfers stopped and left a part behind, and nodes counted 233 sources as evidence that a file exists. On days 3 and 4 it was 98 and 3 parts, and 69 and 1 sources. On day 5 no transfer stopped partway and no short wait began. That's where they were designed to begin: many nodes fetching a new file at once, under an upload cap.
+
+**What they did isn't recorded.** A run counts the short waits begun. It doesn't count whether the earlier question that followed brought the file sooner. No file's own wait was ended by evidence on any day.
+
+**The decision (the maintainer, 2026-12-18): short waits stay in the node,** as the criterion reads and as built. The results above that say none began were right for their runs and stay as written.
+
+### The trial with 32 MiB files (2026-12-18)
+
+The one trial of larger media that [ADR 0047's amendment of 2026-12-13](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner) asks for (part 6). A 32 MiB file takes about 13 seconds to send at 20 Mbit/s, against 1.7 seconds for the 4 MiB files of every other capped run. The question: does a new post still spread when one copy holds a node's upload that long?
+
+Part 8's world as is, as the scaling series ran it at 50: 50 subscribers, 5 days, seed 7, run E's clock, every node online, no per-file limit, the node's defaults. Two runs, one after the other: every node's upload capped at 20 Mbit/s, then no cap, both with files of 32 MiB. Beside them, the scaling series' two runs at 50 on the same seed.
+
+- **Two builds.** The trial ran on main at b4a9838, the build of the last run at 1,000. The scaling series ran on 9095c1d. Between them: [a newcomer's way in](#a-newcomers-way-in-checked-at-250-2026-12-16-and-17), and the measure of verified work and membership. Nothing else a node does changed.
+- **The room grows with the files,** as the amendment set: a subscriber's community budget holds about 40 files at any size. That's 1,281 MB here, 161 MB at 4 MiB and 11 MB at 256 KiB. So the trial shows large files moving. It doesn't show large files in a small budget. A node's own default is 10 GiB for all its communities.
+- **Both runs exited cleanly,** neither was stopped for disk, and the kernel log shows no crash. The capped run took 9 hours 33 minutes and the uncapped one 38 minutes.
+
+**It works.** With 32 MiB files under the cap, every new post from day 3 reached 95% of the subscribers within 6 hours (69 of 69, the lowest at 98%). Half the subscribers held a post within 9 minutes, and 95% within 9 to 12. No fetch timed out, no transfer stopped partway, and no file was lost. What it costs is failed asks: about twice as many as at 4 MiB, every one of them a busy answer, and still far under the bound.
+
+| | 256 KiB, no cap | 4 MiB, capped | 32 MiB, no cap | 32 MiB, capped |
+| --- | --- | --- | --- | --- |
+| New posts from day 3 at 95% within 6 hours | 69 of 69 | 69 of 69 | 69 of 69 | 69 of 69 |
+| Minutes to half the subscribers, Alice's posts: median and 90th | 3 and 5 | 6 and 6 | 3 and 6 | 9 and 9 |
+| Minutes to 95%, Alice's posts and the other authors' alike | 6 and 9 | 9 and 9 | 6 and 9 | 9 and 12 |
+| Failed asks a subscriber a day, days 1–4 (the bound: 1,100) | 0–2 | 17–20 | 1–2 | 31–36 |
+| Requests refused after waiting for a place: every node / Alice's | 0 / 0 | 3,147 / 1,861 | 16 / 7 | 6,653 / 2,816 |
+| Requests that waited and got a place | 29 | 1,825 | 3,466 | 0 |
+| Alice's part of the file bytes, days 1–4 | 24–27% | 14–17% | 26–27% | 10–12% |
+| Alice's whole copies a day, days 1–4 | 494–563 | 306–361 | 550–579 | 218–255 |
+| Alice's part of her posts' first-half-hour copies | 51% | 32% | 53% | 23% |
+| Alice's upload a day (MiB), days 1–4 | 127–149 | 1,238–1,448 | 17,604–18,533 | 6,991–8,164 |
+| The community's file bytes a day (MiB), days 1–4 | 510–539 | 8,564–8,780 | 68,128–69,312 | 69,184–70,624 |
+| The top 1% of subscribers' part of the file bytes, day 4 (the mark allows 10%) | 7.0% | 6.1% | 7.3% | 4.3% |
+| Pulls timed out | 0 | 2 | 29 | 0 |
+| Files no subscriber held at the end, all whole at their author's node | 30 | 29 | 27 | 27 |
+| CPU a node's round (ms) | 33 | 57 | 106 | 124 |
+| A node's longest round (seconds, of its 3 minutes) | 4 | 19 | 15 | 64 |
+
+In all four runs, all 50 newcomers found 3 peers within a day, and no sampled fetch from outside the community failed.
+
+**Confirmed by the runs.**
+
+1. **A new post spreads as far, a few minutes later.** Under the cap, half the subscribers hold a 32 MiB file after 9 minutes, against 6 for a 4 MiB one. The slowest tenth of posts reach 95% in 12 minutes, against 9. Six hours on, every post stood at 98% or more in all four runs.
+2. **A request that waits for a place no longer gets one.** A node keeps a request waiting 10 seconds for a place before it answers busy. At 4 MiB a copy is done in under 2 seconds, and 1,825 waiting requests got a place, after 6 seconds on average. At 32 MiB a copy takes 13 seconds or more, and none did. Every request past the strangers' half of a node's places was refused: 6,653, against 3,147.
+3. **So failed asks about double, and stay small.** 31 to 36 a subscriber a day, against 17 to 20. Nearly all were busy answers for new posts' files: 1,430 to 1,580 a day in the whole community, against 760 to 870. The asking node then waits its 3 minutes for that peer and takes the file from another holder. The rest were "not held" answers for files owners opened, 16 to 223 a day against 13 to 125. The 3 to 13 files a day whose fetch found no sender at all came within 20 minutes of that.
+4. **Alice's node carries less of it, not more.** Under the cap her node sent 218 to 255 whole copies a day at 32 MiB, against 306 to 361 at 4 MiB. Her part of the file bytes fell from 14–17% to 10–12%, and of a post's first half hour from 32% to 23%. Her node turned away more of the requests that waited, 2,816 against 1,861, and announced holders sent more files, 7,462 against 6,620. That reads as her places staying taken longer in a post's first minutes, so more subscribers take the file from one another. It's read from the counts, not traced. The founder's mark is still missed: 11.1% and 10.1% of the file bytes on days 3 and 4, and 11.8% and 10.7% of the records.
+5. **Without a cap, the size changes nothing but the bytes.** 32 MiB files spread as 256 KiB ones do: the same minutes, 1 to 2 failed asks a day, and Alice's part at 26 to 27%. That's the control: what differs above is the cap's doing with the size, not the size's alone.
+6. **Nothing was left half done.** No fetch timed out or stopped partway in either run, so no evidence was counted and no short wait began. Under the cap, the upload let out all it could during every refusal.
+7. **What large media moves.** 50 subscribers took in about 68 GiB a day between them, 1.4 GiB each, and let as much go again: 1,940 to 1,960 copies a day for room from day 2, as at 4 MiB. The room turns over about once a day at any size, because here it's sized in files.
+
+**Reported, not judged: membership.** The build measures stage 5's verified work. In both runs every one of the 45 subscribers besides the 6 founding members was a recognized member by the end, half of them within 71 hours of joining under the cap and 77 without. In the run at 1,000, one subscriber was. This is a small community where every node serves nearly every other. It goes with the first vouchers into stage 5.6.
+
+**Not verified, or the simulator's own.**
+
+- **The 29 pulls timed out without a cap,** of 344,567. With no cap the simulator moves a day's 67 GiB through one machine's disk in about 8 minutes, and a pull's connection took up to 1.8 seconds against the simulator's 1-second wait. The host's load is suspected, not verified. Under the cap none timed out.
+- **A node's round reached 64 seconds under the cap,** of the 3 minutes between rounds, against 19 at 4 MiB. Rounds still ended in time. With larger files or a slower upload they wouldn't: this trial doesn't show media past 32 MiB at 20 Mbit/s.
+- **"Mean home on disk" in a run's own report is Alice's home alone at 50 subscribers:** the harness measures one home in every 100, starting with hers. It reads 5,833 MiB here, which is her 181 originals. The disk's own count is the measure: the capped run peaked at 78 GB, about what 50 budgets of 1,281 MB and the originals come to. Uncapped it peaked at 132 GB: a copy let go leaves the disk within 10 minutes of real time, which is more than a day of that run's clock.
+- **One seed, one size of community.** The trial is bounded, as asked: it isn't repeated at 100 or 250, where the capped runs at 4 MiB showed posts slowing.
+
+No mark changes. The founder's share is missed in both runs, as in every run since holders announce.
