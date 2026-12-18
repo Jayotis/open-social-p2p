@@ -2383,7 +2383,13 @@ impl Db {
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves SQLite itself consistent, so keep going.
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+        let lock = || self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        if self.events.on() {
+            // Part 5's database time leaves a work call's wait out.
+            crate::standing_events::waiting_for(lock)
+        } else {
+            lock()
+        }
     }
 
     // ---- objects ----

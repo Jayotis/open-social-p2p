@@ -94,7 +94,7 @@ use std::{
 use anyhow::{Context, Result};
 use osp_node::{
     Node,
-    community::{CommunityDiag, Logged, WorkTables},
+    community::{CommunityDiag, Logged, WorkDbTime, WorkTables},
 };
 use osp_proto::{
     ObjectId, Payload,
@@ -374,6 +374,11 @@ pub struct DayLine {
     /// the harness recorded them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<Kept>,
+    /// Part 5's database time: what the node's writes to its work tables
+    /// took that day, in wall time, taken at the day's end and before the
+    /// node stops. Not in files from before the harness recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_db: Option<WorkDbTime>,
 }
 
 /// What a node keeps beside its live records' bytes (part 11), and its

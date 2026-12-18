@@ -53,7 +53,8 @@ async fn a_small_part_1_keeps_complete_logs() {
     let displaced = &displaced[..displaced.find("\n## ").unwrap_or(displaced.len())];
     assert!(displaced.contains("Mark 0: 0, met."), "{displaced}");
     assert!(
-        report.contains("### The work table, the vouchers kept for others, and the database"),
+        report.contains("### The work table, the vouchers kept for others, and the database")
+            && report.contains("### Database time noting and settling work (part 5)"),
         "{report}"
     );
 
@@ -95,6 +96,14 @@ async fn a_small_part_1_keeps_complete_logs() {
             n.name
         );
         assert!(kept.work.subjects <= kept.work.rows, "{}: {kept:?}", n.name);
+        // Part 5's database time: every node that ran rounds settled work,
+        // asking for its waiting work each round.
+        let time = days[0].work_db.expect("the harness took its database time");
+        assert!(
+            days[0].rounds == 0 || time.settling.calls > 0,
+            "{}: {time:?}",
+            n.name
+        );
         let held: usize = days[0].kinds.values().map(|h| h.records).sum();
         assert!(
             held >= days[0].scope_records,

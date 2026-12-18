@@ -18,8 +18,8 @@ use std::path::Path;
 
 use osp_node::community::StandingEvent;
 use osp_sim::standing::{
-    CopyMeta, Happened, NodeInfo, RoundLine, ScheduleLine, check_stream, part1, read_events,
-    read_lines,
+    CopyMeta, DayLine, Happened, NodeInfo, RoundLine, ScheduleLine, check_stream, part1,
+    read_events, read_lines,
 };
 
 const DAY_MS: i64 = 86_400_000;
@@ -216,6 +216,32 @@ async fn a_world_copied() {
             }
         }
         assert_eq!(logged, node_rounds, "{name}");
+        // Part 5's database time, in each node's day lines: with questions
+        // off nothing settles, and with them on every node running rounds
+        // does.
+        for n in &copied_nodes {
+            let days: Vec<DayLine> = read_lines(
+                &copy
+                    .join("nodes")
+                    .join(n.name.to_lowercase())
+                    .join("days.jsonl"),
+            )
+            .unwrap();
+            assert!(!days.is_empty(), "{name}: {}", n.name);
+            for d in &days {
+                let time = d.work_db.expect("the harness took its database time");
+                if ask_workers {
+                    assert!(
+                        d.rounds == 0 || time.settling.calls > 0,
+                        "{name}: {} on day {}: {time:?}",
+                        n.name,
+                        d.day
+                    );
+                } else {
+                    assert_eq!(time.settling.calls, 0, "{name}: {}", n.name);
+                }
+            }
+        }
         let schedule: Vec<ScheduleLine> = read_lines(&copy.join("schedule.jsonl")).unwrap();
         assert_eq!(schedule.len(), 2 * 480, "{name}");
 

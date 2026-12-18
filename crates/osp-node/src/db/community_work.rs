@@ -35,7 +35,7 @@ use osp_proto::{
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Db, community_vouching::MAX_WORK_SUBJECTS, now_ms};
-use crate::standing_events::{Batch, Noted, Removal, StandingEvent};
+use crate::standing_events::{Batch, Noted, Removal, StandingEvent, WorkCall};
 
 /// Author sets kept for one waiting endpoint, community and day. More can
 /// only miss a day, never credit a wrong one.
@@ -459,6 +459,7 @@ impl Db {
         if authors.is_empty() {
             return Ok(());
         }
+        let _timer = self.standing_log().time_work(WorkCall::Noting);
         let held = self.held_assignment(community, endpoint, day)?;
         let mut log = self.standing_log().batch();
         let conn = self.conn();
@@ -627,6 +628,7 @@ impl Db {
     /// first. Those whose day is 2 days past go first, uncredited, and how
     /// many did is returned with them.
     pub(crate) fn work_to_ask(&self, now: i64, limit: usize) -> Result<(Vec<Waiting>, usize)> {
+        let _timer = self.standing_log().time_work(WorkCall::Settling);
         let mut log = self.standing_log().batch();
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -732,6 +734,7 @@ impl Db {
     /// Notes that `w` was asked at `now`, so it isn't asked again for an
     /// hour, whatever the answer.
     pub(crate) fn work_asked(&self, w: &Waiting, now: i64) -> Result<()> {
+        let _timer = self.standing_log().time_work(WorkCall::Settling);
         self.conn().execute(
             "INSERT INTO community_work_asks (community, endpoint, day, asked_ms)
              VALUES (?1, ?2, ?3, ?4)
@@ -754,6 +757,7 @@ impl Db {
         answered: &Answered,
         now: i64,
     ) -> Result<Taken> {
+        let _timer = self.standing_log().time_work(WorkCall::Settling);
         let held = self.held_assignment(&w.community, &w.endpoint, w.day)?;
         let mut log = self.standing_log().batch();
         let conn = self.conn();
@@ -839,6 +843,7 @@ impl Db {
         endpoint: &EndpointId,
         now: i64,
     ) -> Result<()> {
+        let _timer = self.standing_log().time_work(WorkCall::Settling);
         let mut log = self.standing_log().batch();
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
