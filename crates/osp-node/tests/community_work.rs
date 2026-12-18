@@ -176,6 +176,18 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
         .db_bytes(&["community_walk", "community_deps"])
         .unwrap();
     assert!(0 < vouchers && vouchers < all, "{vouchers} of {all}");
+    // Its writes to the work tables, timed with the log on (part 5's
+    // database time): Kim's work noted each day, and her assignments asked
+    // for and taken.
+    let time = alices_node.take_work_db_time();
+    assert!(
+        time.noting.calls >= 3 && time.settling.calls >= 3,
+        "{time:?}"
+    );
+    assert!(
+        time.noting.most_us <= time.noting.us && time.settling.most_us <= time.settling.us,
+        "{time:?}"
+    );
 
     // The log, from asking to the voucher.
     let kims_endpoint = media(&kim).await;

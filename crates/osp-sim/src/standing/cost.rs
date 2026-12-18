@@ -5,8 +5,8 @@
 //! Part 11 reads its measures from part 1's two communities: the pairs of
 //! an issuer and a member with a counted voucher, what the vouchers take on
 //! each node, and how much of the credited work was only membership
-//! records. Part 5's counts of `worker` questions come from each node's day
-//! lines.
+//! records. Part 5's counts of `worker` questions and its database time
+//! come from each node's day lines.
 //!
 //! Part 11's work table, the vouchers kept only as another's basis and
 //! the database with its indexes come from what the harness read at each
@@ -92,6 +92,87 @@ pub fn cost(out: &mut String, x: &Inputs, quota_mb: &[u64]) {
     kept(out, x);
     membership_work(out, x);
     questions(out, x);
+    db_time(out, x);
+}
+
+/// Part 5's database time: what each node's writes to its work tables took
+/// a day, from its day lines.
+fn db_time(out: &mut String, x: &Inputs) {
+    let _ = writeln!(out, "### Database time noting and settling work (part 5)\n");
+    let _ = writeln!(
+        out,
+        "Each call writing a node's work tables, timed in wall time from its start to its end, less its waits for the node's database while another of the node's tasks held it: its own processing. The waits are given apart, as contention. Noting an item of work as it comes, and settling, everything after it (choosing the waiting work to ask about, which expires what waited too long; noting it asked; taking an answer; a penalty for bad data). Summed by node and day. Wall times are this machine's, with every node of the world in one process.\n"
+    );
+    if !x.days.values().flatten().any(|l| l.work_db.is_some()) {
+        let _ = writeln!(
+            out,
+            "These files were written before the harness recorded it, so it isn't given.\n"
+        );
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "| Community | Node-days | Noting and settling a node-day, ms: median | Max | Node, day | Noting: median | Max | Settling: median | Max | Calls a node-day, noting: median | Settling: median | The longest call, ms | Waits for the database a node-day, ms: median | Max |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let ms = |us: u64| us as f64 / 1000.0;
+    for name in x.communities {
+        let (mut both, mut noting, mut settling) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut noting_calls, mut settling_calls) = (Vec::new(), Vec::new());
+        let mut waited = Vec::new();
+        let mut most: Option<(u64, &str, i64)> = None;
+        let mut longest = 0u64;
+        for n in x.of(name) {
+            let node = &x.nodes[n];
+            for l in x.days.get(&node.name).into_iter().flatten() {
+                let Some(t) = l.work_db else {
+                    continue;
+                };
+                let sum = t.noting.us.saturating_add(t.settling.us);
+                both.push(ms(sum));
+                noting.push(ms(t.noting.us));
+                settling.push(ms(t.settling.us));
+                noting_calls.push(t.noting.calls as f64);
+                settling_calls.push(t.settling.calls as f64);
+                waited.push(ms(t.noting.waited_us.saturating_add(t.settling.waited_us)));
+                if most.is_none_or(|m| sum > m.0) {
+                    most = Some((sum, node.name.as_str(), l.day));
+                }
+                longest = longest.max(t.noting.most_us).max(t.settling.most_us);
+            }
+        }
+        for v in [
+            &mut both,
+            &mut noting,
+            &mut settling,
+            &mut noting_calls,
+            &mut settling_calls,
+            &mut waited,
+        ] {
+            v.sort_by(f64::total_cmp);
+        }
+        let at = most.map_or_else(|| "–".into(), |(_, node, day)| format!("{node}, day {day}"));
+        let _ = writeln!(
+            out,
+            "| {name} | {} | {} | {} | {at} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {} |",
+            both.len(),
+            show(quantile(&both, 0.5)),
+            show(both.last().copied()),
+            show(quantile(&noting, 0.5)),
+            show(noting.last().copied()),
+            show(quantile(&settling, 0.5)),
+            show(settling.last().copied()),
+            show(quantile(&noting_calls, 0.5)),
+            show(quantile(&settling_calls, 0.5)),
+            ms(longest),
+            show(quantile(&waited, 0.5)),
+            show(waited.last().copied())
+        );
+    }
+    out.push('\n');
 }
 
 /// Part 11's work table at its highest, the vouchers kept only as

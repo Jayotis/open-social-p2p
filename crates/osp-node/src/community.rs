@@ -37,7 +37,7 @@ pub use crate::db::scarcity::{ClosedWhy, EligibleWhy, FileState};
 pub use crate::scarcity::{FetchWhy, LackedSeen, Scarcity};
 use crate::standing_events::RoundRecord;
 pub use crate::standing_events::{
-    CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs,
+    CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed, WorkDbTime,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
@@ -3226,6 +3226,13 @@ impl Node {
     /// `SimSettings::record_standing_events` (ADR 0048 §5.6). For `osp-sim`.
     pub fn take_standing_events(&self) -> Vec<Logged> {
         self.core.db.standing_log().take()
+    }
+
+    /// The time this node's writes to its work tables took since the last
+    /// call, with `SimSettings::record_standing_events` (part 5's database
+    /// time). For `osp-sim`.
+    pub fn take_work_db_time(&self) -> WorkDbTime {
+        self.core.db.standing_log().take_work_time()
     }
 
     /// The community decisions recorded since the last call, with

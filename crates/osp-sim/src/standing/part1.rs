@@ -1651,6 +1651,14 @@ impl World {
                 household,
                 ..
             } = m;
+            // Part 5's database time so far today: the node's count of it
+            // goes with it.
+            today.work_db = Some(
+                today
+                    .work_db
+                    .unwrap_or_default()
+                    .and(peer.node.take_work_db_time()),
+            );
             let (p, last) = peer
                 .park()
                 .await
@@ -2277,6 +2285,12 @@ impl World {
             lies: shared && self.liar.is_some(),
             ..Own::default()
         };
+        today.work_db = Some(
+            today
+                .work_db
+                .unwrap_or_default()
+                .and(peer.node.take_work_db_time()),
+        );
         let (peer, last) = peer
             .restart(self.settings_for(own))
             .await
@@ -3696,6 +3710,12 @@ impl World {
                 }
             }
             let diag = node.community_diag();
+            let work_db = m
+                .today
+                .work_db
+                .take()
+                .unwrap_or_default()
+                .and(node.take_work_db_time());
             let mut kept = m.today.kept.take().unwrap_or_default();
             let tables = node.community_work_tables(&id)?;
             kept.work = highest(kept.work, tables);
@@ -3717,6 +3737,7 @@ impl World {
                 room,
                 carried,
                 kept: Some(kept),
+                work_db: Some(work_db),
                 diag: diag.since(&m.diag_at),
                 disk_bytes: dir_bytes(&m.peer.home),
                 ..std::mem::take(&mut m.today)
