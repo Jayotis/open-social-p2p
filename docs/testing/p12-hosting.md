@@ -2183,3 +2183,64 @@ In all four runs, all 50 newcomers found 3 peers within a day, and no sampled fe
 - **One seed, one size of community.** The trial is bounded, as asked: it isn't repeated at 100 or 250, where the capped runs at 4 MiB showed posts slowing.
 
 No mark changes. The founder's share is missed in both runs, as in every run since holders announce.
+
+### Stage 4.6 accepted (2026-12-18)
+
+The maintainer accepted stage 4.6 on 2026-12-18, with six named exceptions and a list of what is still owed. Every mark stays as it was written. A mark that was missed stays missed, one that was deferred stays deferred, and one that was inconclusive stays inconclusive: acceptance changes none of them. It doesn't waive the corrections approved before it, and it doesn't waive what the public alpha still requires.
+
+**What acceptance rests on.** Ordinary distribution works at every size run, 50 to 1,000 subscribers, with every node's upload capped at 20 Mbit/s and without:
+
+| What a subscriber cares about | [The last run at 1,000](#the-last-run-at-1000-subscribers-2026-12-17), capped |
+| --- | --- |
+| Do new posts arrive? | 57 of 59 posts from day 3 were held by 95% within 6 hours. The 2 others passed 95% in their first hour and were then let go by subscribers who had just joined. All 39 posts of days 4 and 5 made it |
+| Is anything lost? | No. Each of 120 files had 3 reachable subscriber copies at every hour's end, and all 1,385 sampled fetches from outside worked |
+| Do records keep up? | Yes. No subscription was behind in any hour |
+| Is the load shared? | Yes. The top 1% of subscribers sent 4.3 to 5.4% of the file bytes a day, against 10% allowed |
+| Is the network noisy? | No. At most 34 failed asks a subscriber a day, against a bound of 1,100 |
+| Can newcomers join in? | 994 of 1,000 had 3 peers within a day, and all 1,000 served a record or a file to someone |
+| Does the author's node carry it? | More than the marks allow: 12 to 16% of the file bytes, and her upload grew 5.25 times while the community's grew 2.26 times |
+
+At 50, 100 and 250 subscribers, every new post from day 3 reached 95% within 6 hours in 22 of 23 runs, and no file was lost in any ([the scaling series](#the-scaling-series-50-100-and-250-subscribers-2026-12-15), [two more seeds at 250](#the-authors-help-on-two-more-seeds-at-250-2026-12-16-and-17), [a newcomer's way in](#a-newcomers-way-in-checked-at-250-2026-12-16-and-17)).
+
+**What acceptance doesn't mean:** that the founder's marks are met, or that the fault scenarios of parts 3, 5 and 7 are validated. They aren't.
+
+#### The six named exceptions
+
+Each mark stays as written and stays missed. An exception says why acceptance went ahead anyway.
+
+1. **The founder's two marks (part 1).** As written: at most 10% of the file bytes subscribers receive come from Alice's node from day 3, and her upload on day 5 is at most twice day 1's.
+   - *Result:* 11.7 to 16.4% and 5.25 times at 1,000, capped. Missed in every run since holders announce: 11 to 27% at 50 to 250, and in all six of part 8's final cases.
+   - *Cause, in part:* 46% of her copies go out in a post's first hour, when her node is its only holder. From day 4, nearly all the rest went to nodes whose own peers held the file but which knew no holder other than her ([the questions on the run](#questions-on-the-last-run-at-1000-from-its-saved-results-2026-12-17)).
+   - *Correction:* before the author's node, a node asks a few established peers about a file its owner opened. Its effect is measured in the cleanup's validation at 100 and 250 subscribers, as counted downloads. No new run at 1,000.
+   - *Not established:* why her part stops falling between 100 and 250 subscribers.
+2. **Two late posts at 1,000 (part 1, new posts reach subscribers).** 57 of 59. Both posts passed 95% within their first hour and stood at 88.8% and 94.8% at the sixth: subscribers who had joined in the hours before let them go while taking in 40 files each at the median. A named storage-turnover exception (the maintainer, 2026-12-17), with no change to what's kept or let go. Under the same mark: one run at 250, capped, held 57 of 68 posts in time. It wasn't traced, and the 7 other runs at 250 on those seeds met the mark.
+3. **Six newcomers short of peers at 1,000 (part 1, newcomers find peers).** 994 of 1,000 had 3 peers within 24 hours. After the correction of 2026-12-16, all 250 of 250 did in both runs at 250. A node test shows one way the rules add up to it: the contact's first try fails, and the newcomer has one peer for about 36 hours. Each rule works as written, so it's a limitation of the design and not a defect found. Not established: two of the six were nobody's peer 76 hours on. Such a newcomer still gets every post, through her contact.
+4. **Other authors delayed during Alice's outage (part 8).** Capped, the 90th percentile was 30 minutes against 24 allowed. Uncapped the mark is met, with 4 posts taking 30 to 90 minutes ([part 8's final results](#part-8s-final-results-2026-12-17-and-18)).
+   - *Cause:* what picked a file to fetch counted any peer as a possible source, while its fetch offered only known holders and the author's node. With Alice away, a node picked files of hers nobody was known to hold, found no source, and picked them again the next round, so other authors' new posts waited for its places. Confirmed in the code and in each hour's counts. Not reproduced failing in a test.
+   - *Correction:* a file is picked only when its fetch would have a source. A node test shows the passed-over files leaving their places to a post that has one. No measured run was added, so the mark stays missed capped.
+5. **One seed where the marks ask for two.** As written: "A part that misses a mark runs once more on a second seed." The run at 1,000, part 8's final cases, and parts 3, 5 and 7 each ran once. For ordinary distribution only, part 8's world with no fault ran on three seeds at 50 to 250.
+6. **An active author's original was lost once (the worlds of parts 3, 5 and 7).** The rule: an active author's original never goes through ordinary turnover. In the run with founders away, one post's file was held by no node at the end, its author's included.
+   - *Cause:* a file imported to post wasn't its owner's own until the note was written. Two ways into that gap are reproduced in node tests. Which acted in the runs is read from their files, not proven.
+   - *Correction:* a file imported to post is its owner's from the import.
+
+#### Outstanding: not passed, and not exceptions
+
+Recorded apart from the marks met. Each is still owed.
+
+| What | Owed by |
+| --- | --- |
+| [Parts 3, 5 and 7](#parts-3-5-and-7-founders-gone-subscribers-telling-lies-leaving-and-coming-back-2026-12-16-and-17), the fault scenarios: the introductions with founders gone, turnover's rule as amended, the liars' spread past day 6, a peer sending wrong bytes dropped within one piece, the 2 pulls after leaving, the 39 earlier posts not shown at first. Their validation is outstanding, not passed | A rerun once the harness is corrected. Not scheduled |
+| Part 2: 20 communities catching up at once, ordinary work not behind, response times | Before the alpha ([the dispositions](#the-maintainers-dispositions-2026-12-16)) |
+| Part 4: 60 posts at once. Part 9: a catalogue of 20,000 files | Deferred, no date. Each mark kept as not shown |
+| Part 6: 500 records an hour, more than one other subscriber's table, a first fill's question to a paused node | Not shown by the node tests ([what they show](#parts-2-4-6-and-9-what-the-node-tests-show-2026-12-16)) |
+| Keeping the old catalogue with founders gone (part 3's first mark) | Stage 9b, preservation |
+| Pulls timing out at 250 and 1,000 subscribers | The simulation host's load is suspected, not verified |
+| The route's small cost under an upload cap, about 2 failed asks a subscriber a day | An investigation put off |
+| Why most picks at 1,000 found no source with every node online | Not traced. The correction of exception 4 changes those picks, and the cleanup's validation counts them |
+
+#### What follows
+
+- **The corrections approved before acceptance** merge with the cleanup: holders of opened files asked before the author's node, the round's one time limit for those questions, a file picked only when its fetch would have a source, a file imported to post its owner's from the import, a subscription paused for room resuming once room returns, and the tag index made by the migrations.
+- **The cleanup** removes the design tried first, the author's help, hosting notifications, the per-file upload limit with a holder's own first spread, the old download route, and the two controls for comparisons. Short waits stay as built ([Doc 43](../43-p12-community-distribution-as-built.md#consolidation-decisions)).
+- **One bounded validation closes the cleanup:** worlds at 100 and 250 subscribers on the tagged code and on the code after, and the lab's real nodes. The run at 1,000 isn't repeated unless that validation shows a material regression.
+- **Membership, carried into stage 5.6.** In the run at 1,000, 13 of the 997 subscribers besides the founding members held a valid voucher at the end, and one was a member. In [the trial with 32 MiB files](#the-trial-with-32-mib-files-2026-12-18), at 50 subscribers, all 45 besides the 6 founding members were members by the end of both runs. Both go into [stage 5.6](p12-standing.md#whats-reported). Who may become a member doesn't change.

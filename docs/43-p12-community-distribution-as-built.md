@@ -2,7 +2,7 @@
 
 **Status:** The authoritative description of stage 4 as built, accepted as that by the maintainer on 2026-12-16. A description, not a decision. It says how stage 4 of the [P12 build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) works in the code on main at 16a1214 (2026-12-16), in one place. The decisions behind it, in the order they were made, are in [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md); the runs that tested it are in [the hosting results](testing/p12-hosting.md). Neither is changed by this document. Where they say something different about what the code does today, this document is meant to be right, and is corrected when the code changes.
 
-Stage 4.6, the measured run, isn't accepted yet: [what's still open](#what-is-still-open) lists what waits on its last results. Stage 4.7, the app, isn't built: its requirements are in [Doc 44](44-p12-4-7-app-requirements.md).
+Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18, with six named exceptions: [what's still open](#what-is-still-open) lists them and what is still owed. Stage 4.7, the app, isn't built: its requirements are in [Doc 44](44-p12-4-7-app-requirements.md).
 
 ## In short
 
@@ -333,26 +333,29 @@ Stage 9b isn't committed to bringing any of it back: preservation's design is de
 
 ## What is still open
 
-As of 2026-12-17. None of it changes what's described above. Three kinds, kept apart: results still awaited, decisions on what the cleanup removes, and investigations put off that hold up neither.
+As of 2026-12-18. None of it changes what's described above. Three kinds, kept apart: what stage 4.6's acceptance left missed or owed, the decisions on what the cleanup removes, and investigations put off.
 
-### Results awaited, for stage 4.6's acceptance
+### Stage 4.6 accepted, and what it leaves owed
 
-- **Written up, all of it:** [the run at 1,000](testing/p12-hosting.md#the-last-run-at-1000-subscribers-2026-12-17), [parts 3, 5 and 7](testing/p12-hosting.md#parts-3-5-and-7-founders-gone-subscribers-telling-lies-leaving-and-coming-back-2026-12-16-and-17), [part 8's final fault results](testing/p12-hosting.md#part-8s-final-results-2026-12-17-and-18) and [the trial with 32 MiB files](testing/p12-hosting.md#the-trial-with-32-mib-files-2026-12-18). What's left is the maintainer's decision on acceptance.
+- **Accepted by the maintainer on 2026-12-18,** with six named exceptions and a list of what's outstanding ([the acceptance](testing/p12-hosting.md#stage-46-accepted-2026-12-18)). Every mark stays as written: one missed stays missed, one deferred stays deferred, one inconclusive stays inconclusive. Acceptance doesn't waive the corrections approved before it, or what the alpha still requires.
+- **The six exceptions,** in a line each: the founder's two marks; two late posts at 1,000, through storage turnover; six newcomers short of peers at 1,000; other authors delayed during an author's outage, with upload capped; one seed where the marks ask for two; and an active author's original lost once in the fault worlds. Each has its result, its cause as far as it's established and its correction in the acceptance.
+- **Outstanding, not passed:** the fault scenarios of parts 3, 5 and 7, whose validation waits on a rerun that isn't scheduled; and the worlds of parts 2, 4 and 9 deferred below.
+- **What the results rest on:** [the run at 1,000](testing/p12-hosting.md#the-last-run-at-1000-subscribers-2026-12-17), [parts 3, 5 and 7](testing/p12-hosting.md#parts-3-5-and-7-founders-gone-subscribers-telling-lies-leaving-and-coming-back-2026-12-16-and-17), [part 8's final fault results](testing/p12-hosting.md#part-8s-final-results-2026-12-17-and-18) and [the trial with 32 MiB files](testing/p12-hosting.md#the-trial-with-32-mib-files-2026-12-18).
 - **Parts 2, 4, 6 and 9** are set against the node tests, with [the maintainer's dispositions](testing/p12-hosting.md#the-maintainers-dispositions-2026-12-16) of 2026-12-16: three short node tests asked for, and three worlds deferred (20 communities catching up at once, 60 posts at once, a catalogue of 20,000 files), each mark kept as not shown. Multi-community responsiveness and ordinary feed performance stay requirements before the alpha.
 - **The founder's mark,** as accepted and unchanged: "From day 3, at most 10% of the records and file bytes subscribers receive each day come from Alice's node." Both halves stand.
   - Records: in the runs at 1,000 of 2026-12-10 to 13, her records were at most 1.0% of what subscribers received. The comparison at 100 and the scaling series report file bytes only.
   - File bytes: missed in every run of that comparison and of the scaling series, at 11 to 27%. From 100 to 250 subscribers her upload grew as fast as the community's or faster, so the aim that her part falls as the community grows isn't met at 250.
   - The last run at 1,000: records 1.2 to 1.3%, file bytes 11.7 to 16.4% on days 3 to 5, still missed. After a post's first hour, her copies nearly all went to nodes whose own peers held the file but which knew no holder other than her. The maintainer asked for a targeted correction (2026-12-17): before the author's node, a node asks a few established peers about a file its owner opened ([the decisions](testing/p12-hosting.md#the-maintainers-decisions-2026-12-17)). The mark isn't rewritten.
 - **Newcomers short of peers.** After the correction of 2026-12-16, every newcomer found its peers in the two runs at 250, and 994 of 1,000 did in the run at 1,000. 5 of the 6 short had an introduction taken. A node test shows one way that happens by the rules: the contact's first try fails ([Peers](#peers)). No defect was found, so by the maintainer's decision of 2026-12-17 it's an outstanding limitation. The run's own cause isn't established.
-- **Decided on the run at 1,000** ([the maintainer, 2026-12-17](testing/p12-hosting.md#the-maintainers-decisions-2026-12-17)). The 2 late posts are a named exception, storage turnover, with no change to what's kept or let go. The first vouchers, 13 of 997, go into stage 5.6 and stage 6's review of participation. Acceptance waits on the final reports and the correction for the founder's mark.
+- **Decided on the run at 1,000** ([the maintainer, 2026-12-17](testing/p12-hosting.md#the-maintainers-decisions-2026-12-17)). The 2 late posts are a named exception, storage turnover, with no change to what's kept or let go. The first vouchers, 13 of 997, go into stage 5.6 and stage 6's review of participation, and with them the trial with 32 MiB files' membership results (the maintainer, 2026-12-18): who may become a member doesn't change. The correction for the founder's mark merged with the cleanup; its effect is read in the cleanup's validation.
 
 ### Consolidation decisions
 
-Stage 4.6 is to close with a smaller implementation, not another investigation. The maintainer's decisions of 2026-12-16 on what goes. Nothing is removed before the remaining results are reviewed and stage 4.6 is accepted.
+Stage 4.6 closes with a smaller implementation, not another investigation. The maintainer's decisions of 2026-12-16 on what goes, with those of 2026-12-17 and 18 on the conditional rows. Nothing was removed before the remaining results were reviewed and stage 4.6 was accepted, on 2026-12-18.
 
 | What | Decision | Waits on |
 | --- | --- | --- |
-| The [design tried first](#removed): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Stage 4.6's acceptance |
+| The [design tried first](#removed): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Settled: removed after the acceptance of 2026-12-18 |
 | The per-file upload limit, and a holder's own first spread | **Removed** (the maintainer, 2026-12-18). The run at 1,000 showed no need for a per-file limit ([below](#what-settles-each-conditional-removal)). The tests that used the limit only to make a node busy keep what they check, by a fault kept for tests ([above](#removed)). | Settled |
 | The controls for comparisons: holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | **Removed** (the maintainer, 2026-12-18; [above](#removed)), now that the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept. | Settled |
 | The author's help | **Removed** (the maintainer, 2026-12-17): "the predetermined retention criterion was not satisfied". It was to stay only for a meaningful operational benefit, one that justified what it adds in protocol, database, verification and privacy ([below](#what-settles-each-conditional-removal)). | Settled |
@@ -396,13 +399,13 @@ What the author's help adds, to be justified: two protocol messages, five tables
 
 **The old route, read on 2026-12-18: it goes.** The maintainer accepted stage 4.6 without asking for the route's cost to be traced first, so the row's second column doesn't apply. That cost stays an [investigation put off](#investigations-put-off).
 
-**The two controls, read on 2026-12-18: they go.** Their row waits on the run at 1,000's results being accepted, and the maintainer accepted them with stage 4.6. The comparisons they served are written up, and the code that made them is under the tag `archive/pre-consolidation`.
+**The two controls, read on 2026-12-18: they go.** Their row waited on the run at 1,000's results being accepted, and the maintainer accepted them with stage 4.6. The comparisons they served are written up, and the code that made them is under the tag `archive/pre-consolidation`.
 
 **Short waits, read on 2026-12-18: they stay.** The row's second column applies. In the run at 1,000, with upload capped, 488 began: 400 on the day 700 subscribers joined, 85 the day after, 3 the day after that. In the capped runs at 250, 1 or 2 began in three of seven. None began in part 8's six final cases, or in any uncapped run ([the counts](testing/p12-hosting.md#short-waits-in-the-last-runs-2026-12-18)). What they did wasn't counted: a run records that a short wait began, not whether the earlier question that followed brought the file sooner. The maintainer's decision, on that reading: keep them. Nothing about them changes, and no further run is made for them.
 
 ### Investigations put off
 
-Neither holds up acceptance or the cleanup.
+Neither held up acceptance, and neither holds up the cleanup.
 
 - **The route's small cost under an upload cap:** about 2 more failed asks a subscriber a day through viewing endpoints. Its cause isn't established. The old route went on 2026-12-18, so the two can't be run side by side any more: the comparison is [the saved runs](testing/p12-hosting.md) of 2026-12-14 and 15.
 - **Why the author's part stops falling between 100 and 250 subscribers.** The copies show that it does; why asking her node last doesn't spread a post's first half hour better isn't traced.
