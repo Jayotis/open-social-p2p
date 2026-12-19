@@ -1,6 +1,6 @@
 # Community distribution as built (P12 stage 4)
 
-**Status:** The authoritative description of stage 4 as built, accepted as that by the maintainer on 2026-12-16. A description, not a decision. It says how stage 4 of the [P12 build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) works in the code on main at 16a1214 (2026-12-16), in one place. The decisions behind it, in the order they were made, are in [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md); the runs that tested it are in [the hosting results](testing/p12-hosting.md). Neither is changed by this document. Where they say something different about what the code does today, this document is meant to be right, and is corrected when the code changes.
+**Status:** The authoritative description of stage 4 as built, accepted as that by the maintainer on 2026-12-16. A description, not a decision. It says how stage 4 of the [P12 build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) works in the code on main after the cleanup of 2026-12-18 (f7e1663), in one place. The decisions behind it, in the order they were made, are in [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md); the runs that tested it are in [the hosting results](testing/p12-hosting.md). Neither is changed by this document. Where they say something different about what the code does today, this document is meant to be right, and is corrected when the code changes.
 
 Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18, with six named exceptions: [what's still open](#what-is-still-open) lists them and what is still owed. Stage 4.7, the app, isn't built: its requirements are in [Doc 44](44-p12-4-7-app-requirements.md).
 
@@ -379,6 +379,22 @@ The plan is settled but for the conditional rows, and its scope isn't widened.
 - **Sizes are measured the same way at the tag and after the cleanup,** by one script: production code, tests, the simulator, database tables, protocol messages and experimental settings, each reported on its own.
 - **One bounded validation closes it:** a world at 100 subscribers and one at 250, on seeds already run on the tagged code, and the lab's real nodes. The run at 1,000 isn't repeated unless a material regression specifically calls for it.
   - It also validates the [questions about files the owner opened](#finding-a-source). It reads them from the downloads: of the opened files that came, how many and how many bytes their authors' nodes sent, and other subscribers' nodes, each node counting as the files come. The share isn't inferred from posts' ages. The tagged code didn't count this, so the validation reports the share as measured. Beside the tagged runs it compares the author's upload, and the opened files' failed asks and delays.
+
+**The cleanup as measured (2026-12-19).** Everything in the table above is merged, each removal as its own change with main's tests run after it. Migrations 1 to 88 are byte for byte those of the tag; the six new ones follow in order (three that drop the removed designs' tables, one that drops a column, one that adds a column for a subscription paused for room, and the tag index).
+
+| | At the tag | After the cleanup |
+| --- | --- | --- |
+| Production code, lines | 81,020 | 78,000 |
+| Test code, lines | 54,884 | 53,695 |
+| The simulator, lines | 50,830 | 47,000 |
+| Database tables (of them the communities') | 157 (59) | 148 (50) |
+| Database columns | 687 | 650 |
+| Community protocol requests | 11 | 9 |
+| The simulator's settings in the node (of them the communities') | 73 (24) | 57 (9) |
+| The node's release binary, bytes | 60,677,160 | 60,190,912 |
+| Main's tests, minutes of all jobs together (one run each) | 149 | 134 |
+
+A line counts if it isn't blank and isn't only a comment. The bounded validation at 100 and 250 subscribers is [in the hosting results](testing/p12-hosting.md#the-cleanups-validation-2026-12-19): distribution works as it did, at less cost in asking; membership comes a few hours later at both sizes, for a cause not established, which waits on the maintainer's reading. The lab's real nodes are updated after it.
 
 #### What settles each conditional removal
 
