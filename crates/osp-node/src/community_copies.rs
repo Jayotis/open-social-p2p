@@ -70,6 +70,9 @@ pub(crate) struct Room {
     pub(crate) records: Mutex<crate::community_budget::RecordRooms>,
     /// Communities catching up none of whose peers answered last round.
     pub(crate) unanswered: Mutex<BTreeSet<CommunityId>>,
+    /// Communities where a record of the owner's own found no room since
+    /// the budget or their limit last changed (Doc 44, R2).
+    pub(crate) own_refused: Mutex<BTreeSet<CommunityId>>,
     /// Community files being fetched now, and the most there have been at
     /// once.
     pub(crate) fetching: AtomicUsize,
@@ -85,6 +88,7 @@ impl Room {
             floor: AtomicU64::new(crate::health::LOW_DISK_BYTES),
             records: Mutex::new(Default::default()),
             unanswered: Mutex::new(BTreeSet::new()),
+            own_refused: Mutex::new(BTreeSet::new()),
             fetching: AtomicUsize::new(0),
             most_fetching: AtomicUsize::new(0),
         }
@@ -979,6 +983,11 @@ impl Core {
     pub(crate) async fn set_community_quota(&self, bytes: u64) -> Result<()> {
         let _one = self.pulling_communities.lock().await;
         self.community_room.quota.store(bytes, Ordering::Relaxed);
+        self.community_room
+            .own_refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.fit_community_room().await
     }
 }

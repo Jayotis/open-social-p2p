@@ -6,14 +6,14 @@ use crate::{
     connected::{self, Connection, Hop, How, Named, SideFrom},
     rpc::{
         ActivityEntry, ActivityPerson, ActivityWhat, AttachmentInfo, BackupInfo, BlockInfo,
-        BlockTarget, CarrierStatus, CatchUp, ClientRequest, ClientResponse, CommunitySubscription,
-        DeviceInfo, Direction, DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus,
-        FeedItem, FetchedFile, FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo,
-        IconChange, LikeInfo, NatKind, PeerCounts, PeerInfo, PeerRecord, PersonInfo, ProfileInfo,
-        ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy,
-        SentReplyInfo, SentStatus, SharedStatus, SideInfo, StatusInfo, StorageInfo,
-        SubscriptionState, TorStatus, TrustInfo, Upload, UploadId, UploadStatus, VoucherInfo,
-        WriterOffer, WriterSuggestion,
+        BlockTarget, CarrierStatus, CatchUp, ClientRequest, ClientResponse, CommunityBudgetInfo,
+        CommunitySubscription, DeviceInfo, Direction, DirectoryStatus, DismissedGroup,
+        EmergingGroup, EndpointsStatus, FeedItem, FetchedFile, FollowInfo, FollowerInfo,
+        GroupAnswer, HideException, HideListInfo, IconChange, LikeInfo, NatKind, PeerCounts,
+        PeerInfo, PeerRecord, PersonInfo, ProfileInfo, ProfileItemKind, Reached, ReplierChoice,
+        ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo, SentStatus, SharedStatus,
+        SideInfo, StatusInfo, StorageInfo, SubscriptionCondition, SubscriptionState, TorStatus,
+        TrustInfo, Upload, UploadId, UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
     },
     share::{CardPoint, ShareCard},
     social::ReplyPolicy,
@@ -313,6 +313,9 @@ fn subscription(state: SubscriptionState, catch_up: Option<CatchUp>) -> Communit
         limit_mb: Some(100),
         files: 4,
         problems: vec!["no peers".into()],
+        conditions: vec![SubscriptionCondition::RecordsNeedRoom],
+        name: Some("Gardeners".into()),
+        recognized_member: true,
     }
 }
 
@@ -349,6 +352,11 @@ fn requests() -> Vec<Sample> {
             &Q::CommunityUnsubscribe { community: c },
         ),
         sent("App CommunitySubscriptions", &Q::CommunitySubscriptions),
+        sent("App CommunityBudget", &Q::CommunityBudget),
+        sent(
+            "App SetCommunityBudget",
+            &Q::SetCommunityBudget { mb: 2_048 },
+        ),
         sent(
             "App CommunityLimit",
             &Q::CommunityLimit {
@@ -887,6 +895,14 @@ fn answers() -> Vec<Sample> {
                     subscription(SubscriptionState::Active, Some(CatchUp::OutOfDate)),
                 ],
             },
+        ),
+        sent(
+            "App answer CommunityBudget",
+            &A::CommunityBudget(CommunityBudgetInfo {
+                budget_mb: 2_048,
+                counted_bytes: 5_000,
+                under_floor: true,
+            }),
         ),
         sent(
             "App answer WriterOffers",
@@ -1700,6 +1716,19 @@ fn answers() -> Vec<Sample> {
     out.extend(values(
         "Reached",
         [Reached::Direct, Reached::Relay, Reached::Tor],
+    ));
+    out.extend(values(
+        "SubscriptionCondition",
+        [
+            SubscriptionCondition::RecordsNeedRoom,
+            SubscriptionCondition::OutOfDate,
+            SubscriptionCondition::WantsRoom,
+            SubscriptionCondition::RecentHistoryOnly,
+            SubscriptionCondition::OwnPostNoRoom,
+            SubscriptionCondition::DiskNearlyFull,
+            SubscriptionCondition::EarlierLeavingUnsettled,
+            SubscriptionCondition::MembershipRecordsNotBack,
+        ],
     ));
     out
 }

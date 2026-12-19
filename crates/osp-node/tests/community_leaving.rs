@@ -20,7 +20,7 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityResponse, FixtureFounding, FixtureNote},
-    rpc::{ClientRequest, ClientResponse},
+    rpc::{ClientRequest, ClientResponse, CommunitySubscription},
     standing::MembershipWithdrawal,
 };
 
@@ -93,6 +93,17 @@ fn withdrawals(node: &Node, community: &CommunityId) -> Vec<PublicKey> {
         .collect()
 }
 
+/// `community`'s subscription as the owner's request gives it.
+async fn owner_view(node: &Node, community: &CommunityId) -> CommunitySubscription {
+    match node.handle(ClientRequest::CommunitySubscriptions).await {
+        ClientResponse::Subscriptions { subscriptions } => subscriptions
+            .into_iter()
+            .find(|s| s.community == *community)
+            .expect("not subscribed"),
+        other => panic!("{other:?}"),
+    }
+}
+
 async fn unsubscribe(node: &Node, community: CommunityId) {
     let resp = node
         .handle(ClientRequest::CommunityUnsubscribe { community })
@@ -132,6 +143,12 @@ async fn a_members_leaving_reaches_the_node_online_and_spreads_by_pull() {
             .unwrap();
     }
 
+    // The owner's answers say whether leaving would be public (Doc 44, R2),
+    // and name the community from its founding record.
+    let shown = owner_view(&alice, &gardeners).await;
+    assert_eq!(shown.name.as_deref(), Some("Gardeners"), "{shown:?}");
+    let shown = owner_view(&jimmy, &gardeners).await;
+    assert!(!shown.recognized_member, "{shown:?}");
     unsubscribe(&jimmy, gardeners).await;
     assert!(
         jimmy.membership_leaving().unwrap().is_empty(),
@@ -154,6 +171,10 @@ async fn a_members_leaving_reaches_the_node_online_and_spreads_by_pull() {
     for peer in others {
         assert!(net.set_online(peer, false));
     }
+    let shown = owner_view(&kim, &gardeners).await;
+    assert!(shown.recognized_member, "{shown:?}");
+    // Asking signs nothing.
+    assert!(kim.membership_leaving().unwrap().is_empty());
     unsubscribe(&kim, gardeners).await;
     let leaving = kim.membership_leaving().unwrap();
     assert_eq!(leaving.len(), 1);

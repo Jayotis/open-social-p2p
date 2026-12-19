@@ -552,6 +552,10 @@ enum CommunityCommand {
         #[arg(long)]
         mb: Option<u64>,
     },
+    /// Your community budget and what's counted against it; with a figure
+    /// in megabytes, set it. A new budget applies at once, letting go of
+    /// copies over it, and is kept in config.toml
+    Budget { mb: Option<u64> },
     /// Suggest someone to the community's moderators as a Writer. It grants
     /// nothing; you can have one live a person, and 10 at once
     Nominate {
@@ -1034,6 +1038,11 @@ async fn main() -> Result<()> {
         Command::Community(CommunityCommand::Limit { community, mb }) => {
             ClientRequest::CommunityLimit { community, mb }
         }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Budget { mb }) => match mb {
+            Some(mb) => ClientRequest::SetCommunityBudget { mb },
+            None => ClientRequest::CommunityBudget,
+        },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Nominate { community, subject }) => {
             ClientRequest::CommunityNominate { community, subject }
@@ -2628,6 +2637,18 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
         ClientResponse::Ticket { ticket } => println!("{ticket}"),
         ClientResponse::Community { id } => println!("{id}"),
         ClientResponse::Subscription(sub) => println!("{}", subscription_line(&sub)),
+        ClientResponse::CommunityBudget(b) => {
+            println!(
+                "Community budget: {} MB; counted against it: {} MB (not disk use)",
+                b.budget_mb,
+                b.counted_bytes.div_ceil(1 << 20)
+            );
+            if b.under_floor {
+                println!(
+                    "The disk is nearly full: copies kept for communities are let go, and nothing is fetched"
+                );
+            }
+        }
         ClientResponse::Subscriptions { subscriptions } => {
             if subscriptions.is_empty() {
                 println!("No subscriptions.");
@@ -3110,7 +3131,10 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
         SubscriptionState::Active => "active",
         SubscriptionState::Paused => "paused",
     };
-    let mut line = format!("{}  {state}", sub.community);
+    let mut line = match &sub.name {
+        Some(name) => format!("{}  {name}  {state}", sub.community),
+        None => format!("{}  {state}", sub.community),
+    };
     match sub.catch_up {
         Some(CatchUp::Synchronizing) => line.push_str(", synchronizing"),
         Some(CatchUp::Unavailable) => line.push_str(", unavailable: no peer answers"),
@@ -3127,6 +3151,9 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     ));
     if let Some(limit) = sub.limit_mb {
         line.push_str(&format!(", limit {limit} MB"));
+    }
+    if sub.recognized_member {
+        line.push_str("\n    you're a recognized member: unsubscribing signs a public withdrawal");
     }
     for p in &sub.problems {
         line.push_str(&format!("\n    {p}"));

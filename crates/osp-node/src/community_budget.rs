@@ -42,14 +42,20 @@ use anyhow::{Result, ensure};
 use osp_proto::{
     Payload, SignedObject,
     community::CommunityId,
-    rpc::{CatchUp, CommunitySubscription, SubscriptionState},
+    rpc::{
+        CatchUp, CommunityBudgetInfo, CommunitySubscription, SubscriptionCondition,
+        SubscriptionState,
+    },
 };
 use tracing::{debug, info};
 
 use crate::{
     community::Received,
     community_copies::{Budget, CommunityDecision, shares_of},
-    db::{community_budget::Admission, now_ms, subscriptions::Subscription},
+    db::{
+        community_budget::Admission, membership_outbox::MembershipProblem, now_ms,
+        subscriptions::Subscription,
+    },
     node::Core,
 };
 
@@ -57,6 +63,9 @@ use crate::{
 /// ordinary records, and this much again is room to fetch what was passed
 /// over. Each record is let in by its own size.
 const SMALL_RECORD: u64 = 1024;
+
+/// The largest community budget the owner may set, in megabytes: 64 TB.
+const MAX_BUDGET_MB: u64 = 64 << 20;
 
 /// How often, at most, the node resumes by itself one subscription it
 /// paused for room: once a day.
@@ -566,6 +575,14 @@ impl Core {
                         files.extend(self.db.release_unused_community_files(c)?);
                     }
                 }
+                if kept && admission.own {
+                    // Her own record fits again: room was found for it.
+                    self.community_room
+                        .own_refused
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(community);
+                }
                 if kept && admission.own && admitted.as_ref().is_ok_and(|a| !a.freed.is_empty()) {
                     info!(
                         community = %community.fmt_short(),
@@ -606,6 +623,11 @@ impl Core {
     fn passed_over(&self, community: &CommunityId, own: bool) -> Result<()> {
         if own {
             self.community_diag.own_refused();
+            self.community_room
+                .own_refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(*community);
             info!(
                 community = %community.fmt_short(),
                 "no room for your own record: what this community holds is yours or \
@@ -639,6 +661,11 @@ impl Core {
             self.db.set_community_limit(community, mb)?,
             "not subscribed to that community"
         );
+        self.community_room
+            .own_refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(community);
         self.fit_community_room().await
     }
 
@@ -667,21 +694,53 @@ impl Core {
             true => Some(CatchUp::Synchronizing),
         };
         let mut problems = Vec::new();
+        let mut conditions = Vec::new();
         if sub.room_paused {
             problems.push("paused: its records need more room than its share".to_string());
+            conditions.push(SubscriptionCondition::RecordsNeedRoom);
         }
         if sub.out_of_date {
             problems
                 .push("out of date: needs more room than its share to stay up to date".to_string());
+            conditions.push(SubscriptionCondition::OutOfDate);
         }
         if self.community_room.is_short(&c) {
             problems.push("wants more room than its share".to_string());
+            conditions.push(SubscriptionCondition::WantsRoom);
         }
         if sub.history_from_ms.is_some() {
             problems.push(PARTIAL_HISTORY.to_string());
+            conditions.push(SubscriptionCondition::RecentHistoryOnly);
+        }
+        if self
+            .community_room
+            .own_refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&c)
+        {
+            problems.push(
+                "no room for your own record: what this community holds is yours or essential"
+                    .to_string(),
+            );
+            conditions.push(SubscriptionCondition::OwnPostNoRoom);
+        }
+        if self.community_room.under_floor() {
+            problems.push(
+                "the disk is nearly full: copies kept for communities are let go".to_string(),
+            );
+            conditions.push(SubscriptionCondition::DiskNearlyFull);
         }
         if let Some(problem) = self.db.membership_problem(&c)? {
-            problems.push(problem);
+            conditions.push(match problem {
+                MembershipProblem::EarlierLeavingUnsettled => {
+                    SubscriptionCondition::EarlierLeavingUnsettled
+                }
+                MembershipProblem::RecordsNotBack => {
+                    SubscriptionCondition::MembershipRecordsNotBack
+                }
+            });
+            problems.push(problem.to_string());
         }
         Ok(CommunitySubscription {
             community: c,
@@ -694,7 +753,80 @@ impl Core {
             limit_mb: sub.limit_mb,
             files,
             problems,
+            conditions,
+            name: self.community_name(&c)?,
+            // Read only for the owner's answers: `for_owner`.
+            recognized_member: false,
         })
+    }
+
+    /// `sub` as the owner's answers give it: with whether unsubscribing
+    /// would sign a public withdrawal, which brings the standing it's read
+    /// from up to date first, so it isn't read on every round.
+    pub(crate) fn for_owner(
+        &self,
+        mut sub: CommunitySubscription,
+    ) -> Result<CommunitySubscription> {
+        sub.recognized_member =
+            self.db
+                .leaving_would_be_public(&sub.community, &self.signer.identity(), now_ms())?;
+        Ok(sub)
+    }
+
+    /// `community`'s name, from its founding record if this node holds it.
+    /// Only fixtures found communities so far: a release build names none.
+    #[cfg(not(feature = "community-fixtures"))]
+    fn community_name(&self, _community: &CommunityId) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    #[cfg(feature = "community-fixtures")]
+    fn community_name(&self, community: &CommunityId) -> Result<Option<String>> {
+        let Some(founding) = self.db.community_record(&community.founding())? else {
+            return Ok(None);
+        };
+        Ok(match founding.stored_payload() {
+            Ok(Payload::Community(record)) => match record.body {
+                osp_proto::CommunityBody::FixtureFounding(f) => Some(f.name),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The community budget and what's counted against it (Doc 44, R3):
+    /// every subscription's records and files held, and former
+    /// subscriptions' remains, as the budget charges them.
+    pub(crate) fn community_budget_info(&self) -> Result<CommunityBudgetInfo> {
+        let budget = self.community_budget(now_ms())?;
+        let former: u64 = self
+            .db
+            .former_subscriptions()?
+            .iter()
+            .map(|(_, bytes)| bytes)
+            .sum();
+        let held: u64 = budget.shares.values().map(|s| s.held).sum();
+        Ok(CommunityBudgetInfo {
+            budget_mb: self.community_room.quota() >> 20,
+            counted_bytes: former + held,
+            under_floor: self.community_room.under_floor(),
+        })
+    }
+
+    /// Sets the community budget as the owner does (Doc 44, R3): kept in
+    /// config.toml, then applied at once, letting go of what's over.
+    pub(crate) async fn set_community_budget(&self, mb: u64) -> Result<CommunityBudgetInfo> {
+        ensure!(
+            (1..=MAX_BUDGET_MB).contains(&mb),
+            "the community budget goes from 1 MB to {} TB; to hold nothing for a community, unsubscribe",
+            MAX_BUDGET_MB >> 20
+        );
+        let mut config = self.saved_config()?;
+        config.storage.community_quota_mb = mb;
+        config.save(&self.home.config())?;
+        self.set_community_quota(mb << 20).await?;
+        info!(mb, "the owner set the community budget");
+        self.community_budget_info()
     }
 
     /// Every subscription as the owner's requests show it.
