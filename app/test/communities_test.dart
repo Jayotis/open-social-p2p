@@ -271,20 +271,6 @@ void main() {
       expect(node.sent, isEmpty);
     });
 
-    testWidgets('leaves out the line on telling authors when the node '
-        "doesn't", (tester) async {
-      await show(
-        tester,
-        SubscribeSheet(
-          communities: communities,
-          code: 'gardeners',
-          tellsAuthors: false,
-        ),
-      );
-      expect(find.text(subscribeTellsAuthors), findsNothing);
-      expect(find.text(subscribeSeen), findsOne);
-    });
-
     testWidgets('shows Checking, then that it is subscribed, only as the '
         'node says so', (tester) async {
       node.hold = Completer<void>();

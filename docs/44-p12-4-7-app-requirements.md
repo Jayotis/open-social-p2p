@@ -60,7 +60,6 @@ It says three things, in short plain sentences. Each line is there because the n
 | It says | Because the node does this |
 | --- | --- |
 | Taking part can be seen, and it's tied to your public identity. The nodes yours works with can learn that your node carries this community, and which of its new posts' files it holds | Her node's community media endpoint is bound to her public identity. It introduces itself, is passed on in referrals, announces the new posts' files it comes to hold, and asks peers about ones it lacks |
-| The nodes of people whose files your node holds are told that it holds them | Hosting notifications, sent from the same endpoint. This line stays only while they do: whether they're kept is [open](43-p12-community-distribution-as-built.md#consolidation-decisions) |
 | What you open yourself is asked for separately from that automatic work, and is never announced. That makes it harder to tie to you. It doesn't make it impossible | Every subscriber's node fetches new posts' files on its own, so holding one says nothing of what she opened. A file she opens comes through a throwaway endpoint that nothing automatic uses. The node that sends it learns that someone took it. A relay sees one address behind all of a node's endpoints, and timing can suggest which are one node's |
 
 **What it signs for her**

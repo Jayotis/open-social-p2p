@@ -33,11 +33,6 @@ const subscribeSeen =
     'nodes yours works with can learn that your node carries this '
     "community, and which of its new posts' files it holds.";
 
-/// Shown only while the node tells authors' nodes what it holds for them.
-const subscribeTellsAuthors =
-    'The nodes of people whose files your node holds are told that it '
-    'holds them.';
-
 const subscribeOpened =
     'What you open yourself is asked for separately from that automatic '
     'work, and is never announced. That makes it harder to tie to you. It '
@@ -69,7 +64,6 @@ class SubscribeSheet extends StatefulWidget {
     required this.code,
     this.name,
     this.openBudget,
-    this.tellsAuthors = true,
     this.checkEvery = const Duration(seconds: 5),
   });
 
@@ -83,10 +77,6 @@ class SubscribeSheet extends StatefulWidget {
 
   /// Opens the budget screen.
   final VoidCallback? openBudget;
-
-  /// Whether the node tells authors' nodes which of their files it holds.
-  /// The line about it stays only while it does.
-  final bool tellsAuthors;
 
   /// How often the sheet asks the node how the check goes.
   final Duration checkEvery;
@@ -194,7 +184,6 @@ class _SubscribeSheetState extends State<SubscribeSheet> {
               const SizedBox(height: Space.l),
               Text('What others can learn', style: theme.textTheme.titleMedium),
               const _Point(subscribeSeen),
-              if (widget.tellsAuthors) const _Point(subscribeTellsAuthors),
               const _Point(subscribeOpened),
               const SizedBox(height: Space.l),
               Text('What it signs for you', style: theme.textTheme.titleMedium),
