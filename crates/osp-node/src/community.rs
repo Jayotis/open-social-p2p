@@ -1190,8 +1190,8 @@ impl Core {
                 let lease_for = |source: EndpointId| -> crate::store::LeaseFuture<'_> {
                     Box::pin(self.lease_for_files(source, opened))
                 };
-                let lessor: Option<crate::store::Lessor<'_>> = (!self.sim.community_fetch_from_media)
-                    .then_some(&lease_for as crate::store::Lessor<'_>);
+                let lessor: Option<crate::store::Lessor<'_>> =
+                    Some(&lease_for as crate::store::Lessor<'_>);
                 let _fetching = Fetching::start(&self.community_room);
                 let fetched = self
                     .store

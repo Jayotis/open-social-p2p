@@ -27,7 +27,7 @@ The table says what holds today of each part. *In force* means the code on main 
 | The same, parts 3 and 6 | Simulated worlds without routine outages, and with finite upload | In force, for testing |
 | The same, [part 4](#part-4-recovery-sooner-a-variant-peer-recovery) | Peer recovery | In force: on by default since 2026-12-15 |
 | The same, [part 5](#part-5-the-authors-help-a-variant-part-e-as-an-experiment) | The author's help | Removed 2026-12-17: the retention criterion set beforehand wasn't met ([Doc 43](../43-p12-community-distribution-as-built.md#removed)) |
-| The same, [the route](#as-built-the-route-community-files-are-fetched-by-2026-12-14) (2026-12-14) | Community files are fetched from viewing endpoints | In force. Its small cost under an upload cap is unexplained |
+| The same, [the route](#as-built-the-route-community-files-are-fetched-by-2026-12-14) (2026-12-14) | Community files are fetched from viewing endpoints | In force. Its small cost under an upload cap is unexplained. The old route, kept as a control, was removed on 2026-12-18 |
 | [2026-12-13: holders announce](#amendment-2026-12-13-holders-announce-inside-the-community) | Holders tell their peers once. Recovery questions and notes. The limits on announcements. | In force, but for the three rows below |
 | The same, item 6 | An unknown sender's announcement counts as an introduction | Superseded the same day: dropped (second amendment, part 1) |
 | The same, item 4, [as built](#as-built-the-authors-first-spread-2026-12-13) | The author's first spread | Removed 2026-12-15 |

@@ -239,12 +239,6 @@ pub struct SimSettings {
     /// 2026-12-15; off for the comparison's controls and for tests of what
     /// the fetch does without it.
     pub community_recover_early: bool,
-    /// Fetches community files from the node's own media endpoint, as
-    /// before the route's correction (ADR 0047, 2026-12-14), rather than
-    /// from viewing endpoints: automatic distribution's apart from the
-    /// files the owner opened. Only the control of the correction's cost
-    /// turns it on.
-    pub community_fetch_from_media: bool,
     /// A partial-file host for the exploratory run (ADR 0047 §4.6): the
     /// node serves only this share of each file's chunks, a fixed random
     /// set of its own, and refuses any request that asks for another. It
@@ -369,7 +363,6 @@ impl Default for SimSettings {
             community_fill_for: crate::community_fill::FILL_FOR,
             community_announce: true,
             community_recover_early: true,
-            community_fetch_from_media: false,
             serve_share: None,
             false_claims: None,
             stranger_places: crate::strangers::MAX_CONNECTIONS,
