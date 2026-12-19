@@ -50,3 +50,13 @@ toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webpki-roots = "1" # already used by iroh: the roots for osp2p.com's certificate
+
+# In development and test builds, the code that isn't this project's is
+# optimized: SQLite, the cryptography every connection uses, hashing. The
+# tests and the simulator's small worlds spend most of their time there.
+# The workspace's own crates stay as they were, unoptimized, and every
+# crate keeps its debug assertions and overflow checks: only the
+# dependencies' speed changes. They are built once and cached, so a build
+# pays for it only when Cargo.lock changes. Release builds are untouched.
+[profile.dev.package."*"]
+opt-level = 2
