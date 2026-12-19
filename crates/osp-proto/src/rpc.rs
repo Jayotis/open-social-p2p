@@ -81,6 +81,15 @@ pub enum ClientRequest {
         #[serde(default)]
         mb: Option<u64>,
     },
+    /// The community budget, `storage.community_quota_mb`, and what's
+    /// counted against it (Doc 44, R3). Answered with `CommunityBudget`.
+    CommunityBudget,
+    /// Sets the community budget, in megabytes: applied at once, letting go
+    /// of copies over it, and kept in config.toml, so it holds after a
+    /// restart (Doc 44, R3 and R4). Answered with `CommunityBudget`.
+    SetCommunityBudget {
+        mb: u64,
+    },
     /// Adds a node to reach a subscribed community through (ADR 0047
     /// §4.2), by its media endpoint: tried whatever a referral said of it.
     CommunityContact {
@@ -780,6 +789,7 @@ pub enum ClientResponse {
     Subscriptions {
         subscriptions: Vec<CommunitySubscription>,
     },
+    CommunityBudget(CommunityBudgetInfo),
     WriterOffers {
         offers: Vec<WriterOffer>,
     },
@@ -1920,9 +1930,62 @@ pub struct CommunitySubscription {
     /// Files its live records use that this node holds.
     #[serde(default)]
     pub files: u64,
-    /// What the owner should know about it, in plain words.
+    /// What the owner should know about it, in plain words, for the
+    /// command line and the log.
     #[serde(default)]
     pub problems: Vec<String>,
+    /// The same, as named conditions, which the app words (Doc 44, R2).
+    #[serde(default)]
+    pub conditions: Vec<SubscriptionCondition>,
+    /// The community's name, from its founding record once this node holds
+    /// it.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The owner is a recognized member by the records this node holds, so
+    /// unsubscribing would sign a public withdrawal (ADR 0048, "Leaving and
+    /// rejoining"). False while that's undecided, which a condition says.
+    /// Read for the owner's requests only.
+    #[serde(default)]
+    pub recognized_member: bool,
+}
+
+/// Something the owner should know about a subscription (Doc 44, R2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionCondition {
+    /// Its records alone need more room than its share: the node paused
+    /// it, and resumes it when there's room.
+    RecordsNeedRoom,
+    /// An essential record found no room.
+    OutOfDate,
+    /// A wanted file doesn't fit its share.
+    WantsRoom,
+    /// The oldest membership vouchers went for room.
+    RecentHistoryOnly,
+    /// A record of the owner's own found no room since the budget or this
+    /// community's limit last changed.
+    OwnPostNoRoom,
+    /// The disk's free space is under the node's floor: community copies are
+    /// let go and nothing is fetched.
+    DiskNearlyFull,
+    /// A membership record signed on another of the owner's devices hasn't
+    /// reached this node.
+    EarlierLeavingUnsettled,
+    /// The owner's own membership records aren't all back on this node.
+    MembershipRecordsNotBack,
+}
+
+/// The community budget and what's counted against it (Doc 44, R3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityBudgetInfo {
+    /// The budget, in megabytes.
+    pub budget_mb: u64,
+    /// Bytes the node's accounting charges all communities together: their
+    /// records and the files held for them, a file held for two charged to
+    /// both, the owner's own posts' files to none. Not disk use.
+    pub counted_bytes: u64,
+    /// Free disk is under the node's floor.
+    pub under_floor: bool,
 }
 
 /// A moderator's offer to the owner to be a Writer (ADR 0048 §5.4).

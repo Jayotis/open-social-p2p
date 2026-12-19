@@ -16,7 +16,10 @@ use osp_proto::{
     BlobHash, CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, SecretKey,
     SignedObject,
     community::{CommunityDelete, CommunityMedia, FixtureFounding, FixtureNote},
-    rpc::{CatchUp, ClientRequest, ClientResponse, CommunitySubscription, SubscriptionState},
+    rpc::{
+        CatchUp, ClientRequest, ClientResponse, CommunitySubscription, SubscriptionCondition,
+        SubscriptionState,
+    },
 };
 
 const MB: u64 = 1 << 20;
@@ -277,6 +280,10 @@ async fn records_filling_a_share_leave_room_only_for_essential_ones() {
             .any(|p| p.contains("needs more room than its share to stay up to date")),
         "{shown:?}"
     );
+    assert!(
+        shown.conditions.contains(&SubscriptionCondition::OutOfDate),
+        "{shown:?}"
+    );
     let told = problems(&kim).await;
     assert!(
         told.iter().any(|p| p.contains("to stay up to date")),
@@ -299,6 +306,7 @@ async fn records_filling_a_share_leave_room_only_for_essential_ones() {
     let shown = subscription(&kim, &gardeners.id);
     assert_eq!(shown.catch_up, None, "{shown:?}");
     assert!(shown.problems.is_empty(), "{shown:?}");
+    assert!(shown.conditions.is_empty(), "{shown:?}");
     assert_eq!(
         sorted(content(&kim, &gardeners.id)),
         sorted(gardeners.live())
@@ -409,6 +417,12 @@ async fn essential_records_that_dont_fit_pause_the_community_until_it_catches_up
             .problems
             .iter()
             .any(|p| p.contains("paused: its records need more room than its share")),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .conditions
+            .contains(&SubscriptionCondition::RecordsNeedRoom),
         "{shown:?}"
     );
     let (all, _) = kim.community_record_bytes(&gardeners.id).unwrap();
@@ -598,6 +612,10 @@ async fn shares_by_need_count_holds_and_a_cap_on_one_community_holds() {
         gs.problems
             .iter()
             .any(|p| p.contains("wants more room than its share")),
+        "{gs:?}"
+    );
+    assert!(
+        gs.conditions.contains(&SubscriptionCondition::WantsRoom),
         "{gs:?}"
     );
 
@@ -980,6 +998,12 @@ async fn at_a_full_budget_the_oldest_vouchers_go_and_the_owner_is_told() {
             .problems
             .iter()
             .any(|p| p.contains("keeps only recent membership history")),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .conditions
+            .contains(&SubscriptionCondition::RecentHistoryOnly),
         "{shown:?}"
     );
     let told = problems(&node).await;

@@ -95,7 +95,8 @@ impl Core {
                 }
             }
             ClientRequest::CommunitySubscribe { community, contact } => {
-                ClientResponse::Subscription(self.subscribe_community(&community, contact).await?)
+                let sub = self.subscribe_community(&community, contact).await?;
+                ClientResponse::Subscription(self.for_owner(sub)?)
             }
             ClientRequest::CommunityPause { community } => {
                 self.pause_subscription(&community)?;
@@ -119,6 +120,12 @@ impl Core {
             ClientRequest::CommunityLimit { community, mb } => {
                 self.set_community_limit(&community, mb).await?;
                 ClientResponse::Ok
+            }
+            ClientRequest::CommunityBudget => {
+                ClientResponse::CommunityBudget(self.community_budget_info()?)
+            }
+            ClientRequest::SetCommunityBudget { mb } => {
+                ClientResponse::CommunityBudget(self.set_community_budget(mb).await?)
             }
             ClientRequest::CommunityNominate { community, subject } => {
                 self.nominate(&community, subject)?;
@@ -162,7 +169,11 @@ impl Core {
                 }
             }
             ClientRequest::CommunitySubscriptions => ClientResponse::Subscriptions {
-                subscriptions: self.community_subscriptions()?,
+                subscriptions: self
+                    .community_subscriptions()?
+                    .into_iter()
+                    .map(|sub| self.for_owner(sub))
+                    .collect::<Result<_>>()?,
             },
             ClientRequest::PhoneRelays => ClientResponse::PhoneRelays {
                 relays: self.phone_relays(),

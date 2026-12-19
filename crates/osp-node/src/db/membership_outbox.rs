@@ -95,6 +95,33 @@ pub(crate) struct Due {
     pub record: SignedObject,
 }
 
+/// Why the owner's own membership in a community isn't settled on this
+/// node; it signs and vouches for nothing there until it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MembershipProblem {
+    /// A membership record signed on another of their devices hasn't
+    /// reached this node.
+    EarlierLeavingUnsettled,
+    /// Their own membership records aren't all back on this node yet.
+    RecordsNotBack,
+}
+
+impl std::fmt::Display for MembershipProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::EarlierLeavingUnsettled => {
+                "your earlier leaving isn't settled: a membership record signed on another of \
+                 your devices hasn't reached this node, and it signs and vouches for nothing \
+                 here until it does"
+            }
+            Self::RecordsNotBack => {
+                "your own membership records aren't all back on this node yet, and it signs \
+                 and vouches for nothing here until they are"
+            }
+        })
+    }
+}
+
 impl Db {
     /// What the owner's leaving of `community` at `now` takes, with
     /// standing brought up to `now` first.
@@ -273,8 +300,11 @@ impl Db {
     }
 
     /// What the owner should know while their own membership in `community`
-    /// isn't settled here, in plain words.
-    pub(crate) fn membership_problem(&self, community: &CommunityId) -> Result<Option<String>> {
+    /// isn't settled here.
+    pub(crate) fn membership_problem(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Option<MembershipProblem>> {
         let conn = self.conn();
         let c = community.to_string();
         let departure = conn
@@ -286,21 +316,29 @@ impl Db {
             .optional()?
             .is_some();
         Ok(if departure {
-            Some(
-                "your earlier leaving isn't settled: a membership record signed on another of \
-                 your devices hasn't reached this node, and it signs and vouches for nothing \
-                 here until it does"
-                    .to_string(),
-            )
+            Some(MembershipProblem::EarlierLeavingUnsettled)
         } else if !restored(&conn, &c)? {
-            Some(
-                "your own membership records aren't all back on this node yet, and it signs \
-                 and vouches for nothing here until they are"
-                    .to_string(),
-            )
+            Some(MembershipProblem::RecordsNotBack)
         } else {
             None
         })
+    }
+
+    /// Whether the owner unsubscribing from `community` at `now` would sign
+    /// a public withdrawal (Doc 44, R2): the same reading `unsubscribe`
+    /// makes, in a transaction that's rolled back, so nothing changes.
+    pub(crate) fn leaving_would_be_public(
+        &self,
+        community: &CommunityId,
+        owner: &iroh::PublicKey,
+        now: i64,
+    ) -> Result<bool> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        community_standing::refresh(&tx, community, now)?;
+        let leave = community_standing::departure(&tx, community, owner, now)?;
+        tx.rollback()?;
+        Ok(matches!(leave, community_standing::Leave::Public { .. }))
     }
 
     /// An undecided leaving of `community`, decided now that the
@@ -1008,9 +1046,8 @@ mod tests {
                 None
             );
             assert!(
-                db.membership_problem(&c)
-                    .unwrap()
-                    .is_some_and(|p| p.contains("earlier leaving isn't settled"))
+                db.membership_problem(&c).unwrap()
+                    == Some(MembershipProblem::EarlierLeavingUnsettled)
             );
         };
         unsettled(&db);
@@ -1082,11 +1119,7 @@ mod tests {
             db.reactivation_due(&c, &alice.public(), day(5)).unwrap(),
             None
         );
-        assert!(
-            db.membership_problem(&c)
-                .unwrap()
-                .is_some_and(|p| p.contains("aren't all back"))
-        );
+        assert!(db.membership_problem(&c).unwrap() == Some(MembershipProblem::RecordsNotBack));
         // The pending table lets w2 go: the chain held would end at w1, and
         // a reactivation naming it would fork her chain. Still nothing.
         db.expire_community_pending(NOW + PENDING_FOR_MS + 1)

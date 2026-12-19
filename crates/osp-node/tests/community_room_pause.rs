@@ -19,7 +19,10 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
     community::{CommunityDelete, FixtureFounding, FixtureNote},
-    rpc::{ClientRequest, ClientResponse, CommunitySubscription, SubscriptionState},
+    rpc::{
+        ClientRequest, ClientResponse, CommunitySubscription, SubscriptionCondition,
+        SubscriptionState,
+    },
 };
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -110,6 +113,12 @@ async fn no_room(kim: &Node, community: &CommunityId, when: &str) {
             .problems
             .iter()
             .any(|p| p.contains("paused: its records need more room than its share")),
+        "{when}: {shown:?}"
+    );
+    assert!(
+        shown
+            .conditions
+            .contains(&SubscriptionCondition::RecordsNeedRoom),
         "{when}: {shown:?}"
     );
 }

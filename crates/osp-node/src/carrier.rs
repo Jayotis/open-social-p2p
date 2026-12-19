@@ -712,7 +712,7 @@ impl crate::node::Core {
     }
 
     /// config.toml as saved, which the owner's changes go into.
-    fn saved_config(&self) -> Result<Config> {
+    pub(crate) fn saved_config(&self) -> Result<Config> {
         let path = self.home.config();
         match path.exists() {
             true => Config::load(&path),
