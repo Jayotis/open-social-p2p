@@ -7,6 +7,8 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/widgets.dart';
 
 import 'activity_notifications.dart';
+import 'communities.dart';
+import 'community_bridge.dart';
 import 'connection_lights.dart';
 import 'device_key.dart';
 import 'format.dart';
@@ -41,6 +43,15 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   NodeInfo? paired;
   Reachability reachability = Reachability.unknown;
   NodeStatus? status;
+
+  /// Her communities as the phone last read them (P12 stage 4.7, Doc 44):
+  /// read when a screen opens, and only shown behind the Front Page switch.
+  late Communities communities = _communities();
+
+  Communities _communities() => Communities(
+    BridgeCommunityNode(this),
+    online: () => reachability == Reachability.online,
+  );
 
   /// Why the node couldn't be reached, in plain words.
   String? lastError;
@@ -898,6 +909,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     hideList = null;
     posts = [];
     status = null;
+    communities = _communities();
     savedAt = null;
     reachability = Reachability.unknown;
     _urls.clear();

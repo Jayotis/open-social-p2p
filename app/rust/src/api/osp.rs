@@ -24,7 +24,8 @@ use osp_client::{
             SentStatus, TrustInfo,
         },
         social::ReplyPolicy,
-        universe, BlobHash, FollowTicket, MediaKind, ObjectId, OspCode, ProfileLink, PublicKey,
+        universe, BlobHash, CommunityId, EndpointId, FollowTicket, MediaKind, ObjectId, OspCode,
+        ProfileLink, PublicKey,
     },
     Client, ClientOptions, NoContact, Pairing, ProfilePicture,
 };
@@ -1568,6 +1569,112 @@ impl OspApp {
         Ok(())
     }
 
+    /// The communities the node subscribes to, as it answers for its owner
+    /// (Doc 44, R2).
+    pub async fn community_subscriptions(&self) -> Result<Vec<CommunitySub>> {
+        let ClientResponse::Subscriptions { subscriptions } = self
+            .client
+            .request(&ClientRequest::CommunitySubscriptions)
+            .await?
+        else {
+            bail!("unexpected reply to CommunitySubscriptions");
+        };
+        Ok(subscriptions.into_iter().map(CommunitySub::from).collect())
+    }
+
+    /// Subscribes from a community's code: its ID, then optionally a node's
+    /// media endpoint to reach it through, apart by a space. The node checks
+    /// the founding record; the answer is the subscription as it begins.
+    pub async fn community_subscribe(&self, code: String) -> Result<CommunitySub> {
+        let (community, contact) = community_code(&code)?;
+        let ClientResponse::Subscription(sub) = self
+            .client
+            .request(&ClientRequest::CommunitySubscribe { community, contact })
+            .await?
+        else {
+            bail!("unexpected reply to CommunitySubscribe");
+        };
+        Ok(sub.into())
+    }
+
+    pub async fn community_pause(&self, id: String) -> Result<()> {
+        let community = community_id(&id)?;
+        self.client
+            .request(&ClientRequest::CommunityPause { community })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn community_resume(&self, id: String) -> Result<()> {
+        let community = community_id(&id)?;
+        self.client
+            .request(&ClientRequest::CommunityResume { community })
+            .await?;
+        Ok(())
+    }
+
+    /// Ends a subscription at once. As a recognized member, the node signs
+    /// a public withdrawal: the app says so before it asks.
+    pub async fn community_unsubscribe(&self, id: String) -> Result<()> {
+        let community = community_id(&id)?;
+        self.client
+            .request(&ClientRequest::CommunityUnsubscribe { community })
+            .await?;
+        Ok(())
+    }
+
+    /// A node to reach a subscribed community through, by its media
+    /// endpoint.
+    pub async fn community_add_contact(&self, id: String, endpoint: String) -> Result<()> {
+        let community = community_id(&id)?;
+        let endpoint: EndpointId = endpoint
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("that isn't a node's code"))?;
+        self.client
+            .request(&ClientRequest::CommunityContact {
+                community,
+                endpoint,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// The owner's cap on one community, in megabytes; none takes it away.
+    pub async fn community_set_limit(&self, id: String, mb: Option<u32>) -> Result<()> {
+        let community = community_id(&id)?;
+        self.client
+            .request(&ClientRequest::CommunityLimit {
+                community,
+                mb: mb.map(u64::from),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// The community budget and what's counted against it (Doc 44, R3).
+    pub async fn community_budget(&self) -> Result<CommunityBudgetState> {
+        let ClientResponse::CommunityBudget(b) =
+            self.client.request(&ClientRequest::CommunityBudget).await?
+        else {
+            bail!("unexpected reply to CommunityBudget");
+        };
+        Ok(b.into())
+    }
+
+    /// Sets the community budget: applied at once on the node, which lets
+    /// go of what's over, and kept in its config.
+    pub async fn community_set_budget(&self, mb: u32) -> Result<CommunityBudgetState> {
+        let ClientResponse::CommunityBudget(b) = self
+            .client
+            .request(&ClientRequest::SetCommunityBudget { mb: u64::from(mb) })
+            .await?
+        else {
+            bail!("unexpected reply to SetCommunityBudget");
+        };
+        Ok(b.into())
+    }
+
     /// Who the node follows, by name.
     pub async fn following(&self) -> Result<Vec<Followed>> {
         let ClientResponse::Following { follows } =
@@ -2680,5 +2787,160 @@ mod tests {
         };
         assert!(hider.hides_reply(&reply(kim)));
         assert!(!hider.hides_reply(&reply(excepted)));
+    }
+}
+
+/// What a subscription's node does for its community (ADR 0047 §4.1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityState {
+    Checking,
+    Active,
+    Paused,
+}
+
+/// Why a subscription shows nothing yet (ADR 0047 §4.5).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityCatchUp {
+    Synchronizing,
+    Unavailable,
+    OutOfDate,
+}
+
+/// Something the owner should know about a subscription, as the node names
+/// it; the app writes the words (Doc 44, R2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityConditionKind {
+    RecordsNeedRoom,
+    OutOfDate,
+    WantsRoom,
+    RecentHistoryOnly,
+    OwnPostNoRoom,
+    DiskNearlyFull,
+    EarlierLeavingUnsettled,
+    MembershipRecordsNotBack,
+}
+
+/// One community subscribed to. Every figure is the node's.
+pub struct CommunitySub {
+    pub id: String,
+    pub name: Option<String>,
+    pub state: CommunityState,
+    pub catch_up: Option<CommunityCatchUp>,
+    /// When she subscribed, in Unix milliseconds.
+    pub since_ms: i64,
+    /// Bytes of its files held for it, and how many files.
+    pub held_bytes: i64,
+    pub files: i64,
+    /// Bytes of its records kept.
+    pub records_bytes: i64,
+    /// Its share of the community budget now.
+    pub share_bytes: i64,
+    pub limit_mb: Option<u32>,
+    pub conditions: Vec<CommunityConditionKind>,
+    /// Unsubscribing would sign a public withdrawal.
+    pub recognized_member: bool,
+}
+
+/// The community budget (Doc 44, R3): counted figures, not disk use.
+pub struct CommunityBudgetState {
+    pub budget_mb: u32,
+    pub counted_bytes: i64,
+    /// Free disk is under the node's floor.
+    pub under_floor: bool,
+}
+
+impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
+    fn from(s: osp_client::osp_proto::rpc::CommunitySubscription) -> Self {
+        use osp_client::osp_proto::rpc::{CatchUp, SubscriptionCondition as C, SubscriptionState};
+        Self {
+            id: s.community.to_string(),
+            name: s.name,
+            state: match s.state {
+                SubscriptionState::Checking => CommunityState::Checking,
+                SubscriptionState::Active => CommunityState::Active,
+                SubscriptionState::Paused => CommunityState::Paused,
+            },
+            catch_up: s.catch_up.map(|c| match c {
+                CatchUp::Synchronizing => CommunityCatchUp::Synchronizing,
+                CatchUp::Unavailable => CommunityCatchUp::Unavailable,
+                CatchUp::OutOfDate => CommunityCatchUp::OutOfDate,
+            }),
+            since_ms: s.since_ms,
+            held_bytes: s.held_bytes as i64,
+            files: s.files as i64,
+            records_bytes: s.records_bytes as i64,
+            share_bytes: s.share_bytes as i64,
+            limit_mb: s.limit_mb.map(|mb| u32::try_from(mb).unwrap_or(u32::MAX)),
+            conditions: s
+                .conditions
+                .into_iter()
+                .map(|c| match c {
+                    C::RecordsNeedRoom => CommunityConditionKind::RecordsNeedRoom,
+                    C::OutOfDate => CommunityConditionKind::OutOfDate,
+                    C::WantsRoom => CommunityConditionKind::WantsRoom,
+                    C::RecentHistoryOnly => CommunityConditionKind::RecentHistoryOnly,
+                    C::OwnPostNoRoom => CommunityConditionKind::OwnPostNoRoom,
+                    C::DiskNearlyFull => CommunityConditionKind::DiskNearlyFull,
+                    C::EarlierLeavingUnsettled => CommunityConditionKind::EarlierLeavingUnsettled,
+                    C::MembershipRecordsNotBack => CommunityConditionKind::MembershipRecordsNotBack,
+                })
+                .collect(),
+            recognized_member: s.recognized_member,
+        }
+    }
+}
+
+impl From<osp_client::osp_proto::rpc::CommunityBudgetInfo> for CommunityBudgetState {
+    fn from(b: osp_client::osp_proto::rpc::CommunityBudgetInfo) -> Self {
+        Self {
+            budget_mb: u32::try_from(b.budget_mb).unwrap_or(u32::MAX),
+            counted_bytes: b.counted_bytes as i64,
+            under_floor: b.under_floor,
+        }
+    }
+}
+
+/// A community's ID, as the app holds it.
+fn community_id(id: &str) -> Result<CommunityId> {
+    id.trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("that isn't a community's code"))
+}
+
+/// A community's code: its ID, then optionally, after a space, the media
+/// endpoint of a node to reach it through. Until communities can be found
+/// (stages 6 and 9), that's what a code is.
+fn community_code(code: &str) -> Result<(CommunityId, Option<EndpointId>)> {
+    let mut parts = code.split_whitespace();
+    let community = community_id(parts.next().unwrap_or_default())?;
+    let contact = match parts.next() {
+        Some(e) => Some(
+            e.parse()
+                .map_err(|_| anyhow::anyhow!("the node in that code isn't a node's code"))?,
+        ),
+        None => None,
+    };
+    if parts.next().is_some() {
+        bail!("that isn't a community's code");
+    }
+    Ok((community, contact))
+}
+
+#[cfg(test)]
+mod community_code_tests {
+    use super::*;
+
+    #[test]
+    fn a_code_is_an_id_and_maybe_a_node() {
+        let id = CommunityId::from_bytes([7; 32]);
+        let node = osp_client::osp_proto::SecretKey::from_bytes(&[9; 32]).public();
+        assert_eq!(community_code(&id.to_string()).unwrap(), (id, None));
+        assert_eq!(
+            community_code(&format!("  {id}   {node} ")).unwrap(),
+            (id, Some(node))
+        );
+        assert!(community_code("gardeners").is_err());
+        assert!(community_code(&format!("{id} nobody")).is_err());
+        assert!(community_code(&format!("{id} {node} more")).is_err());
     }
 }
