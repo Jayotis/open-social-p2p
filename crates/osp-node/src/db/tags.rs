@@ -6,8 +6,10 @@
 //! words are (`index_post`) and go where its words go (`remove_from_search`),
 //! so a delete, a block, the hide list, eviction, a revoked key and the
 //! opened-only rules take tags out with the words. An opened-only post is
-//! never in it. Like the search index it's derived, so it isn't in
-//! `MIGRATIONS`: `Db::open` builds it from `objects` when it's missing.
+//! never in it. It's derived, built from `objects`: by a migration
+//! (`TAG_INDEX_STEP` in `MIGRATIONS`) on a database that hasn't got it, so
+//! that the migrations leave a whole schema, and again by `Db::open` for a
+//! database it went missing from since.
 //!
 //! The evidence for emerging groups (ADR 0046 §3.2) is read from it, not
 //! kept: Jimmy resharing Alice's `@-gold` post is one act between them
@@ -217,22 +219,33 @@ pub(super) fn remove_tags(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Builds the index if it's missing, from the posts stored: on a database
-/// from before it, or one it was dropped from.
-pub(super) fn build_tag_index(conn: &Connection) -> Result<()> {
-    let built: bool = conn.query_row(
+/// Stands in `MIGRATIONS` for the migration that makes the index: its work
+/// is `make_tag_index`, in `migrate`, and it has no SQL of its own. A
+/// database that has the index keeps it untouched, and one from before the
+/// index gets it filled from the posts stored, which SQL alone can't do.
+pub(super) const TAG_INDEX_STEP: &str =
+    "-- post_tags (ADR 0046): made by tags::make_tag_index, this migration's step in migrate";
+
+/// Whether the index is there.
+fn tag_index_built(conn: &Connection) -> Result<bool> {
+    let built = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'post_tags')",
         [],
         |row| row.get(0),
     )?;
-    if built {
+    Ok(built)
+}
+
+/// Makes the index if it's missing, and fills it from the posts stored, in
+/// the caller's transaction. One that is there is left as it is.
+pub(super) fn make_tag_index(conn: &Connection) -> Result<()> {
+    if tag_index_built(conn)? {
         return Ok(());
     }
-    let tx = conn.unchecked_transaction()?;
-    tx.execute_batch(TAG_SCHEMA)?;
+    conn.execute_batch(TAG_SCHEMA)?;
     let mut tagged = 0;
     {
-        let mut stmt = tx.prepare(&format!(
+        let mut stmt = conn.prepare(&format!(
             "SELECT id, signed, published_ms FROM objects WHERE kind = 'Note' AND {NOT_OPENED}"
         ))?;
         let rows = stmt.query_map([], |row| {
@@ -250,16 +263,28 @@ pub(super) fn build_tag_index(conn: &Connection) -> Result<()> {
             if let Ok(Payload::Note(note)) = obj.verify()
                 && !note.is_reply()
             {
-                index_tags(&tx, &id, &note, published_ms)?;
+                index_tags(conn, &id, &note, published_ms)?;
                 tagged += 1;
             }
         }
     }
     // Every tag built was marked: a rebuilt index is looked at again whole.
-    stamp_due(&tx)?;
-    tx.commit()?;
+    stamp_due(conn)?;
     if tagged > 0 {
         info!(posts = tagged, "built the tag index");
     }
+    Ok(())
+}
+
+/// Builds the index again on a database it went missing from after its
+/// migrations ran: a repair, at open. The migrations make it otherwise
+/// (`TAG_INDEX_STEP`).
+pub(super) fn build_tag_index(conn: &Connection) -> Result<()> {
+    if tag_index_built(conn)? {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    make_tag_index(&tx)?;
+    tx.commit()?;
     Ok(())
 }

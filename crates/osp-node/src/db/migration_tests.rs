@@ -171,6 +171,33 @@ fn a_new_database_has_the_recorded_schema() {
     );
 }
 
+/// The migrations alone leave the whole schema, before anything else
+/// `Db::open` does: the tag index is there, and SQLite, which checks every
+/// trigger and view of the database before it renames or drops a column,
+/// does both. Before the tag index was made by a migration it refused:
+/// two triggers named a table that wasn't there yet.
+#[test]
+fn the_migrations_alone_leave_a_whole_schema() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), MIGRATIONS.len() as i64);
+    let tag_index: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'post_tags')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(tag_index, "the migrations made no tag index");
+    conn.execute_batch(
+        "ALTER TABLE followers ADD COLUMN probe INTEGER;
+         ALTER TABLE followers RENAME COLUMN probe TO probed;
+         ALTER TABLE followers DROP COLUMN probed;",
+    )
+    .expect("a trigger or a view names something the migrations didn't make");
+}
+
 #[test]
 fn a_database_a_newer_build_updated_is_refused_unchanged() {
     let dir = tempfile::tempdir().unwrap();
@@ -351,14 +378,14 @@ fn the_migrations_from_before_the_cleanup_are_as_they_were() {
 
 /// The migrations since then are each in the place its change merged in
 /// (the maintainer, 2026-12-18; `MIGRATIONS`): the cleanup's four, then
-/// the room a paused subscription needed. A database that ran main
-/// between two of those merges finds the rest after its count only if
-/// none was put in before it, and a new database, which runs them all,
-/// can't show a wrong order. So each is looked for in its place by what
-/// it does.
+/// the room a paused subscription needed, then the tag index. A database
+/// that ran main between two of those merges finds the rest after its
+/// count only if none was put in before it, and a new database, which
+/// runs them all, can't show a wrong order. So each is looked for in its
+/// place by what it does.
 #[test]
 fn the_migrations_since_the_cleanup_began_are_in_their_merge_order() {
-    let places: [(usize, &str); 5] = [
+    let places: [(usize, &str); 6] = [
         (89, "DROP TABLE IF EXISTS community_checks"),
         (90, "ALTER TABLE community_peers DROP COLUMN unreached_ms"),
         (91, "DROP TABLE IF EXISTS community_assist_asks"),
@@ -367,6 +394,7 @@ fn the_migrations_since_the_cleanup_began_are_in_their_merge_order() {
             93,
             "ALTER TABLE community_subscriptions ADD COLUMN room_needed",
         ),
+        (94, tags::TAG_INDEX_STEP),
     ];
     assert_eq!(places[0].0, MIGRATIONS_BEFORE_CLEANUP + 1);
     for (number, does) in places {
