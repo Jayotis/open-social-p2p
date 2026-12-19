@@ -5,7 +5,6 @@ index community_announced_by_time on community_announced: CREATE INDEX community
 index community_announcers_by_time on community_announcers: CREATE INDEX community_announcers_by_time ON community_announcers(announced_ms)
 index community_assist_asks_by_time on community_assist_asks: CREATE INDEX community_assist_asks_by_time ON community_assist_asks(last_ms)
 index community_busy_wait_ends_by_file on community_busy_wait_ends: CREATE INDEX community_busy_wait_ends_by_file ON community_busy_wait_ends(community, blob)
-index community_check_times_by_time on community_check_times: CREATE INDEX community_check_times_by_time ON community_check_times(at_ms)
 index community_deps_by_record on community_deps: CREATE INDEX community_deps_by_record ON community_deps(record)
 index community_failed_by_time on community_failed: CREATE INDEX community_failed_by_time ON community_failed(last_ms)
 index community_file_evidence_by_time on community_file_evidence: CREATE INDEX community_file_evidence_by_time ON community_file_evidence(at_ms)
@@ -117,17 +116,12 @@ table community_authors on community_authors: CREATE TABLE community_authors ( a
 table community_busy_wait_ends on community_busy_wait_ends: CREATE TABLE community_busy_wait_ends ( community TEXT NOT NULL, blob TEXT NOT NULL, at_ms INTEGER NOT NULL )
 table community_catch_up on community_catch_up: CREATE TABLE community_catch_up ( community TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (community, scope) )
   index sqlite_autoindex_community_catch_up_1 unique=1 origin=pk partial=0: community asc BINARY, scope asc BINARY
-table community_check_times on community_check_times: CREATE TABLE community_check_times ( at_ms INTEGER NOT NULL, blob TEXT NOT NULL )
-table community_checks on community_checks: CREATE TABLE community_checks ( day INTEGER NOT NULL, blob TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, blob) )
-  index sqlite_autoindex_community_checks_1 unique=1 origin=pk partial=0: day asc BINARY, blob asc BINARY
 table community_copies on community_copies: CREATE TABLE community_copies ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, claimed_ms INTEGER NOT NULL, confirmed_ms INTEGER, PRIMARY KEY (community, blob, peer) )
   index sqlite_autoindex_community_copies_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
 table community_cursors on community_cursors: CREATE TABLE community_cursors ( peer TEXT NOT NULL, community TEXT NOT NULL, scope TEXT NOT NULL, after_seq INTEGER NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY (peer, community, scope) )
   index sqlite_autoindex_community_cursors_1 unique=1 origin=pk partial=0: peer asc BINARY, community asc BINARY, scope asc BINARY
 table community_day_workers on community_day_workers: CREATE TABLE community_day_workers ( community TEXT NOT NULL, day INTEGER NOT NULL, identity TEXT NOT NULL, PRIMARY KEY (community, day) )
   index sqlite_autoindex_community_day_workers_1 unique=1 origin=pk partial=0: community asc BINARY, day asc BINARY
-table community_deferrals on community_deferrals: CREATE TABLE community_deferrals ( community TEXT NOT NULL, blob TEXT NOT NULL, since_ms INTEGER NOT NULL, eligible_ms INTEGER, PRIMARY KEY (community, blob) )
-  index sqlite_autoindex_community_deferrals_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
 table community_deps on community_deps: CREATE TABLE community_deps ( record TEXT NOT NULL, needs TEXT NOT NULL, PRIMARY KEY (needs, record) )
   index sqlite_autoindex_community_deps_1 unique=1 origin=pk partial=0: needs asc BINARY, record asc BINARY
 table community_doubted on community_doubted: CREATE TABLE community_doubted ( community TEXT NOT NULL, peer TEXT NOT NULL, until_ms INTEGER NOT NULL, PRIMARY KEY (community, peer) )
@@ -174,8 +168,6 @@ table community_recovery_asks on community_recovery_asks: CREATE TABLE community
 table community_referral_asks on community_referral_asks: CREATE TABLE community_referral_asks ( community TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, retry INTEGER NOT NULL, answered INTEGER )
 table community_referred on community_referred: CREATE TABLE community_referred ( community TEXT NOT NULL, referrer TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (community, referrer, day) )
   index sqlite_autoindex_community_referred_1 unique=1 origin=pk partial=0: community asc BINARY, referrer asc BINARY, day asc BINARY
-table community_releases on community_releases: CREATE TABLE community_releases ( community TEXT NOT NULL, blob TEXT NOT NULL, due_ms INTEGER, kept_until_ms INTEGER, PRIMARY KEY (community, blob) )
-  index sqlite_autoindex_community_releases_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY
 table community_standing on community_standing: CREATE TABLE community_standing ( community TEXT NOT NULL, identity TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('member', 'lapsed', 'withdrawn', 'restricted', 'pending', 'never')), status_ms INTEGER, level TEXT NOT NULL, office TEXT, link_pending INTEGER NOT NULL, next_change_ms INTEGER, PRIMARY KEY (community, identity) )
   index sqlite_autoindex_community_standing_1 unique=1 origin=pk partial=0: community asc BINARY, identity asc BINARY
 table community_standing_dirty on community_standing_dirty: CREATE TABLE community_standing_dirty ( community TEXT NOT NULL, identity TEXT NOT NULL, PRIMARY KEY (community, identity) )
