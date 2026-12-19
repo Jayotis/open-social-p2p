@@ -3,8 +3,8 @@
 //! heard of it: her announcement doesn't put it among the peers, so a
 //! holder that announced the file is asked first and hers after it. And
 //! recovery counts no author's node as a known source, so Kim's node asks
-//! a peer about a file only her node is known to hold, and doesn't ask
-//! her node.
+//! a peer about a file only her node is known to hold, and the file comes
+//! from that peer when it holds it.
 //!
 //! This file moves the test clock, so it holds one test.
 
@@ -32,11 +32,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
     Node::init(&home, &config).unwrap();
     let mut sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_announce: true,
-        // Recovery at 30 minutes, as part 2 has it: peer recovery, on by
-        // default since 2026-12-15, has its own test
-        // (`community_recover_early`).
-        community_recover_early: false,
         ..SimSettings::default()
     };
     tweak(&mut sim);
@@ -137,9 +132,9 @@ async fn until_held(node: &Node, files: &[CommunityMedia], who: &str) {
 ///
 /// Then Alice posts c. Kim's node is out of reach while Bob's fetches c
 /// and announces it, so it has only Alice's announcement, and Alice's node
-/// is busy for c. Recovery doesn't count her node as a source: 30 minutes
-/// after c's record came, Kim's node asks Bob's, not Alice's, whether it
-/// holds c, and c comes from Bob's.
+/// is busy for c. Recovery doesn't count her node as a source: in the
+/// round c is wanted, Kim's node asks Bob's, not Alice's, whether it holds
+/// c, and c comes from Bob's. Alice's node isn't asked for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_authors_node_is_the_fallback() {
     osp_proto::clock::reset();
@@ -209,33 +204,29 @@ async fn the_authors_node_is_the_fallback() {
     assert!(held(&bob, &c.blob).await, "c didn't come to Bob's node");
     alice.answer_busy_for_files(true);
     assert!(net.set_online(kims, true));
+    // One question, to Bob's node, though Alice's is pulled too and
+    // announced c; c comes from Bob's, and Alice's isn't asked for it.
     kim.pull_communities().await.unwrap();
-    assert!(!held(&kim, &c.blob).await, "Alice's node sent c while busy");
+    assert!(held(&kim, &c.blob).await, "c didn't come to Kim's node");
     let d = since(&kim, &k0);
     let n = announced(&d);
-    assert_eq!((n.received, n.taken), (1, 1), "{n:?}");
-    assert_eq!(d.selection.author.busy, 1, "{:?}", d.selection);
-
-    // Not before 30 minutes.
-    osp_proto::clock::advance(Duration::from_secs(20 * 60));
-    kim.pull_communities().await.unwrap();
-    assert_eq!(announced(&since(&kim, &k0)).recovery_questions, 0);
-
-    // Then one question, to Bob's node, though Alice's is pulled too and
-    // announced c; c comes from Bob's.
-    osp_proto::clock::advance(Duration::from_secs(11 * 60));
-    kim.pull_communities().await.unwrap();
-    let n = announced(&since(&kim, &k0));
     assert_eq!(
         (
+            n.received,
             n.recovery_questions,
             n.recovery_files_asked,
-            n.recovery_held
+            n.recovery_held,
+            n.taken
         ),
-        (1, 1, 1),
+        (1, 1, 1, 1, 2),
         "{n:?}"
     );
-    assert!(held(&kim, &c.blob).await, "c didn't come to Kim's node");
+    let s = d.selection;
+    assert_eq!(
+        (s.announced.completed, s.author.completed, s.author.busy),
+        (1, 0, 0),
+        "{s:?}"
+    );
     for n in [alice, bob, kim] {
         n.shutdown().await.unwrap();
     }

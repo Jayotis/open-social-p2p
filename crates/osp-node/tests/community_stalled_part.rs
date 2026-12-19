@@ -48,9 +48,6 @@ async fn start(
         // that Bob's no waits 2 hours.
         community_file_wait: 4 * HOUR,
         community_short_waits: 0,
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..d
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -183,9 +180,10 @@ async fn both_pull(kim: &Node, lee: &Node) {
 /// control, whose parts never stall, are each on a 2 Mbit/s link with room
 /// for 6 MB, and hold Alice's files 1 and 2, of 2 MB each. Bob's node, with
 /// room for records only, is a peer of both. Alice posts file 3, and her
-/// node goes away a second into both fetches: each keeps a part, and
-/// Bob's node says it doesn't hold 3. Two hours and a quarter on, Bob's
-/// says no again: that fetch brought nothing, and file 3 waits 4 hours.
+/// node goes away a second into both fetches: each keeps a part. Two
+/// hours and a quarter on, each has Bob's node's claim to 3, which isn't
+/// true: asked, it says no, so that fetch brought nothing, and file 3
+/// waits 4 hours.
 ///
 /// Six hours and ten minutes after the part came, Alice's node is back and
 /// she posts file 5, which needs room. File 3 still waits, so it can't be
@@ -241,8 +239,13 @@ async fn a_part_stalled_6_hours_goes_before_any_whole_copy() {
         assert_eq!(node.community_diag().distribution.parts_kept, 1);
     }
 
-    // Bob's node says no again: file 3 waits 4 hours.
+    // Bob's node claims 3, as an answer to `have` would, and says no when
+    // asked for it: file 3 waits 4 hours.
     time_passes(2 * HOUR + 15 * MINUTE).await;
+    for node in [&kim, &lee] {
+        node.note_community_claim(&gardeners.id, &three.blob, &bobs)
+            .unwrap();
+    }
     both_pull(&kim, &lee).await;
     for node in [&kim, &lee] {
         assert!(!held(node, &three.blob).await, "file 3 came");

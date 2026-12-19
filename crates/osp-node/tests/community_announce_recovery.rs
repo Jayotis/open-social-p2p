@@ -1,11 +1,11 @@
 //! Recovery (ADR 0047, amended 2026-12-13, item 9). Kim's node misses
 //! every announcement of a new post's file: it was out of reach when they
-//! went. Once the file has had no known source for 30 minutes since its
-//! record came, Kim's node asks one of the peers it just pulled whether it
-//! holds it, from its community media endpoint; a yes makes that peer an
-//! announced source, and the file comes from it. The author's node, away
-//! now, doesn't count as a source, and nothing is asked before the 30
-//! minutes or once the file is held.
+//! went. A file with no known source is asked about once in the round
+//! it's wanted, of one of the peers Kim's node just pulled, from its
+//! community media endpoint; after that, no sooner than 30 minutes since
+//! its record came. A yes makes that peer an announced source, and the
+//! file comes from it. The author's node, away now, doesn't count as a
+//! source, and nothing is asked once the file is held.
 //!
 //! This file moves the test clock, so it holds one test.
 
@@ -24,6 +24,10 @@ use osp_proto::{
 };
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
+/// A budget with room for records but not for a post's file, and one with
+/// room for both.
+const SMALL: u64 = 1 << 19;
+const ROOMY: u64 = 64 << 20;
 
 async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings)) -> Node {
     let mut config = Config::local_test(name);
@@ -32,11 +36,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
     Node::init(&home, &config).unwrap();
     let mut sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_announce: true,
-        // Recovery as first built, at 30 minutes: peer recovery, on by
-        // default since 2026-12-15, has its own test
-        // (`community_recover_early`).
-        community_recover_early: false,
         ..SimSettings::default()
     };
     tweak(&mut sim);
@@ -111,13 +110,16 @@ fn announced(d: &CommunityDiag) -> Announcements {
     d.announcements
 }
 
-/// Alice's, Bob's, Dan's and Kim's nodes are each other's peers. Kim's is
-/// out of reach while Alice posts a: her node's announcement to it fails,
-/// and so do Bob's and Dan's once they fetch a. Alice goes away and Kim's
-/// node is back: it gets the post's record from Bob's or Dan's, but asks
-/// nobody about a for 30 minutes, and a doesn't come from Alice's node,
-/// out of reach. Then it asks the first peer it pulls, which holds a, and
-/// a comes from it. Once a is held, nothing more is asked.
+/// Alice's, Bob's, Dan's and Kim's nodes are each other's peers. Alice
+/// posts a while Bob's and Dan's nodes have no room for it, and goes
+/// away. Kim's node gets the post's record from Bob's or Dan's and asks
+/// the first peer it pulls about a at once: a no. While Kim's node is out
+/// of reach, Alice is back, Bob's and Dan's nodes get room and fetch a,
+/// and their announcements to Kim's fail. Alice goes away again and
+/// Kim's node is back: it asks nobody about a until 30 minutes have
+/// passed since a's record came, and a doesn't come from Alice's node,
+/// out of reach. Then it asks the first peer it pulls, which holds a,
+/// and a comes from it. Once a is held, nothing more is asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_missed_announcement_is_recovered() {
     osp_proto::clock::reset();
@@ -144,43 +146,65 @@ async fn a_missed_announcement_is_recovered() {
     let kims = media(&kim).await;
     let k0 = kim.community_diag();
 
-    // Kim's node is out of reach while a goes round.
-    assert!(net.set_online(kims, false));
+    // Alice posts a, which Bob's and Dan's nodes have no room for, and
+    // goes away. Kim's node gets the record and asks a peer at once: no.
+    for n in [&bob, &dan] {
+        n.set_community_quota(SMALL).await.unwrap();
+    }
     let a = post(&alice, &id, root, "a").await;
     alice.pull_communities().await.unwrap();
     bob.pull_communities().await.unwrap();
     dan.pull_communities().await.unwrap();
-    assert!(held(&bob, &a.blob).await, "a didn't come to Bob's node");
-    assert!(held(&dan, &a.blob).await, "a didn't come to Dan's node");
-
-    // Alice goes away; Kim's node is back and gets the record, but no
-    // announcement, and a can't come from Alice's node.
+    assert!(!held(&bob, &a.blob).await, "Bob's node had room for a");
+    assert!(!held(&dan, &a.blob).await, "Dan's node had room for a");
     assert!(net.set_online(alices, false));
-    assert!(net.set_online(kims, true));
     kim.pull_communities().await.unwrap();
     assert!(!held(&kim, &a.blob).await);
     let n = announced(&since(&kim, &k0));
-    assert_eq!((n.received, n.recovery_questions), (0, 0), "{n:?}");
+    assert_eq!(
+        (n.recovery_questions, n.recovery_early, n.recovery_not_held),
+        (1, 1, 1),
+        "{n:?}"
+    );
 
-    // Not before 30 minutes.
+    // Kim's node is out of reach while a goes round.
+    let k1 = kim.community_diag();
+    assert!(net.set_online(kims, false));
+    assert!(net.set_online(alices, true));
+    for n in [&bob, &dan] {
+        n.set_community_quota(ROOMY).await.unwrap();
+        n.pull_communities().await.unwrap();
+    }
+    assert!(held(&bob, &a.blob).await, "a didn't come to Bob's node");
+    assert!(held(&dan, &a.blob).await, "a didn't come to Dan's node");
+
+    // Alice goes away; Kim's node is back, with no announcement, and a
+    // can't come from Alice's node. Not before 30 minutes.
+    assert!(net.set_online(alices, false));
+    assert!(net.set_online(kims, true));
     osp_proto::clock::advance(Duration::from_secs(20 * 60));
     kim.pull_communities().await.unwrap();
-    assert_eq!(announced(&since(&kim, &k0)).recovery_questions, 0);
+    assert!(!held(&kim, &a.blob).await);
+    let n = announced(&since(&kim, &k1));
+    assert_eq!((n.received, n.recovery_questions), (0, 0), "{n:?}");
 
     // Then one question, to a peer just pulled, which holds a.
     osp_proto::clock::advance(Duration::from_secs(11 * 60));
     kim.pull_communities().await.unwrap();
     assert!(held(&kim, &a.blob).await, "a didn't come to Kim's node");
+    // Taken as sources: Alice's node by her own announcement, at the
+    // start, and the peer by its yes.
     let d = since(&kim, &k0);
     let n = announced(&d);
     assert_eq!(
         (
             n.recovery_questions,
+            n.recovery_early,
             n.recovery_files_asked,
             n.recovery_held,
             n.taken
         ),
-        (1, 1, 1, 1),
+        (2, 1, 2, 1, 2),
         "{n:?}"
     );
     assert_eq!(
@@ -194,6 +218,6 @@ async fn a_missed_announcement_is_recovered() {
     // Held: nothing more to ask.
     osp_proto::clock::advance(HOUR);
     kim.pull_communities().await.unwrap();
-    assert_eq!(announced(&since(&kim, &k0)).recovery_questions, 1);
+    assert_eq!(announced(&since(&kim, &k0)).recovery_questions, 2);
     osp_proto::clock::reset();
 }

@@ -33,7 +33,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, tweak: fn(&mut SimSettings
     Node::init(&home, &config).unwrap();
     let mut sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_announce: true,
         ..SimSettings::default()
     };
     tweak(&mut sim);

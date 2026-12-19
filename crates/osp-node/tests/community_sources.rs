@@ -29,27 +29,6 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     Node::init(&home(root, name), &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
-        ..SimSettings::default()
-    };
-    Node::spawn_sim(&home(root, name), sim).await.unwrap()
-}
-
-/// As `start`, with no file's own wait (ADR 0047, amended 2026-12-11),
-/// which has its own test (`community_file_wait`): for what a source's
-/// word does alone.
-async fn start_without_file_waits(root: &Path, net: &SimNet, name: &str) -> Node {
-    let mut config = Config::local_test(name);
-    config.endpoints.enabled = true;
-    Node::init(&home(root, name), &config).unwrap();
-    let sim = SimSettings {
-        network: Some(net.link(Link::default())),
-        community_file_wait: std::time::Duration::ZERO,
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
@@ -129,15 +108,15 @@ async fn gardeners(root: &Path, net: &SimNet) -> (Node, CommunityId, CommunityMe
 }
 
 /// Bob subscribes through Alice with room for records but not the file.
-/// Kim subscribes through Bob, so Bob is her only peer: asked for the file,
-/// he says he doesn't hold it (ADR 0047, amended 2026-12-10: asking for the
-/// file is the question), and she stops picking it, round after round,
-/// without asking him again. Bob then fetches it, which Kim can't know yet:
-/// she still doesn't pick it. Once he claims it, as a `have` answer would,
+/// Kim subscribes through Bob, so Bob is her only peer. A new post's file
+/// is asked only of sources known to hold it (amended 2026-12-13), and
+/// the post's author here has no node Kim's could ask: her node knows no
+/// holder, so it asks the peer it pulled from which of its new files he
+/// holds, once, at once (item 9). He says he doesn't hold this one, and
+/// she doesn't pick it, round after round, without asking him again. Bob
+/// then fetches it, and his node announces it to hers: new evidence, and
 /// she fetches it from him at once, a holder she knows. He stays her
-/// reachable peer throughout, his claims taken. Kim's node has no file's
-/// own wait here: with one, the file would wait 15 minutes after Bob's no,
-/// claim or not.
+/// reachable peer throughout, his word taken.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_no_peer_holds_waits_for_new_evidence() {
     let dir = tempfile::tempdir().unwrap();
@@ -154,46 +133,57 @@ async fn a_file_no_peer_holds_waits_for_new_evidence() {
     assert!(!held(&bob, &one.blob).await, "Bob had no room for it");
     let bobs = media(&bob).await;
 
-    let kim = start_without_file_waits(root, &net, "Kim").await;
+    let kim = start(root, &net, "Kim").await;
     kim.subscribe_community(&id, Some(bobs)).await.unwrap();
     kim.pull_communities().await.unwrap();
     assert!(!held(&kim, &one.blob).await);
     let first = kim.community_diag();
-    let said_no = first.selection.no_have + first.selection.no_fetch;
-    assert!(said_no >= 1, "{:?}", first.selection);
+    let asked = &first.announcements;
+    assert_eq!(
+        (
+            asked.recovery_questions,
+            asked.recovery_not_held,
+            first.fetches.started
+        ),
+        (1, 1, 0),
+        "{asked:?}"
+    );
 
     for _ in 0..3 {
         kim.pull_communities().await.unwrap();
     }
     let later = kim.community_diag();
     assert_eq!(
-        later.fetches.started, first.fetches.started,
+        (
+            later.fetches.started,
+            later.announcements.recovery_questions
+        ),
+        (0, 1),
         "Kim asked Bob again"
     );
     assert!(later.selection.no_source >= first.selection.no_source + 3);
 
-    // Bob gets room and fetches it from Alice. Kim's last word from him is
-    // still his no.
+    // Bob gets room and fetches it from Alice, and his node announces it
+    // to Kim's: new evidence.
     bob.set_community_quota(64 * MB).await.unwrap();
     bob.pull_communities().await.unwrap();
     assert!(held(&bob, &one.blob).await, "Bob didn't fetch it");
-    kim.pull_communities().await.unwrap();
-    assert!(!held(&kim, &one.blob).await);
-    assert_eq!(kim.community_diag().fetches.started, first.fetches.started);
+    let told = kim.community_diag().announcements;
+    assert_eq!(told.taken, 1, "{told:?}");
 
-    // His claim comes: new evidence. She fetches from a holder she knows;
-    // the one explored attempt is her first ask, which he said no to.
-    kim.note_community_claim(&id, &one.blob, &bobs).unwrap();
+    // She fetches from a holder she knows, the one fetch her node made.
+    // No peer was asked at random.
     kim.pull_communities().await.unwrap();
     assert!(held(&kim, &one.blob).await, "Kim didn't fetch it");
     let done = kim.community_diag().selection;
     assert_eq!(
         (
-            done.confirmed.completed + done.claimed.completed,
-            attempts(&done.explored),
-            done.explored.not_hosting
+            done.announced.completed,
+            attempts(&done.announced),
+            attempts(&done.confirmed) + attempts(&done.claimed),
+            attempts(&done.explored)
         ),
-        (1, 1, 1),
+        (1, 1, 0, 0),
         "{done:?}"
     );
 

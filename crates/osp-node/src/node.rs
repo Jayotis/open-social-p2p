@@ -225,20 +225,6 @@ pub struct SimSettings {
     /// the node's online time after subscribing it may take, at most. 4.6's
     /// spec sets it.
     pub community_fill_for: Duration,
-    /// Whether holders announce new posts' files to some of their peers,
-    /// a node that missed every announcement of one recovers a source by
-    /// asking, and a new post's file is fetched only from sources known to
-    /// hold it, never from peers asked at random (ADR 0047, amended
-    /// 2026-12-13). On, as built; off, the node does as before the
-    /// amendment: the comparison.
-    pub community_announce: bool,
-    /// Peer recovery (ADR 0047, amended 2026-12-13, second, part 4): a
-    /// wanted new post's file with no known source but its authors' nodes
-    /// is due recovery's question at once, the first time, rather than 30
-    /// minutes after its record came. On since the maintainer kept it,
-    /// 2026-12-15; off for the comparison's controls and for tests of what
-    /// the fetch does without it.
-    pub community_recover_early: bool,
     /// A partial-file host for the exploratory run (ADR 0047 §4.6): the
     /// node serves only this share of each file's chunks, a fixed random
     /// set of its own, and refuses any request that asks for another. It
@@ -361,8 +347,6 @@ impl Default for SimSettings {
             community_short_wait: crate::community_file_wait::SHORT_WAIT,
             community_short_waits: crate::community_file_wait::SHORT_WAITS,
             community_fill_for: crate::community_fill::FILL_FOR,
-            community_announce: true,
-            community_recover_early: true,
             serve_share: None,
             false_claims: None,
             stranger_places: crate::strangers::MAX_CONNECTIONS,

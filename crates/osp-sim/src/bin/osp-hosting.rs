@@ -54,33 +54,6 @@ impl WaitArgs {
     }
 }
 
-/// Holders announce and its variants (ADR 0047, amended 2026-12-13): the
-/// node's own unless set, for the comparisons.
-#[derive(clap::Args)]
-struct SpreadArgs {
-    /// Holders don't announce, nobody recovers missed announcements, and
-    /// new posts' files are asked of peers at random, as before.
-    #[arg(long)]
-    no_announce: bool,
-    /// No peer recovery, as before the maintainer kept it (2026-12-15): a
-    /// new post's file only its author's node is known to hold is asked
-    /// about 30 minutes after its record came, not at once.
-    #[arg(long)]
-    no_recover_early: bool,
-}
-
-impl SpreadArgs {
-    fn spread(&self) -> growth::Spread {
-        let d = growth::Spread::default();
-        growth::Spread {
-            announce: d.announce && !self.no_announce,
-            holder_spread: false,
-            recover_early: d.recover_early && !self.no_recover_early,
-            from_media: false,
-        }
-    }
-}
-
 /// The files' size and every node's upload (ADR 0047, amended 2026-12-13,
 /// second, part 6): 256 KiB and no cap unless set.
 #[derive(clap::Args)]
@@ -147,8 +120,6 @@ enum Part {
         #[arg(long)]
         no_opens: bool,
         #[command(flatten)]
-        spread: SpreadArgs,
-        #[command(flatten)]
         media: MediaArgs,
         /// The community's founding members, Alice and the first
         /// subscribers to join: 1, Alice alone, unless set. With 1 no
@@ -199,8 +170,6 @@ enum Part {
         trace: bool,
         #[command(flatten)]
         waits: WaitArgs,
-        #[command(flatten)]
-        spread: SpreadArgs,
         #[command(flatten)]
         media: MediaArgs,
     },
@@ -315,7 +284,6 @@ async fn main() -> Result<()> {
             clock_start,
             join_days,
             no_opens,
-            spread,
             media,
             founding_members,
         } => {
@@ -336,7 +304,6 @@ async fn main() -> Result<()> {
                 founders: None,
                 trace: false,
                 waits: growth::Waits::default(),
-                spread: spread.spread(),
                 media: media.media(),
                 founding_members,
             };
@@ -356,12 +323,10 @@ async fn main() -> Result<()> {
             clock_start,
             trace,
             waits,
-            spread,
             media,
         } => {
             std::fs::create_dir_all(&dir)?;
             let waits = waits.waits();
-            let spread = spread.spread();
             let media = media.media();
             for case in case.map_or(fails::Case::RUN.to_vec(), |c| vec![c]) {
                 let d = dir.join(case.to_string());
@@ -382,7 +347,6 @@ async fn main() -> Result<()> {
                     founders: None,
                     trace,
                     waits,
-                    spread,
                     media,
                     founding_members: 1,
                 };
@@ -425,7 +389,6 @@ async fn main() -> Result<()> {
                     founders: Some(case),
                     trace: false,
                     waits: growth::Waits::default(),
-                    spread: growth::Spread::default(),
                     media,
                     founding_members: 1,
                 };

@@ -281,15 +281,9 @@ The node's own values. Those marked provisional were starting values the runs we
 
 **No per-file upload limit.** A node sends a file as fast as its upload and its places allow. An earlier rule held a node to a set number of whole copies of one file an hour; the maintainer decided on 2026-12-13 that real nodes have none until measurements justify one, and every run since has run without it. The rule and its test setting were removed on 2026-12-18 ([below](#removed)).
 
-## In the code, and off
+## Removed
 
-Everything here is compiled into the node and reached only through a test setting (`SimSettings`). None of it runs on a node as shipped.
-
-### Controls for comparisons
-
-Switches that turn a kept mechanism off, or bring back what it replaced, so a run can compare: holders not announcing (new posts' files asked of peers at random, as before 2026-12-13), and recovery's first question not brought forward. A third, community files fetched from the media endpoint as before the route was corrected on 2026-12-14, was removed on 2026-12-18 ([below](#removed)).
-
-### Removed
+What was built for this stage and isn't in the node any more. Nothing is left compiled in and switched off. A test can still set a kept mechanism's numbers, such as how many sources a fetch asks or how long a wait lasts, and that's how those are tested.
 
 **The design tried first.** Stage 4 was first built as scarcity first: every subscriber counted every file's copies and kept the scarce ones. The amendment of 2026-12-10 moved that purpose to stage 9b, and the maintainer approved the code's removal on 2026-12-16, for after stage 4.6's acceptance ([below](#consolidation-decisions)). Gone from the node:
 
@@ -312,6 +306,12 @@ Stage 9b isn't committed to bringing any of it back: preservation's design is de
 - A run's report no longer counts requests refused "as past the file's copies for the hour", or a holder's first spread. The simulator's switches for both are gone. A run saved with a limit still says which.
 
 **The old download route.** Until 2026-12-14 a node fetched community files from its own media endpoint, whose binding its owner's public ID signed, so the node sending a file knew whose node asked. The correction moved those fetches to viewing endpoints, and the old route stayed behind a test setting as the control of the correction's cost. It was removed on 2026-12-18, at stage 4.6's acceptance ([the reading](#what-settles-each-conditional-removal)): no node can fetch a community's file from its media endpoint now. The simulator's switch for it is gone; a run saved on the old route still says so.
+
+**The two controls for comparisons.** Two test settings turned a kept mechanism off so that a run could compare: holders not announcing (a new post's file was then asked of peers at random, as before 2026-12-13), and recovery's first question not brought forward (asked 30 minutes after the record came, as before 2026-12-15). Both were removed on 2026-12-18, at stage 4.6's acceptance ([the reading](#what-settles-each-conditional-removal)). Every node announces and recovers as [described above](#finding-a-source), and there's no setting for either. What changes with them:
+
+- No build asks a peer it knows nothing of for a new post's file. Peers asked at random remain only for the other files: an older post's that the owner opened, and the first fill's.
+- The tests written before holders announced counted on peers asked at random. Each keeps what it checks. Where a test needs Bob's node asked for a file it doesn't hold, Kim's node is given his claim, as an answer to `have` would bring it, or his announcement. Where a test needs a missed announcement, the node is out of reach on the simulated network while it goes. No second way of distributing stays in the node for them.
+- The simulator's switches for both are gone. A run saved with either off still says so.
 
 **The author's first spread** (a copy schedule and a share of her node's places for her newest files) was built on 2026-12-13 and removed on 2026-12-15: uncapped it changed nothing, and capped it traded delivery for her part.
 
@@ -354,7 +354,7 @@ Stage 4.6 is to close with a smaller implementation, not another investigation. 
 | --- | --- | --- |
 | The [design tried first](#removed): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Stage 4.6's acceptance |
 | The per-file upload limit, and a holder's own first spread | **Removed** (the maintainer, 2026-12-18). The run at 1,000 showed no need for a per-file limit ([below](#what-settles-each-conditional-removal)). The tests that used the limit only to make a node busy keep what they check, by a fault kept for tests ([above](#removed)). | Settled |
-| The [controls for comparisons](#controls-for-comparisons): holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | Removed once the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept: **removed** (the maintainer, 2026-12-18; [above](#removed)). | The route: settled. The two others: their own change |
+| The controls for comparisons: holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | **Removed** (the maintainer, 2026-12-18; [above](#removed)), now that the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept. | Settled |
 | The author's help | **Removed** (the maintainer, 2026-12-17): "the predetermined retention criterion was not satisfied". It was to stay only for a meaningful operational benefit, one that justified what it adds in protocol, database, verification and privacy ([below](#what-settles-each-conditional-removal)). | Settled |
 | Hosting notifications | **Removed** with the author's help (the maintainer, 2026-12-17). They weren't kept for stage 9b's sake. The piece check itself stays in the node; nothing in community distribution makes one now ([above](#removed)). | Settled |
 | Short waits | **Kept** (the maintainer, 2026-12-18). The last runs didn't confirm that none ever begins: 488 began in the run at 1,000 ([below](#what-settles-each-conditional-removal)). They stay as built, with their settings of 15 minutes and 3 a file, and so do the [four waits](#waits-after-a-failed-ask). | Settled |
@@ -395,6 +395,8 @@ What the author's help adds, to be justified: two protocol messages, five tables
 **The per-file upload limit, read on 2026-12-18: it goes, with a holder's own first spread.** The run at 1,000 missed its delivery mark: 57 of 59 posts were held by 95% within 6 hours. Both late posts had passed 95% in their first hour and were then let go by subscribers who had just joined, which is storage turnover. Nothing in the run traced the miss to copies of one file taking a node's places while other new files waited, so the row's second column doesn't apply ([the run](testing/p12-hosting.md#the-last-run-at-1000-subscribers-2026-12-17)). The maintainer's decision, with stage 4.6's acceptance: remove both.
 
 **The old route, read on 2026-12-18: it goes.** The maintainer accepted stage 4.6 without asking for the route's cost to be traced first, so the row's second column doesn't apply. That cost stays an [investigation put off](#investigations-put-off).
+
+**The two controls, read on 2026-12-18: they go.** Their row waits on the run at 1,000's results being accepted, and the maintainer accepted them with stage 4.6. The comparisons they served are written up, and the code that made them is under the tag `archive/pre-consolidation`.
 
 **Short waits, read on 2026-12-18: they stay.** The row's second column applies. In the run at 1,000, with upload capped, 488 began: 400 on the day 700 subscribers joined, 85 the day after, 3 the day after that. In the capped runs at 250, 1 or 2 began in three of seven. None began in part 8's six final cases, or in any uncapped run ([the counts](testing/p12-hosting.md#short-waits-in-the-last-runs-2026-12-18)). What they did wasn't counted: a run records that a short wait began, not whether the earlier question that followed brought the file sooner. The maintainer's decision, on that reading: keep them. Nothing about them changes, and no further run is made for them.
 

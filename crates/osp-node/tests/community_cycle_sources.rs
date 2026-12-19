@@ -22,7 +22,7 @@ use osp_proto::{
 const MB: u64 = 1 << 20;
 const MINUTE: Duration = Duration::from_secs(60);
 /// The peers that claim the file and don't hold it.
-const LIARS: usize = 9;
+const LIARS: usize = 10;
 
 async fn start(root: &Path, net: &SimNet, name: &str, cycle_sources: usize) -> Node {
     let mut config = Config::local_test(name);
@@ -33,9 +33,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, cycle_sources: usize) -> N
         network: Some(net.link(Link::default())),
         record_community_decisions: true,
         community_cycle_sources: cycle_sources,
-        // What this file tests came before ADR 0047's 2026-12-13 amendment,
-        // and its fixtures count on peers asked at random for new posts' files.
-        community_announce: false,
         ..SimSettings::default()
     };
     Node::spawn_sim(&home, sim).await.unwrap()
@@ -121,17 +118,18 @@ async fn time_passes(by: Duration) {
     tokio::time::sleep(Duration::from_secs(6)).await;
 }
 
-/// Alice's node founds Gardeners. Nine nodes with room for records only
+/// Alice's node founds Gardeners. Ten nodes with room for records only
 /// subscribe through hers; Kim's node, with the 8 sources a fetch as
 /// built, and Lee's, the control, with no such limit, subscribe and meet
-/// all nine. Alice posts file a, and each of the nine claims it at both
-/// nodes, without holding it: ten sources each, the nine claims first,
-/// then Alice's node.
+/// all ten. Alice posts file a, and each of the ten claims it at both
+/// nodes, without holding it: ten sources each. Neither node knows that
+/// Alice's holds it, so hers isn't asked: a new post's file is asked only
+/// of sources known to hold it (amended 2026-12-13).
 ///
-/// Kim's node asks 8 of the nine, which say no, and not Alice's: the fetch
-/// was cut, brought nothing, and a waits 15 minutes. Lee's asks all ten,
-/// and a comes from Alice's. Once a's wait is over, Kim's node asks the
-/// ninth peer and Alice's, and a comes.
+/// Kim's node asks 8 of the ten, which say no: the fetch was cut, brought
+/// nothing, and a waits 15 minutes. Lee's asks all ten. Once a's wait is
+/// over and Alice's node has claimed a too, Kim's node asks hers and the
+/// two it hadn't asked, none of the 8 again, and a comes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fetch_asks_at_most_8_sources() {
     osp_proto::clock::reset();
@@ -203,28 +201,30 @@ async fn a_fetch_asks_at_most_8_sources() {
     k.unwrap();
     l.unwrap();
 
-    // Kim's node: 8 of the nine, not Alice's; a waits.
+    // Kim's node: 8 of the ten; a waits.
     let kims = asked(&kim, &a.blob);
     assert_eq!(kims.len(), 8, "{kims:?}");
     assert!(kims.iter().all(|p| liars_media.contains(p)), "{kims:?}");
-    assert!(!held(&kim, &a.blob).await, "a came past the 8");
     let f = kim.community_diag().failures;
     assert_eq!((f.cycles_cut, f.file_waits_begun), (1, 1), "{f:?}");
 
-    // Lee's: all ten, Alice's last, and a comes.
-    let lees = asked(&lee, &a.blob);
-    assert_eq!(lees.len(), LIARS + 1, "{lees:?}");
-    assert_eq!(lees.last(), Some(&alices));
-    assert!(held(&lee, &a.blob).await, "a didn't come to Lee's node");
+    // Lee's: all ten.
+    let mut lees = asked(&lee, &a.blob);
+    let mut all = liars_media.clone();
+    lees.sort_unstable();
+    all.sort_unstable();
+    assert_eq!(lees, all);
     assert_eq!(lee.community_diag().failures.cycles_cut, 0);
 
-    // A's wait over, Kim's node asks the ninth and Alice's.
+    // A's wait over, and Alice's node's claim come: Kim's node asks hers
+    // and the two it hadn't asked.
     time_passes(16 * MINUTE).await;
+    kim.note_community_claim(&id, &a.blob, &alices).unwrap();
     kim.pull_communities().await.unwrap();
     let rest = asked(&kim, &a.blob);
-    assert_eq!(rest.last(), Some(&alices), "{rest:?}");
+    assert!(rest.contains(&alices), "{rest:?}");
     assert!(
-        rest.iter().all(|p| *p == alices || !kims.contains(p)),
+        rest.iter().all(|p| !kims.contains(p)),
         "a source that said no was asked again: {rest:?}"
     );
     assert!(held(&kim, &a.blob).await, "a didn't come");
