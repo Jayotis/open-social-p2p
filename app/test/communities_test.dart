@@ -232,8 +232,6 @@ void main() {
       "Taking part can be seen, and it's tied to your public identity. The "
           'nodes yours works with can learn that your node carries this '
           "community, and which of its new posts' files it holds.",
-      'The nodes of people whose files your node holds are told that it '
-          'holds them.',
       'What you open yourself is asked for separately from that automatic '
           'work, and is never announced. That makes it harder to tie to '
           "you. It doesn't make it impossible.",

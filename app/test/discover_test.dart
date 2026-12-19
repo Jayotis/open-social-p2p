@@ -271,6 +271,11 @@ void main() {
       of: find.text('@-Opal'),
       matching: find.byType(Card),
     );
+    // Below the Subscriptions row, it can start under the screen's edge.
+    await tester.ensureVisible(
+      find.descendant(of: opal, matching: find.text('Later')),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.descendant(of: opal, matching: find.text('Later')));
     await tester.pumpAndSettle();
     expect(app.answered.last, (BigInt.two, GroupChoice.later));
