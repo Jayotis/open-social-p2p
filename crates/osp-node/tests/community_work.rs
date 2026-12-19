@@ -157,6 +157,15 @@ async fn three_days_of_work_served_make_a_voucher_with_no_fixture_work() {
         diag.work.conflicts + diag.work.refused + diag.work.declined,
         0
     );
+    // Its time taking in what Kim's node sent, a count a record: Jimmy's
+    // three notes at least. And Kim's node's time answering Alice's: her
+    // lists of IDs and her `get`s, each timed by kind.
+    assert!(diag.phases.intake.count >= 3, "{:?}", diag.phases);
+    let served = kim.community_diag().phases;
+    assert!(
+        served.serve_ids.count >= 1 && served.serve_get.count >= 3,
+        "{served:?}"
+    );
     // Its work tables as osp-sim reads them: Kim, one subject with 3 days,
     // an assignment a day, nothing waiting or blocked.
     let tables = alices_node.community_work_tables(&gardeners).unwrap();

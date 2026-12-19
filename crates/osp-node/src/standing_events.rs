@@ -86,6 +86,26 @@ pub enum Noted {
     Stopped,
 }
 
+/// A work table as its bound turned work away: the rows it held for the
+/// bound's scope, and the bound. Logged with the work turned away, so
+/// part 5's mark reads the table's state at that moment rather than an
+/// hourly reading of it. Not in logs from before 2026-12-19.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtLimit {
+    pub held: u64,
+    pub bound: u64,
+    /// The node's bound over every community, not the community's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_node: bool,
+}
+
+impl AtLimit {
+    /// Whether the table held as many as its bound allows.
+    pub fn reached(&self) -> bool {
+        self.held >= self.bound
+    }
+}
+
 /// What became of a day assignment that checked out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TakenAs {
@@ -215,6 +235,9 @@ pub enum StandingEvent {
         day: i64,
         authors: Vec<PublicKey>,
         noted: Noted,
+        /// With `SetsFull`: the author sets its endpoint-day held then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<AtLimit>,
         at_ms: i64,
     },
     /// Waiting endpoint-days pushed out by the bounds on waiting work.
@@ -222,6 +245,9 @@ pub enum StandingEvent {
         community: CommunityId,
         endpoint: String,
         day: i64,
+        /// The endpoint-days waiting, in the bound's scope, before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<AtLimit>,
         at_ms: i64,
     },
     /// An endpoint-day that waited for its assignment until too late.
@@ -257,6 +283,10 @@ pub enum StandingEvent {
         day: i64,
         worker: PublicKey,
         taken_as: TakenAs,
+        /// With `Declined`: the assignments kept then, in the full
+        /// table's scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<AtLimit>,
         /// The signed assignment, and the ID of the profile it came with
         /// (an `Evidence` event).
         assignment: DayAssignment,
@@ -293,6 +323,9 @@ pub enum StandingEvent {
         subject: PublicKey,
         day: i64,
         removal: Removal,
+        /// With `Bound`: the community's subjects with work rows then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<AtLimit>,
         at_ms: i64,
     },
     /// An endpoint whose work doesn't count here until `until_ms`.

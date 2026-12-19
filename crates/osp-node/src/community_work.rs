@@ -164,8 +164,12 @@ impl Core {
                             Taken::Kept { credited } => TakenAs::Kept { credited },
                             Taken::Same => TakenAs::Same,
                             Taken::Conflict => TakenAs::Conflict,
-                            Taken::Declined => TakenAs::Declined,
+                            Taken::Declined(_) => TakenAs::Declined,
                             Taken::Stopped => TakenAs::Stopped,
+                        },
+                        limit: match taken {
+                            Taken::Declined(full) => Some(full),
+                            _ => None,
                         },
                         assignment,
                         profile,
@@ -188,7 +192,7 @@ impl Core {
                             "an endpoint changed its day assignment: its work here doesn't count for 30 days"
                         );
                     }
-                    Taken::Declined => diag.work(WorkEvent::Declined, 1),
+                    Taken::Declined(_) => diag.work(WorkEvent::Declined, 1),
                     Taken::Stopped => diag.work(WorkEvent::Stopped, 1),
                     Taken::Same => {}
                 }

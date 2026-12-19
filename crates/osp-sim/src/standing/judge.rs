@@ -1377,6 +1377,7 @@ mod tests {
                 day: DAY,
                 worker: key(worker).public(),
                 taken_as: TakenAs::Kept { credited: true },
+                limit: None,
                 assignment: DayAssignment::sign(&key(3), community(), DAY, key(worker).public()),
                 profile: profile.id(),
                 at_ms: T + 1,
@@ -1403,6 +1404,14 @@ mod tests {
 
     /// The same, in a world of `nodes`.
     fn judged_in(nodes: Vec<NodeInfo>, author: &str, kim: Vec<StandingEvent>) -> Judged {
+        let logs = logs_of(kim);
+        let world = World::new(&nodes, &harness(author), &logs);
+        judge(&world, &logs)
+    }
+
+    /// Every node's log, with Kim's from `kim`, through JSON as the report
+    /// reads them.
+    fn logs_of(kim: Vec<StandingEvent>) -> Vec<Vec<Logged>> {
         let mut log = vec![StandingEvent::Started { at_ms: T - HOUR_MS }];
         log.extend(kim);
         log.push(StandingEvent::Stopped {
@@ -1420,10 +1429,52 @@ mod tests {
                 .collect(),
         ];
         // Through JSON, as the report reads them.
-        let logs: Vec<Vec<Logged>> =
-            serde_json::from_str(&serde_json::to_string(&logs).unwrap()).unwrap();
-        let world = World::new(&nodes, &harness(author), &logs);
-        judge(&world, &logs)
+        serde_json::from_str(&serde_json::to_string(&logs).unwrap()).unwrap()
+    }
+
+    /// An item Bob's endpoint served Kim, dropped past its endpoint-day's 8
+    /// author sets, is followed to its day by the judge, not by what Kim's
+    /// node decided: credited through another item, lost, none due, or
+    /// unknown.
+    #[test]
+    fn a_drop_is_followed_to_the_day_it_could_earn() {
+        use crate::standing::part5_marks::{DropKind, Dropped, Fate};
+        let fate = |author: &str, kim: Vec<StandingEvent>, endpoint: EndpointId| {
+            let nodes = nodes();
+            let logs = logs_of(kim);
+            let world = World::new(&nodes, &harness(author), &logs);
+            let j = judge(&world, &logs);
+            let dropped = Dropped {
+                node: 2,
+                community: community(),
+                kind: DropKind::SetsFull,
+                endpoint: Some(endpoint.to_string()),
+                day: DAY,
+                subject: None,
+                limit: None,
+            };
+            Fate::of(&dropped, &world, &j)
+        };
+        // Bob's day credited at Kim's node: the drop cost nothing.
+        assert_eq!(fate("Alice", honest(), bob()), Fate::Credited);
+        // Asked, lacked and checked, never credited: lost, with why.
+        let served = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
+        assert!(
+            matches!(fate("Alice", served.clone(), bob()), Fate::Lost(_)),
+            "{:?}",
+            fate("Alice", served.clone(), bob())
+        );
+        // Bob's own post: nothing was due.
+        assert!(
+            matches!(fate("Bob", served.clone(), bob()), Fate::NoneDue(_)),
+            "{:?}",
+            fate("Bob", served.clone(), bob())
+        );
+        // An endpoint no node has: the judge can't say.
+        assert!(matches!(
+            fate("Alice", served, key(99).public()),
+            Fate::Unknown(_)
+        ));
     }
 
     fn causes(j: &Judged) -> Vec<Cause> {

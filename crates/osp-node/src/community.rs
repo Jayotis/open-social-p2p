@@ -37,7 +37,8 @@ pub use crate::db::community_lacked::FileState;
 pub use crate::db::community_work::WorkTables;
 use crate::standing_events::RoundRecord;
 pub use crate::standing_events::{
-    CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed, WorkDbTime,
+    AtLimit, CameAs, CommunityPull, Logged, Noted, Removal, StandingEvent, TakenAs, Timed,
+    WorkDbTime,
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use iroh::{
@@ -493,7 +494,15 @@ impl Core {
         req: &CommunityRequest,
         asker: &EndpointId,
     ) -> Result<CommunityResponse> {
-        let resp = self.answer_community_unmeasured(req, asker)?;
+        let began = Instant::now();
+        let answered = self.answer_community_unmeasured(req, asker);
+        let kind = match req {
+            CommunityRequest::Ids { .. } => PhaseKind::ServeIds,
+            CommunityRequest::Get { .. } => PhaseKind::ServeGet,
+            _ => PhaseKind::ServeOther,
+        };
+        self.community_diag.phase(kind, began.elapsed());
+        let resp = answered?;
         let traffic = &self.store.traffic;
         let size = || serde_json::to_vec(&resp).map_or(0, |v| v.len());
         match &resp {
@@ -2809,10 +2818,14 @@ impl Pull<'_> {
             let mut authors = BTreeSet::new();
             for id in &asked[..settled] {
                 let Some(obj) = came.get(id) else { continue };
-                match self
+                let began = Instant::now();
+                let received = self
                     .core
-                    .receive_community_as(obj, Some(self.peer), request)
-                {
+                    .receive_community_as(obj, Some(self.peer), request);
+                self.core
+                    .community_diag
+                    .phase(PhaseKind::Intake, began.elapsed());
+                match received {
                     Ok(Received::Stored { woke }) => {
                         pulled.stored += 1 + woke;
                         new_bytes += serde_json::to_vec(obj)?.len() as u64;

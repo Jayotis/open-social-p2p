@@ -1058,6 +1058,19 @@ pub struct Phases {
     /// The `worker` questions (ADR 0048 §5.1).
     #[serde(default)]
     pub workers: Phase,
+    /// Within pulls, each record a peer sent run through the checking path
+    /// and stored, with what it woke: one count a record.
+    #[serde(default)]
+    pub intake: Phase,
+    /// Not of a round: this node answering peers' requests, by kind, a
+    /// count an answer. A list of IDs (`ids`), records (`get`), and the
+    /// rest (referrals, introductions, `have`, deliveries, profiles).
+    #[serde(default)]
+    pub serve_ids: Phase,
+    #[serde(default)]
+    pub serve_get: Phase,
+    #[serde(default)]
+    pub serve_other: Phase,
 }
 
 /// A copy of the counts at one moment.
@@ -1167,7 +1180,7 @@ pub(crate) struct Diag {
     haves: [AtomicU64; 6],
     work: [AtomicU64; 11],
     conns: [ConnCounters; 5],
-    phases: [PhaseCounters; 11],
+    phases: [PhaseCounters; 15],
     /// Each potential peer's failed tries since its last success.
     failures: Mutex<HashMap<(CommunityId, EndpointId), Vec<TryFailure>>>,
     exclusions: Mutex<Vec<Exclusion>>,
@@ -1438,6 +1451,10 @@ pub(crate) enum PhaseKind {
     Releases = 8,
     Round = 9,
     Workers = 10,
+    Intake = 11,
+    ServeIds = 12,
+    ServeGet = 13,
+    ServeOther = 14,
 }
 
 /// What became of community work, for `Diag::work`.
@@ -2297,6 +2314,10 @@ impl Diag {
                 releases: phase(8),
                 round: phase(9),
                 workers: phase(10),
+                intake: phase(11),
+                serve_ids: phase(12),
+                serve_get: phase(13),
+                serve_other: phase(14),
             },
             busy: {
                 let b = load(&self.busy);
@@ -2729,7 +2750,11 @@ tally_of!(Phases {
     fetch_files,
     releases,
     round,
-    workers
+    workers,
+    intake,
+    serve_ids,
+    serve_get,
+    serve_other
 });
 impl Tally for Selection {
     fn combine(&self, o: &Self, sub: bool) -> Self {
