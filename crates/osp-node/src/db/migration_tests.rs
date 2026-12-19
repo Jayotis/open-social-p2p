@@ -96,6 +96,12 @@ fn version(conn: &Connection) -> i64 {
 
 /// Every table's rows, each as text, in order: what a database holds.
 fn contents(conn: &Connection) -> BTreeMap<String, Vec<String>> {
+    contents_but(conn, &[])
+}
+
+/// The same, without the columns `left_out`, each a table and a column of
+/// it.
+fn contents_but(conn: &Connection, left_out: &[(&str, &str)]) -> BTreeMap<String, Vec<String>> {
     let tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_master WHERE type = 'table'
@@ -110,11 +116,17 @@ fn contents(conn: &Connection) -> BTreeMap<String, Vec<String>> {
         .into_iter()
         .map(|t| {
             let mut stmt = conn.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
-            let n = stmt.column_count();
+            let kept: Vec<usize> = stmt
+                .column_names()
+                .enumerate()
+                .filter(|(_, column)| !left_out.contains(&(t.as_str(), *column)))
+                .map(|(i, _)| i)
+                .collect();
             let mut rows: Vec<String> = stmt
                 .query_map([], |r| {
-                    Ok((0..n)
-                        .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                    Ok(kept
+                        .iter()
+                        .map(|i| format!("{:?}", r.get_ref(*i).unwrap()))
                         .collect::<Vec<_>>()
                         .join("|"))
                 })
@@ -293,6 +305,10 @@ const DROPPED_BY_CLEANUP: &[&str] = &[
     "community_deferrals",
 ];
 
+/// Columns a migration of the cleanup dropped, each with its table: what
+/// a database from before held in them isn't looked for after either.
+const COLUMNS_DROPPED_BY_CLEANUP: &[(&str, &str)] = &[("community_peers", "unreached_ms")];
+
 /// A database from before the cleanup opens in this build with all it
 /// held (the cleanup's safeguard: Doc 43, "Consolidation decisions"): the
 /// subscription, the file held for the community and, at its author's
@@ -314,7 +330,7 @@ fn a_database_from_before_the_cleanup_opens_with_all_it_held() {
         let before = {
             let conn = open_raw(&path);
             assert!(version(&conn) <= MIGRATIONS.len() as i64, "{who}");
-            contents(&conn)
+            contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP)
         };
         let mine = &facts[who];
 
@@ -397,9 +413,10 @@ fn a_database_from_before_the_cleanup_opens_with_all_it_held() {
 }
 
 /// The database at `path`, opened by this build since `before` was read
-/// from it: at this build's version, without the tables the cleanup
-/// dropped, every other table holding the rows it held, with a new
-/// database's schema, and sound.
+/// from it, the columns the cleanup dropped left out: at this build's
+/// version, without the tables and the columns the cleanup dropped, every
+/// other table holding the rows it held, with a new database's schema, and
+/// sound.
 fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<String>>) {
     let conn = open_raw(path);
     assert_eq!(version(&conn), MIGRATIONS.len() as i64, "{who}");
@@ -414,6 +431,16 @@ fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<S
             Some(rows),
             "{who}: what {table} held changed"
         );
+    }
+    for (table, column) in COLUMNS_DROPPED_BY_CLEANUP {
+        let there: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, column],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(there, 0, "{who}: {table}.{column} was to go");
     }
     // Its schema is a new database's: the migrations leave the same
     // tables, columns, indexes and triggers from wherever they began.
@@ -442,9 +469,10 @@ fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<S
 
 /// The two databases from before the cleanup hold nothing in the tables it
 /// drops: their nodes ran as nodes do, without counting copies. A node that
-/// had counted them (in the simulator only) held rows there. Kim's
-/// database with such rows put in opens too: the tables go with their
-/// rows, and nothing else changes.
+/// had counted them (in the simulator only) held rows there, and any node
+/// that failed to reach a peer had noted when. Kim's database with such
+/// rows and such a time put in opens too: the tables go with their rows,
+/// the column with its times, and nothing else changes.
 #[test]
 fn what_copy_counting_left_in_a_database_goes_with_its_tables() {
     let facts: serde_json::Value = serde_json::from_str(FACTS_BEFORE_CLEANUP).unwrap();
@@ -480,7 +508,14 @@ fn what_copy_counting_left_in_a_database_goes_with_its_tables() {
             [community, file],
         )
         .unwrap();
-        let held = contents(&conn);
+        let noted = conn
+            .execute(
+                "UPDATE community_peers SET unreached_ms = 1765000000000",
+                [],
+            )
+            .unwrap();
+        assert!(noted > 0, "a peer to note as out of reach");
+        let held = contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP);
         for table in DROPPED_BY_CLEANUP {
             assert_eq!(held[*table].len(), 1, "{table} holds a row before");
         }
