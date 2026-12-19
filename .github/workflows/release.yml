@@ -52,7 +52,7 @@ jobs:
           fi
           grep -F "unrecognized subcommand 'community'" err.txt
       - run: tar -czf osp-linux-${{ matrix.arch }}.tar.gz -C target/release osp
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: osp-linux-${{ matrix.arch }}
           path: osp-linux-${{ matrix.arch }}.tar.gz
@@ -64,7 +64,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: out
           merge-multiple: true
