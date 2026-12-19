@@ -2628,6 +2628,7 @@ struct Pull<'a> {
 impl Pull<'_> {
     async fn run(&self, pulled: &mut Pulled) -> Result<()> {
         let db = &self.core.db;
+        self.fetch_waited_for(pulled).await?;
         let mut pages = 0;
         for scope in Scope::SYNC_ORDER {
             loop {
@@ -2708,6 +2709,34 @@ impl Pull<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Asks this peer, by ID, for vouchers this community's walks wait for
+    /// (ADR 0048, "Issuer basis": a walk fetches what's missing with
+    /// `get`). A voucher past its 60 days is taken only once something
+    /// here names it or waits for it, and a list read oldest first offers
+    /// it before that, once: without this a node new to a community older
+    /// than that held the newest vouchers for good with none of them
+    /// proved. A page of them a peer a round, starting somewhere else in
+    /// their order each time, so ones nobody has don't keep the rest from
+    /// being asked for. Each that comes wakes the vouchers waiting for it,
+    /// and the next walk finds what it waits for in turn: a generation of
+    /// the chain a round.
+    async fn fetch_waited_for(&self, pulled: &mut Pulled) -> Result<()> {
+        let mut start = [0; 16];
+        let _ = getrandom::fill(&mut start);
+        let from: String = start.iter().map(|b| format!("{b:02x}")).collect();
+        let waited = self
+            .core
+            .db
+            .walk_missing(self.community, &from, MAX_GET_IDS)?;
+        if waited.is_empty() {
+            return Ok(());
+        }
+        // None is held back for a list to offer again, and a voucher
+        // waits for nothing but its founding record, which is here.
+        self.fetch(&waited, pulled, &mut HashSet::new(), &mut Vec::new())
+            .await
     }
 
     /// Fetches the listed records this node lacks, deletes first, then the
