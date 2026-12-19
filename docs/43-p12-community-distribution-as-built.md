@@ -396,7 +396,7 @@ The plan is settled but for the conditional rows, and its scope isn't widened.
 | The node's release binary, bytes | 60,677,160 | 60,190,912 |
 | Main's tests, minutes of all jobs together (one run each) | 149 | 134 |
 
-A line counts if it isn't blank and isn't only a comment. The bounded validation at 100 and 250 subscribers is [in the hosting results](testing/p12-hosting.md#the-cleanups-validation-2026-12-19): distribution works as it did, at less cost in asking; membership comes a few hours later at both sizes, for a cause not established. The maintainer accepted the validation on 2026-12-19 and carried the membership difference into stage 5.6 as a measured finding ([the reading](testing/p12-hosting.md#the-maintainers-reading-2026-12-19)). The lab's real nodes are validated next.
+A line counts if it isn't blank and isn't only a comment. The bounded validation at 100 and 250 subscribers is [in the hosting results](testing/p12-hosting.md#the-cleanups-validation-2026-12-19): distribution works as it did, at less cost in asking; membership comes a few hours later at both sizes, for a cause not established. The maintainer accepted the validation on 2026-12-19 and carried the membership difference into stage 5.6 as a measured finding ([the reading](testing/p12-hosting.md#the-maintainers-reading-2026-12-19)). The lab's real nodes were then updated, each from a checked backup: [every node kept what it held](testing/p12-hosting.md#the-labs-real-nodes-2026-12-19).
 
 #### What settles each conditional removal
 
