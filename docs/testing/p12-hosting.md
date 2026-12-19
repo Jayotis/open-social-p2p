@@ -2244,3 +2244,62 @@ Recorded apart from the marks met. Each is still owed.
 - **The cleanup** removes the design tried first, the author's help, hosting notifications, the per-file upload limit with a holder's own first spread, the old download route, and the two controls for comparisons. Short waits stay as built ([Doc 43](../43-p12-community-distribution-as-built.md#consolidation-decisions)).
 - **One bounded validation closes the cleanup:** worlds at 100 and 250 subscribers on the tagged code and on the code after, and the lab's real nodes. The run at 1,000 isn't repeated unless that validation shows a material regression.
 - **Membership, carried into stage 5.6.** In the run at 1,000, 13 of the 997 subscribers besides the founding members held a valid voucher at the end, and one was a member. In [the trial with 32 MiB files](#the-trial-with-32-mib-files-2026-12-18), at 50 subscribers, all 45 besides the 6 founding members were members by the end of both runs. Both go into [stage 5.6](p12-standing.md#whats-reported). Who may become a member doesn't change.
+
+### The cleanup's validation (2026-12-19)
+
+The cleanup and the corrections approved with it are on main. This is the bounded validation that closes them: the same world run once on the code under the tag `archive/pre-consolidation` and once on the code after the last removal, at 100 and at 250 subscribers. The lab's real nodes come after it ([the maintainer's reading](#the-maintainers-reading-2026-12-19)).
+
+**In short: distribution works as it did, at less cost in asking. Membership comes a few hours later, at both sizes, and the cause isn't established.**
+
+The world is part 8's, as is: Alice posts 20 files a day, four other authors 4 a day each, everyone joins during the first day and stays online, 5 days, every node's upload capped at 20 Mbit/s, files of 4 MiB, one seed. Each side ran once, so a difference of a few files or a few minutes between the two is within what one run can vary by; a difference in the same direction at both sizes is worth more.
+
+#### What stayed the same
+
+| | 100: tagged | 100: after | 250: tagged | 250: after |
+| --- | --- | --- | --- | --- |
+| Other authors' files that reached 95% of subscribers (posted from hour 50) | 46 of 46 | 46 of 46 | 46 of 46 | 46 of 46 |
+| Minutes to get there: median / 90th percentile | 12 / 12 | 12 / 12 | 33 / 36 | 36 / 36 |
+| From day 3, new posts' files held by 95% within 6 hours | 69 of 69 (met) | 69 of 69 (met) | 69 of 69 (met) | 69 of 69 (met) |
+| Newcomers with 3 reachable peers within a day | 100 of 100 | 100 of 100 | 250 of 250 | 250 of 250 |
+| Failed asks a subscriber a day, the highest day (mark: 1,100) | 26 | 25 | 55 | 53 |
+| Files no subscriber held at the end, of 181 (all whole at their author's node) | 29 | 22 | 25 | 29 |
+| Alice's share of file bytes on the last day (mark: 10%, missed in all four) | 15.8% | 15.9% | 19.6% | 18.3% |
+
+The founder's mark stays missed, as accepted. No mark is met on one side and missed on the other.
+
+#### What the corrections did
+
+The three corrections to how files are found change what they were written to change, and nothing else in the table above.
+
+- **Holders of opened files asked before the author's node.** When Kim opens an older file, her node first asks peers it already works with whether they hold it. At 250, the tries to fetch opened files fell from 1,455 to 944 on the last day for the same files delivered (771 and 767); asks for an opened file that a node didn't hold fell from 442 to 333, and those that found a node busy from 165 to 118. Alice's node sent 7% less on that day (7,856 MiB to 7,319). Of the opened files that came, the last bytes of 59% came from one of their authors' nodes (1,556 of 2,642) at 250, and of 76% at 100 (754 of 987). The tagged code didn't count this, so there is no "before" for the share.
+- **A file is picked only when its fetch would have a source.** At 250 a day's picks fell from 39,373 to 22,509. On the tagged code about 1,000 pairs of a node and a file were picked ten times or more in a day; after, none was picked more than seven times.
+- **Recovery after a failed ask.** The longest a failed file took to come fell from 35.5 hours to 1.2 at 100, and from 5.0 to 2.1 at 250. No file needed a second or third wait after the cleanup; on the tagged code 10 did at 100 and 3 at 250.
+
+Two short waits began in the run at 250 after the cleanup, none in the other three runs.
+
+#### Membership comes later
+
+Membership isn't one of stage 4.6's marks: it is measured here and judged in [stage 5.6](p12-standing.md#whats-reported). Who may become a member didn't change, and neither did the code that credits work: a node credits another for a record or a file it asked for, needed and checked, exactly as before.
+
+| | 100: tagged | 100: after | 250: tagged | 250: after |
+| --- | --- | --- | --- | --- |
+| Members at the end, of the subscribers besides the founding members | 79 of 95 | 75 of 95 | 123 of 245 | 117 of 245 |
+| Hours from joining to membership: median / 90th percentile | 78 / 89 | 84 / 96 | 95 / 105 | 103 / 111 |
+| Hour by which 40 were members | 90 | 93 | 102 | 108 |
+| Vouchers valid at Alice's node at the end | 1,850 | 1,574 | 1,519 | 760 |
+| Pairs where one node credits the other's work on 3 UTC days or more | 2,964 | 2,748 | 5,585 | 4,711 |
+| Of those, pairs where the crediting node is a member | 2,650 | 2,376 | 3,252 | 2,496 |
+
+- **What is measured.** The curve of members runs later after the cleanup, at both sizes: by 3 to 7 hours from the fortieth member on, and by more among the first few. Each run ends while membership is still climbing steeply, which is why a few hours show as fewer members and far fewer vouchers at the end.
+- **What it points at.** A voucher needs its issuer to have credited the member's work on 3 UTC days. After the cleanup fewer pairs of nodes got that far: 7% fewer at 100 and 16% fewer at 250. As many files moved, so the work was done; fewer pairs of nodes worked together on three separate days.
+- **What isn't established.** Which change does that. Three of them change which node a file is asked from: hosting notifications are gone (on the tagged code a busy author's node named other holders, and a failed fetch had been offered two sources or more 190 to 320 times a day at 250, against under 90 after); holders of opened files are asked first; and a file is no longer picked many times over. The saved results don't tell these apart. With one run on each side, the first few members also arrive by chance, which moves the whole curve.
+
+#### The maintainer's reading (2026-12-19)
+
+- **Accepted.** The validation and this record are accepted. No further measured run is asked for now.
+- **Membership is carried into [stage 5.6](p12-standing.md#whats-reported) as a measured finding.** Who may become a member, how work is credited and how standing is read don't change because of it.
+- **Its cause stays open.** Which of the three changes above moves membership isn't established, and each side ran once, on one seed. Both are recorded with the finding, as limitations.
+- **The founder's mark stays outstanding,** its targets as written. The cleanup made distribution cheaper; it didn't solve how an author's upload grows with the community.
+- **Recovery's question** is one round's question about at most 8 files, the newest first: an author posting many files no one holds yet can fill it, and an older file then waits for later rounds. This is how it's built, not a change; it's recorded as a known limitation.
+- **The lab's real nodes are next,** each backed up and its backup checked before it's updated, because the cleanup's migrations drop tables. Then stage 4.7 and stage 5.6, as planned.
+- The run at 1,000 isn't repeated: no delivery, newcomer or cost mark is worse after the cleanup.
