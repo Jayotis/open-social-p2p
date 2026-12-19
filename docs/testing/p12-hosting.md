@@ -2247,7 +2247,7 @@ Recorded apart from the marks met. Each is still owed.
 
 ### The cleanup's validation (2026-12-19)
 
-The cleanup and the corrections approved with it are on main. This is the bounded validation that closes them: the same world run once on the code under the tag `archive/pre-consolidation` and once on the code after the last removal, at 100 and at 250 subscribers. The lab's real nodes come after it ([the maintainer's reading](#the-maintainers-reading-2026-12-19)).
+The cleanup and the corrections approved with it are on main. This is the bounded validation that closes them: the same world run once on the code under the tag `archive/pre-consolidation` and once on the code after the last removal, at 100 and at 250 subscribers. The lab's real nodes came after it ([below](#the-labs-real-nodes-2026-12-19)).
 
 **In short: distribution works as it did, at less cost in asking. Membership comes a few hours later, at both sizes, and the cause isn't established.**
 
@@ -2301,5 +2301,32 @@ Membership isn't one of stage 4.6's marks: it is measured here and judged in [st
 - **Its cause stays open.** Which of the three changes above moves membership isn't established, and each side ran once, on one seed. Both are recorded with the finding, as limitations.
 - **The founder's mark stays outstanding,** its targets as written. The cleanup made distribution cheaper; it didn't solve how an author's upload grows with the community.
 - **Recovery's question** is one round's question about at most 8 files, the newest first: an author posting many files no one holds yet can fill it, and an older file then waits for later rounds. This is how it's built, not a change; it's recorded as a known limitation.
-- **The lab's real nodes are next,** each backed up and its backup checked before it's updated, because the cleanup's migrations drop tables. Then stage 4.7 and stage 5.6, as planned.
+- **The lab's real nodes next,** each backed up and its backup checked before it's updated, because the cleanup's migrations drop tables. Then stage 4.7 and stage 5.6, as planned.
 - The run at 1,000 isn't repeated: no delivery, newcomer or cost mark is worse after the cleanup.
+
+#### The lab's real nodes (2026-12-19)
+
+Four test nodes on a home network were updated to the code after the cleanup, and the node data a single-board computer kept from the cleanup's hardware measurement was taken through the same check. The four ran builds of late November, so the update crossed every migration since then, 52 to 94, not only the cleanup's six; the single-board computer's data was at 82.
+
+**In short: every node kept everything it held, under the same identity, and works on the new code. No node holds a community yet, so community subscriptions and standing aren't tested here.**
+
+How each was done, as the maintainer asked: a backup first, checked, then a check that the backup restores and that the migrations keep what it held, then the update.
+
+- **The backup.** The node stopped, its whole home copied: database, keys, configuration, media and Tor's keys, with the binary it ran. Every file of the copy checked against the original by its hash, and the database's integrity and foreign keys checked.
+- **Two starts from the backup, with no network at all** (a copy started online would answer as the real node, and could take its replies): one on the old binary, to show the backup restores; one on the new, to run the migrations. The two were asked the same questions: who the node is, who it follows and who follows it, its paired phones, its feed and its own posts with their media, vouchers, trust, replies sent, activity, peers' measurements. Then each database was read once more.
+- **The update,** and the same questions to the live node.
+
+| | Test nodes A, B, C and Jimmy | The single-board computer's data |
+| --- | --- | --- |
+| Files in the backup, all identical by hash | 81 to 97 a node, 197 to 529 MB | 206, 204 MB |
+| Database before → after | version 51 → 94, integrity and foreign keys sound | version 82 → 94, sound |
+| Answers, old binary against new, from the same backup | the same on every node | the same |
+| Rows of the old tables | every row kept | every row kept; the 8 tables of the removed designs were empty and went |
+| Time to start, migrations included | 0.4 to 2.9 s | 1.1 s |
+| After the update | no problems; each syncs with everyone it follows; media read back by their hashes | not installed as a running node |
+
+- **Identities and content:** each node kept its identity, its node key, its own posts and their media, the posts of those it follows (41 to 163 a node), its follows and its paired phones.
+- **Standing before communities:** vouchers, trusted followers and peers' measurements came through unchanged. Community subscriptions and community standing aren't on any real node, since the release can't found a community yet; the migrations' test on populated databases from the tag covers them ([the cleanup as measured](../43-p12-community-distribution-as-built.md#consolidation-decisions)).
+- **Followers forgotten on restart.** Three of the nodes counted fewer followers once online again: 9 → 6, 2 → 1 and 3 → 0. A node forgets a follower it hasn't heard from in 30 days, checked when it starts (as built since October). These seven had been silent since mid-November, and these nodes hadn't restarted since then. The migrations didn't do it: started from the backups with no network, the new binary counted them all. A follower that comes back is taken again at its next sync.
+- **The backups stay** on each node, with the old binary, so going back is a copy.
+
