@@ -98,7 +98,8 @@ async fn the_budget_applies_at_once_and_holds_after_a_restart() {
     assert!(!first.under_floor);
     let sub = shown(&kim, &gardeners).await;
     assert_eq!(sub.name.as_deref(), Some("Gardeners"), "{sub:?}");
-    assert!(!sub.recognized_member, "{sub:?}");
+    // She's one of the fixture's members, so leaving would be public.
+    assert!(sub.recognized_member, "{sub:?}");
     assert!(sub.conditions.is_empty(), "{sub:?}");
     assert_eq!(first.counted_bytes, sub.records_bytes + sub.held_bytes);
 
