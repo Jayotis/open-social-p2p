@@ -395,6 +395,63 @@ pub(super) fn stored(tx: &Transaction, community: &CommunityId, v: &VoucherFacts
 }
 
 impl Db {
+    /// Up to `limit` of the vouchers `community`'s walks wait for that
+    /// aren't here: what to ask a peer for by ID (ADR 0048, "Issuer basis":
+    /// a walk fetches what's missing with `get`). In ID order from `from`
+    /// on, then round from the start, so a caller that starts somewhere
+    /// else each time gets to every one of them, even while some can't be
+    /// had from anyone. Each missing ID is read once, however many
+    /// vouchers wait for it.
+    pub(crate) fn walk_missing(
+        &self,
+        community: &CommunityId,
+        from: &str,
+        limit: usize,
+    ) -> Result<Vec<ObjectId>> {
+        let conn = self.conn();
+        // `?2` the first ID to read, `?3` the one to stop before.
+        let mut stmt = conn.prepare_cached(
+            "WITH RECURSIVE m(id) AS (
+                 SELECT MIN(missing) FROM community_walk_waits
+                 WHERE missing >= ?2 AND missing < ?3
+                 UNION ALL
+                 SELECT (SELECT MIN(missing) FROM community_walk_waits
+                         WHERE missing > m.id AND missing < ?3)
+                 FROM m WHERE m.id IS NOT NULL
+             )
+             SELECT id FROM m
+             WHERE id IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM community_records r WHERE r.id = m.id)
+               AND NOT EXISTS (SELECT 1 FROM community_walk k WHERE k.id = m.id)
+               AND EXISTS (SELECT 1 FROM community_walk_waits x
+                           CROSS JOIN community_walk w ON w.id = x.voucher
+                           WHERE x.missing = m.id AND w.community = ?1)
+             LIMIT ?4",
+        )?;
+        let mut ids: Vec<ObjectId> = Vec::new();
+        // Past every ID: they're written in hex.
+        for (first, before) in [(from, "~"), ("", from)] {
+            let more: Vec<String> = stmt
+                .query_map(
+                    params![
+                        community.to_string(),
+                        first,
+                        before,
+                        (limit - ids.len()) as i64
+                    ],
+                    |r| r.get(0),
+                )?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in more {
+                ids.push(id.parse()?);
+            }
+            if ids.len() >= limit {
+                break;
+            }
+        }
+        Ok(ids)
+    }
+
     /// `community`'s vouchers kept only as another's basis: past their own
     /// 60 days, and kept because a held record names them or a walk waits
     /// on them ("Keeping the chain"). For `osp-sim`'s reports (part 11).
@@ -1047,6 +1104,64 @@ pub(super) mod tests {
         assert_eq!(verdict(&db, &k).as_deref(), Some("todo"));
         walk_all(&db, &c);
         assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+    }
+
+    /// What a walk waits for is what to ask a peer for: each missing
+    /// voucher once, whoever waits for it, none that's here, and from any
+    /// place in their order round to the same place. A voucher past its 60
+    /// days is taken once a walk waits for it, and not before.
+    #[test]
+    fn the_vouchers_walks_wait_for_are_listed_to_ask_for_once_each() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy, jo) = (key(1), key(2), key(3), key(4), key(5));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        let k2 = voucher(&kim, c, &jo, &[&a, &b], 11);
+        assert!(db.walk_missing(&c, "", 10).unwrap().is_empty());
+        // Long after: Alice's and Bob's are past their 60 days, and
+        // nothing here names them, so offered first they aren't taken.
+        let late = T0 + 65 * DAY_MS;
+        let take = |v: &SignedObject| db.receive_community(v, None, late, |o| o.verify());
+        assert_eq!(take(&a).unwrap(), Received::Unneeded);
+        for v in [&k, &k2] {
+            assert_eq!(take(v).unwrap(), Received::Stored { woke: 0 });
+        }
+        db.walk_vouchers(&c, standing::WALK_BATCH, late).unwrap();
+        for v in [&k, &k2] {
+            assert_eq!(verdict(&db, v).as_deref(), Some("waiting"));
+        }
+        // Two wait for the same two: each is asked for once.
+        let mut both = vec![a.id(), b.id()];
+        both.sort_unstable();
+        assert_eq!(db.walk_missing(&c, "", 10).unwrap(), both);
+        assert_eq!(db.walk_missing(&c, "", 1).unwrap(), both[..1]);
+        // From between them: the later one, then round to the earlier.
+        let between = both[1].to_string();
+        assert_eq!(
+            db.walk_missing(&c, &between, 10).unwrap(),
+            vec![both[1], both[0]]
+        );
+        assert_eq!(db.walk_missing(&c, &between, 1).unwrap(), both[1..]);
+        assert_eq!(db.walk_missing(&c, "~", 10).unwrap(), both);
+        // Another community's walks wait for none of them.
+        let (_, other) = gardeners(&bob, &alice);
+        assert!(db.walk_missing(&other, "", 10).unwrap().is_empty());
+        // One comes, and is taken now that a walk waits for it. Those
+        // that waited are to walk again, and wait for nothing until they
+        // are: then for the other, which is the one to ask for.
+        assert_eq!(take(&a).unwrap(), Received::Stored { woke: 0 });
+        assert!(db.walk_missing(&c, "", 10).unwrap().is_empty());
+        db.walk_vouchers(&c, standing::WALK_BATCH, late).unwrap();
+        assert_eq!(db.walk_missing(&c, "", 10).unwrap(), vec![b.id()]);
+        assert!(matches!(take(&b).unwrap(), Received::Stored { .. }));
+        assert!(db.walk_missing(&c, "", 10).unwrap().is_empty());
+        db.walk_vouchers(&c, standing::WALK_BATCH, late).unwrap();
+        for v in [&a, &b, &k, &k2] {
+            assert_eq!(verdict(&db, v).as_deref(), Some("valid"));
+        }
     }
 
     /// Mallory and Nick aren't members. Mallory vouches for Nick on no
