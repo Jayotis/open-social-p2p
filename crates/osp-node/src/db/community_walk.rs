@@ -741,6 +741,7 @@ pub(super) mod tests {
 
     use super::*;
     use crate::community::Received;
+    use crate::db::community::{SERVABLE, servable_ids_sql, servable_one_sql};
 
     const WALK: usize = standing::WALK_BATCH;
 
@@ -1551,6 +1552,222 @@ pub(super) mod tests {
         assert_eq!(kept[0], 0, "named by a held record: kept");
         assert_eq!(kept[1], extra, "the oldest others went");
         assert_eq!(*kept.last().unwrap(), MAX_SETTLED + extra - 1);
+    }
+
+    /// The clause serving used before 5.6's size trial: it read the whole
+    /// walk table for every record served.
+    const SCANNING_WALK: &str = "r.id IN (SELECT id FROM community_walk WHERE verdict = 'valid')";
+    const LOOKED_UP_WALK: &str =
+        "EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.verdict = 'valid')";
+
+    fn spaced(sql: &str) -> String {
+        sql.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// `sql` as it was served before the trial.
+    fn scanning(sql: &str) -> String {
+        let now = spaced(sql);
+        assert!(now.contains(LOOKED_UP_WALK), "the clause moved: {now}");
+        now.replace(LOOKED_UP_WALK, SCANNING_WALK)
+    }
+
+    /// `n` vouchers' rows as a node holding many has them, with their
+    /// walks, from `from` on: most valid, the rest of every other verdict,
+    /// some never walked and some no longer live. Each verdict in turn.
+    fn many_vouchers(db: &Db, c: &CommunityId, from: i64, n: i64) {
+        let conn = db.conn();
+        let tx = conn.unchecked_transaction().unwrap();
+        for k in from..from + n {
+            let id = many_id(k);
+            let seq = 1_000_000 + k;
+            let actor = key(1).public().to_string();
+            tx.execute(
+                "INSERT INTO community_records
+                 (id, seq, community, kind, scope, actor, target, published_ms, received_ms, signed)
+                 VALUES (?1, ?2, ?3, 'membership_voucher', 'membership', ?4, NULL, ?5, ?5, '{}')",
+                params![id, seq, c.to_string(), actor, T0 + k],
+            )
+            .unwrap();
+            if k % 11 != 10 {
+                tx.execute(
+                    "INSERT INTO community_live (id, community, kind, scope, actor, published_ms, seq)
+                     VALUES (?1, ?2, 'membership_voucher', 'membership', ?3, ?4, ?5)",
+                    params![id, c.to_string(), actor, T0 + k, seq],
+                )
+                .unwrap();
+            }
+            let verdict = match k % 8 {
+                0..=3 => "valid",
+                4 => "waiting",
+                5 => "todo",
+                6 => "refused",
+                _ => "displaced",
+            };
+            if k % 7 != 6 {
+                tx.execute(
+                    "INSERT INTO community_walk
+                     (id, community, issuer, subject, period, published_ms, basis, verdict, reason)
+                     VALUES (?1, ?2, ?3, ?3, 0, ?4, '{\"basis\":\"founding\"}', ?5, NULL)",
+                    params![id, c.to_string(), actor, T0 + k, verdict],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+
+    fn many_id(k: i64) -> String {
+        let mut b = [0u8; 32];
+        b[0] = 0xee;
+        b[8..16].copy_from_slice(&k.to_be_bytes());
+        ObjectId::from_bytes(b).to_string()
+    }
+
+    /// Whether `sql` (`servable_one_sql`'s form) serves `id` in `c`, and the
+    /// steps SQLite's machine took to answer: its work, the same on any
+    /// machine.
+    fn one(db: &Db, sql: &str, c: &CommunityId, id: &str) -> (bool, i32) {
+        let conn = db.conn();
+        let mut stmt = conn.prepare(sql).unwrap();
+        let found = stmt
+            .query_row(params![id, c.to_string()], |_| Ok(()))
+            .optional()
+            .unwrap()
+            .is_some();
+        (found, stmt.get_status(rusqlite::StatementStatus::VmStep))
+    }
+
+    /// The membership scope listed by `sql` (`servable_ids_sql(false)`'s
+    /// form) from the start.
+    fn listed(db: &Db, sql: &str, c: &CommunityId) -> Vec<String> {
+        db.conn()
+            .prepare(sql)
+            .unwrap()
+            .query_map(params![c.to_string(), "membership", 0, i64::MAX], |r| {
+                r.get(1)
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// Every record of `c` that `servable` (`SERVABLE`'s form) lets a node
+    /// serve, in one statement: the old clause read the walk table once
+    /// for it, not once a record.
+    fn all_served(db: &Db, servable: &str, c: &CommunityId) -> Vec<String> {
+        db.conn()
+            .prepare(&format!(
+                "SELECT r.id FROM community_records r
+                 WHERE r.community = ?1 AND {servable} ORDER BY r.id"
+            ))
+            .unwrap()
+            .query_map(params![c.to_string()], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// The details of SQLite's plan for `sql`, its parameters unset.
+    fn plan(db: &Db, sql: &str) -> Vec<String> {
+        let conn = db.conn();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let unset = vec![rusqlite::types::Value::Null; stmt.parameter_count()];
+        stmt.query_map(rusqlite::params_from_iter(unset), |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// 5.6's size trial: a keeper holding 30,528 vouchers took seconds to
+    /// serve a `get` of 100, as each record served read the whole walk
+    /// table, and a newcomer could take none of them. Serving one now costs
+    /// the same at 200 vouchers held as at 20,000, and the records served
+    /// and listed are exactly those the old clause served, of every verdict
+    /// and kind: which vouchers count, and who may have them, don't change.
+    #[test]
+    fn serving_a_voucher_costs_the_same_however_many_are_held() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        // Through the checking path: Alice's and Bob's vouchers for Kim,
+        // valid; Kim's for Jimmy, waiting on one of Bob's that never comes.
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let unseen = voucher(&bob, c, &kim, &[], 5);
+        let waits = voucher(&kim, c, &jimmy, &[&a, &unseen], 10);
+        for v in [&a, &b, &waits] {
+            receive(&db, v).unwrap();
+        }
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &a).as_deref(), Some("valid"));
+        assert_eq!(verdict(&db, &waits).as_deref(), Some("waiting"));
+
+        let now_one = servable_one_sql();
+        let now_ids = servable_ids_sql(false);
+        // A valid live voucher, a waiting one, one never walked, one no
+        // longer live: served, and not, at any size.
+        let probes = [many_id(0), many_id(4), many_id(6), many_id(10)];
+        let cost = |db: &Db, sql: &str| -> Vec<(bool, i32)> {
+            probes.iter().map(|id| one(db, sql, &c, id)).collect()
+        };
+        let answers = |v: &[(bool, i32)]| v.iter().map(|(f, _)| *f).collect::<Vec<_>>();
+
+        many_vouchers(&db, &c, 0, 200);
+        assert!(served(&db, &c, &a) && served(&db, &c, &b));
+        assert!(!served(&db, &c, &waits));
+        let small = cost(&db, &now_one);
+        many_vouchers(&db, &c, 200, 19_800);
+        let large = cost(&db, &now_one);
+        assert_eq!(answers(&large), [true, false, false, false]);
+        assert_eq!(answers(&small), answers(&large));
+        for (i, (s, l)) in small.iter().zip(&large).enumerate() {
+            // A lookup by key: a deeper tree adds a step or two at most.
+            assert!(
+                l.1 <= s.1 + 16,
+                "probe {i}: {} steps at 200 vouchers, {} at 20,000",
+                s.1,
+                l.1
+            );
+        }
+        // No query a node serves from reads the walk table through.
+        for sql in [&now_one, &now_ids, &servable_ids_sql(true)] {
+            let plan = plan(&db, sql);
+            assert!(
+                plan.iter().any(|d| d.starts_with("SEARCH w ")),
+                "the walk isn't looked up by key: {plan:?}"
+            );
+            assert!(
+                !plan.iter().any(|d| {
+                    let words: Vec<&str> = d.split_whitespace().take(2).collect();
+                    words == ["SCAN", "w"] || words == ["SCAN", "community_walk"]
+                }),
+                "{plan:?}"
+            );
+        }
+
+        // Beside the clause used before the trial, at 20,000: the same
+        // records served and listed, while its work had grown with the
+        // table, as the trial found, which the check above catches.
+        let valid_live = (0..20_000)
+            .filter(|k| k % 8 <= 3 && k % 7 != 6 && k % 11 != 10)
+            .count();
+        let now = all_served(&db, SERVABLE, &c);
+        // With the founding record and Alice's and Bob's vouchers.
+        assert_eq!(now.len(), valid_live + 3);
+        assert_eq!(now, all_served(&db, &scanning(SERVABLE), &c));
+        assert_eq!(
+            listed(&db, &now_ids, &c),
+            listed(&db, &scanning(&now_ids), &c)
+        );
+        let was = cost(&db, &scanning(&now_one));
+        assert_eq!(answers(&was), answers(&large));
+        assert!(
+            was[0].1 > 50 * large[0].1,
+            "the old clause took {} steps at 20,000, now {}",
+            was[0].1,
+            large[0].1
+        );
     }
 
     /// At a full budget, the oldest expired vouchers go first, chain links
