@@ -1306,6 +1306,13 @@ pub(super) fn build_views(conn: &Connection) -> Result<()> {
              ON community_live(actor, scope, community)",
             [],
         )?;
+        // And the posts by community and author (ADR 0052): the authors
+        // of a community's posts are read from it, one seek an author.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS community_live_posters
+             ON community_live(community, actor, published_ms) WHERE scope = 'content'",
+            [],
+        )?;
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;
@@ -1313,6 +1320,40 @@ pub(super) fn build_views(conn: &Connection) -> Result<()> {
     rebuild_views(&tx)?;
     tx.commit()?;
     Ok(())
+}
+
+/// How many live rows aren't their record's: with no record stored, or
+/// with another community or time than it has. None ever should be: a live
+/// row is written from its record, in the record's transaction. Queries
+/// that start from the records' index on their time and go on to the live
+/// rows rest on it (`distribution_wanted`, `recovery_candidates`), so a
+/// test build checks it as each database closes.
+#[cfg(debug_assertions)]
+pub(super) fn live_rows_astray(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM community_live l
+         LEFT JOIN community_records r ON r.id = l.id
+         WHERE r.id IS NULL OR r.community <> l.community
+            OR r.published_ms <> l.published_ms",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// For tests that write a live row by hand: stores the record it would be
+/// the live row of, with its community and time and nothing signed, as no
+/// live row is without its record (`live_rows_astray`).
+#[cfg(test)]
+pub(crate) fn record_of_live_row(conn: &Connection, id: &str) {
+    conn.execute(
+        "INSERT INTO community_records
+             (id, seq, community, kind, scope, actor, published_ms, received_ms, signed, bytes)
+         SELECT l.id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM community_records),
+                l.community, l.kind, l.scope, l.actor, l.published_ms, l.published_ms, '', 0
+         FROM community_live l WHERE l.id = ?1",
+        params![id],
+    )
+    .unwrap();
 }
 
 /// Derives the views from `community_records` alone: the live records in

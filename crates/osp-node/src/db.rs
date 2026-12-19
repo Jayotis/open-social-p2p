@@ -1957,6 +1957,8 @@ const MIGRATIONS: &[&str] = &[
     // migrations leave the whole schema, and a later one may change a
     // column. The work is this migration's step in `migrate`.
     tags::TAG_INDEX_STEP,
+    // ADR 0052: each community's record bytes, kept as its records change.
+    community_budget::RECORD_TOTALS_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -1989,6 +1991,8 @@ CREATE TABLE community_live (
 );
 CREATE INDEX community_live_by_community ON community_live(community, seq);
 CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
+CREATE INDEX community_live_posters ON community_live(community, actor, published_ms)
+    WHERE scope = 'content';
 CREATE TABLE community_media (
     record    TEXT NOT NULL,
     community TEXT NOT NULL,
@@ -2411,6 +2415,35 @@ pub struct Db {
     statements: statements::Statements,
 }
 
+/// In a test build, every database is checked as it closes: the totals
+/// kept for its communities' records (ADR 0052) must equal the sums of the
+/// rows, and every live row must be its record's. So every test that
+/// stores, removes or walks a record also tests the triggers that keep the
+/// totals, whatever it was written for.
+#[cfg(debug_assertions)]
+impl Drop for Db {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let conn = self.conn.get_mut().unwrap_or_else(|e| e.into_inner());
+        // A database a test left without its tables, or closed on purpose
+        // partway, has nothing to check.
+        if let Ok(differing) = community_budget::record_totals_differing(conn) {
+            assert_eq!(
+                differing, 0,
+                "record totals differed from their rows as the database closed"
+            );
+        }
+        if let Ok(astray) = community::live_rows_astray(conn) {
+            assert_eq!(
+                astray, 0,
+                "live rows differed from their records as the database closed"
+            );
+        }
+    }
+}
+
 /// The current time in Unix milliseconds, from the one clock (ADR 0045).
 pub fn now_ms() -> i64 {
     osp_proto::clock::now_ms()
@@ -2431,6 +2464,9 @@ impl Db {
             .with_context(|| format!("recording the tag evidence of {}", path.display()))?;
         community::build_views(&conn)
             .with_context(|| format!("building the community views of {}", path.display()))?;
+        let differing = community_budget::audit_record_totals(&conn)
+            .with_context(|| format!("checking the record totals of {}", path.display()))?;
+        debug_assert_eq!(differing, 0, "record totals differed from their rows");
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
@@ -9557,6 +9593,7 @@ pub(crate) mod tests {
                      DROP TABLE partners; DROP TABLE partner_days;
                      DROP TABLE holds;
                      DROP TABLE community_state; DROP TABLE community_records;
+                     DROP TABLE community_record_totals;
                      DROP TABLE community_pending; DROP TABLE community_waits;
                      DROP TABLE community_cursors; DROP TABLE community_subscriptions;
                      DROP TABLE community_peers; DROP TABLE community_excluded;

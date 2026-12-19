@@ -360,10 +360,14 @@ impl Db {
     ) -> Result<Vec<(BlobHash, bool)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT m.blob, MIN(r.received_ms) > ?3 FROM community_media m
-             JOIN community_live l ON l.id = m.record
-             JOIN community_records r ON r.id = m.record
-             WHERE m.community = ?1 AND l.published_ms >= ?2
+            // From the records published since then, by their index on
+            // that time, as `distribution_wanted` reads them (ADR 0052).
+            "SELECT m.blob, MIN(r.received_ms) > ?3
+             FROM community_records r INDEXED BY community_records_by_age
+             CROSS JOIN community_live l ON l.id = r.id
+             CROSS JOIN community_media m ON m.record = l.id
+             WHERE r.community = ?1 AND r.published_ms >= ?2
+               AND m.community = ?1 AND l.published_ms >= ?2
                AND NOT EXISTS (SELECT 1 FROM holds h
                                WHERE h.kind = 'community' AND h.post = ?1 AND h.hash = m.blob)
                AND NOT EXISTS (SELECT 1 FROM community_use u

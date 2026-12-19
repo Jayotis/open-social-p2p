@@ -408,6 +408,7 @@ mod tests {
                     params![record, c.to_string(), now - age * DAY, i64::from(n)],
                 )
                 .unwrap();
+            crate::db::community::record_of_live_row(&db.conn(), &record);
             db.conn()
                 .execute(
                     "INSERT INTO community_media (record, community, blob, size)

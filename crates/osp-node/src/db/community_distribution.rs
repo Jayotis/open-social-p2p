@@ -201,9 +201,18 @@ impl Db {
         let c = community.to_string();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let left = limit.saturating_sub(out.len() as i64);
-        let lacked = "FROM community_media m JOIN community_live l ON l.id = m.record
+        // From the community's records published since then, by their
+        // index on that time, to their live rows and those rows' files: the
+        // work is in proportion to the new posts, where starting from the
+        // files read every file the community ever posted to find that none
+        // was new (ADR 0052). The same rows: a live row is its record's,
+        // with its community and time (`live_rows_astray`).
+        let lacked = "FROM community_records r INDEXED BY community_records_by_age
+             CROSS JOIN community_live l ON l.id = r.id
+             CROSS JOIN community_media m ON m.record = l.id
              LEFT JOIN community_failed x ON x.community = m.community AND x.blob = m.blob
-             WHERE m.community = ?1 AND l.published_ms >= ?2
+             WHERE r.community = ?1 AND r.published_ms >= ?2
+               AND m.community = ?1 AND l.published_ms >= ?2
                AND NOT EXISTS (SELECT 1 FROM holds h
                                WHERE h.hash = m.blob AND h.kind = 'community'
                                  AND h.post = m.community)
@@ -517,6 +526,7 @@ mod tests {
                     params![record, c.to_string(), now - age * DAY, i64::from(n)],
                 )
                 .unwrap();
+            crate::db::community::record_of_live_row(&db.conn(), &record);
             db.conn()
                 .execute(
                     "INSERT INTO community_media (record, community, blob, size)
@@ -626,6 +636,7 @@ mod tests {
                 ],
             )
             .unwrap();
+        crate::db::community::record_of_live_row(&db.conn(), &record);
         db.conn()
             .execute(
                 "INSERT INTO community_media (record, community, blob, size)
