@@ -56,6 +56,8 @@ mod profiles;
 mod replies;
 mod reply_backup;
 mod sent_replies;
+#[cfg(feature = "sim")]
+pub(crate) mod statements;
 pub(crate) mod subscriptions;
 pub(crate) mod tags;
 mod universe;
@@ -2404,6 +2406,9 @@ pub struct Db {
     events: crate::standing_events::EventLog,
     /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
     fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
+    /// What each statement cost, while a test or `osp-sim` has it counted.
+    #[cfg(feature = "sim")]
+    statements: statements::Statements,
 }
 
 /// The current time in Unix milliseconds, from the one clock (ADR 0045).
@@ -2430,6 +2435,8 @@ impl Db {
             conn: Mutex::new(conn),
             events: Default::default(),
             fixture_posters: Default::default(),
+            #[cfg(feature = "sim")]
+            statements: Default::default(),
         })
     }
 

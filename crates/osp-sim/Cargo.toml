@@ -23,6 +23,17 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 blake3.workspace = true
+# The sampling profiler behind `--features profile`: off in every ordinary
+# build, so nothing of it is compiled or linked unless asked for.
+pprof = { version = "0.15", default-features = false, features = ["frame-pointer"], optional = true }
+
+[features]
+# `osp-standing` samples its own threads' stacks while `OSP_PROFILE` names
+# a file to write them to. For measuring on a machine where the system's
+# profiler is closed to ordinary users: it needs no setting changed. Build
+# with frame pointers (`RUSTFLAGS="-C force-frame-pointers=yes"`,
+# `CFLAGS=-fno-omit-frame-pointer`), which is how it reads a stack.
+profile = ["dep:pprof"]
 
 [dev-dependencies]
 osp-tor.workspace = true

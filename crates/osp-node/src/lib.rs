@@ -94,6 +94,8 @@ pub use db::BlobClass;
 #[cfg(feature = "sim")]
 pub use db::evidence::audit as evidence_audit;
 pub use db::membership_outbox::{Delivery, Leaving};
+#[cfg(feature = "sim")]
+pub use db::statements::StatementCost;
 pub use endpoints::PeerEndpoints;
 /// Measures of the emerging groups pass, for the measured run (ADR 0046 §3.4).
 #[cfg(feature = "sim")]

@@ -10,7 +10,9 @@ repository.workspace = true
 [features]
 # `Node::spawn_sim` and the simulated network, for the harness (`osp-sim`)
 # and tests only. Nothing in `config.toml` or the CLI reaches it.
-sim = ["osp-proto/test-clock", "iroh/unstable-custom-transports", "dep:iroh-base", "dep:n0-watcher", "dep:noq-udp"]
+# It also lets a test count what each database statement costs
+# (`rusqlite/trace`): the scale tests' measure.
+sim = ["osp-proto/test-clock", "iroh/unstable-custom-transports", "dep:iroh-base", "dep:n0-watcher", "dep:noq-udp", "rusqlite/trace"]
 # Test-only communities: the `fixture_*` community record kinds (ADR 0045).
 # Never in a release build, which can't parse, store or pass them on.
 community-fixtures = ["osp-proto/community-fixtures"]

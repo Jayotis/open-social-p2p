@@ -148,7 +148,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use osp_node::{
-    ServeOnlyTo, SimSettings, WorkerAnswer, WorkerQuestion,
+    ServeOnlyTo, SimSettings, StatementCost, WorkerAnswer, WorkerQuestion,
     community::{CommunityDiag, Logged, Received, StandingEvent, TakenAs, WorkTables},
     simnet::{Link, SimLink, SimNet},
 };
@@ -4068,6 +4068,347 @@ async fn run_copy(s: &Settings, snap: &Snapshot, ask_workers: bool, log: bool) -
     std::fs::remove_dir_all(&w.homes).ok();
     std::fs::remove_dir_all(&w.scratch).ok();
     Ok(())
+}
+
+/// The process sampling its own threads while the bench's days run: 199
+/// times a second of CPU time, each thread that is running has its stack
+/// read. `OSP_PROFILE` names the file the samples go to, one line a
+/// distinct stack ("thread;outermost;…;innermost count"), the form
+/// flame-graph tools read. Without the variable nothing is sampled.
+#[cfg(feature = "profile")]
+mod profile {
+    use std::{collections::BTreeMap, ffi::OsString, fmt::Write as _};
+
+    use anyhow::{Context as _, Result};
+
+    pub type Running = Option<(OsString, pprof::ProfilerGuard<'static>)>;
+
+    pub fn start() -> Result<Running> {
+        let Some(path) = std::env::var_os("OSP_PROFILE") else {
+            return Ok(None);
+        };
+        let guard = pprof::ProfilerGuardBuilder::default()
+            .frequency(199)
+            .build()
+            .context("starting the profiler")?;
+        Ok(Some((path, guard)))
+    }
+
+    pub fn finish(running: Running) -> Result<()> {
+        let Some((path, guard)) = running else {
+            return Ok(());
+        };
+        let report = guard.report().build().context("reading the samples")?;
+        let mut lines: BTreeMap<String, isize> = BTreeMap::new();
+        for (frames, count) in &report.data {
+            // A pool's threads are numbered; their samples belong together.
+            let thread = frames.thread_name_or_id();
+            let mut line = thread
+                .trim_end_matches(|c: char| c.is_ascii_digit() || c == '-')
+                .to_string();
+            for symbols in frames.frames.iter().rev() {
+                for symbol in symbols.iter().rev() {
+                    let _ = write!(line, ";{}", symbol.name());
+                }
+            }
+            *lines.entry(line).or_default() += count;
+        }
+        let mut out = String::new();
+        for (line, count) in lines {
+            let _ = writeln!(out, "{line} {count}");
+        }
+        std::fs::write(&path, out).context("writing the samples")
+    }
+}
+
+/// A saved world carried on for a few days, to measure the node: what
+/// `bench` runs.
+pub struct Bench {
+    /// A finished run's directory: a part 1 world, with its nodes' homes.
+    pub from: PathBuf,
+    /// An empty directory for the copies of the homes and the logs.
+    pub dir: PathBuf,
+    /// Test days to run past the saved world's last.
+    pub days: i64,
+    /// Seeds what the harness draws in those days: the same seed gives two
+    /// builds of the node the same posts at the same rounds.
+    pub seed: u64,
+    /// The nodes' standing event log, as a measured world keeps it.
+    pub log: bool,
+    /// Counts what each statement the nodes run on their databases costs,
+    /// in steps of SQLite's engine: the same for the same rows on any
+    /// machine. Off for a run that is timed, as counting takes a little
+    /// time itself.
+    pub statements: bool,
+}
+
+/// Runs a saved part 1 world on from where it ended, on copies of its
+/// nodes' homes: the same members, with everything they held by then, and
+/// part 1's posts each day from `b.seed`. Nothing is judged. It measures
+/// what the nodes' rounds cost in a world of that age, so a change to the
+/// node can be measured in minutes on the databases a 120-day run made,
+/// before and after. The saved run is only read. Returns the report, also
+/// written as `bench.md`, with `bench.json` beside it.
+pub async fn bench(b: &Bench) -> Result<String> {
+    let meta: Meta = serde_json::from_str(
+        &std::fs::read_to_string(b.from.join("meta.json"))
+            .with_context(|| format!("no run under {}", b.from.display()))?,
+    )?;
+    ensure!(
+        matches!(meta.part, 1 | 5 | 6 | 9),
+        "bench carries on part 1's world; this run is part {}",
+        meta.part
+    );
+    let infos: Vec<NodeInfo> =
+        serde_json::from_str(&std::fs::read_to_string(b.from.join("nodes.json"))?)?;
+    let loads: Vec<Load> = meta
+        .communities
+        .iter()
+        .map(|name| {
+            LOADS
+                .into_iter()
+                .find(|l| l.name == name)
+                .with_context(|| format!("no community here is called {name}"))
+        })
+        .collect::<Result<_>>()?;
+    let s = Settings {
+        days: meta.days + b.days,
+        loads: loads.clone(),
+        founders: meta.founders,
+        newcomer_days: meta.newcomer_days.clone(),
+        file_bytes: meta.file_bytes,
+        copy_days: b.days,
+        ..Settings::new(b.dir.clone(), b.seed)
+    };
+    let started = Instant::now();
+    osp_proto::clock::reset();
+    osp_node::community::set_network_wait(NETWORK_WAIT);
+    osp_proto::clock::start_at(meta.t0_ms + meta.days * DAY_MS);
+    let mut w = World::new(&s, &b.dir, meta.t0_ms, BTreeMap::new(), Vec::new())?;
+    w.settings.record_standing_events = b.log;
+    // Past every post the saved world made, so a file here is a new one.
+    w.files = 1_000_000;
+    for info in &infos {
+        let community = loads
+            .iter()
+            .position(|l| l.name == info.community)
+            .with_context(|| format!("{} is in no community of the run", info.name))?;
+        let name = info.name.to_lowercase();
+        let copy = w.homes.join(&name);
+        copy_dir(&b.from.join("homes").join(&name), &copy)
+            .with_context(|| format!("copying {}'s home", info.name))?;
+        w.adopt(&b.dir, copy, info.clone(), community, false)
+            .await?;
+    }
+    for (c, load) in loads.iter().enumerate() {
+        let members: Vec<usize> = (0..w.members.len())
+            .filter(|&m| w.members[m].community == c)
+            .collect();
+        let first = *members
+            .first()
+            .with_context(|| format!("{} has no node", load.name))?;
+        let id = w.members[first]
+            .peer
+            .node
+            .community_subscriptions()?
+            .first()
+            .map(|sub| sub.community)
+            .with_context(|| format!("{}'s node subscribes to nothing", load.name))?;
+        let newcomers = members
+            .iter()
+            .filter(|&&m| !w.members[m].info.founder)
+            .count();
+        w.communities.push(Community {
+            load: *load,
+            id,
+            quota_mb: load.quota_mb(s.file_bytes),
+            members,
+            newcomers,
+        });
+    }
+    let copied = started.elapsed();
+    if b.statements {
+        for m in &w.members {
+            m.peer.node.count_statements(true)?;
+        }
+    }
+    let (mut rng, mut extra) = (Rng::new(b.seed), Rng::new(b.seed ^ EXTRA_SEED));
+    let mut run_out = Lines::create(&b.dir.join("run.jsonl"))?;
+    #[cfg(feature = "profile")]
+    let profiler = profile::start()?;
+    let (ran, cpu_began) = (Instant::now(), cpu_secs());
+    for day in meta.days..meta.days + b.days {
+        run_day(&mut w, &s, &b.dir, &mut rng, &mut extra, day, &mut run_out).await?;
+    }
+    let (wall, cpu) = (ran.elapsed().as_secs_f64(), cpu_secs() - cpu_began);
+    #[cfg(feature = "profile")]
+    profile::finish(profiler)?;
+    let (peak, _) = memory();
+    // Each community's nodes' rounds, phase by phase, over the days run:
+    // the nodes started with the bench, so their counts are its own.
+    let mut phases: Vec<(String, usize, serde_json::Value)> = Vec::new();
+    for c in &w.communities {
+        let mut sum = CommunityDiag::default();
+        for &m in &c.members {
+            sum = sum.plus(&w.members[m].peer.node.community_diag());
+        }
+        phases.push((
+            c.load.name.to_string(),
+            c.members.len(),
+            serde_json::to_value(sum.phases)?,
+        ));
+    }
+    let mut statements: BTreeMap<String, StatementCost> = BTreeMap::new();
+    if b.statements {
+        for m in &w.members {
+            for (sql, cost) in m.peer.node.take_statements() {
+                let sum = statements.entry(sql).or_default();
+                sum.runs += cost.runs;
+                sum.steps += cost.steps;
+                sum.scanned += cost.scanned;
+                sum.micros += cost.micros;
+            }
+        }
+    }
+    w.stop_all().await?;
+    std::fs::remove_dir_all(&w.homes).ok();
+    std::fs::remove_dir_all(&w.scratch).ok();
+
+    let rounds = (b.days * ROUNDS_A_DAY) as f64;
+    let mut out = format!(
+        "# Bench: {} carried on {} test days\n\n\
+         Seed {}, {} nodes, the event log {}{}. Commit {}.\n\n\
+         - Wall time a test day: {:.1} s. CPU time a test day: {:.1} s. \
+         CPU a node-round: {:.1} ms.\n\
+         - Peak memory {:.2} GiB. Copying the homes took {:.0} s, outside the times above.\n\n",
+        b.from.display(),
+        b.days,
+        b.seed,
+        infos.len(),
+        if b.log { "on" } else { "off" },
+        if b.statements {
+            ", statements counted (so the times are a little over a timed run's)"
+        } else {
+            ""
+        },
+        std::env::var("OSP_COMMIT").unwrap_or_else(|_| "not given".into()),
+        wall / b.days as f64,
+        cpu / b.days as f64,
+        cpu * 1000.0 / (rounds * infos.len() as f64),
+        peak as f64 / (1u64 << 30) as f64,
+        copied.as_secs_f64(),
+    );
+    const ROUND: [&str; 10] = [
+        "round",
+        "pull_places",
+        "fit_room",
+        "standing",
+        "owner",
+        "fetch_files",
+        "expire",
+        "forget_quiet",
+        "survey_copies",
+        "workers",
+    ];
+    const SERVING: [&str; 4] = ["intake", "serve_ids", "serve_get", "serve_other"];
+    let _ = writeln!(
+        out,
+        "A node's round, mean wall ms, by phase (every node of the world in one process, \
+         so a phase's time includes its waits for a core, for the node's database and for \
+         its peers):\n\n| Community | Nodes | {} |\n| --- | --- |{}",
+        ROUND.join(" | "),
+        " --- |".repeat(ROUND.len())
+    );
+    let micros = |v: &serde_json::Value, k: &str| v[k]["micros"].as_f64().unwrap_or(0.0);
+    let count = |v: &serde_json::Value, k: &str| v[k]["count"].as_f64().unwrap_or(0.0);
+    for (name, nodes, v) in &phases {
+        let node_rounds = rounds * *nodes as f64;
+        let cells: Vec<String> = ROUND
+            .iter()
+            .map(|k| format!("{:.2}", micros(v, k) / 1000.0 / node_rounds))
+            .collect();
+        let _ = writeln!(out, "| {name} | {nodes} | {} |", cells.join(" | "));
+    }
+    let _ = writeln!(
+        out,
+        "\nWithin and beside the rounds: records taken in, and answers to peers, \
+         each as its count a node-day and its mean ms:\n\n| Community | {} |\n| --- |{}",
+        SERVING.join(" | "),
+        " --- |".repeat(SERVING.len())
+    );
+    for (name, nodes, v) in &phases {
+        let node_days = (b.days * *nodes as i64) as f64;
+        let cells: Vec<String> = SERVING
+            .iter()
+            .map(|k| {
+                let n = count(v, k);
+                format!(
+                    "{:.0} × {:.3}",
+                    n / node_days,
+                    if n > 0.0 {
+                        micros(v, k) / 1000.0 / n
+                    } else {
+                        0.0
+                    }
+                )
+            })
+            .collect();
+        let _ = writeln!(out, "| {name} | {} |", cells.join(" | "));
+    }
+    if b.statements {
+        let node_rounds = rounds * infos.len() as f64;
+        let all: u64 = statements.values().map(|c| c.steps).sum();
+        let mut most: Vec<(&String, &StatementCost)> = statements.iter().collect();
+        most.sort_by_key(|(_, c)| std::cmp::Reverse(c.steps));
+        let _ = writeln!(
+            out,
+            "\nThe nodes' database statements, counted by SQLite in steps of its engine \
+             (the same for the same rows on any machine): {:.0} steps a node-round in all, \
+             over {} distinct statements. The 20 that took most, each with its runs and \
+             steps a node-round, the rows it read walking a whole table, and its start \
+             (`statements.json` has every one whole):\n\n\
+             | Steps | Share | Runs | Rows scanned | Statement |\n| --- | --- | --- | --- | --- |",
+            all as f64 / node_rounds,
+            statements.len()
+        );
+        for (sql, c) in most.iter().take(20) {
+            let _ = writeln!(
+                out,
+                "| {:.0} | {:.1}% | {:.2} | {:.0} | `{}` |",
+                c.steps as f64 / node_rounds,
+                c.steps as f64 * 100.0 / all.max(1) as f64,
+                c.runs as f64 / node_rounds,
+                c.scanned as f64 / node_rounds,
+                sql.chars().take(90).collect::<String>().replace('|', "\\|")
+            );
+        }
+        std::fs::write(
+            b.dir.join("statements.json"),
+            serde_json::to_string_pretty(&statements)?,
+        )?;
+    }
+    std::fs::write(b.dir.join("bench.md"), &out)?;
+    std::fs::write(
+        b.dir.join("bench.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "from": b.from,
+            "days": b.days,
+            "seed": b.seed,
+            "nodes": infos.len(),
+            "log": b.log,
+            "commit": std::env::var("OSP_COMMIT").ok(),
+            "wall_secs": wall,
+            "cpu_secs": cpu,
+            "peak_memory": peak,
+            "phases": phases
+                .iter()
+                .map(|(name, nodes, v)| serde_json::json!({
+                    "community": name, "nodes": nodes, "phases": v
+                }))
+                .collect::<Vec<_>>(),
+        }))?,
+    )?;
+    Ok(out)
 }
 
 /// Each of two readings of a community's work tables at its highest.

@@ -3079,6 +3079,23 @@ impl Node {
         self.core.store.answer_busy_for_files(busy);
     }
 
+    /// Starts or stops counting what each statement this node runs on its
+    /// database costs, in steps of SQLite's engine. For tests and
+    /// `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn count_statements(&self, on: bool) -> Result<()> {
+        self.core.db.count_statements(on)
+    }
+
+    /// What each statement cost since counting started or was last taken,
+    /// by its text. For tests and `osp-sim`.
+    #[cfg(feature = "sim")]
+    pub fn take_statements(
+        &self,
+    ) -> std::collections::BTreeMap<String, crate::db::statements::StatementCost> {
+        self.core.db.take_statements()
+    }
+
     /// What the node's community rounds did since it started, counted
     /// (P12 4.6's diagnostic). For `osp-sim`.
     pub fn community_diag(&self) -> CommunityDiag {
