@@ -72,11 +72,6 @@ struct SpreadArgs {
     /// about 30 minutes after its record came, not at once.
     #[arg(long)]
     no_recover_early: bool,
-    /// The author's help, a variant: for new posts' files, the author's
-    /// node checks copies in order of need and names one checked holder
-    /// to a node about to ask it for the file, which asks it first.
-    #[arg(long)]
-    author_assist: bool,
     /// Community files are fetched from each node's media endpoint, as
     /// before the route's correction: the control of its cost.
     #[arg(long)]
@@ -90,7 +85,6 @@ impl SpreadArgs {
             announce: d.announce && !self.no_announce,
             holder_spread: d.holder_spread || self.holder_spread,
             recover_early: d.recover_early && !self.no_recover_early,
-            author_assist: d.author_assist || self.author_assist,
             from_media: d.from_media || self.fetch_from_media,
         }
     }

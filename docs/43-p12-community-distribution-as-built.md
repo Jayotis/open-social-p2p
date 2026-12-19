@@ -279,7 +279,6 @@ Everything here is compiled into the node and reached only through a test settin
 
 | Mechanism | What it does | Status |
 | --- | --- | --- |
-| The author's help | The author's node names one checked holder to a node about to ask it for a new post's file, which asks that holder first | Off. At 250 subscribers it lowered the author's part and failed asks; at 50 and 100 it changed nothing. Decided after the runs on two more seeds. |
 | A per-file upload limit | At most a set number of whole copies of one file an hour | None. See above. |
 | A holder's own first spread | With a per-file limit, a new holder may send up to 8 copies in its first hour | Off. It does nothing without a per-file limit. |
 
@@ -305,6 +304,8 @@ What ordinary distribution also uses stayed: the record of doubted claims, piece
 Stage 9b isn't committed to bringing any of it back: preservation's design is decided on its own when that stage comes (the maintainer, 2026-12-10; in the [build plan](42-p12-build-plan.md#stage-9b--community-preservation-added-2026-12-10-a-new-adr) since 2026-12-16).
 
 **The author's first spread** (a copy schedule and a share of her node's places for her newest files) was built on 2026-12-13 and removed on 2026-12-15: uncapped it changed nothing, and capped it traded delivery for her part.
+
+**The author's help** (the author's node naming one checked holder to a node about to ask it for a new post's file, which asked that holder first) was built on 2026-12-14 and removed on 2026-12-17: "the predetermined retention criterion was not satisfied" (the maintainer; the criterion is [below](#what-settles-each-conditional-removal)). Its table of the `who_hosts` asked before an author's node goes by a forward migration.
 
 ## Not in stage 4
 
@@ -342,7 +343,7 @@ Stage 4.6 is to close with a smaller implementation, not another investigation. 
 | The [design tried first](#removed): the survey of copies, estimating checks, scarcest first, checked releases, the scarcity variants, the claim hold | Removed. What ordinary distribution also uses stays: the record of doubted claims, piece checks, the evidence about each file's sources, and the node's online-time clock. The count of "files under the target" in the subscription list goes with it. | Stage 4.6's acceptance |
 | The per-file upload limit, and a holder's own first spread | Removed, unless the run at 1,000 shows a need for a per-file limit. The tests that use the limit only to make a node busy keep what they check, by another way. | The review of that run |
 | The [controls for comparisons](#controls-for-comparisons): holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | Removed once the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept. | Those results' acceptance |
-| The author's help | **Open.** It stays only for a meaningful operational benefit, one that justifies what it adds in protocol, database, verification and privacy. A marginal improvement isn't enough ([below](#what-settles-each-conditional-removal)). | The two further seeds at 250 |
+| The author's help | **Removed** (the maintainer, 2026-12-17): "the predetermined retention criterion was not satisfied". It was to stay only for a meaningful operational benefit, one that justified what it adds in protocol, database, verification and privacy ([below](#what-settles-each-conditional-removal)). | Settled |
 | [Hosting notifications](#hosting-notifications) | **Open.** Removed if the author's help isn't needed and nothing else depends on them. They aren't kept for stage 9b's sake. Piece checks stay either way. | The author's help |
 | Short waits | **Kept** (the maintainer, 2026-12-18). The last runs didn't confirm that none ever begins: 488 began in the run at 1,000 ([below](#what-settles-each-conditional-removal)). They stay as built, with their settings of 15 minutes and 3 a file, and so do the [four waits](#waits-after-a-failed-ask). | Settled |
 | Counters kept for finished experiments | Removed. Detailed instrumentation for simulations moves behind a test-only feature. A node keeps small, local diagnostics for troubleshooting: connectivity, synchronization, storage pressure, busy conditions, invalid data, transfers and failed background tasks. No telemetry, no public rankings, no reading histories. | Each with the removal it follows |

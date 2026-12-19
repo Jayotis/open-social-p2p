@@ -248,8 +248,9 @@ impl Media {
 
 /// Holders announce, and its variants (ADR 0047, amended 2026-12-13): the
 /// node's own unless set, for the comparisons. The author's first spread
-/// was one until the maintainer removed it (2026-12-15); runs saved before
-/// say whether they had it, and it's left unread.
+/// was one until the maintainer removed it (2026-12-15), and the author's
+/// help until 2026-12-17; runs saved before say whether they had them, and
+/// it's left unread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spread {
     /// Holders announce new posts' files, and nodes recover missed
@@ -262,12 +263,6 @@ pub struct Spread {
     /// it (2026-12-15); off in runs before it was built.
     #[serde(default)]
     pub recover_early: bool,
-    /// The author's help, a variant (amended 2026-12-13, second, part 5):
-    /// for new posts' files, checks in order of need, `who_hosts` before
-    /// the author's node, one name, and prompt notifications. Off in runs
-    /// before it was built.
-    #[serde(default)]
-    pub author_assist: bool,
     /// Community files fetched from each node's media endpoint, as before
     /// the route's correction (ADR 0047, 2026-12-14): the control of its
     /// cost. Runs saved before it was built fetched so.
@@ -288,7 +283,6 @@ impl Default for Spread {
             announce: s.community_announce,
             holder_spread: s.community_holder_first_spread,
             recover_early: s.community_recover_early,
-            author_assist: s.community_author_assist,
             from_media: s.community_fetch_from_media,
         }
     }
@@ -302,7 +296,6 @@ impl Spread {
             announce: false,
             holder_spread: false,
             recover_early: false,
-            author_assist: false,
             from_media: SimSettings::default().community_fetch_from_media,
         }
     }
@@ -313,7 +306,6 @@ impl Spread {
             community_announce: self.announce,
             community_holder_first_spread: self.holder_spread,
             community_recover_early: self.recover_early,
-            community_author_assist: self.author_assist,
             community_fetch_from_media: self.from_media,
             ..settings
         }
@@ -323,11 +315,10 @@ impl Spread {
     pub fn describe(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "holders announce {}, a holder's own first spread {}, peer recovery {}, the author's help {}; community files fetched from {}",
+            "holders announce {}, a holder's own first spread {}, peer recovery {}; community files fetched from {}",
             on(self.announce),
             on(self.holder_spread),
             on(self.recover_early),
-            on(self.author_assist),
             if self.from_media {
                 "each node's media endpoint"
             } else {
@@ -1156,8 +1147,7 @@ fn life_stage(age_ms: i64) -> usize {
 }
 
 /// Checked holders at the author's node, as counted: fewer than 3, then
-/// fewer than 16 (the author's help's `FIRST_CHECKED` and the 16 it may
-/// name a file a day), then 16 or more.
+/// fewer than 16 (the most it names of a file a day), then 16 or more.
 fn checked_class(checked: usize) -> usize {
     match checked {
         0..3 => 0,
@@ -3956,39 +3946,6 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
             a.recovery_early, a.recovery_early_files, a.recovery_early_held
         );
     }
-    if saved.spread.author_assist {
-        let x = all.assist;
-        let n = all.selection.named;
-        let _ = writeln!(
-            out,
-            "- The author's help (amended 2026-12-13, second, part 5). At authors' nodes: piece checks of new posts' files' copies {} with fewer than 3 checked holders, {} with fewer than 16, {} of others; `who_hosts` about new posts' files answered {}: {} with no checked holder, {} naming one ({} another than the asker had been named that day), {} naming nobody as every one of the day's set had been named to the asker, {} as the day's record was full. At the nodes about to ask an author's node for a file: {} asked first, {} answered ({} naming nobody) with {} names, {} failed; not asked: {} as the file's 2 a day were used, {} as one went less than a round ago, {} past the round's 4, {} as recovery hadn't asked about the file yet. Named hosts offered as sources {} times (part E's names too); {} attempts sent {} files, {} no longer held it, {} couldn't be reached, {} busy. Notifications queued to go at once: {}.",
-            x.checks_first,
-            x.checks_more,
-            x.checks_rest,
-            x.served,
-            x.none_checked,
-            x.named,
-            x.named_another,
-            x.none_left,
-            x.record_full,
-            x.asked,
-            x.answered,
-            x.answered_empty,
-            x.names_received,
-            x.failed,
-            x.day_used,
-            x.same_round,
-            x.round_full,
-            x.waits_recovery,
-            all.selection.offered_named,
-            super::selection::attempts(&n),
-            n.completed,
-            n.not_hosting,
-            n.unreachable,
-            n.busy,
-            x.prompt_notes
-        );
-    }
     let sent = |t: fn(&Hour) -> &CommunityTraffic| {
         hours
             .iter()
@@ -4089,7 +4046,7 @@ fn refusals_line(out: &mut String, whose: &str, r: &Refusals, connections: Optio
 
 /// Each post over its life (ADR 0047, the second amendment of 2026-12-13,
 /// what's measured): its author's node's part of its copies at each stage
-/// of its life, and with the author's help by the holders it had checked;
+/// of its life, and by the holders it had checked (part E's piece checks);
 /// the copies to fetches that knew another holder; and how soon it reached
 /// half, and 95%, of the subscribers. Over the posts with a day left in
 /// the run, Alice's apart from the other authors'.
@@ -4155,7 +4112,7 @@ fn post_life_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
             part(known, total)
         );
     }
-    // With the author's help: by the holders its node had checked then.
+    // By the holders its node had checked then (part E's piece checks).
     if saved
         .post_life
         .values()
@@ -4163,7 +4120,7 @@ fn post_life_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
     {
         let _ = writeln!(
             out,
-            "\nWith the author's help, the same copies by the holders' copies its author's node had checked and passed when they came in; and the minutes from the post until it had 3, and 16, median and 90th percentile, with the posts that never had them.\n"
+            "\nThe same copies by the holders' copies its author's node had checked and passed when they came in (part E's piece checks); and the minutes from the post until it had 3, and 16, median and 90th percentile, with the posts that never had them.\n"
         );
         let _ = writeln!(
             out,

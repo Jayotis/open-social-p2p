@@ -303,6 +303,7 @@ const DROPPED_BY_CLEANUP: &[&str] = &[
     "community_check_times",
     "community_releases",
     "community_deferrals",
+    "community_assist_asks",
 ];
 
 /// Columns a migration of the cleanup dropped, each with its table: what
@@ -516,11 +517,51 @@ fn what_copy_counting_left_in_a_database_goes_with_its_tables() {
             .unwrap();
         assert!(noted > 0, "a peer to note as out of reach");
         let held = contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP);
-        for table in DROPPED_BY_CLEANUP {
-            assert_eq!(held[*table].len(), 1, "{table} holds a row before");
+        for table in [
+            "community_checks",
+            "community_check_times",
+            "community_releases",
+            "community_deferrals",
+        ] {
+            assert_eq!(held[table].len(), 1, "{table} holds a row before");
         }
         held
     };
     drop(Db::open(&path).unwrap());
     the_rest_is_as_it_was("kim, having counted", &path, &before);
+}
+
+/// The author's help (removed 2026-12-17) ran in the simulator only, so
+/// neither database from before holds its counts of the `who_hosts` a node
+/// asked before an author's node. Kim's database with one put in opens
+/// too: the table goes with its row, and nothing else changes.
+#[test]
+fn what_the_authors_help_left_in_a_database_goes_with_its_table() {
+    let facts: serde_json::Value = serde_json::from_str(FACTS_BEFORE_CLEANUP).unwrap();
+    let (community, file) = (
+        facts["community"].as_str().unwrap(),
+        facts["file"].as_str().unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pre-consolidation");
+    std::fs::copy(fixtures.join("kim.db"), &path).unwrap();
+    let before = {
+        let conn = open_raw(&path);
+        conn.execute(
+            "INSERT INTO community_assist_asks (community, blob, asks, first_ms, last_ms)
+             VALUES (?1, ?2, 1, 1765000000000, 1765000000000)",
+            [community, file],
+        )
+        .unwrap();
+        let held = contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP);
+        assert_eq!(
+            held["community_assist_asks"].len(),
+            1,
+            "community_assist_asks holds a row before"
+        );
+        held
+    };
+    drop(Db::open(&path).unwrap());
+    the_rest_is_as_it_was("kim, having asked before the author", &path, &before);
 }

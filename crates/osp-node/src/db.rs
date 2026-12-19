@@ -1909,6 +1909,11 @@ const MIGRATIONS: &[&str] = &[
         INSERT OR IGNORE INTO tags_due (tag)
             SELECT tag FROM post_tags WHERE post = old.ref;
     END;",
+    // The author's help went (the maintainer, 2026-12-17: the retention
+    // criterion set for it beforehand wasn't met), and with it its counts
+    // of the `who_hosts` asked before an author's node. It ran in the
+    // simulator only.
+    "DROP TABLE IF EXISTS community_assist_asks;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9519,7 +9524,6 @@ pub(crate) mod tests {
                      DROP TABLE community_announce_unseen;
                      DROP TABLE community_busy_wait_ends;
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
-                     DROP TABLE community_assist_asks;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
