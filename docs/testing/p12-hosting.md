@@ -2247,7 +2247,7 @@ Recorded apart from the marks met. Each is still owed.
 
 ### The cleanup's validation (2026-12-19)
 
-The cleanup and the corrections approved with it are on main. This is the bounded validation that closes them: the same world run once on the code under the tag `archive/pre-consolidation` and once on the code after the last removal, at 100 and at 250 subscribers. The lab's real nodes aren't updated yet (see [what is open](#what-the-validation-leaves-open)).
+The cleanup and the corrections approved with it are on main. This is the bounded validation that closes them: the same world run once on the code under the tag `archive/pre-consolidation` and once on the code after the last removal, at 100 and at 250 subscribers. The lab's real nodes come after it ([the maintainer's reading](#the-maintainers-reading-2026-12-19)).
 
 **In short: distribution works as it did, at less cost in asking. Membership comes a few hours later, at both sizes, and the cause isn't established.**
 
@@ -2294,8 +2294,12 @@ Membership isn't one of stage 4.6's marks: it is measured here and judged in [st
 - **What it points at.** A voucher needs its issuer to have credited the member's work on 3 UTC days. After the cleanup fewer pairs of nodes got that far: 7% fewer at 100 and 16% fewer at 250. As many files moved, so the work was done; fewer pairs of nodes worked together on three separate days.
 - **What isn't established.** Which change does that. Three of them change which node a file is asked from: hosting notifications are gone (on the tagged code a busy author's node named other holders, and a failed fetch had been offered two sources or more 190 to 320 times a day at 250, against under 90 after); holders of opened files are asked first; and a file is no longer picked many times over. The saved results don't tell these apart. With one run on each side, the first few members also arrive by chance, which moves the whole curve.
 
-#### What the validation leaves open
+#### The maintainer's reading (2026-12-19)
 
-- **The maintainer's reading of the membership difference,** before anything more is done. It doesn't touch a stage 4.6 mark; it does move the starting point stage 5.6 measures from.
-- **The lab's real nodes.** They are updated after that reading, because the cleanup's migrations drop tables: going back would mean restoring backups.
+- **Accepted.** The validation and this record are accepted. No further measured run is asked for now.
+- **Membership is carried into [stage 5.6](p12-standing.md#whats-reported) as a measured finding.** Who may become a member, how work is credited and how standing is read don't change because of it.
+- **Its cause stays open.** Which of the three changes above moves membership isn't established, and each side ran once, on one seed. Both are recorded with the finding, as limitations.
+- **The founder's mark stays outstanding,** its targets as written. The cleanup made distribution cheaper; it didn't solve how an author's upload grows with the community.
+- **Recovery's question** is one round's question about at most 8 files, the newest first: an author posting many files no one holds yet can fill it, and an older file then waits for later rounds. This is how it's built, not a change; it's recorded as a known limitation.
+- **The lab's real nodes are next,** each backed up and its backup checked before it's updated, because the cleanup's migrations drop tables. Then stage 4.7 and stage 5.6, as planned.
 - The run at 1,000 isn't repeated: no delivery, newcomer or cost mark is worse after the cleanup.
