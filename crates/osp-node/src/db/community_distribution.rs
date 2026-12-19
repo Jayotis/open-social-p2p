@@ -149,15 +149,15 @@ impl Db {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let opened = format!(
             "SELECT u.blob, MAX(m.size), u.wanted_ms
-             FROM community_use u
-             JOIN community_media m ON m.community = u.community AND m.blob = u.blob
+             FROM community_use u INDEXED BY community_use_opened
+             CROSS JOIN community_media m ON m.community = u.community AND m.blob = u.blob
              WHERE u.community = ?1 AND u.why = 'opened'
                AND (u.fetched_ms IS NULL OR u.fetched_ms < u.wanted_ms)
                AND NOT {HELD}
              GROUP BY u.blob ORDER BY u.wanted_ms LIMIT ?2"
         );
         let rows: Vec<(String, i64, i64)> = conn
-            .prepare(&opened)?
+            .prepare_cached(&opened)?
             .query_map(params![community.to_string(), limit], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
@@ -232,7 +232,7 @@ impl Db {
         );
         let after = after.map(|a| a.to_string()).unwrap_or_default();
         let rows: Vec<(String, i64, i64, String)> = conn
-            .prepare(&untried)?
+            .prepare_cached(&untried)?
             .query_map(params![c, new_since, left, after], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
@@ -255,7 +255,7 @@ impl Db {
         );
         type Row = (String, i64, i64, i64, i64, i64);
         let rows: Vec<Row> = conn
-            .prepare(&tried)?
+            .prepare_cached(&tried)?
             .query_map(params![c, new_since, left], |r| {
                 Ok((
                     r.get(0)?,

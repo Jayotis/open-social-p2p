@@ -33,6 +33,10 @@ const QUOTA_MB: u64 = 4096;
 /// the end, so the rounds measured have nothing to fetch.
 const QUIET_DAYS: i64 = 10;
 
+/// How a statement starts that debug builds run to check kept totals and
+/// sweeps against a whole read of their rows: not a round's own work.
+pub const CHECK: &str = "/* check */";
+
 /// A history to generate.
 #[derive(Debug, Clone, Copy)]
 pub struct History {
@@ -65,7 +69,11 @@ pub struct Idle {
 impl Idle {
     /// Steps of SQLite's engine a round, over every statement of `node`.
     pub fn steps_a_round(&self, node: &BTreeMap<String, StatementCost>) -> u64 {
-        node.values().map(|c| c.steps).sum::<u64>() / self.rounds.max(1)
+        node.iter()
+            .filter(|(sql, _)| !sql.starts_with(CHECK))
+            .map(|(_, c)| c.steps)
+            .sum::<u64>()
+            / self.rounds.max(1)
     }
 }
 

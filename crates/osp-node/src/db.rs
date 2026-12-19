@@ -1959,6 +1959,9 @@ const MIGRATIONS: &[&str] = &[
     tags::TAG_INDEX_STEP,
     // ADR 0052: each community's record bytes, kept as its records change.
     community_budget::RECORD_TOTALS_STEP,
+    // ADR 0052: the walk's clean-up and the files an owner opened, each
+    // found by what changed.
+    community_walk::IDLE_ROUNDS_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2453,6 +2456,12 @@ impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         refuse_newer(&conn).with_context(|| format!("opening {}", path.display()))?;
+        // A round runs some 60 statements over and over; kept prepared,
+        // their text isn't parsed and planned again each time, which had
+        // become a quarter of a node's CPU time once the statements
+        // themselves were cheap (ADR 0052's measurements). rusqlite keeps
+        // 16 by default.
+        conn.set_prepared_statement_cache_capacity(96);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn).with_context(|| format!("updating {}", path.display()))?;
@@ -9593,7 +9602,8 @@ pub(crate) mod tests {
                      DROP TABLE partners; DROP TABLE partner_days;
                      DROP TABLE holds;
                      DROP TABLE community_state; DROP TABLE community_records;
-                     DROP TABLE community_record_totals;
+                     DROP TABLE community_record_totals; DROP TABLE community_sweep;
+                     DROP TABLE community_sweep_again;
                      DROP TABLE community_pending; DROP TABLE community_waits;
                      DROP TABLE community_cursors; DROP TABLE community_subscriptions;
                      DROP TABLE community_peers; DROP TABLE community_excluded;

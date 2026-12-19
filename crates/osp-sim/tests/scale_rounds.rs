@@ -52,6 +52,11 @@ fn growing(short: &Idle, long: &Idle) -> BTreeMap<String, (u64, u64)> {
         ("other", &short.other, &long.other),
     ] {
         for (sql, cost) in b {
+            // What debug builds run to check the kept totals and the
+            // sweeps against a whole read isn't the round's own work.
+            if sql.starts_with(scale::CHECK) {
+                continue;
+            }
             if let Some(steps) = grew(a.get(sql), cost) {
                 found.insert(format!("{node}: {sql}"), steps);
             }

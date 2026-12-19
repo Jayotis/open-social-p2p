@@ -117,30 +117,143 @@ pub(super) fn wanted(
         .is_some())
 }
 
+/// ADR 0052, for the walk's own clean-up and the files an owner opened:
+/// what a round used to find by reading tables whole is kept as it changes.
+///
+/// - `community_sweep` has, for each community, the date up to which its
+///   vouchers past their 60 days were looked at; `community_sweep_again`
+///   has the vouchers to look at again whatever their date: one whose last
+///   dependent went, or one that came already that old (`sweep_expired`).
+/// - A voucher's walk row going takes what it waited for with it, where a
+///   statement each round looked through every wait for rows left behind.
+/// - `community_use_opened` lists the files an owner opened that haven't
+///   come since, which is what `opened_wants` reads: few, among every file
+///   ever opened.
+pub(super) const IDLE_ROUNDS_STEP: &str = "
+    CREATE TABLE community_sweep (
+        community  TEXT PRIMARY KEY,
+        through_ms INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE community_sweep_again (id TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TRIGGER community_sweep_dep_out AFTER DELETE ON community_deps
+    WHEN NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = OLD.needs)
+    BEGIN
+        INSERT OR IGNORE INTO community_sweep_again (id)
+        SELECT OLD.needs WHERE EXISTS (SELECT 1 FROM community_walk w WHERE w.id = OLD.needs);
+    END;
+    CREATE TRIGGER community_sweep_came_old AFTER INSERT ON community_walk
+    WHEN NEW.published_ms <= (SELECT through_ms FROM community_sweep
+                              WHERE community = NEW.community)
+    BEGIN
+        INSERT OR IGNORE INTO community_sweep_again (id) VALUES (NEW.id);
+    END;
+    DELETE FROM community_walk_waits WHERE voucher NOT IN (SELECT id FROM community_walk);
+    CREATE TRIGGER community_walk_waits_gone AFTER DELETE ON community_walk
+    BEGIN
+        DELETE FROM community_walk_waits WHERE voucher = OLD.id;
+    END;
+    CREATE INDEX community_use_opened ON community_use(community, wanted_ms)
+        WHERE why = 'opened' AND (fetched_ms IS NULL OR fetched_ms < wanted_ms);";
+
+/// How far a community's sweep date may fall behind before it's written
+/// again: a day's vouchers are looked at again each round at most, for one
+/// small write a day.
+const SWEEP_STEP_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// A voucher to sweep, `w` its walk row, `?2` the newest date to go: its
+/// record is here, and no held record names it.
+const SWEEPABLE: &str = "w.published_ms <= ?2
+    AND EXISTS (SELECT 1 FROM community_records r WHERE r.id = w.id)
+    AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = w.id)";
+
 /// Removes `community`'s vouchers 60 days past their `published` that no
 /// held record names, and then those only they named, and so on. Returns
 /// how many went. No new epoch: a peer that pulls one again finds it
 /// unneeded, as here.
+///
+/// Which vouchers go is as it was when every round read all of the
+/// community's old vouchers to find them (`swept_whole`, which debug builds
+/// still run after this to check that nothing is left). A voucher can
+/// become one to go in three ways, and each is looked at as it happens
+/// (ADR 0052): its date passes 60 days, found by date since the last date
+/// swept through; the last record naming it goes, noted by a trigger
+/// (`IDLE_ROUNDS_STEP`); or it comes already that old, noted by another.
 fn sweep_expired(tx: &Transaction, community: &CommunityId, now: i64) -> Result<usize> {
     let c = community.to_string();
+    let cut = now - KEPT_MS;
+    let through: Option<i64> = tx
+        .prepare_cached("SELECT through_ms FROM community_sweep WHERE community = ?1")?
+        .query_row(params![c], |r| r.get(0))
+        .optional()?;
+    // A voucher's record is here while its verdict is one of these three;
+    // a refused or displaced one's has gone.
+    let mut old: Vec<String> = tx
+        .prepare_cached(&format!(
+            "SELECT w.id FROM community_walk w INDEXED BY community_walk_by_verdict
+             WHERE w.community = ?1 AND w.verdict IN ('todo', 'waiting', 'valid')
+               AND w.published_ms > ?3 AND {SWEEPABLE}"
+        ))?
+        .query_map(params![c, cut, through.unwrap_or(i64::MIN)], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     let mut gone = 0;
     loop {
-        let old: Vec<String> = tx
-            .prepare(
-                "SELECT w.id FROM community_walk w JOIN community_records r ON r.id = w.id
-                 WHERE w.community = ?1 AND w.published_ms <= ?2
-                   AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = w.id)",
-            )?
-            .query_map(params![c, now - KEPT_MS], |r| r.get(0))?
+        let again: Vec<String> = tx
+            .prepare_cached(&format!(
+                "SELECT w.id FROM community_sweep_again a
+                 CROSS JOIN community_walk w ON w.id = a.id
+                 WHERE w.community = ?1 AND {SWEEPABLE}"
+            ))?
+            .query_map(params![c, cut], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        // This community's are looked at now, and those of no community
+        // have gone. One not old enough yet is found by its date later.
+        tx.prepare_cached(
+            "DELETE FROM community_sweep_again
+             WHERE NOT EXISTS (SELECT 1 FROM community_walk w
+                               WHERE w.id = community_sweep_again.id AND w.community <> ?1)",
+        )?
+        .execute(params![c])?;
+        old.extend(again);
+        old.sort_unstable();
+        old.dedup();
         if old.is_empty() {
-            return Ok(gone);
+            break;
         }
-        for id in old {
+        for id in old.drain(..) {
             remove_record(tx, &c, &id)?;
             gone += 1;
         }
     }
+    if through.is_none_or(|t| cut - t >= SWEEP_STEP_MS) {
+        tx.prepare_cached(
+            "INSERT INTO community_sweep (community, through_ms) VALUES (?1, ?2)
+             ON CONFLICT (community) DO UPDATE SET through_ms = excluded.through_ms",
+        )?
+        .execute(params![c, cut])?;
+    }
+    #[cfg(debug_assertions)]
+    {
+        let left = swept_whole(tx, &c, cut)?;
+        assert!(
+            left.is_empty(),
+            "the sweep left vouchers the whole read finds: {left:?}"
+        );
+    }
+    Ok(gone)
+}
+
+/// The vouchers of `community` to sweep at `cut`, read whole: what
+/// `sweep_expired` ran each round, kept to check it against.
+#[cfg(debug_assertions)]
+fn swept_whole(tx: &Transaction, community: &str, cut: i64) -> Result<Vec<String>> {
+    Ok(tx
+        .prepare_cached(
+            "/* check */ SELECT w.id FROM community_walk w JOIN community_records r ON r.id = w.id
+             WHERE w.community = ?1 AND w.published_ms <= ?2
+               AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = w.id)",
+        )?
+        .query_map(params![community, cut], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Step 4's admission for a voucher about to be stored (ADR 0048, "One
@@ -357,11 +470,18 @@ impl Db {
                  LIMIT -1 OFFSET ?2)",
             params![community.to_string(), MAX_SETTLED],
         )?;
-        tx.execute(
-            "DELETE FROM community_walk_waits
-             WHERE voucher NOT IN (SELECT id FROM community_walk)",
-            [],
-        )?;
+        // A walk row going takes its waits with it (`IDLE_ROUNDS_STEP`),
+        // where this looked through every wait each round for any left.
+        #[cfg(debug_assertions)]
+        {
+            let left: i64 = tx.query_row(
+                "/* check */ SELECT COUNT(*) FROM community_walk_waits
+                 WHERE voucher NOT IN (SELECT id FROM community_walk)",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(left, 0, "waits were left behind by walk rows that went");
+        }
         sweep_expired(&tx, community, now)?;
         let todo: Vec<ObjectId> = tx
             .prepare(

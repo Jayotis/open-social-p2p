@@ -102,7 +102,17 @@ impl Db {
     pub(crate) fn count_statements(&self, on: bool) -> Result<()> {
         let counts = self.statements.clone();
         counts.take();
+        counts
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .seen
+            .clear();
         let mut conn = self.conn();
+        // A statement kept prepared carries its totals from before the
+        // counting: let go here, each starts from nothing when it next
+        // runs.
+        conn.flush_prepared_statement_cache();
         let each = move |event: TraceEvent<'_>| {
             if let TraceEvent::Profile(stmt, took) = event {
                 let now = Seen {

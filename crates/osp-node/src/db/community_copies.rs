@@ -566,14 +566,13 @@ impl Db {
 
     /// Bytes of the files this node holds for `community`.
     pub(crate) fn community_held_bytes(&self, community: &CommunityId) -> Result<u64> {
-        let held: i64 = self.conn().query_row(
-            &format!(
+        let held: i64 = self
+            .conn()
+            .prepare_cached(&format!(
                 "SELECT COALESCE(SUM(b.size), 0) FROM holds h JOIN blobs b ON b.hash = h.hash
                  WHERE h.kind = 'community' AND h.post = ?1 AND {NOT_OWN}"
-            ),
-            params![community.to_string()],
-            |r| r.get(0),
-        )?;
+            ))?
+            .query_row(params![community.to_string()], |r| r.get(0))?;
         Ok(held.max(0) as u64)
     }
 

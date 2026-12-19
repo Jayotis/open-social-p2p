@@ -422,7 +422,7 @@ fn kept_record_bytes(conn: &Connection, community: &CommunityId) -> Result<Recor
 fn summed_record_bytes(conn: &Connection, community: &CommunityId) -> Result<RecordBytes> {
     let (all, essential): (i64, i64) = conn.query_row(
         &format!(
-            "SELECT
+            "/* check */ SELECT
                (SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
                 WHERE r.community = ?1)
                + (SELECT COALESCE(SUM(bytes), 0) FROM community_pending
@@ -838,15 +838,12 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
-        let taken = tx.execute(
-            "DELETE FROM community_catch_up WHERE community = ?1 AND scope = ?2",
-            params![c, scope.as_str()],
-        )?;
-        let left: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM community_catch_up WHERE community = ?1",
-            params![c],
-            |r| r.get(0),
-        )?;
+        let taken = tx
+            .prepare_cached("DELETE FROM community_catch_up WHERE community = ?1 AND scope = ?2")?
+            .execute(params![c, scope.as_str()])?;
+        let left: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM community_catch_up WHERE community = ?1")?
+            .query_row(params![c], |r| r.get(0))?;
         let caught_up = taken > 0 && left == 0;
         if caught_up {
             tx.execute(

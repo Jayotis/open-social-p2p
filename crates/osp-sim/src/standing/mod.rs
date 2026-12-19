@@ -72,7 +72,6 @@ pub mod derive;
 pub mod earned;
 pub mod judge;
 pub mod part1;
-pub mod scale;
 mod part10_marks;
 mod part12_marks;
 mod part1_marks;
@@ -84,6 +83,7 @@ mod part6_marks;
 mod part7_marks;
 mod part8_marks;
 mod part9_marks;
+pub mod scale;
 
 use std::{
     collections::BTreeMap,
