@@ -1275,8 +1275,6 @@ pub(super) mod tests {
         assert!(bytes.all - bytes.essential <= nominations, "{bytes:?}");
     }
 
-    /// A chain of 12 generations, each member vouched for by the two
-    /// before, walked 2 records a batch: it pauses, resumes after the node
     /// A round's batch with nothing waiting to be walked reads none of the
     /// vouchers held, and decides nothing; one with a voucher waiting reads
     /// them and walks it.
@@ -1306,6 +1304,8 @@ pub(super) mod tests {
         assert_eq!(verdict(&db, &y).as_deref(), Some("valid"));
     }
 
+    /// A chain of 12 generations, each member vouched for by the two
+    /// before, walked 2 records a batch: it pauses, resumes after the node
     /// restarts, and ends with every voucher valid, in no more batches than
     /// it needs.
     #[test]
