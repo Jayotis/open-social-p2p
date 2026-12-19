@@ -1626,11 +1626,12 @@ impl World {
     }
 
     /// Part 5: as `day` starts, every node stops in order. From copies of
-    /// their homes, the world runs `s.copy_days` days apart twice, with
-    /// worker questions and without, while it waits (`run_copy`); then
+    /// their homes, the world runs `s.copy_days` days apart three times,
+    /// while it waits (`run_copy`): with worker questions and without, in
+    /// an order that alternates from one copy to the next so neither always
+    /// runs first; then with them and every node's event log off. Then
     /// each node starts again from its own home, and the world goes on
-    /// where it was. The order of the two alternates from one copy to the
-    /// next, so neither always runs first.
+    /// where it was.
     async fn copy_world(&mut self, s: &Settings, day: i64, rng: &Rng, extra: &Rng) -> Result<()> {
         self.take_events()?;
         let now = osp_proto::clock::now_ms();
@@ -1707,8 +1708,11 @@ impl World {
         };
         let first = s.copies.iter().position(|&d| d == day).unwrap_or(0) % 2 == 0;
         for ask_workers in [first, !first] {
-            run_copy(s, &snap, ask_workers).await?;
+            run_copy(s, &snap, ask_workers, true).await?;
         }
+        // The size trial's measure: the same, questions on, with the
+        // nodes' event log off, beside the copy with it on.
+        run_copy(s, &snap, true, false).await?;
         // Back to the moment the world stopped, which no node of its saw
         // pass: the copies' nodes are all stopped too.
         osp_proto::clock::start_at(now);
@@ -4005,18 +4009,21 @@ struct Snapshot {
 }
 
 /// Part 5: runs a copy of the world from `snap`, `s.copy_days` days, with
-/// worker questions or without, under `copies/day-DDD-on` or `-off`: the
-/// same acts at the same rounds, from the world's draws as it was copied,
-/// on a network of its own. Its nodes' homes go once it's done; their logs
-/// stay, with each round's times (`rounds.jsonl`).
-async fn run_copy(s: &Settings, snap: &Snapshot, ask_workers: bool) -> Result<()> {
+/// worker questions or without, and with the nodes' standing event log or
+/// without, under `copies/` (`part5_marks::copy_at`): the same acts at the
+/// same rounds, from the world's draws as it was copied, on a network of
+/// its own. Its nodes' homes go once it's done; their logs stay, with each
+/// round's times (`rounds.jsonl`), which the harness takes itself, log or
+/// not.
+async fn run_copy(s: &Settings, snap: &Snapshot, ask_workers: bool, log: bool) -> Result<()> {
     let started = Instant::now();
-    let dir = part5_marks::copy_at(&s.dir, snap.day, ask_workers);
+    let dir = part5_marks::copy_at(&s.dir, snap.day, ask_workers, log);
     // At the day's start: every node is stopped, the world's and the last
     // copy's, so none sees the clock go back.
     osp_proto::clock::start_at(snap.t0 + snap.day * DAY_MS);
     let mut w = World::new(s, &dir, snap.t0, BTreeMap::new(), Vec::new())?;
     w.settings.ask_workers = ask_workers;
+    w.settings.record_standing_events = log;
     w.files = snap.files;
     w.round_log = Some(Lines::create(&dir.join("rounds.jsonl"))?);
     for (home, info, community, walk_open) in &snap.members {
@@ -4053,6 +4060,7 @@ async fn run_copy(s: &Settings, snap: &Snapshot, ask_workers: bool) -> Result<()
         day: snap.day,
         days: s.copy_days,
         ask_workers,
+        log,
         t0_ms: snap.t0,
         wall_secs: started.elapsed().as_secs(),
     };
@@ -5158,6 +5166,14 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         out,
         "- Homes on disk at the end: {:.1} MiB together.",
         last_disk as f64 / (1 << 20) as f64
+    );
+    cost::aging(
+        &mut out,
+        meta.t0_ms,
+        &run_days,
+        &nodes,
+        &days,
+        inputs.events,
     );
     Ok(out)
 }

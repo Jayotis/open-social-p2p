@@ -517,15 +517,22 @@ pub struct RoundLine {
 }
 
 /// How a copied world ran (part 5), as its `copy.json` says: the day of
-/// the world it was copied from, the days it ran from then, and whether
-/// its nodes asked `worker` questions.
+/// the world it was copied from, the days it ran from then, whether its
+/// nodes asked `worker` questions, and whether they kept the standing event
+/// log (copies from before 2026-12-19 all did).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CopyMeta {
     pub day: i64,
     pub days: i64,
     pub ask_workers: bool,
+    #[serde(default = "logged")]
+    pub log: bool,
     pub t0_ms: i64,
     pub wall_secs: u64,
+}
+
+fn logged() -> bool {
+    true
 }
 
 /// Appends JSON lines to a file.

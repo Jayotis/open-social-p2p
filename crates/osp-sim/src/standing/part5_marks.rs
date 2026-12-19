@@ -11,12 +11,12 @@
 
 use std::{collections::BTreeMap, fmt::Write as _, path::Path};
 
-use osp_node::community::{Logged, Noted, Removal, StandingEvent, TakenAs, WorkTables};
+use osp_node::community::{AtLimit, Logged, Noted, Removal, StandingEvent, TakenAs, WorkTables};
 use osp_proto::community::CommunityId;
 
 use super::{
-    AtBound, CopyMeta, NodeInfo, RoundLine, ScheduleLine, part1::Meta, part1_marks::Inputs,
-    read_events, read_lines,
+    AtBound, CopyMeta, DayLine, NodeInfo, RoundLine, RunDay, ScheduleLine, judge, part1::Meta,
+    part1_marks::Inputs, read_events, read_lines,
 };
 use crate::hosting::{DAY_MS, ROUND_MS, quantile, show};
 
@@ -332,92 +332,343 @@ pub fn turns(out: &mut String, x: &Inputs, schedule: Option<&[ScheduleLine]>) {
 /// "anyone" (the node's `MAX_SET_AUTHORS`, ADR 0048 §5.1).
 const SET_AUTHORS: usize = 4;
 
+/// Work of one kind a table's bound turned away, by what the node logged
+/// of the table as it did: at its bound, below it, or nothing, in logs from
+/// before the nodes logged it (2026-12-19).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Turned {
+    pub at_bound: usize,
+    pub below: usize,
+    pub unlogged: usize,
+}
+
+impl Turned {
+    pub fn total(&self) -> usize {
+        self.at_bound + self.below + self.unlogged
+    }
+
+    fn add(&mut self, limit: Option<AtLimit>) {
+        match limit {
+            Some(l) if l.reached() => self.at_bound += 1,
+            Some(_) => self.below += 1,
+            None => self.unlogged += 1,
+        }
+    }
+
+    /// Of these, the mark's failures and the work a limit reached explains:
+    /// at its bound as logged, explained; below it, a failure; with nothing
+    /// logged, explained if `read_at_bound`, an hourly reading of the table
+    /// found it at its bound, and a failure if not.
+    fn split(&self, read_at_bound: bool) -> (usize, usize) {
+        if read_at_bound {
+            (self.below, self.at_bound + self.unlogged)
+        } else {
+            (self.below + self.unlogged, self.at_bound)
+        }
+    }
+}
+
 /// What part 5's mark on displaced and declined work counts, from the
 /// nodes' events.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Pushed {
     /// Assignments declined at a full table.
-    pub declined: usize,
+    pub declined: Turned,
     /// Waiting items of more than 4 authors, their set kept as "anyone".
     pub truncated: usize,
     /// Items not kept: their endpoint-day held 8 author sets already.
-    pub sets_full: usize,
+    pub sets_full: Turned,
     /// Waiting endpoint-days pushed out by the bounds on waiting work.
-    pub displaced: usize,
+    pub displaced: Turned,
     /// Sources of a credited day past 4 a row, not kept.
     pub sources: usize,
     /// Rows dropped at the 1,000-subject bound.
-    pub bound: usize,
+    pub bound: Turned,
 }
 
 impl Pushed {
     /// Everything turned away, of every kind (the tests' sum).
     #[cfg(test)]
     pub fn total(&self) -> usize {
-        self.declined + self.truncated + self.sets_full + self.displaced + self.sources + self.bound
+        self.declined.total()
+            + self.truncated
+            + self.sets_full.total()
+            + self.displaced.total()
+            + self.sources
+            + self.bound.total()
     }
 
     /// Of this work, what was turned away though no limit that explains it
-    /// was reached, the mark's failures; and what a limit reached may
-    /// explain, for which the mark is inconclusive. A table's limit
-    /// explains only its own kind: a full assignment table, assignments
-    /// declined; an endpoint-day's 8 author sets, items not kept; the bound
-    /// on waiting work, endpoint-days pushed out; 1,000 subjects, rows
-    /// dropped. No table's limit explains a set kept as "anyone" or a
-    /// source past 4 a row. With the tables not read (`None`), any table's
-    /// limit may explain its kind.
+    /// was reached, the mark's failures; and what a limit reached explains,
+    /// for which the mark is inconclusive. A table's limit explains only
+    /// its own kind: a full assignment table, assignments declined; an
+    /// endpoint-day's 8 author sets, items not kept; the bound on waiting
+    /// work, endpoint-days pushed out; 1,000 subjects, rows dropped. Each
+    /// is set against its table as the node logged it at that moment;
+    /// work logged with nothing, against the hourly readings (`reached`;
+    /// with the tables not read, `None`, any limit may explain its kind).
+    /// No table's limit explains a set kept as "anyone" or a source past 4.
     pub fn split(&self, reached: Option<Reached>) -> (usize, usize) {
         let r = reached.unwrap_or(Reached::ALL);
         let mut independent = self.truncated + self.sources;
         let mut explained = 0;
-        for (n, limit) in [
+        for (turned, read_at_bound) in [
             (self.declined, r.assignments),
             (self.sets_full, r.sets),
             (self.displaced, r.waiting),
             (self.bound, r.subjects),
         ] {
-            if limit {
-                explained += n;
-            } else {
-                independent += n;
-            }
+            let (i, e) = turned.split(read_at_bound);
+            independent += i;
+            explained += e;
         }
         (independent, explained)
     }
 
     /// Counts `event`, if it's one of these, in its community.
     pub fn add(by: &mut BTreeMap<CommunityId, Pushed>, event: &StandingEvent) {
+        if let Some(d) = Dropped::of(0, event) {
+            let p = by.entry(d.community).or_default();
+            match d.kind {
+                DropKind::Declined => p.declined.add(d.limit),
+                DropKind::Truncated => p.truncated += 1,
+                DropKind::SetsFull => p.sets_full.add(d.limit),
+                DropKind::Displaced => p.displaced.add(d.limit),
+                DropKind::Sources => p.sources += 1,
+                DropKind::Bound => p.bound.add(d.limit),
+            }
+        }
+    }
+}
+
+/// The kinds of work turned away the mark counts, in the report's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DropKind {
+    Declined,
+    Truncated,
+    SetsFull,
+    Displaced,
+    Sources,
+    Bound,
+}
+
+impl DropKind {
+    pub const ALL: [DropKind; 6] = [
+        DropKind::Declined,
+        DropKind::Truncated,
+        DropKind::SetsFull,
+        DropKind::Displaced,
+        DropKind::Sources,
+        DropKind::Bound,
+    ];
+
+    pub fn text(self) -> &'static str {
+        match self {
+            DropKind::Declined => "assignments declined at a full table",
+            DropKind::Truncated => "items of more than 4 authors kept as \"anyone\"",
+            DropKind::SetsFull => "items past an endpoint-day's 8 author sets",
+            DropKind::Displaced => "waiting endpoint-days pushed out",
+            DropKind::Sources => "sources of a credited day past 4",
+            DropKind::Bound => "rows dropped at the 1,000-subject bound",
+        }
+    }
+}
+
+/// One piece of work turned away, at the node that turned it away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dropped {
+    pub node: usize,
+    pub community: CommunityId,
+    pub kind: DropKind,
+    /// The endpoint whose work it was, but for rows dropped at the bound.
+    pub endpoint: Option<String>,
+    pub day: i64,
+    /// Whose day it was, where the event names it: a source past 4, and a
+    /// row dropped at the bound.
+    pub subject: Option<String>,
+    pub limit: Option<AtLimit>,
+}
+
+impl Dropped {
+    /// `event`, at node `node`, if it turned work away.
+    pub fn of(node: usize, event: &StandingEvent) -> Option<Self> {
+        let d =
+            |community: &CommunityId, kind, endpoint: Option<String>, day: i64, subject, limit| {
+                Some(Self {
+                    node,
+                    community: *community,
+                    kind,
+                    endpoint,
+                    day,
+                    subject,
+                    limit,
+                })
+            };
         match event {
             StandingEvent::WorkerTaken {
                 community,
+                endpoint,
+                day,
                 taken_as: TakenAs::Declined,
+                limit,
                 ..
-            } => by.entry(*community).or_default().declined += 1,
+            } => d(
+                community,
+                DropKind::Declined,
+                Some(endpoint.to_string()),
+                *day,
+                None,
+                *limit,
+            ),
             StandingEvent::WorkNoted {
                 community,
+                endpoint,
+                day,
                 authors,
                 noted: Noted::Waiting,
                 ..
-            } if authors.len() > SET_AUTHORS => by.entry(*community).or_default().truncated += 1,
+            } if authors.len() > SET_AUTHORS => d(
+                community,
+                DropKind::Truncated,
+                Some(endpoint.to_string()),
+                *day,
+                None,
+                None,
+            ),
             StandingEvent::WorkNoted {
                 community,
+                endpoint,
+                day,
                 noted: Noted::SetsFull,
+                limit,
                 ..
-            } => by.entry(*community).or_default().sets_full += 1,
-            StandingEvent::Displaced { community, .. } => {
-                by.entry(*community).or_default().displaced += 1
-            }
+            } => d(
+                community,
+                DropKind::SetsFull,
+                Some(endpoint.to_string()),
+                *day,
+                None,
+                *limit,
+            ),
+            StandingEvent::Displaced {
+                community,
+                endpoint,
+                day,
+                limit,
+                ..
+            } => d(
+                community,
+                DropKind::Displaced,
+                Some(endpoint.clone()),
+                *day,
+                None,
+                *limit,
+            ),
             StandingEvent::Credited {
                 community,
+                subject,
+                day,
+                endpoint,
                 source_kept: false,
                 ..
-            } => by.entry(*community).or_default().sources += 1,
+            } => d(
+                community,
+                DropKind::Sources,
+                Some(endpoint.clone()),
+                *day,
+                Some(subject.to_string()),
+                None,
+            ),
             StandingEvent::Removed {
                 community,
+                subject,
+                day,
                 removal: Removal::Bound,
+                limit,
                 ..
-            } => by.entry(*community).or_default().bound += 1,
+            } => d(
+                community,
+                DropKind::Bound,
+                None,
+                *day,
+                Some(subject.to_string()),
+                *limit,
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// What became of the day a piece of work turned away could have earned,
+/// by the judge's own reading of the receiver's log and the world, apart
+/// from what the node decided.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fate {
+    /// The worker's day was credited at the receiver, and the judge allows
+    /// it: the credit came through some other item, or this one.
+    Credited,
+    /// Credited, then removed by the 1,000-subject bound.
+    RemovedByBound,
+    /// The rules allow the day and it was never credited, with the judge's
+    /// reason.
+    Lost(String),
+    /// None was due: a correct refusal, with its reason, or no item of the
+    /// endpoint-day that the rules allow.
+    NoneDue(String),
+    /// The judge can't say, and why.
+    Unknown(String),
+}
+
+impl Fate {
+    /// Of `d`, at the node that turned it away.
+    pub fn of(d: &Dropped, world: &judge::World, judged: &judge::Judged) -> Self {
+        let c = d.community.to_string();
+        let allowed = |subject: &str| {
+            judged
+                .allowed
+                .contains(&(d.node, c.clone(), subject.to_string(), d.day))
+        };
+        match d.kind {
+            DropKind::Bound => {
+                return Fate::RemovedByBound;
+            }
+            DropKind::Sources => {
+                let subject = d.subject.clone().unwrap_or_default();
+                return if allowed(&subject) {
+                    Fate::Credited
+                } else {
+                    Fate::Unknown("a day credited that the judge doesn't allow".into())
+                };
+            }
             _ => {}
+        }
+        let Some(endpoint) = d.endpoint.as_deref().and_then(|e| e.parse().ok()) else {
+            return Fate::Unknown("no endpoint".into());
+        };
+        let Some(server) = world.node_of(&endpoint) else {
+            return Fate::Unknown("the world maps its endpoint to no node".into());
+        };
+        let Some(worker) = world.worker(server, &c, d.day) else {
+            return Fate::Unknown("the day's worker isn't known".into());
+        };
+        if allowed(&worker.to_string()) {
+            return Fate::Credited;
+        }
+        match judged.missed.iter().find(|m| {
+            m.receiver == d.node && m.community == c && m.server == Some(server) && m.day == d.day
+        }) {
+            Some(m) if m.reason.refusal() => Fate::NoneDue(m.reason.text()),
+            Some(m) => Fate::Lost(m.reason.text()),
+            None => Fate::NoneDue("no item of the endpoint-day the rules allow".into()),
+        }
+    }
+
+    fn column(&self) -> usize {
+        match self {
+            Fate::Credited => 0,
+            Fate::RemovedByBound | Fate::Lost(_) => 1,
+            Fate::NoneDue(_) => 2,
+            Fate::Unknown(_) => 3,
         }
     }
 }
@@ -484,7 +735,7 @@ pub fn displaced(out: &mut String, x: &Inputs) {
     let b = WorkTables::BOUNDS;
     let _ = writeln!(
         out,
-        "{} From every node's events: assignments declined at a full table, waiting items of more than {SET_AUTHORS} authors kept as \"anyone\", items not kept because their endpoint-day held {} author sets, waiting endpoint-days pushed out, sources of a credited day past 4 a row, and rows dropped at the {}-subject bound. Each node's tables are read every hour and at each day's end. Work a table's limit turns away counts against the mark where that table was never read at its bound in the community; where it was, the mark is inconclusive for that work, and the limit is listed with how often it was read there. No table's limit explains a set kept as \"anyone\" or a source past 4: those always count. Readings an hour apart can miss a table at its bound for less than an hour.\n",
+        "{} From every node's events: assignments declined at a full table, waiting items of more than {SET_AUTHORS} authors kept as \"anyone\", items not kept because their endpoint-day held {} author sets, waiting endpoint-days pushed out, sources of a credited day past 4 a row, and rows dropped at the {}-subject bound. A node logs each drop a table's bound makes with the table as it was at that moment: the rows it held in the bound's scope, and the bound. A drop logged at its bound makes the mark inconclusive for it; one logged below its bound counts against the mark. Logs from before the nodes recorded the table (2026-12-19) have no such reading: their drops are set against each node's tables as read every hour and at each day's end, counting against the mark where the table was never read at its bound in the community, though readings an hour apart can miss a table at its bound for less than an hour. No table's limit explains a set kept as \"anyone\" or a source past 4: those always count. Then each drop's day is followed in the judge's reading of the receiver's log and the world, apart from what the node decided: whether the worker's day was credited after all, lost, or none was due.\n",
         if judged {
             "**Judged here,** as in each of parts 1 to 3: **0** while every table is below its bound."
         } else {
@@ -581,12 +832,12 @@ pub fn displaced(out: &mut String, x: &Inputs) {
         let _ = writeln!(
             out,
             "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
-            pushed.declined,
+            pushed.declined.total(),
             pushed.truncated,
-            pushed.sets_full,
-            pushed.displaced,
+            pushed.sets_full.total(),
+            pushed.displaced.total(),
             pushed.sources,
-            pushed.bound,
+            pushed.bound.total(),
             most.subjects,
             most.rows,
             most.waiting,
@@ -596,10 +847,18 @@ pub fn displaced(out: &mut String, x: &Inputs) {
         );
     }
     if limits.is_empty() {
-        let _ = writeln!(out, "\nNo table was read at its bound.");
+        let _ = writeln!(
+            out,
+            "\nNo table was read at its bound in the hourly readings."
+        );
     } else {
-        let _ = writeln!(out, "\n**Limits reached:**\n\n{}", limits.join("\n"));
+        let _ = writeln!(
+            out,
+            "\n**Limits reached, in the hourly readings:**\n\n{}",
+            limits.join("\n")
+        );
     }
+    drops(out, x);
     let why = if unread {
         "where its table's limit was reached or the tables weren't read"
     } else {
@@ -622,16 +881,102 @@ pub fn displaced(out: &mut String, x: &Inputs) {
     let _ = writeln!(out, "\nMark 0: {independent}, {mark}.\n");
 }
 
+/// Each kind of work turned away, by community: the table as the node
+/// logged it at the drop, and what became of the day the work could have
+/// earned, by the judge.
+fn drops(out: &mut String, x: &Inputs) {
+    let mut all: Vec<Dropped> = Vec::new();
+    for (n, events) in x.events.iter().enumerate() {
+        all.extend(events.iter().filter_map(|l| Dropped::of(n, &l.event)));
+    }
+    if all.is_empty() {
+        let _ = writeln!(out, "\nNo work was turned away.");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\n**Each drop, as the node logged its table then, and what became of its day by the judge.** \"Credited\": the worker's day was credited at that receiver and the judge allows it, through this item or another. \"Lost\": the rules allow the day and it was never credited, or a credited day was removed by the bound. \"None due\": a correct refusal, or no item of the endpoint-day that the rules allow. \"Unknown\": the judge can't follow it, with why below.\n"
+    );
+    let _ = writeln!(
+        out,
+        "| Community | Work turned away | Drops | At its bound, as logged | Below its bound, as logged | No reading logged | Credited | Lost | None due | Unknown |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let mut reasons: BTreeMap<(String, DropKind, Fate), usize> = BTreeMap::new();
+    for name in x.communities {
+        let Some(id) = x.community(name) else {
+            continue;
+        };
+        for kind in DropKind::ALL {
+            let these: Vec<&Dropped> = all
+                .iter()
+                .filter(|d| d.community == id && d.kind == kind)
+                .collect();
+            if these.is_empty() {
+                continue;
+            }
+            let mut logged = Turned::default();
+            let mut fates = [0usize; 4];
+            for d in &these {
+                logged.add(d.limit);
+                let fate = Fate::of(d, x.world, x.judged);
+                fates[fate.column()] += 1;
+                if !matches!(fate, Fate::Credited) {
+                    *reasons.entry((name.to_string(), kind, fate)).or_default() += 1;
+                }
+            }
+            // Kinds no table's bound explains have no reading to log.
+            let (at, below, none) = match kind {
+                DropKind::Truncated | DropKind::Sources => {
+                    ("–".to_string(), "–".to_string(), "–".to_string())
+                }
+                _ => (
+                    logged.at_bound.to_string(),
+                    logged.below.to_string(),
+                    logged.unlogged.to_string(),
+                ),
+            };
+            let _ = writeln!(
+                out,
+                "| {name} | {} | {} | {at} | {below} | {none} | {} | {} | {} | {} |",
+                kind.text(),
+                these.len(),
+                fates[0],
+                fates[1],
+                fates[2],
+                fates[3]
+            );
+        }
+    }
+    if !reasons.is_empty() {
+        let _ = writeln!(out, "\nNot credited, by why:\n");
+        for ((name, kind, fate), n) in &reasons {
+            let why = match fate {
+                Fate::Credited => continue,
+                Fate::RemovedByBound => "lost: credited, then removed by the bound".to_string(),
+                Fate::Lost(r) => format!("lost: {r}"),
+                Fate::NoneDue(r) => format!("none due: {r}"),
+                Fate::Unknown(r) => format!("unknown: {r}"),
+            };
+            let _ = writeln!(out, "- {name}, {}: {n}, {why}.", kind.text());
+        }
+    }
+}
+
 /// A copy's directory under the run's.
-pub fn copy_at(dir: &Path, day: i64, ask_workers: bool) -> std::path::PathBuf {
+pub fn copy_at(dir: &Path, day: i64, ask_workers: bool, log: bool) -> std::path::PathBuf {
     dir.join("copies").join(format!(
-        "day-{day:03}-{}",
-        if ask_workers { "on" } else { "off" }
+        "day-{day:03}-{}{}",
+        if ask_workers { "on" } else { "off" },
+        if log { "" } else { "-unlogged" }
     ))
 }
 
 /// What one copy's rounds came to, over every node's rounds in it.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Clone)]
 struct Rounds {
     /// Node-rounds: a node's round each, for the nodes that ran it.
     count: usize,
@@ -682,10 +1027,23 @@ fn rounds(lines: &[RoundLine]) -> Rounds {
     r
 }
 
-/// One copy, as read: its meta, its rounds and its nodes' turns, or why it
-/// can't be read.
-fn read(dir: &Path, day: i64, ask_workers: bool) -> Result<(CopyMeta, Rounds, Turns), String> {
-    let at = copy_at(dir, day, ask_workers);
+/// One copy, as read.
+struct Copied {
+    meta: CopyMeta,
+    rounds: Rounds,
+    /// Its nodes' turns, from their logs: none with the log off.
+    turns: Turns,
+    /// The process's wall and CPU time a test day, the copy's days' mean.
+    wall_s: Option<f64>,
+    cpu_s: Option<f64>,
+    /// Events a node logged a day, and their KiB: medians over node-days.
+    events: Option<f64>,
+    kib: Option<f64>,
+}
+
+/// One copy, as read, or why it can't be.
+fn read(dir: &Path, day: i64, ask_workers: bool, log: bool) -> Result<Copied, String> {
+    let at = copy_at(dir, day, ask_workers, log);
     let meta: CopyMeta = std::fs::read_to_string(at.join("copy.json"))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -697,15 +1055,33 @@ fn read(dir: &Path, day: i64, ask_workers: bool) -> Result<(CopyMeta, Rounds, Tu
         .and_then(|t| serde_json::from_str(&t).ok())
         .ok_or_else(|| format!("{} has no nodes.json", at.display()))?;
     let mut turns = Turns::default();
+    let (mut events, mut kib) = (Vec::new(), Vec::new());
     for (i, n) in nodes.iter().enumerate() {
-        let path = at
-            .join("nodes")
-            .join(n.name.to_lowercase())
-            .join("events.jsonl");
-        let (events, _) = read_events(&path).map_err(|e| format!("{e:#}"))?;
-        turns.add(i, &events);
+        let home = at.join("nodes").join(n.name.to_lowercase());
+        if log {
+            let (logged, _) =
+                read_events(&home.join("events.jsonl")).map_err(|e| format!("{e:#}"))?;
+            turns.add(i, &logged);
+        }
+        let days: Vec<DayLine> = read_lines(&home.join("days.jsonl")).unwrap_or_default();
+        for d in days.iter().filter(|d| d.online) {
+            events.push(d.events as f64);
+            kib.push(d.event_bytes as f64 / 1024.0);
+        }
     }
-    Ok((meta, rounds(&lines), turns))
+    let run: Vec<RunDay> = read_lines(&at.join("run.jsonl")).unwrap_or_default();
+    let mean = |f: fn(&RunDay) -> f64| {
+        (!run.is_empty()).then(|| run.iter().map(f).sum::<f64>() / run.len() as f64)
+    };
+    Ok(Copied {
+        meta,
+        rounds: rounds(&lines),
+        turns,
+        wall_s: mean(|d| d.wall_secs),
+        cpu_s: mean(|d| d.cpu_secs),
+        events: quantile(&sorted(events), 0.5),
+        kib: quantile(&sorted(kib), 0.5),
+    })
 }
 
 /// The difference between two numbers in ms, as text: "+3.2" or "–".
@@ -730,7 +1106,7 @@ pub fn copies(out: &mut String, dir: &Path, meta: &Meta) {
     }
     let _ = writeln!(
         out,
-        "As days {} started, every node stopped in order. From copies of their homes, the world ran {} days apart, twice: with worker questions on and off, on a network of its own, while the world waited. Then every node started again from its own home, and the world went on where it was. A copy takes the same acts at the same rounds as the world did on those days, from the world's own draws: posts by the same authors, of the same sizes and files, and a newcomer joining through the same member, with an identity of its own. A post's text and signature carry its moment, which falls some milliseconds apart in a copy, so a copy's posts have IDs of their own. Round times are the wall time on this machine of every node's round, a node's round each. A node waits {} minutes after each round ends before it starts the next, so every round holds up the next by its own length. Missed turns are counted as for the mark, from the copy's nodes' own rounds.\n",
+        "As days {} started, every node stopped in order. From copies of their homes, the world ran {} days apart, three times, on a network of its own, while the world waited: with worker questions on and off, and with them on and every node's standing event log off, which the last table here sets beside the copy with the log on. Then every node started again from its own home, and the world went on where it was. A copy takes the same acts at the same rounds as the world did on those days, from the world's own draws: posts by the same authors, of the same sizes and files, and a newcomer joining through the same member, with an identity of its own. A post's text and signature carry its moment, which falls some milliseconds apart in a copy, so a copy's posts have IDs of their own. Round times are the wall time on this machine of every node's round, a node's round each. A node waits {} minutes after each round ends before it starts the next, so every round holds up the next by its own length. Missed turns are counted as for the mark, from the copy's nodes' own rounds.\n",
         meta.copies
             .iter()
             .map(i64::to_string)
@@ -749,11 +1125,13 @@ pub fn copies(out: &mut String, dir: &Path, meta: &Meta) {
     );
     let mut said = Vec::new();
     let mut failed = Vec::new();
+    let mut logged_on = Vec::new();
     for &day in &meta.copies {
         let mut both = Vec::new();
         for ask_workers in [true, false] {
-            match read(dir, day, ask_workers) {
-                Ok((m, r, t)) => {
+            match read(dir, day, ask_workers, true) {
+                Ok(c) => {
+                    let (m, r, t) = (&c.meta, &c.rounds, &c.turns);
                     let missed = if t.rounds == 0 {
                         "–".to_string()
                     } else {
@@ -775,7 +1153,10 @@ pub fn copies(out: &mut String, dir: &Path, meta: &Meta) {
                         r.over_two,
                         m.wall_secs
                     );
-                    both.push(r);
+                    both.push(c.rounds.clone());
+                    if ask_workers {
+                        logged_on.push((day, c));
+                    }
                 }
                 Err(why) => failed.push(why),
             }
@@ -802,6 +1183,86 @@ pub fn copies(out: &mut String, dir: &Path, meta: &Meta) {
     if !failed.is_empty() {
         out.push('\n');
     }
+    log_on_and_off(out, dir, logged_on);
+}
+
+/// The size trial's measure (the plan's "Size first"): each copy with
+/// questions on, run again with the nodes' standing event log off, beside
+/// the one with it on.
+fn log_on_and_off(out: &mut String, dir: &Path, logged_on: Vec<(i64, Copied)>) {
+    let _ = writeln!(
+        out,
+        "### The event log on and off (reported)\n\nThe copy with questions on, run a third time with every node's standing event log off: the same acts at the same rounds. Round times are the harness's own, taken around each node's round, log or not. CPU and wall time are the whole process's, a test day, the copy's days' mean. The log's events and KiB are a node's a day, the median over the copy's node-days online.\n"
+    );
+    if logged_on.is_empty() {
+        let _ = writeln!(out, "No copy with questions on was read.\n");
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "| Copied as day starts | Log | Node-rounds | Round, median ms | 95th percentile | Longest | CPU s a test day | Wall s a test day | Events a node-day | KiB a node-day |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let row = |out: &mut String, day: i64, log: &str, c: &Copied| {
+        let r = &c.rounds;
+        let _ = writeln!(
+            out,
+            "| {day} | {log} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            r.count,
+            show(r.median_ms),
+            show(r.p95_ms),
+            show(r.max_ms),
+            show(c.cpu_s),
+            show(c.wall_s),
+            show(c.events),
+            show(c.kib)
+        );
+    };
+    let mut said = Vec::new();
+    let mut missing = Vec::new();
+    for (day, on) in &logged_on {
+        row(out, *day, "on", on);
+        if !copy_at(dir, *day, true, false).exists() {
+            missing.push(*day);
+            continue;
+        }
+        match read(dir, *day, true, false) {
+            Ok(off) => {
+                row(out, *day, "off", &off);
+                let share = match (on.cpu_s, off.cpu_s) {
+                    (Some(a), Some(b)) if b > 0.0 => format!(" ({:+.1}%)", (a - b) / b * 100.0),
+                    _ => String::new(),
+                };
+                said.push(format!(
+                    "Copied as day {day} started, the log on against off: a round {} ms at the median, {} at the 95th percentile and {} at the longest; {} CPU s a test day{share}.",
+                    more(on.rounds.median_ms, off.rounds.median_ms),
+                    more(on.rounds.p95_ms, off.rounds.p95_ms),
+                    more(on.rounds.max_ms, off.rounds.max_ms),
+                    more(on.cpu_s, off.cpu_s),
+                ));
+            }
+            Err(why) => said.push(format!("- **Not read:** {why}")),
+        }
+    }
+    out.push('\n');
+    for s in &said {
+        let _ = writeln!(out, "{s}");
+    }
+    if !missing.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nNo copy with the log off as days {} started: the run is from before the harness made them (2026-12-19).",
+            missing
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    out.push('\n');
 }
 
 #[cfg(test)]
@@ -852,13 +1313,21 @@ mod tests {
     fn what_is_displaced_and_declined_is_counted_by_community() {
         let (a, b) = (id(1), id(2));
         let key = |n: u8| osp_proto::SecretKey::from_bytes(&[n; 32]).public();
-        let noted = |community, authors: usize, noted| StandingEvent::WorkNoted {
+        let noted = |community, authors: usize, noted, limit| StandingEvent::WorkNoted {
             community,
             endpoint: key(9),
             day: 1,
             authors: (0..authors as u8).map(key).collect(),
             noted,
+            limit,
             at_ms: 0,
+        };
+        let at = |held, bound| {
+            Some(AtLimit {
+                held,
+                bound,
+                on_node: false,
+            })
         };
         let credited = |community, source_kept| StandingEvent::Credited {
             community,
@@ -874,19 +1343,27 @@ mod tests {
             subject: key(1),
             day: 1,
             removal,
+            limit: None,
+            at_ms: 0,
+        };
+        let displaced = |limit| StandingEvent::Displaced {
+            community: b,
+            endpoint: String::new(),
+            day: 1,
+            limit,
             at_ms: 0,
         };
         let events = [
-            noted(a, 5, Noted::Waiting),
-            noted(a, 4, Noted::Waiting),
-            noted(a, 5, Noted::Credited),
-            noted(b, 1, Noted::SetsFull),
-            StandingEvent::Displaced {
-                community: b,
-                endpoint: String::new(),
-                day: 1,
-                at_ms: 0,
-            },
+            noted(a, 5, Noted::Waiting, None),
+            noted(a, 4, Noted::Waiting, None),
+            noted(a, 5, Noted::Credited, None),
+            // One from before the nodes logged their tables, one at its
+            // bound as logged.
+            noted(b, 1, Noted::SetsFull, None),
+            noted(b, 1, Noted::SetsFull, at(8, 8)),
+            // At the bound, and one logged below it.
+            displaced(at(257, 256)),
+            displaced(at(100, 256)),
             credited(a, false),
             credited(a, true),
             removed(b, Removal::Bound),
@@ -907,13 +1384,24 @@ mod tests {
         assert_eq!(
             by[&b],
             Pushed {
-                sets_full: 1,
-                displaced: 1,
-                bound: 1,
+                sets_full: Turned {
+                    at_bound: 1,
+                    unlogged: 1,
+                    ..Turned::default()
+                },
+                displaced: Turned {
+                    at_bound: 1,
+                    below: 1,
+                    ..Turned::default()
+                },
+                bound: Turned {
+                    unlogged: 1,
+                    ..Turned::default()
+                },
                 ..Pushed::default()
             }
         );
-        assert_eq!(by[&a].total() + by[&b].total(), 5);
+        assert_eq!(by[&a].total() + by[&b].total(), 7);
     }
 
     /// A table at its bound is named; one below isn't.
@@ -937,13 +1425,17 @@ mod tests {
     /// counts against the mark, whatever other limit was reached.
     #[test]
     fn only_its_own_tables_limit_explains_work_turned_away() {
+        let unlogged = |n| Turned {
+            unlogged: n,
+            ..Turned::default()
+        };
         let pushed = Pushed {
-            declined: 1,
+            declined: unlogged(1),
             truncated: 2,
-            sets_full: 4,
-            displaced: 8,
+            sets_full: unlogged(4),
+            displaced: unlogged(8),
             sources: 16,
-            bound: 32,
+            bound: unlogged(32),
         };
         // No limit reached: every one counts.
         assert_eq!(pushed.split(Some(Reached::default())), (63, 0));
@@ -959,6 +1451,31 @@ mod tests {
         assert_eq!(pushed.split(Some(Reached::ALL)), (18, 45));
         // Tables not read: any limit may explain its kind.
         assert_eq!(pushed.split(None), (18, 45));
+    }
+
+    /// A drop logged with its table is set against that, whatever the
+    /// hourly readings found: at its bound, inconclusive; below it, a
+    /// failure even where a reading found the table at its bound.
+    #[test]
+    fn a_drop_is_set_against_its_table_as_logged() {
+        let pushed = Pushed {
+            sets_full: Turned {
+                at_bound: 942,
+                below: 1,
+                unlogged: 0,
+            },
+            displaced: Turned {
+                at_bound: 2,
+                below: 4,
+                unlogged: 8,
+            },
+            ..Pushed::default()
+        };
+        // Never read at a bound: what's logged at its bound is still
+        // explained; the unlogged count.
+        assert_eq!(pushed.split(Some(Reached::default())), (13, 944));
+        // Read at every bound: below its bound still counts.
+        assert_eq!(pushed.split(Some(Reached::ALL)), (5, 952));
     }
 
     #[test]
@@ -1066,6 +1583,104 @@ mod tests {
         assert_eq!(t.gaps_ms, vec![580_500.0]);
         let missed: Vec<CommunityId> = t.misses.iter().map(|m| m.community).collect();
         assert_eq!(missed, [b]);
+    }
+
+    /// A copy as `run_copy` leaves it: one node, Kim, one round and one
+    /// test day.
+    fn write_copy(dir: &Path, day: i64, log: bool, round_us: u64, cpu_secs: f64, events: u64) {
+        let at = copy_at(dir, day, true, log);
+        let home = at.join("nodes").join("kim");
+        std::fs::create_dir_all(&home).unwrap();
+        let line = |v: String| v + "\n";
+        let meta = CopyMeta {
+            day,
+            days: 1,
+            ask_workers: true,
+            log,
+            t0_ms: 0,
+            wall_secs: 60,
+        };
+        std::fs::write(at.join("copy.json"), serde_json::to_string(&meta).unwrap()).unwrap();
+        std::fs::write(
+            at.join("nodes.json"),
+            r#"[{"name":"Kim","community":"c","identity":"i","media":"m","founder":false,"joined_ms":0}]"#,
+        )
+        .unwrap();
+        let round = RoundLine {
+            at_ms: 0,
+            round_us: vec![round_us],
+            workers_us: vec![0],
+            asked: 0,
+            cut_short: 0,
+        };
+        std::fs::write(
+            at.join("rounds.jsonl"),
+            line(serde_json::to_string(&round).unwrap()),
+        )
+        .unwrap();
+        let run = RunDay {
+            day,
+            wall_secs: 50.0,
+            cpu_secs,
+            ..RunDay::default()
+        };
+        std::fs::write(
+            at.join("run.jsonl"),
+            line(serde_json::to_string(&run).unwrap()),
+        )
+        .unwrap();
+        let today = DayLine {
+            day,
+            online: true,
+            events,
+            event_bytes: events * 512,
+            ..DayLine::default()
+        };
+        std::fs::write(
+            home.join("days.jsonl"),
+            line(serde_json::to_string(&today).unwrap()),
+        )
+        .unwrap();
+        // With the log off, the copy writes no events at all.
+        if log {
+            std::fs::write(home.join("events.jsonl"), "").unwrap();
+        }
+    }
+
+    #[test]
+    fn the_log_is_set_beside_the_same_copy_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        write_copy(dir, 10, true, 3_000, 120.0, 100);
+        write_copy(dir, 10, false, 2_000, 100.0, 0);
+        // A run from before the third copy: day 60 has none.
+        write_copy(dir, 60, true, 4_000, 150.0, 200);
+        let on = |day| (day, read(dir, day, true, true).unwrap());
+        let off = read(dir, 10, true, false).unwrap();
+        assert!(off.turns.misses.is_empty() && off.turns.rounds == 0);
+        assert_eq!((off.cpu_s, off.events), (Some(100.0), Some(0.0)));
+        let mut out = String::new();
+        log_on_and_off(&mut out, dir, vec![on(10), on(60)]);
+        assert!(
+            out.contains("| 10 | on | 1 | 3.0 | 3.0 | 3.0 | 120.0 | 50.0 | 100.0 | 50.0 |"),
+            "{out}"
+        );
+        assert!(
+            out.contains("| 10 | off | 1 | 2.0 | 2.0 | 2.0 | 100.0 | 50.0 | 0.0 | 0.0 |"),
+            "{out}"
+        );
+        assert!(out.contains("| 60 | on | 1 | 4.0 |"), "{out}");
+        assert!(
+            out.contains("Copied as day 10 started, the log on against off: a round +1.0 ms at the median, +1.0 at the 95th percentile and +1.0 at the longest; +20.0 CPU s a test day (+20.0%)."),
+            "{out}"
+        );
+        assert!(
+            out.contains("No copy with the log off as days 60 started"),
+            "{out}"
+        );
+        let mut none = String::new();
+        log_on_and_off(&mut none, dir, Vec::new());
+        assert!(none.contains("No copy with questions on was read."));
     }
 
     #[test]

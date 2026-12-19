@@ -21,8 +21,10 @@ use std::{
     fmt::Write as _,
 };
 
-use super::{DayLine, part1_marks::Inputs};
-use crate::hosting::{pct, quantile, show};
+use osp_node::community::{Logged, StandingEvent};
+
+use super::{DayLine, NodeInfo, RunDay, part1_marks::Inputs};
+use crate::hosting::{DAY_MS, pct, quantile, show};
 
 /// The kinds of record ADR 0048 adds beside the voucher. A quiet community
 /// should need none of them to keep its members (part 1, "Quiet costs
@@ -462,6 +464,217 @@ fn membership_work(out: &mut String, x: &Inputs) {
     out.push('\n');
 }
 
+/// Test days to a window of [`aging`].
+const WINDOW_DAYS: i64 = 10;
+
+/// One window of [`aging`]: the world's test days in it and its nodes'
+/// days online.
+#[derive(Debug, Default)]
+struct Window {
+    nodes: usize,
+    wall_s: Vec<f64>,
+    cpu_s: Vec<f64>,
+    node_days: usize,
+    /// A node-day's sums, in ms, as `ms` lists their names.
+    ms: [Vec<f64>; 8],
+    /// Records it took in, answers it gave, vouchers it walked.
+    took_in: Vec<f64>,
+    answered: Vec<f64>,
+    walked: Vec<f64>,
+    /// At the day's end: vouchers held, and the database in MiB.
+    vouchers: Vec<f64>,
+    db_mib: Vec<f64>,
+    events: Vec<f64>,
+    kib: Vec<f64>,
+}
+
+fn mean(v: &[f64]) -> Option<f64> {
+    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+}
+
+/// `last` over `first` as "×3.2", "–" without both.
+fn times(first: Option<f64>, last: Option<f64>) -> String {
+    match (first, last) {
+        (Some(a), Some(b)) if a > 0.0 => format!("×{:.1}", b / a),
+        _ => "–".into(),
+    }
+}
+
+/// Part 5's "Size first": what the world cost as it aged, ten test days at
+/// a time, from the run's days (`run.jsonl`), each node's day lines and
+/// its walks in its log (`took_ms`).
+pub fn aging(
+    out: &mut String,
+    t0_ms: i64,
+    run_days: &[RunDay],
+    nodes: &[NodeInfo],
+    days: &BTreeMap<String, Vec<DayLine>>,
+    events: &[Vec<Logged>],
+) {
+    let _ = writeln!(out, "\n### As the world aged (part 5, reported)\n");
+    let _ = writeln!(
+        out,
+        "Ten test days at a time. Wall and CPU time a test day are the whole process's, every node of the world in it, the window's mean. The rest is a node's day online, the mean over the window's node-days, in wall time on this machine: with every node in one process, a phase's time includes its waits for a core and for the node's database. A node's rounds: every round that day, together. Pulling: asking its places for what they hold and taking it, which includes taking records in. Taking in: each record a peer sent through the checking path (its signature and rules checked, stored, what it woke), the voucher's verification on arrival. Standing: deriving standing, which includes walks. Walks: following each voucher's basis, from the node's log. Workers: the `worker` questions. Answering: the node answering its peers' requests, outside its rounds. Work tables: writing the work tables, noting and settling. Not broken out: the database's time outside the work tables, apart from the phases that use it. What the log itself costs is under part 5's copies, with the log on and off.\n"
+    );
+    let at = |name: &str| nodes.iter().position(|n| n.name == name);
+    let mut walks: BTreeMap<(usize, i64), (u64, usize)> = BTreeMap::new();
+    for (i, logged) in events.iter().enumerate() {
+        for l in logged {
+            if let StandingEvent::Walked {
+                took_ms,
+                at_ms,
+                verdicts,
+                ..
+            } = &l.event
+            {
+                let w = walks
+                    .entry((i, (at_ms - t0_ms).div_euclid(DAY_MS)))
+                    .or_default();
+                w.0 += took_ms;
+                w.1 += verdicts.len();
+            }
+        }
+    }
+    let mut windows: BTreeMap<i64, Window> = BTreeMap::new();
+    for d in run_days {
+        let w = windows.entry(d.day.div_euclid(WINDOW_DAYS)).or_default();
+        w.nodes = w.nodes.max(d.nodes);
+        w.wall_s.push(d.wall_secs);
+        w.cpu_s.push(d.cpu_secs);
+    }
+    let us = |micros: u64| micros as f64 / 1000.0;
+    let (mut served_seen, mut taken_seen, mut db_seen) = (false, false, false);
+    for (name, lines) in days {
+        let i = at(name);
+        for l in lines.iter().filter(|l| l.online) {
+            let w = windows.entry(l.day.div_euclid(WINDOW_DAYS)).or_default();
+            let p = &l.diag.phases;
+            let walk = i.and_then(|i| walks.get(&(i, l.day))).copied();
+            w.node_days += 1;
+            let answered = p.serve_ids.count + p.serve_get.count + p.serve_other.count;
+            served_seen |= answered > 0;
+            taken_seen |= p.intake.count > 0;
+            db_seen |= l.work_db.is_some();
+            for (k, v) in [
+                l.round_ms as f64,
+                us(p.pull_places.micros),
+                us(p.intake.micros),
+                us(p.standing.micros),
+                walk.map_or(0.0, |w| w.0 as f64),
+                us(p.workers.micros),
+                us(p.serve_ids.micros + p.serve_get.micros + p.serve_other.micros),
+                l.work_db
+                    .map_or(0.0, |t| us(t.noting.us.saturating_add(t.settling.us))),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                w.ms[k].push(v);
+            }
+            w.took_in.push(p.intake.count as f64);
+            w.answered.push(answered as f64);
+            w.walked.push(walk.map_or(0.0, |w| w.1 as f64));
+            w.vouchers
+                .push(l.kinds.get(VOUCHER).map_or(0.0, |h| h.records as f64));
+            if let Some(k) = l.kept {
+                w.db_mib.push(k.db_bytes as f64 / (1u64 << 20) as f64);
+            }
+            w.events.push(l.events as f64);
+            w.kib.push(l.event_bytes as f64 / 1024.0);
+        }
+    }
+    if windows.is_empty() {
+        let _ = writeln!(out, "No test day was recorded.\n");
+        return;
+    }
+    // Columns the files don't hold show "–".
+    let seen = [
+        true,
+        true,
+        taken_seen,
+        true,
+        true,
+        true,
+        served_seen,
+        db_seen,
+    ];
+    let _ = writeln!(
+        out,
+        "| Test days | Nodes | Wall s a test day | CPU s a test day | Node-days online | A node's rounds, ms | Pulling | Taking in | Standing | Walks | Workers | Answering | Work tables |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    let span = |k: i64| format!("{}–{}", k * WINDOW_DAYS, k * WINDOW_DAYS + WINDOW_DAYS - 1);
+    for (&k, w) in &windows {
+        let cells: Vec<String> =
+            w.ms.iter()
+                .zip(seen)
+                .map(|(v, seen)| if seen { show(mean(v)) } else { "–".into() })
+                .collect();
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} |",
+            span(k),
+            w.nodes,
+            show(mean(&w.wall_s)),
+            show(mean(&w.cpu_s)),
+            w.node_days,
+            cells.join(" | ")
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n| Test days | Records taken in a node-day | Answers given | Vouchers walked | Vouchers held at the day's end | Database, MiB | Log events | Log KiB |"
+    );
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- | --- |");
+    let or_not = |seen: bool, v: &[f64]| if seen { show(mean(v)) } else { "–".into() };
+    for (&k, w) in &windows {
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} |",
+            span(k),
+            or_not(taken_seen, &w.took_in),
+            or_not(served_seen, &w.answered),
+            show(mean(&w.walked)),
+            show(mean(&w.vouchers)),
+            show(mean(&w.db_mib)),
+            show(mean(&w.events)),
+            show(mean(&w.kib))
+        );
+    }
+    if let (Some((&a, f)), Some((&b, l))) = (windows.first_key_value(), windows.last_key_value())
+        && a != b
+    {
+        let _ = writeln!(
+            out,
+            "\nFrom days {} to days {}, the nodes went from {} to {}: wall time a test day {}, CPU time {}; a node's rounds a day {}, its walks {}, its answering {}; the vouchers it held {}.",
+            span(a),
+            span(b),
+            f.nodes,
+            l.nodes,
+            times(mean(&f.wall_s), mean(&l.wall_s)),
+            times(mean(&f.cpu_s), mean(&l.cpu_s)),
+            times(mean(&f.ms[0]), mean(&l.ms[0])),
+            times(mean(&f.ms[4]), mean(&l.ms[4])),
+            if served_seen {
+                times(mean(&f.ms[6]), mean(&l.ms[6]))
+            } else {
+                "–".into()
+            },
+            times(mean(&f.vouchers), mean(&l.vouchers)),
+        );
+    }
+    if !(taken_seen && served_seen) {
+        let _ = writeln!(
+            out,
+            "\nTaking in and answering weren't recorded: the nodes are from before they were (2026-12-19)."
+        );
+    }
+    out.push('\n');
+}
+
 /// Part 5's counts of `worker` questions, from each node's day lines.
 fn questions(out: &mut String, x: &Inputs) {
     let _ = writeln!(out, "### Worker questions (part 5's counts)\n");
@@ -623,5 +836,107 @@ mod tests {
         )
         .unwrap();
         assert!(old.kinds.is_empty(), "a line with no `kinds` still reads");
+    }
+
+    #[test]
+    fn the_world_is_costed_ten_days_at_a_time() {
+        let t0 = 1_000 * DAY_MS;
+        let node = |name: &str| -> NodeInfo {
+            serde_json::from_str(&format!(
+                r#"{{"name":"{name}","community":"c","identity":"i","media":"m","founder":false,"joined_ms":0}}"#
+            ))
+            .unwrap()
+        };
+        let nodes = [node("Kim"), node("Alice")];
+        // Kim online every day, her rounds taking 10 ms a day more each
+        // day; Alice away on day 0.
+        let day = |day: i64, online: bool| {
+            let mut l = line(day, &[(VOUCHER, 10 * (day as usize + 1), 0)]);
+            l.online = online;
+            l.round_ms = 100 + 10 * day as u64;
+            l.diag.phases.intake = osp_node::community::Phase {
+                count: 4,
+                micros: 2_000,
+                max_micros: 1_000,
+            };
+            l.diag.phases.serve_get.count = 3;
+            l.events = 20;
+            l
+        };
+        let days = BTreeMap::from([
+            ("Kim".to_string(), (0..20).map(|d| day(d, true)).collect()),
+            (
+                "Alice".to_string(),
+                (0..20).map(|d| day(d, d > 0)).collect(),
+            ),
+        ]);
+        let run: Vec<RunDay> = (0..20)
+            .map(|d| RunDay {
+                day: d,
+                wall_secs: if d < 10 { 10.0 } else { 30.0 },
+                cpu_secs: 5.0,
+                nodes: 2,
+                ..RunDay::default()
+            })
+            .collect();
+        // Kim walks two vouchers on day 12, in two batches.
+        let walked = |seq: u64, ms: u64| Logged {
+            seq,
+            event: StandingEvent::Walked {
+                community: osp_proto::community::CommunityId::from_bytes([1; 32]),
+                verdicts: vec![(
+                    osp_proto::ObjectId::from_bytes([seq as u8; 32]),
+                    "valid".into(),
+                    None,
+                )],
+                more: false,
+                took_ms: ms,
+                at_ms: t0 + 12 * DAY_MS + 5,
+            },
+        };
+        let events = vec![vec![walked(1, 40), walked(2, 60)], Vec::new()];
+        let mut out = String::new();
+        aging(&mut out, t0, &run, &nodes, &days, &events);
+        // Days 0–9: Kim 10 node-days, Alice 9; rounds 100..190 ms, mean
+        // over both (Kim's 145, Alice's 150) is 147.4.
+        assert!(
+            out.contains(
+                "| 0–9 | 2 | 10.0 | 5.0 | 19 | 147.4 | 0.0 | 2.0 | 0.0 | 0.0 | 0.0 | 0.0 | – |"
+            ),
+            "{out}"
+        );
+        // Days 10–19: 20 node-days, Kim's 100 ms of walks among them.
+        assert!(
+            out.contains("| 10–19 | 2 | 30.0 | 5.0 | 20 | 245.0 | 0.0 | 2.0 | 0.0 | 5.0 |"),
+            "{out}"
+        );
+        assert!(out.contains("| 10–19 | 4.0 | 3.0 | 0.1 | 155.0 |"), "{out}");
+        assert!(
+            out.contains("From days 0–9 to days 10–19, the nodes went from 2 to 2: wall time a test day ×3.0, CPU time ×1.0;"),
+            "{out}"
+        );
+        assert!(!out.contains("weren't recorded"), "{out}");
+        // Files from before intake and answering were counted.
+        let old: BTreeMap<String, Vec<DayLine>> = days
+            .iter()
+            .map(|(n, ls)| {
+                let ls = ls
+                    .iter()
+                    .cloned()
+                    .map(|mut l| {
+                        l.diag.phases = Default::default();
+                        l
+                    })
+                    .collect();
+                (n.clone(), ls)
+            })
+            .collect();
+        let mut out = String::new();
+        aging(&mut out, t0, &run, &nodes, &old, &events);
+        assert!(out.contains("| 0–9 | – | – |"), "{out}");
+        assert!(
+            out.contains("Taking in and answering weren't recorded"),
+            "{out}"
+        );
     }
 }

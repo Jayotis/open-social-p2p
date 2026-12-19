@@ -35,7 +35,7 @@ use osp_proto::{
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Db, community_vouching::MAX_WORK_SUBJECTS, now_ms};
-use crate::standing_events::{Batch, Noted, Removal, StandingEvent, WorkCall};
+use crate::standing_events::{AtLimit, Batch, Noted, Removal, StandingEvent, WorkCall};
 
 /// Author sets kept for one waiting endpoint, community and day. More can
 /// only miss a day, never credit a wrong one.
@@ -113,9 +113,9 @@ pub(crate) enum Taken {
     Same,
     /// Different from one already kept: the endpoint's penalty.
     Conflict,
-    /// Not kept: the table was full of assignments that mustn't go. No
-    /// credit.
-    Declined,
+    /// Not kept: the table was full of assignments that mustn't go, as
+    /// it held then. No credit.
+    Declined(AtLimit),
     /// The same as one kept but no longer used: no credit.
     Stopped,
 }
@@ -223,6 +223,7 @@ pub(super) fn credit(
             "SELECT community, subject, day FROM community_work_days WHERE day <= ?1",
             params![day - WORK_WINDOW_DAYS],
             Removal::Age,
+            None,
             log,
         )?;
     }
@@ -235,6 +236,11 @@ pub(super) fn credit(
              ORDER BY COUNT(*) DESC, MAX(day) DESC, subject
              LIMIT -1 OFFSET ?2";
     if log.on {
+        let subjects: i64 = tx.query_row(
+            "SELECT COUNT(DISTINCT subject) FROM community_work_days WHERE community = ?1",
+            params![c],
+            |r| r.get(0),
+        )?;
         log_removed(
             tx,
             &format!(
@@ -243,6 +249,11 @@ pub(super) fn credit(
             ),
             params![c, MAX_WORK_SUBJECTS],
             Removal::Bound,
+            Some(AtLimit {
+                held: subjects.max(0) as u64,
+                bound: MAX_WORK_SUBJECTS as u64,
+                on_node: false,
+            }),
             log,
         )?;
     }
@@ -256,12 +267,14 @@ pub(super) fn credit(
 }
 
 /// Logs, as gone for `removal`, the work rows `query` reads: `community,
-/// subject, day`. Called just before the same rows are deleted.
+/// subject, day`, with the table at its bound if a bound removed them.
+/// Called just before the same rows are deleted.
 fn log_removed(
     tx: &Transaction,
     query: &str,
     args: impl rusqlite::Params,
     removal: Removal,
+    limit: Option<AtLimit>,
     log: &mut Batch,
 ) -> Result<()> {
     let rows: Vec<(String, String, i64)> = tx
@@ -278,6 +291,7 @@ fn log_removed(
             subject,
             day,
             removal,
+            limit,
             at_ms,
         });
     }
@@ -334,6 +348,7 @@ fn uncredit(
             &format!("SELECT community, subject, day FROM community_work_days WHERE {ONLY_THIS}"),
             params![community, endpoint, day],
             removal,
+            None,
             log,
         )?;
     }
@@ -466,6 +481,8 @@ impl Db {
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
         let e = endpoint.to_string();
+        // With `SetsFull`: the author sets the endpoint-day held then.
+        let mut sets_held = None;
         let noted = if blocked(&tx, &c, &e, now)? {
             Noted::Blocked
         } else {
@@ -501,6 +518,19 @@ impl Db {
                             )
                             .optional()?
                             .is_some();
+                    if !had && log.on {
+                        let held: i64 = tx.query_row(
+                            "SELECT COUNT(*) FROM community_work_pending
+                             WHERE community = ?1 AND endpoint = ?2 AND day = ?3",
+                            params![c, e, day],
+                            |r| r.get(0),
+                        )?;
+                        sets_held = Some(AtLimit {
+                            held: held.max(0) as u64,
+                            bound: MAX_AUTHOR_SETS as u64,
+                            on_node: false,
+                        });
+                    }
                     // The bounds, on endpoint-days: the oldest day goes first.
                     for (limit, scope) in [(MAX_PENDING, Some(&c)), (MAX_PENDING_ON_NODE, None)] {
                         const OVER: &str = "SELECT community, endpoint, day
@@ -516,12 +546,31 @@ impl Db {
                                     Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                                 })?
                                 .collect::<rusqlite::Result<_>>()?;
+                            // The endpoint-days waiting in the bound's
+                            // scope as it pushed these out.
+                            let waiting = if gone.is_empty() {
+                                0
+                            } else {
+                                tx.query_row(
+                                    "SELECT COUNT(*) FROM (SELECT 1 FROM community_work_pending
+                                     WHERE ?1 IS NULL OR community = ?1
+                                     GROUP BY community, endpoint, day)",
+                                    params![scope],
+                                    |r| r.get::<_, i64>(0),
+                                )?
+                            };
+                            let at = AtLimit {
+                                held: waiting.max(0) as u64,
+                                bound: limit as u64,
+                                on_node: scope.is_none(),
+                            };
                             for (gc, ge, gday) in gone {
                                 if let Ok(gc) = gc.parse() {
                                     log.push(|| StandingEvent::Displaced {
                                         community: gc,
                                         endpoint: ge,
                                         day: gday,
+                                        limit: Some(at),
                                         at_ms: now,
                                     });
                                 }
@@ -545,6 +594,7 @@ impl Db {
             day,
             authors: authors.iter().copied().collect(),
             noted,
+            limit: sets_held,
             at_ms: now,
         });
         tx.commit()?;
@@ -800,9 +850,9 @@ impl Db {
                 Taken::Same
             }
             None => {
-                if prune_assignments(&tx, &c, now)? {
+                if let Some(full) = prune_assignments(&tx, &c, now)? {
                     drop_waiting(&tx)?;
-                    Taken::Declined
+                    Taken::Declined(full)
                 } else {
                     tx.execute(
                         "INSERT INTO community_work_assignments
@@ -1058,8 +1108,9 @@ impl Db {
 
 /// Assignments past the 30 days go, then past the bounds the oldest days,
 /// never today's or yesterday's (by `now`), which can still be answered.
-/// True if the community or the node is still full: a new one isn't kept.
-fn prune_assignments(tx: &Transaction, community: &str, now: i64) -> Result<bool> {
+/// The full table, the community's or the node's, as it held then, if one
+/// still is: a new one isn't kept.
+fn prune_assignments(tx: &Transaction, community: &str, now: i64) -> Result<Option<AtLimit>> {
     let yesterday = day_of(now) - 1;
     tx.execute(
         "DELETE FROM community_work_assignments WHERE day <= ?1",
@@ -1089,7 +1140,18 @@ fn prune_assignments(tx: &Transaction, community: &str, now: i64) -> Result<bool
         params![community],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    Ok(here >= MAX_ASSIGNMENTS || all >= MAX_ASSIGNMENTS_ON_NODE)
+    let at = |held: i64, bound: i64, on_node| AtLimit {
+        held: held.max(0) as u64,
+        bound: bound as u64,
+        on_node,
+    };
+    Ok(if here >= MAX_ASSIGNMENTS {
+        Some(at(here, MAX_ASSIGNMENTS, false))
+    } else if all >= MAX_ASSIGNMENTS_ON_NODE {
+        Some(at(all, MAX_ASSIGNMENTS_ON_NODE, true))
+    } else {
+        None
+    })
 }
 
 #[cfg(test)]
@@ -1451,17 +1513,40 @@ mod tests {
             db.note_work_day(&c, &subject(i), T + WORK_WINDOW_DAYS * DAY_MS)
                 .unwrap();
         }
-        let gone = removed_in(
-            &db.standing_log()
-                .take()
-                .into_iter()
-                .map(|l| l.event)
-                .collect::<Vec<_>>(),
-            Removal::Bound,
-        );
+        let log = db
+            .standing_log()
+            .take()
+            .into_iter()
+            .map(|l| l.event)
+            .collect::<Vec<_>>();
+        let gone = removed_in(&log, Removal::Bound);
         assert_eq!(gone.len(), 1, "{gone:?}");
         let (who, _) = gone.first().unwrap();
         assert_eq!(db.work_rows(&c, who).unwrap(), [], "as logged");
+        // With the table as it was: 1,001 subjects, against 1,000.
+        let limits: Vec<_> = log
+            .iter()
+            .filter_map(|e| match e {
+                StandingEvent::Removed {
+                    removal: Removal::Bound,
+                    limit,
+                    ..
+                } => Some(*limit),
+                StandingEvent::Removed { limit, .. } => {
+                    assert_eq!(*limit, None, "only a bound's removal has one");
+                    None
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            limits,
+            [Some(AtLimit {
+                held: MAX_WORK_SUBJECTS as u64 + 1,
+                bound: MAX_WORK_SUBJECTS as u64,
+                on_node: false
+            })]
+        );
 
         // Displaced: past 256 endpoint-days waiting, the oldest noted goes.
         let later = T + 40 * DAY_MS;
@@ -1480,11 +1565,57 @@ mod tests {
             .take()
             .into_iter()
             .filter_map(|l| match l.event {
-                StandingEvent::Displaced { endpoint, .. } => Some(endpoint),
+                StandingEvent::Displaced {
+                    endpoint, limit, ..
+                } => Some((endpoint, limit)),
                 _ => None,
             })
             .collect();
-        assert_eq!(displaced, [subject(1000).to_string()]);
+        // With the waiting work as it was: 257 endpoint-days, against 256.
+        assert_eq!(
+            displaced,
+            [(
+                subject(1000).to_string(),
+                Some(AtLimit {
+                    held: MAX_PENDING as u64 + 1,
+                    bound: MAX_PENDING as u64,
+                    on_node: false
+                })
+            )]
+        );
+
+        // Sets full: an endpoint-day waiting with 8 author sets keeps no
+        // ninth, logged with the 8 it held; those kept have no limit. Noted
+        // after the 256 waiting, so the bound on them pushes out another.
+        let e = key(23).public();
+        for author in 1..=MAX_AUTHOR_SETS as u8 + 1 {
+            db.note_work(&c, &e, day_of(later), &by(&[author]), later + 1_000)
+                .unwrap();
+        }
+        let noted: Vec<_> = db
+            .standing_log()
+            .take()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                StandingEvent::WorkNoted {
+                    endpoint,
+                    noted,
+                    limit,
+                    ..
+                } if endpoint == e => Some((noted, limit)),
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec![(Noted::Waiting, None); MAX_AUTHOR_SETS as usize];
+        expected.push((
+            Noted::SetsFull,
+            Some(AtLimit {
+                held: MAX_AUTHOR_SETS as u64,
+                bound: MAX_AUTHOR_SETS as u64,
+                on_node: false,
+            }),
+        ));
+        assert_eq!(noted, expected);
     }
 
     /// The assignment table full: older days go, today's and yesterday's
@@ -1536,7 +1667,14 @@ mod tests {
         assert_eq!(old, 0);
         // Full of today's: a new endpoint's is declined, uncredited.
         let n = MAX_ASSIGNMENTS as u32 + 20;
-        assert_eq!(take(n, day, 4), Taken::Declined);
+        assert_eq!(
+            take(n, day, 4),
+            Taken::Declined(AtLimit {
+                held: MAX_ASSIGNMENTS as u64,
+                bound: MAX_ASSIGNMENTS as u64,
+                on_node: false
+            })
+        );
         assert_eq!(rows(&db, 4), []);
         // Today's first, still kept: a different identity is the conflict,
         // never a second credit.
