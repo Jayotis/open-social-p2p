@@ -276,6 +276,18 @@ impl Core {
         Ok(sources)
     }
 
+    /// The media endpoints of `author`'s node, as the newest profile of
+    /// theirs held names them.
+    pub(crate) fn author_endpoints(&self, author: &PublicKey) -> Result<Vec<EndpointId>> {
+        let Some((obj, _)) = self.db.newest_author_profile(author)? else {
+            return Ok(Vec::new());
+        };
+        let Ok(Payload::Person(person)) = obj.verify() else {
+            return Ok(Vec::new());
+        };
+        Ok(person.media_endpoints().map(|b| b.endpoint).collect())
+    }
+
     /// The media endpoints of the nodes of the authors of `community`'s
     /// posts that use `blob`, as their newest profiles held name them,
     /// whatever is known of them: the file's fallback. A fetch offers them

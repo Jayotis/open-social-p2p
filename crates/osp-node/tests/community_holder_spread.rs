@@ -30,7 +30,6 @@ async fn start(root: &Path, net: &SimNet, name: &str, holders: bool) -> Node {
     Node::init(&home, &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
-        community_hosting_delay: Duration::ZERO,
         community_file_copies_an_hour: 1,
         community_holder_first_spread: holders,
         ..SimSettings::default()

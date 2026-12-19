@@ -141,10 +141,9 @@ Asking for a file is the download: a node that holds it starts sending, and one 
 1. peers whose copy this node confirmed in the last 7 days (they sent it checked bytes of the file);
 2. peers that claimed the file in the last 2 hours (a first-fill answer);
 3. peers that announced it in the last 24 hours, or said yes to a recovery question, at random among them;
-4. hosts the author's node named for it, for a day ([below](#hosting-notifications));
-5. the nodes of the file's authors, always last, whatever they announced or sent before.
+4. the nodes of the file's authors, always last, whatever they announced or sent before.
 
-For a new post's file no peer is asked at random: if no source is known, the file waits for an announcement or for recovery. For any other file (one the owner opened, or the first fill's), up to 3 peers nothing is known of are asked after those three kinds, before any named host or author's node.
+For a new post's file no peer is asked at random: if no source is known, the file waits for an announcement or for recovery. For any other file (one the owner opened, or the first fill's), up to 3 peers nothing is known of are asked after those three kinds, before any author's node.
 
 **Holders announce.** When a node comes to hold a new post's file, whole and checked, it tells up to 8 of its reachable peers once, leaving out those it knows hold it. An author's node tells up to 64 when she posts. Nothing else makes a node announce, and no announcement is passed on. Only new posts' files are announced: every subscriber's node fetches those on its own, so holding one says nothing of what its owner opened.
 
@@ -161,12 +160,6 @@ Taking an announcement:
 **Recovery.** A node can miss every announcement of a file. When a wanted new post's file has no known source but its authors' nodes, the node asks one of the peers it just pulled which of up to 8 such files it holds. The first time, it asks in the round the record came, before that round's fetches, so a peer that says yes is asked for the file at once and the author's node isn't. After that first question, a file is due again only 30 minutes after its record came. A peer is asked about a file at most 3 times, 2 hours apart. A peer that lacks the file notes the question for 2 hours, and if it comes to hold the file meanwhile, tells the asker first among its 8. A note never makes it fetch anything.
 
 **Reaching the author.** A post's signature names its author, and her signed profile names her node's media endpoint. Kim's node gets the profile from its peers, with the posts: after a round's pulls it asks one reachable peer about up to 16 authors whose profile it lacks. A node answers only a question from a bound community media endpoint, and only about someone with a live post in the community there. Posting in a community is consent to that, and to nothing wider.
-
-### Hosting notifications
-
-Built on 2026-12-10, before holders announced to each other, and still on. Once Kim's node holds a complete copy of one of Alice's files for the community, it tells Alice's node, after a random wait of up to an hour. Alice's node checks a piece of each announced copy, at most 60 an hour, and keeps up to 64 announcers a file for 7 days. When Alice's node answers busy for a file, Kim's node asks it `who_hosts` once that wait ends, at most once a day a file. Alice's node names at most 3 checked holders an answer, from a set of at most 16 a file a day, and at most 8 a day to one asker.
-
-With holders announcing, the one world that compared it showed no difference that these notifications make. Whether they stay is [open](#what-is-still-open).
 
 ### Waits after a failed ask
 
@@ -191,7 +184,7 @@ Nothing in ordinary distribution doubts a node's honesty for saying it doesn't h
 | Fetching a new post's file or a first-fill file | The same viewing endpoint its pulls to that node use | That the endpoint doing what every subscriber's node does took the file |
 | Fetching a file the owner opened | A viewing endpoint for opened files, which nothing automatic uses | That someone took the file |
 | Private viewing, without subscribing | A viewing endpoint of its own kind | As [ADR 0024](decisions/0024-watching-found-posts-without-your-identity.md) |
-| `introduce`, `peers`, `announce`, recovery's `have`, `profiles`, `hosting`, `who_hosts`, piece checks | The community media endpoint, with its binding | That this public identity's node subscribes, and what the message says |
+| `introduce`, `peers`, `announce`, recovery's `have`, `profiles` | The community media endpoint, with its binding | That this public identity's node subscribes, and what the message says |
 
 - A node's community fetches hold at most 2 of its 4 viewing endpoints. If none is free in time, the source isn't tried and nothing counts against it.
 - What an announcement or a recovery question reveals: that Kim's node subscribes and, at that moment, holds or lacks a new post's file. Keeping both to new posts' files keeps them from telling what she opened.
@@ -264,7 +257,6 @@ The node's own values. Those marked provisional were starting values the runs we
 | Reachable peers | 64 a community, 4,096 a node; 14 days |
 | Referrals | 8 an answer; 7 unsuccessful asks a peer a UTC day; 64 retries a UTC day |
 | Strangers' connections at once | 32 |
-| Hosting notifications | up to 1 hour's wait; 64 announcers a file; 60 checks an hour; 3 names an answer, 16 a file a day, 8 a day to an asker |
 | Community budget | 10 GiB unless set; disk floor 2 GiB |
 | Opened files' share of the room for media | 50% |
 | Former subscriptions kept | 100 |
@@ -284,7 +276,7 @@ Everything here is compiled into the node and reached only through a test settin
 
 ### Controls for comparisons
 
-Switches that turn a kept mechanism off, or bring back what it replaced, so a run can compare: holders not announcing (new posts' files asked of peers at random, as before 2026-12-13); recovery's first question not brought forward; no hosting notifications; and community files fetched from the media endpoint, as before the route was corrected on 2026-12-14.
+Switches that turn a kept mechanism off, or bring back what it replaced, so a run can compare: holders not announcing (new posts' files asked of peers at random, as before 2026-12-13); recovery's first question not brought forward; and community files fetched from the media endpoint, as before the route was corrected on 2026-12-14.
 
 ### Removed
 
@@ -306,6 +298,8 @@ Stage 9b isn't committed to bringing any of it back: preservation's design is de
 **The author's first spread** (a copy schedule and a share of her node's places for her newest files) was built on 2026-12-13 and removed on 2026-12-15: uncapped it changed nothing, and capped it traded delivery for her part.
 
 **The author's help** (the author's node naming one checked holder to a node about to ask it for a new post's file, which asked that holder first) was built on 2026-12-14 and removed on 2026-12-17: "the predetermined retention criterion was not satisfied" (the maintainer; the criterion is [below](#what-settles-each-conditional-removal)). Its table of the `who_hosts` asked before an author's node goes by a forward migration.
+
+**Hosting notifications** were built on 2026-12-10, before holders announced to each other, and removed with the author's help on 2026-12-17. A holder told the author's node, after a random wait of up to an hour, that it held one of her files; her node checked a piece of each announced copy and, when it answered busy for a file, named up to 3 checked holders to a node that asked `who_hosts`. With holders announcing, the one world that compared them showed no difference that they made, and the author's help was their remaining use. The protocol loses `hosting` and `who_hosts`, and their four tables go by a forward migration. They held the last piece checks in community distribution: none is made there now.
 
 ## Not in stage 4
 
@@ -344,7 +338,7 @@ Stage 4.6 is to close with a smaller implementation, not another investigation. 
 | The per-file upload limit, and a holder's own first spread | Removed, unless the run at 1,000 shows a need for a per-file limit. The tests that use the limit only to make a node busy keep what they check, by another way. | The review of that run |
 | The [controls for comparisons](#controls-for-comparisons): holders not announcing, recovery's first question not brought forward, fetching from the media endpoint | Removed once the results they compared are accepted. Tests that need a missing announcement get it as a fault, not as a second architecture. The old download route, the less private one, isn't kept. | Those results' acceptance |
 | The author's help | **Removed** (the maintainer, 2026-12-17): "the predetermined retention criterion was not satisfied". It was to stay only for a meaningful operational benefit, one that justified what it adds in protocol, database, verification and privacy ([below](#what-settles-each-conditional-removal)). | Settled |
-| [Hosting notifications](#hosting-notifications) | **Open.** Removed if the author's help isn't needed and nothing else depends on them. They aren't kept for stage 9b's sake. Piece checks stay either way. | The author's help |
+| Hosting notifications | **Removed** with the author's help (the maintainer, 2026-12-17). They weren't kept for stage 9b's sake. The piece check itself stays in the node; nothing in community distribution makes one now ([above](#removed)). | Settled |
 | Short waits | **Kept** (the maintainer, 2026-12-18). The last runs didn't confirm that none ever begins: 488 began in the run at 1,000 ([below](#what-settles-each-conditional-removal)). They stay as built, with their settings of 15 minutes and 3 a file, and so do the [four waits](#waits-after-a-failed-ask). | Settled |
 | Counters kept for finished experiments | Removed. Detailed instrumentation for simulations moves behind a test-only feature. A node keeps small, local diagnostics for troubleshooting: connectivity, synchronization, storage pressure, busy conditions, invalid data, transfers and failed background tasks. No telemetry, no public rankings, no reading histories. | Each with the removal it follows |
 | Test settings that nothing sets | Become constants where what they govern stays. One, written for standing's measured run (stage 5.6), stays until that run. | The first removal |

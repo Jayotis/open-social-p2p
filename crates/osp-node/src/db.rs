@@ -35,7 +35,6 @@ pub(crate) mod community_file_wait;
 pub(crate) mod community_fill;
 pub(crate) mod community_first_spread;
 pub(crate) mod community_holds;
-pub(crate) mod community_hosting;
 pub(crate) mod community_lacked;
 pub(crate) mod community_peers;
 pub(crate) mod community_sponsorship;
@@ -1914,6 +1913,14 @@ const MIGRATIONS: &[&str] = &[
     // of the `who_hosts` asked before an author's node. It ran in the
     // simulator only.
     "DROP TABLE IF EXISTS community_assist_asks;",
+    // Hosting notifications went with it (the maintainer, 2026-12-17):
+    // those waiting to go, the copies announced to an author's node and
+    // their piece checks, the authors' nodes to ask `who_hosts`, and the
+    // hosts they named.
+    "DROP TABLE IF EXISTS community_hosting_out;
+    DROP TABLE IF EXISTS community_announcers;
+    DROP TABLE IF EXISTS community_who_hosts;
+    DROP TABLE IF EXISTS community_named;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9516,8 +9523,6 @@ pub(crate) mod tests {
                      DROP TABLE community_use;
                      DROP TABLE community_fill; DROP TABLE community_fill_answers;
                      DROP TABLE community_authors; DROP TABLE community_author_asks;
-                     DROP TABLE community_hosting_out; DROP TABLE community_announcers;
-                     DROP TABLE community_who_hosts; DROP TABLE community_named;
                      DROP TABLE community_failed;
                      DROP TABLE community_file_waits; DROP TABLE community_file_evidence;
                      DROP TABLE community_announce_out; DROP TABLE community_announced;

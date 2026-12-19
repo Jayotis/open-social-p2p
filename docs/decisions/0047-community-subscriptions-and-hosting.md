@@ -36,7 +36,7 @@ The table says what holds today of each part. *In force* means the code on main 
 | The same, item 2 | The author's node sends at most a set number of copies of one file an hour | Superseded 2026-12-13: no per-file limit |
 | The same, item 4 | Sources in order: confirmed, claimed, a few peers at random, then the author's node | Changed 2026-12-13: announced sources come after claimed ones, and a new post's file is asked of no peer at random |
 | The same, item 7 | A copy used since the wanted file was posted isn't let go for it | Changed 2026-12-11: only the owner opening it protects it |
-| The same, [hosting notifications](#hosting-notifications) | Subscribers tell the author's node what they hold, and a busy author's node names holders | In force, and open: one comparison showed no difference that they make since holders announce |
+| The same, [hosting notifications](#hosting-notifications) | Subscribers tell the author's node what they hold, and a busy author's node names holders | Removed 2026-12-17, with the author's help ([Doc 43](../43-p12-community-distribution-as-built.md#removed)) |
 | The same, [the preservation stage](#the-preservation-stage) | What stage 9b is to decide | Not built. It isn't committed to bringing copy counting back |
 | [4.1 Subscriptions](#41-subscriptions) | States, declarations, leaving | In force, as amended 2026-12-04 |
 | [4.2 Community peers and partners](#42-community-peers-and-partners) | Potential and reachable peers, partners, referrals, introductions, busy peers | In force, as amended 2026-12-07 and 2026-12-16 |

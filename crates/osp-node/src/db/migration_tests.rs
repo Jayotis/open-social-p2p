@@ -304,6 +304,10 @@ const DROPPED_BY_CLEANUP: &[&str] = &[
     "community_releases",
     "community_deferrals",
     "community_assist_asks",
+    "community_hosting_out",
+    "community_announcers",
+    "community_who_hosts",
+    "community_named",
 ];
 
 /// Columns a migration of the cleanup dropped, each with its table: what
@@ -564,4 +568,56 @@ fn what_the_authors_help_left_in_a_database_goes_with_its_table() {
     };
     drop(Db::open(&path).unwrap());
     the_rest_is_as_it_was("kim, having asked before the author", &path, &before);
+}
+
+/// Hosting notifications (removed 2026-12-17) ran on every node, but
+/// Kim's database from before holds none of them, and Alice's only one
+/// announcer. Kim's database with a row put in each of their tables opens
+/// too: a notification waiting to go, a copy announced to her node, an
+/// author's node to ask `who_hosts` and a host it named. The tables go
+/// with their rows, and nothing else changes.
+#[test]
+fn what_hosting_notifications_left_in_a_database_goes_with_their_tables() {
+    let facts: serde_json::Value = serde_json::from_str(FACTS_BEFORE_CLEANUP).unwrap();
+    let (community, file) = (
+        facts["community"].as_str().unwrap(),
+        facts["file"].as_str().unwrap(),
+    );
+    // Any 32 bytes in hex will do for an identity or an endpoint here:
+    // nothing reads them back but the comparison.
+    let someone = "ab".repeat(32);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pre-consolidation");
+    std::fs::copy(fixtures.join("kim.db"), &path).unwrap();
+    let tables = [
+        "community_hosting_out",
+        "community_announcers",
+        "community_who_hosts",
+        "community_named",
+    ];
+    let before = {
+        let conn = open_raw(&path);
+        for sql in [
+            "INSERT INTO community_hosting_out (community, blob, author, queued_ms, due_ms, tries)
+             VALUES (?1, ?2, ?3, 1765000000000, 1765000000000, 0)",
+            "INSERT INTO community_announcers
+                 (community, blob, endpoint, announced_ms, checked_ms, tried_ms)
+             VALUES (?1, ?2, ?3, 1765000000000, NULL, NULL)",
+            "INSERT INTO community_who_hosts (community, blob, author, due_ms, asked_ms)
+             VALUES (?1, ?2, ?3, 1765000000000, NULL)",
+            "INSERT INTO community_named (community, blob, host, named_ms)
+             VALUES (?1, ?2, ?3, 1765000000000)",
+        ] {
+            conn.execute(sql, [community, file, someone.as_str()])
+                .unwrap();
+        }
+        let held = contents_but(&conn, COLUMNS_DROPPED_BY_CLEANUP);
+        for table in tables {
+            assert_eq!(held[table].len(), 1, "{table} holds a row before");
+        }
+        held
+    };
+    drop(Db::open(&path).unwrap());
+    the_rest_is_as_it_was("kim, having noted hosting", &path, &before);
 }

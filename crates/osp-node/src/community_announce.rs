@@ -60,20 +60,19 @@
 
 use std::{collections::HashMap, sync::Mutex};
 
-use anyhow::Result;
-use iroh::EndpointId;
+use anyhow::{Result, bail};
+use iroh::{EndpointAddr, EndpointId};
 use n0_future::{BufferedStreamExt, StreamExt, stream};
 use osp_proto::{
-    BlobHash, EndpointBinding,
-    community::{CommunityId, CommunityRequest, CommunityResponse, MAX_ANNOUNCED},
+    BlobHash, EndpointBinding, EndpointKind,
+    community::{COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, MAX_ANNOUNCED},
 };
 use tracing::debug;
 
 use crate::{
     community::shuffled,
     community_copies::known_holder,
-    community_diag::{AnnounceCount as A, ConnKind},
-    community_hosting::bound_media,
+    community_diag::{AnnounceCount as A, BusyPath, ConnKind},
     db::{
         community_announce::{RECOVERY_FILES, Taken, Unseen},
         now_ms,
@@ -178,7 +177,42 @@ impl AnnounceState {
     }
 }
 
+/// Whether `from` binds `asker` as some node's media endpoint: endpoint
+/// authentication, not proof that it takes part in the community.
+pub(crate) fn bound_media(from: &EndpointBinding, asker: &EndpointId) -> bool {
+    from.kind == EndpointKind::Media && from.endpoint == *asker && from.verify().is_ok()
+}
+
 impl Core {
+    /// One question to `to`'s media endpoint from this node's, counted as
+    /// `kind`.
+    pub(crate) async fn ask_from_media_as(
+        &self,
+        kind: ConnKind,
+        to: EndpointId,
+        req: &CommunityRequest,
+    ) -> Result<CommunityResponse> {
+        let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
+            bail!("no media endpoint");
+        };
+        let conn = self
+            .measured_connect(
+                kind,
+                media
+                    .endpoint
+                    .connect(EndpointAddr::new(to), COMMUNITY_ALPN),
+            )
+            .await?;
+        let answer = crate::community::ask(&conn, req).await;
+        conn.close(0u32.into(), b"done");
+        if let Err(e) = &answer
+            && crate::busy::is_busy(e)
+        {
+            self.note_busy(to, BusyPath::Referral);
+        }
+        answer
+    }
+
     /// Whether holders announce, and announced sources are taken.
     pub(crate) fn announcing(&self) -> bool {
         self.sim.community_announce
@@ -511,8 +545,8 @@ impl Core {
 
     /// `community`'s files due a recovery question at `now` (item 9):
     /// wanted new posts' files whose records came 30 minutes ago or more,
-    /// with no peer but their authors' nodes known to hold them and no host
-    /// named. With peer recovery on (amended 2026-12-13, second, part 4),
+    /// with no peer but their authors' nodes known to hold them. With peer
+    /// recovery on (amended 2026-12-13, second, part 4),
     /// also such a file whose record came since, the first time: brought
     /// forward once. The newest first, each with whether it's brought
     /// forward.
@@ -533,7 +567,6 @@ impl Core {
             if evidence
                 .iter()
                 .any(|(p, e)| !authors_of.contains(p) && known_holder(e, now))
-                || !self.named_sources(community, &blob, &[], now)?.is_empty()
             {
                 continue;
             }
