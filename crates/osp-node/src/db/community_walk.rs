@@ -321,13 +321,33 @@ impl Db {
     ) -> Result<WalkStep> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        tx.execute(
-            "DELETE FROM community_walk
-             WHERE (verdict IN ('refused', 'displaced') AND published_ms < ?1
-                    AND id NOT IN (SELECT needs FROM community_deps))
-                OR community NOT IN (SELECT community FROM community_subscriptions)",
-            params![now - KEPT_MS],
-        )?;
+        // The same rows as one statement over the whole table removed,
+        // found without reading it (ADR 0052): each subscription's refused
+        // and displaced rows from before then, by the index on a
+        // community's verdicts and their times; and the rows of communities
+        // no longer subscribed, each such community found by one seek.
+        tx.prepare_cached(
+            "DELETE FROM community_walk WHERE id IN (
+                 SELECT w.id FROM community_subscriptions s
+                 CROSS JOIN community_walk w INDEXED BY community_walk_by_verdict
+                     ON w.community = s.community
+                    AND w.verdict IN ('refused', 'displaced') AND w.published_ms < ?1
+                 WHERE w.id NOT IN (SELECT needs FROM community_deps))",
+        )?
+        .execute(params![now - KEPT_MS])?;
+        tx.prepare_cached(
+            "WITH RECURSIVE walked(community) AS (
+                 SELECT MIN(community) FROM community_walk
+                 UNION ALL
+                 SELECT (SELECT MIN(community) FROM community_walk
+                         WHERE community > walked.community)
+                 FROM walked WHERE walked.community IS NOT NULL)
+             DELETE FROM community_walk WHERE community IN (
+                 SELECT community FROM walked
+                 WHERE community IS NOT NULL
+                   AND community NOT IN (SELECT community FROM community_subscriptions))",
+        )?
+        .execute([])?;
         tx.execute(
             "DELETE FROM community_walk WHERE id IN (
                  SELECT id FROM community_walk

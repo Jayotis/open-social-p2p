@@ -72,6 +72,7 @@ pub mod derive;
 pub mod earned;
 pub mod judge;
 pub mod part1;
+pub mod scale;
 mod part10_marks;
 mod part12_marks;
 mod part1_marks;
