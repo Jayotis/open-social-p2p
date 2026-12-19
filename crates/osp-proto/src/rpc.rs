@@ -46,6 +46,17 @@ pub enum ClientRequest {
         name: String,
         members: Vec<PublicKey>,
     },
+    /// Signs a test-only note in a community the node carries, as its
+    /// owner, with the file at `attach` on the node's machine if given (an
+    /// absolute path). Only in a build with `community-fixtures`, for
+    /// checking the app on lab nodes (Doc 44, R6). Answered with `Posted`.
+    #[cfg(feature = "community-fixtures")]
+    CommunityFixtureNote {
+        community: crate::community::CommunityId,
+        text: String,
+        #[serde(default)]
+        attach: Option<std::path::PathBuf>,
+    },
     /// Subscribes to a community (ADR 0047 §4.1), reached through the media
     /// endpoint `contact`, where it was found. None only when the founding
     /// record is already on the node, as on the founder's. Answered with

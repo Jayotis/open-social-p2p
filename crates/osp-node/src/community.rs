@@ -315,6 +315,40 @@ impl Core {
         Ok(id)
     }
 
+    /// Imports the file at `path` for `community`, held as its author's
+    /// node holds a post's files: see `Node::import_community_file`.
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) async fn import_community_file(
+        &self,
+        community: &CommunityId,
+        path: &std::path::Path,
+    ) -> Result<osp_proto::community::CommunityMedia> {
+        let (blob, size) = self
+            .store
+            .import(path, BlobHold::to_post(community))
+            .await?;
+        self.store
+            .hold_if_complete(&blob, BlobHold::community(community))
+            .await?;
+        Ok(osp_proto::community::CommunityMedia { blob, size })
+    }
+
+    /// Signs a test note in `community` as the node's owner, naming
+    /// `media`: see `Node::post_community_note`.
+    #[cfg(feature = "community-fixtures")]
+    pub(crate) fn post_community_note(
+        &self,
+        community: &CommunityId,
+        text: &str,
+        media: Vec<osp_proto::community::CommunityMedia>,
+    ) -> Result<ObjectId> {
+        let body = CommunityBody::FixtureNote(osp_proto::community::FixtureNote {
+            content: text.into(),
+            media,
+        });
+        self.sign_community(community, body)
+    }
+
     /// Runs a community record through the checking path (ADR 0045 §2.3),
     /// as from `from`, or from the owner if none. Its signature is checked
     /// as any received object's, with the key's revocation.
@@ -3125,12 +3159,7 @@ impl Node {
         community: &CommunityId,
         path: &std::path::Path,
     ) -> Result<osp_proto::community::CommunityMedia> {
-        let store = &self.core.store;
-        let (blob, size) = store.import(path, BlobHold::to_post(community)).await?;
-        store
-            .hold_if_complete(&blob, BlobHold::community(community))
-            .await?;
-        Ok(osp_proto::community::CommunityMedia { blob, size })
+        self.core.import_community_file(community, path).await
     }
 
     /// Whether this node holds `blob` whole, and for which communities. For
@@ -3490,11 +3519,7 @@ impl Node {
         text: &str,
         media: Vec<osp_proto::community::CommunityMedia>,
     ) -> Result<ObjectId> {
-        let body = CommunityBody::FixtureNote(osp_proto::community::FixtureNote {
-            content: text.into(),
-            media,
-        });
-        self.core.sign_community(community, body)
+        self.core.post_community_note(community, text, media)
     }
 
     /// Every identity's standing row in `community` as the node last
