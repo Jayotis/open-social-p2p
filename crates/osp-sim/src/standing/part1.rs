@@ -1626,11 +1626,12 @@ impl World {
     }
 
     /// Part 5: as `day` starts, every node stops in order. From copies of
-    /// their homes, the world runs `s.copy_days` days apart twice, with
-    /// worker questions and without, while it waits (`run_copy`); then
+    /// their homes, the world runs `s.copy_days` days apart three times,
+    /// while it waits (`run_copy`): with worker questions and without, in
+    /// an order that alternates from one copy to the next so neither always
+    /// runs first; then with them and every node's event log off. Then
     /// each node starts again from its own home, and the world goes on
-    /// where it was. The order of the two alternates from one copy to the
-    /// next, so neither always runs first.
+    /// where it was.
     async fn copy_world(&mut self, s: &Settings, day: i64, rng: &Rng, extra: &Rng) -> Result<()> {
         self.take_events()?;
         let now = osp_proto::clock::now_ms();
