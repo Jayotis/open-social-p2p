@@ -139,6 +139,43 @@ pub(super) fn opened_in_place(
 }
 
 impl Db {
+    /// The files the owner opened in `community` since the node last had
+    /// them, that it doesn't hold for it, the earliest opened first, at
+    /// most `limit`: the first of the files it wants
+    /// (`distribution_wanted`), and those it may ask its peers about
+    /// (`community_opened`).
+    pub(crate) fn opened_wants(&self, community: &CommunityId, limit: usize) -> Result<Vec<Want>> {
+        let conn = self.conn();
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let opened = format!(
+            "SELECT u.blob, MAX(m.size), u.wanted_ms
+             FROM community_use u
+             JOIN community_media m ON m.community = u.community AND m.blob = u.blob
+             WHERE u.community = ?1 AND u.why = 'opened'
+               AND (u.fetched_ms IS NULL OR u.fetched_ms < u.wanted_ms)
+               AND NOT {HELD}
+             GROUP BY u.blob ORDER BY u.wanted_ms LIMIT ?2"
+        );
+        let rows: Vec<(String, i64, i64)> = conn
+            .prepare(&opened)?
+            .query_map(params![community.to_string(), limit], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(blob, size, since)| {
+                Ok(Want {
+                    blob: blob.parse()?,
+                    size: size.max(0) as u64,
+                    why: Why::Opened,
+                    since_ms: since,
+                    failed: None,
+                    author: None,
+                })
+            })
+            .collect()
+    }
+
     /// The files `community` wants: those its owner opened since the node
     /// last had them, the earliest opened first, failed or not; then those
     /// of live posts published since `new_since` that it never had, the
@@ -159,33 +196,10 @@ impl Db {
         limit: usize,
         after: Option<&PublicKey>,
     ) -> Result<Vec<Want>> {
+        let mut out = self.opened_wants(community, limit)?;
         let conn = self.conn();
         let c = community.to_string();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut out = Vec::new();
-        let opened = format!(
-            "SELECT u.blob, MAX(m.size), u.wanted_ms
-             FROM community_use u
-             JOIN community_media m ON m.community = u.community AND m.blob = u.blob
-             WHERE u.community = ?1 AND u.why = 'opened'
-               AND (u.fetched_ms IS NULL OR u.fetched_ms < u.wanted_ms)
-               AND NOT {HELD}
-             GROUP BY u.blob ORDER BY u.wanted_ms LIMIT ?2"
-        );
-        let rows: Vec<(String, i64, i64)> = conn
-            .prepare(&opened)?
-            .query_map(params![c, limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (blob, size, since) in rows {
-            out.push(Want {
-                blob: blob.parse()?,
-                size: size.max(0) as u64,
-                why: Why::Opened,
-                since_ms: since,
-                failed: None,
-                author: None,
-            });
-        }
         let left = limit.saturating_sub(out.len() as i64);
         let lacked = "FROM community_media m JOIN community_live l ON l.id = m.record
              LEFT JOIN community_failed x ON x.community = m.community AND x.blob = m.blob

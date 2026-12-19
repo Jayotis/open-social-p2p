@@ -137,6 +137,10 @@ pub struct SimSettings {
     /// Most nodes a file is fetched from at once, each sending a part of
     /// it. The harness sets 1 to compare with fetching from one at a time.
     pub download_sources: usize,
+    /// How often the store's collector deletes the files nothing keeps any
+    /// more (`store::GC_INTERVAL`). Tests shorten it, to see a file the
+    /// node let go gone from its disk.
+    pub store_gc_every: Duration,
     /// Whether a swarm download tries partners first (ADR 0023). The
     /// harness turns it off to compare with the rules before.
     pub partners_first: bool,
@@ -350,6 +354,7 @@ impl Default for SimSettings {
             tell_again_after: sync::TELL_AGAIN_AFTER,
             max_hold: sync::MAX_HOLD,
             download_sources: store::MAX_SOURCES,
+            store_gc_every: store::GC_INTERVAL,
             partners_first: true,
             heard_lately: social::HEARD_LATELY,
             new_listings_per_hour: directory::MAX_NEW_LISTINGS_PER_HOUR,
@@ -932,7 +937,7 @@ impl Node {
             &fetch_from,
             db.clone(),
             &config.storage,
-            store::GC_INTERVAL,
+            sim.store_gc_every,
             sim.download_sources,
         )
         .await?;

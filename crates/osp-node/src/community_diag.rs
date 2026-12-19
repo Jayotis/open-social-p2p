@@ -523,8 +523,7 @@ pub struct ScarcityCounts {
 
 /// Ordinary distribution's transfers by cause (ADR 0047, amended
 /// 2026-12-10): files of new posts, fetched before anyone looks at them,
-/// apart from files the owner opened. Counted while copies aren't
-/// (`SimSettings::community_counting` off).
+/// apart from files the owner opened.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Distribution {
     /// Files of new posts picked to fetch, fetched from another node, and
@@ -572,6 +571,19 @@ pub struct Distribution {
     pub parts_let_go: u64,
     #[serde(default)]
     pub parts_let_go_bytes: u64,
+    /// Of the files the owner opened that came, those whose last bytes one
+    /// of their authors' nodes sent and those another node's did; and the
+    /// checked bytes of them the authors' nodes and the other nodes sent.
+    /// Counted at each download, for the consolidation validation (ADR
+    /// 0047, amended 2026-12-17), rather than read from posts' ages.
+    #[serde(default)]
+    pub opened_from_authors: u64,
+    #[serde(default)]
+    pub opened_from_others: u64,
+    #[serde(default)]
+    pub opened_author_bytes: u64,
+    #[serde(default)]
+    pub opened_other_bytes: u64,
 }
 
 /// Newcomers' first fills (ADR 0047, amended 2026-12-10): their questions,
@@ -701,6 +713,21 @@ pub struct Announcements {
     pub recovery_early: u64,
     pub recovery_early_files: u64,
     pub recovery_early_held: u64,
+    /// The files the owner opened that no peer but their authors' nodes
+    /// was known to hold (amended 2026-12-17), as the asker: questions
+    /// sent from the viewing endpoints for opened files, and those with no
+    /// answer, cut short by the round's time among them; files named in
+    /// them, those the peer said it holds (each then a claimed source of
+    /// it) and those it said it doesn't; rounds with such files and no
+    /// peer that could be asked; and rounds whose time for these questions
+    /// ran out with files still to ask about.
+    pub opened_questions: u64,
+    pub opened_failed: u64,
+    pub opened_files_asked: u64,
+    pub opened_held: u64,
+    pub opened_not_held: u64,
+    pub opened_unasked: u64,
+    pub opened_out_of_time: u64,
     /// As the peer asked: files noted for an established peer that asked
     /// about them, notes pushed out by the bounds, and peers told first
     /// in an announcement because of a note.
@@ -753,6 +780,13 @@ pub(crate) enum AnnounceCount {
     RecoveryEarly,
     RecoveryEarlyFiles,
     RecoveryEarlyHeld,
+    OpenedQuestions,
+    OpenedFailed,
+    OpenedFilesAsked,
+    OpenedHeld,
+    OpenedNotHeld,
+    OpenedUnasked,
+    OpenedOutOfTime,
     NotesKept,
     NotesDropped,
     NotedFirst,
@@ -1164,7 +1198,7 @@ pub(crate) struct Diag {
     intros_sent: [AtomicU64; 11],
     eligible: [AtomicU64; 9],
     /// `Distribution`'s counts, in its order.
-    distribution: [AtomicU64; 19],
+    distribution: [AtomicU64; 23],
     /// `Fills`' counts, in its order.
     fills: [AtomicU64; 13],
     /// `Profiles`' counts, in its order.
@@ -1691,6 +1725,15 @@ impl Diag {
     pub(crate) fn part_let_go(&self, bytes: u64) {
         bump(&self.distribution[17]);
         self.distribution[18].fetch_add(bytes, Relaxed);
+    }
+
+    /// A file the owner opened came: its last bytes sent by one of its
+    /// authors' nodes if `by_author`, by another node if not; and the
+    /// checked bytes of it the authors' nodes and the others sent.
+    pub(crate) fn opened_came(&self, by_author: bool, author_bytes: u64, other_bytes: u64) {
+        bump(&self.distribution[if by_author { 19 } else { 20 }]);
+        self.distribution[21].fetch_add(author_bytes, Relaxed);
+        self.distribution[22].fetch_add(other_bytes, Relaxed);
     }
 
     /// A file not picked to fetch, as every peer that might send it was
@@ -2337,6 +2380,10 @@ impl Diag {
                     parts_kept: d[16],
                     parts_let_go: d[17],
                     parts_let_go_bytes: d[18],
+                    opened_from_authors: d[19],
+                    opened_from_others: d[20],
+                    opened_author_bytes: d[21],
+                    opened_other_bytes: d[22],
                 }
             },
             fills: {
@@ -2464,6 +2511,13 @@ impl Diag {
                     recovery_early: n(C::RecoveryEarly),
                     recovery_early_files: n(C::RecoveryEarlyFiles),
                     recovery_early_held: n(C::RecoveryEarlyHeld),
+                    opened_questions: n(C::OpenedQuestions),
+                    opened_failed: n(C::OpenedFailed),
+                    opened_files_asked: n(C::OpenedFilesAsked),
+                    opened_held: n(C::OpenedHeld),
+                    opened_not_held: n(C::OpenedNotHeld),
+                    opened_unasked: n(C::OpenedUnasked),
+                    opened_out_of_time: n(C::OpenedOutOfTime),
                     notes_kept: n(C::NotesKept),
                     notes_dropped: n(C::NotesDropped),
                     noted_first: n(C::NotedFirst),
@@ -2573,11 +2627,11 @@ tally!(PieceChecks { passed, bad_data, not_held, busy, timed_out_connecting, tim
 tally!(IntroductionsSent { sent, accepted, known, deferred, unanswered, unsaid, not_needed, acknowledged, not_yet, stopped, resumed } max {});
 tally!(CheckAllowance { rounds, rounds_node_spent, files_due, left_node, left_file, taken, refused_node, refused_file } max {});
 tally!(Eligible { known_0, known_1, known_2, known_3, all_1, all_2, all_4, all_8, all_16 } max {});
-tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room, for_records, for_records_bytes, records_passed_over, own_refused, parts_kept, parts_let_go, parts_let_go_bytes } max {});
+tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_done, opened_bytes, fill_picked, fill_done, fill_bytes, turned_over, turned_over_bytes, no_room, for_records, for_records_bytes, records_passed_over, own_refused, parts_kept, parts_let_go, parts_let_go_bytes, opened_from_authors, opened_from_others, opened_author_bytes, opened_other_bytes } max {});
 tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
-tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, notes_kept, notes_dropped, noted_first } max {});
+tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, opened_out_of_time, notes_kept, notes_dropped, noted_first } max {});
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
