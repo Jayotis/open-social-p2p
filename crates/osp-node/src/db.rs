@@ -140,9 +140,21 @@ pub type DeviceRow = (EndpointId, Option<String>, String, bool);
 /// Changes to the schema above, applied in order to every database, old or
 /// new. SQLite's `user_version` records how many have run. Only ever append.
 ///
+/// **A migration's place is the order its change merged in, never the
+/// order it was written in.** A database that ran this list as it stood
+/// on main between two merges has counted up to the first one's last
+/// migration, and runs only what comes after that count: one put in
+/// before it would never run there. A new database can't show the
+/// mistake, as it runs them all. The first 88 are as they stood when
+/// stage 4's cleanup began, and stay so. From 89 on (the maintainer,
+/// 2026-12-18): 89 to 92 are the cleanup, in the order its parts merged
+/// (copy counting's tables, `community_peers.unreached_ms`, the author's
+/// help, hosting notifications); 93 is the room a paused subscription
+/// needed. `migration_tests` holds them to those places.
+///
 /// One that drops or renames a column, or renames a table, fails on a new
 /// database unless the two triggers that name the tag index step aside for
-/// it: see the one that drops `community_peers.unreached_ms`.
+/// it: see 90, which drops `community_peers.unreached_ms`.
 const MIGRATIONS: &[&str] = &[
     // 1: when each follower last answered or subscribed, so long-silent ones can be dropped.
     "ALTER TABLE followers ADD COLUMN seen_ms INTEGER",
@@ -1921,6 +1933,17 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE IF EXISTS community_announcers;
     DROP TABLE IF EXISTS community_who_hosts;
     DROP TABLE IF EXISTS community_named;",
+    // ADR 0047, amended 2026-12-17: a subscription the node paused for room
+    // is resumed by the node once the room has returned. `room_needed` is
+    // what its essential records took when it was paused, in bytes: none
+    // when it isn't paused for room, or once the owner paused it herself,
+    // so the node leaves it paused. `room_resumed_ms` is when the node last
+    // resumed it, as it does so once a day at most. One paused for room
+    // before this is resumed at the first room.
+    "ALTER TABLE community_subscriptions ADD COLUMN room_needed INTEGER;
+    ALTER TABLE community_subscriptions ADD COLUMN room_resumed_ms INTEGER;
+    UPDATE community_subscriptions SET room_needed = 1
+        WHERE room_paused = 1 AND state = 'paused';",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
