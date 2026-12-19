@@ -521,6 +521,15 @@ enum CommunityCommand {
         #[arg(long = "member", required = true)]
         members: Vec<PublicKey>,
     },
+    /// Post a test note in a community your node carries, as yourself, with
+    /// a file from this machine if --attach names one. Only in a test build
+    #[cfg(feature = "community-fixtures")]
+    Note {
+        community: osp_proto::CommunityId,
+        text: String,
+        #[arg(long)]
+        attach: Option<PathBuf>,
+    },
     /// Subscribe to a community (ADR 0047): your node pulls its records,
     /// keeps them and serves them to its other subscribers. Subscribing to a
     /// paused one resumes it
@@ -1005,6 +1014,19 @@ async fn main() -> Result<()> {
         Command::Community(CommunityCommand::Fixture { name, members }) => {
             ClientRequest::CommunityFixture { name, members }
         }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Note {
+            community,
+            text,
+            attach,
+        }) => ClientRequest::CommunityFixtureNote {
+            community,
+            text,
+            // The daemon has its own working directory, so send an absolute path.
+            attach: attach
+                .map(|p| p.canonicalize().with_context(|| format!("{}", p.display())))
+                .transpose()?,
+        },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Subscribe { community, from }) => {
             ClientRequest::CommunitySubscribe {

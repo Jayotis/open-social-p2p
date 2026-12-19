@@ -94,6 +94,21 @@ impl Core {
                     id: self.found_fixture(name, members)?,
                 }
             }
+            #[cfg(feature = "community-fixtures")]
+            ClientRequest::CommunityFixtureNote {
+                community,
+                text,
+                attach,
+            } => {
+                ensure!(local, "only the node's own `osp` posts a test note");
+                let mut media = Vec::new();
+                if let Some(path) = attach {
+                    media.push(self.import_community_file(&community, &path).await?);
+                }
+                ClientResponse::Posted {
+                    id: self.post_community_note(&community, &text, media)?,
+                }
+            }
             ClientRequest::CommunitySubscribe { community, contact } => {
                 let sub = self.subscribe_community(&community, contact).await?;
                 ClientResponse::Subscription(self.for_owner(sub)?)

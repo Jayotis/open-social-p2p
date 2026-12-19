@@ -165,3 +165,66 @@ async fn the_budget_applies_at_once_and_holds_after_a_restart() {
     let again = budget(&kim, ClientRequest::CommunityBudget).await;
     assert_eq!(again.budget_mb, 48);
 }
+
+/// `osp community note`, in test builds only: a note posted with a file
+/// from the node's machine, so a lab node's community has posts and files
+/// for the device checks (Doc 44, R6). The file is held whole for the
+/// community, and a path that isn't a file posts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_note_from_the_command_line_carries_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let net = SimNet::new(74);
+    let mut config = Config::local_test("Kim");
+    config.endpoints.enabled = true;
+    Node::init(&home(root, "Kim"), &config).unwrap();
+    let kim = spawn(root, &net, "Kim").await;
+    let gardeners = match kim
+        .handle(ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![kim.identity()],
+        })
+        .await
+    {
+        ClientResponse::Community { id } => id,
+        other => panic!("{other:?}"),
+    };
+    let before = shown(&kim, &gardeners).await;
+
+    let bytes = vec![7u8; 300_000];
+    let file = root.join("photo.bin");
+    std::fs::write(&file, &bytes).unwrap();
+    match kim
+        .handle(ClientRequest::CommunityFixtureNote {
+            community: gardeners,
+            text: "a photo".into(),
+            attach: Some(file),
+        })
+        .await
+    {
+        ClientResponse::Posted { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    let blob = osp_proto::BlobHash::from_bytes(*iroh_blobs::Hash::new(&bytes).as_bytes());
+    let (whole, held_for) = kim.community_file(&blob).await.unwrap();
+    assert!(whole);
+    assert_eq!(held_for, vec![gardeners]);
+    let after = shown(&kim, &gardeners).await;
+    assert!(after.records_bytes > before.records_bytes, "{after:?}");
+
+    match kim
+        .handle(ClientRequest::CommunityFixtureNote {
+            community: gardeners,
+            text: "nothing attached".into(),
+            attach: Some(root.join("missing.bin")),
+        })
+        .await
+    {
+        ClientResponse::Error { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        shown(&kim, &gardeners).await.records_bytes,
+        after.records_bytes
+    );
+}
