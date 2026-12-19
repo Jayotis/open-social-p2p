@@ -572,19 +572,10 @@ impl Db {
             Value::Integer(i64::try_from(after).unwrap_or(i64::MAX)),
             Value::Integer(limit as i64),
         ];
-        let by = match author {
-            Some(a) => {
-                args.push(Value::Text(a.to_string()));
-                "AND r.actor = ?5"
-            }
-            None => "",
-        };
-        let sql = format!(
-            "SELECT r.seq, r.id, r.kind FROM community_records r
-             WHERE r.community = ?1 AND r.scope = ?2 AND r.seq > ?3 AND {SERVABLE} {by}
-             ORDER BY r.seq LIMIT ?4"
-        );
-        let mut stmt = conn.prepare(&sql)?;
+        if let Some(a) = author {
+            args.push(Value::Text(a.to_string()));
+        }
+        let mut stmt = conn.prepare(&servable_ids_sql(author.is_some()))?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(args), |r| {
                 Ok((
@@ -611,15 +602,13 @@ impl Db {
         community: &CommunityId,
         id: &ObjectId,
     ) -> Result<Option<SignedObject>> {
-        let sql = format!(
-            "SELECT r.signed FROM community_records r
-             WHERE r.id = ?1 AND r.community = ?2 AND {SERVABLE}"
-        );
         let json: Option<String> = self
             .conn()
-            .query_row(&sql, params![id.to_string(), community.to_string()], |r| {
-                r.get(0)
-            })
+            .query_row(
+                &servable_one_sql(),
+                params![id.to_string(), community.to_string()],
+                |r| r.get(0),
+            )
             .optional()?;
         json.map(|j| serde_json::from_str(&j).context("corrupt community record"))
             .transpose()
@@ -731,18 +720,47 @@ impl Db {
 /// records were removed (ADR 0047 §4.5), only its founding record is
 /// served, which others check theirs against and which lets nothing
 /// deleted back.
-const SERVABLE: &str =
+///
+/// A voucher's walk is looked up by its own ID, the walk table's key. Asked
+/// as `r.id IN (SELECT id FROM community_walk WHERE verdict = 'valid')`,
+/// SQLite read the whole walk table for every record it served: at 30,000
+/// vouchers a `get` of 100 took seconds, past a peer's wait, so a newcomer
+/// to a community of 1,000 members could take none of them (5.6's size
+/// trial, 2026-12-19). The verdicts served are the same.
+pub(super) const SERVABLE: &str =
     "r.kind IN ('delete', 'fixture_founding', 'fixture_note', 'membership_voucher',
                 'membership_withdrawal', 'membership_reactivation', 'nomination',
                 'writer_recognition', 'writer_acceptance', 'writer_resignation',
                 'sponsorship', 'sponsorship_withdrawal')
     AND (r.kind != 'membership_voucher'
-         OR r.id IN (SELECT id FROM community_walk WHERE verdict = 'valid'))
+         OR EXISTS (SELECT 1 FROM community_walk w
+                    WHERE w.id = r.id AND w.verdict = 'valid'))
     AND r.community IN (SELECT community FROM community_subscriptions WHERE state = 'active')
     AND (r.id = r.community
          OR (r.community NOT IN (SELECT community FROM community_catch_up)
              AND (r.id IN (SELECT id FROM community_live)
                   OR (r.kind = 'delete' AND r.scope IS NOT NULL))))";
+
+/// The query `community_servable` runs: `?1` the record, `?2` its
+/// community.
+pub(super) fn servable_one_sql() -> String {
+    format!(
+        "SELECT r.signed FROM community_records r
+         WHERE r.id = ?1 AND r.community = ?2 AND {SERVABLE}"
+    )
+}
+
+/// The query `community_ids_by` runs: `?1` the community, `?2` the scope,
+/// `?3` the `seq` to list after, `?4` the most rows, and `?5` the author if
+/// `by_author`.
+pub(super) fn servable_ids_sql(by_author: bool) -> String {
+    let by = if by_author { "AND r.actor = ?5" } else { "" };
+    format!(
+        "SELECT r.seq, r.id, r.kind FROM community_records r
+         WHERE r.community = ?1 AND r.scope = ?2 AND r.seq > ?3 AND {SERVABLE} {by}
+         ORDER BY r.seq LIMIT ?4"
+    )
+}
 
 /// Kinds no delete takes back: a declaration is ended by a withdrawal, a
 /// voucher runs to its expiry (ADR 0048 §5.2), and leaving and rejoining are
