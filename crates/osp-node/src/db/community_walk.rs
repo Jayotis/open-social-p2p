@@ -343,7 +343,6 @@ impl Db {
             [],
         )?;
         sweep_expired(&tx, community, now)?;
-        let mut held = Held::load(&tx, community)?;
         let todo: Vec<ObjectId> = tx
             .prepare(
                 "SELECT id FROM community_walk
@@ -354,6 +353,14 @@ impl Db {
             .map(|id| id?.parse())
             .collect::<Result<_>>()?;
         let mut step = WalkStep::default();
+        // A round runs a batch whether or not anything waits, and most find
+        // nothing: they read no voucher. Loading them all costs a batch as
+        // much as the community holds (5.6's size trial).
+        if todo.is_empty() {
+            tx.commit()?;
+            return Ok(step);
+        }
+        let mut held = Held::load(&tx, community)?;
         let mut looked = 0;
         for root in todo {
             if looked >= budget {
@@ -528,8 +535,16 @@ struct Row {
     missing: Vec<ObjectId>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Times this thread loaded a community's vouchers for a walk.
+    static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Held {
     fn load(tx: &Transaction, community: &CommunityId) -> Result<Self> {
+        #[cfg(test)]
+        LOADS.with(|n| n.set(n.get() + 1));
         let c = community.to_string();
         let mut rows = HashMap::new();
         let mut stmt = tx.prepare(
@@ -1262,6 +1277,35 @@ pub(super) mod tests {
 
     /// A chain of 12 generations, each member vouched for by the two
     /// before, walked 2 records a batch: it pauses, resumes after the node
+    /// A round's batch with nothing waiting to be walked reads none of the
+    /// vouchers held, and decides nothing; one with a voucher waiting reads
+    /// them and walks it.
+    #[test]
+    fn a_batch_with_nothing_to_walk_reads_no_voucher() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let x = voucher(&alice, c, &kim, &[], 3);
+        receive(&db, &x).unwrap();
+        let loads = || LOADS.with(std::cell::Cell::get);
+        let before = loads();
+        assert_eq!(walk_all(&db, &c).decided, 1);
+        assert_eq!(loads(), before + 1);
+        assert_eq!(verdict(&db, &x).as_deref(), Some("valid"));
+        let step = walk_all(&db, &c);
+        assert_eq!((step.decided, step.more), (0, false));
+        assert!(step.verdicts.is_empty());
+        assert_eq!(loads(), before + 1, "nothing waited: nothing loaded");
+        // A second voucher arrives: the next batch loads and walks it.
+        let y = voucher(&bob, c, &kim, &[], 3);
+        receive(&db, &y).unwrap();
+        assert_eq!(walk_all(&db, &c).decided, 1);
+        assert_eq!(loads(), before + 2);
+        assert_eq!(verdict(&db, &y).as_deref(), Some("valid"));
+    }
+
     /// restarts, and ends with every voucher valid, in no more batches than
     /// it needs.
     #[test]
