@@ -1,0 +1,287 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:osp_app/communities.dart';
+import 'package:osp_app/community_bridge.dart';
+import 'package:osp_app/node.dart';
+import 'package:osp_app/screens/community_budget_screen.dart';
+import 'package:osp_app/screens/front_page_tab.dart';
+import 'package:osp_app/screens/node_summary_screen.dart';
+import 'package:osp_app/screens/subscribe_sheet.dart';
+import 'package:osp_app/screens/subscriptions_screen.dart';
+import 'package:osp_app/src/rust/api/osp.dart';
+import 'package:osp_app/uploads.dart';
+
+import 'plain_words.dart';
+
+const _gb = 1024 * 1024 * 1024;
+const _gardeners =
+    '1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e';
+const _birds =
+    '2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f';
+
+/// The Rust side, as far as communities go: Kim's node, which answers with
+/// its own figures and keeps what she changes.
+class FakeApp implements OspApp {
+  List<CommunitySub> subs = [];
+  int budgetMb = 10 * 1024;
+  int countedBytes = 3328599654;
+  bool underFloor = false;
+  final sent = <String>[];
+
+  @override
+  Future<NodeStatus> status() async => NodeStatus(
+    name: 'Kim',
+    version: '0.1.0',
+    uptimeSecs: 3600,
+    follows: 2,
+    followers: 1,
+    devices: 1,
+    diskFreeBytes: 40 * _gb,
+    relayConnected: true,
+    problems: const [],
+    path: 'direct',
+    trustRequests: 0,
+    replyRequests: 0,
+    activityUnread: 0,
+    overTor: false,
+    torStarting: false,
+    hostedPosts: 0,
+    servedLatelyBytes: 0,
+    spaceBytes: 0,
+    lookedForPeople: true,
+  );
+
+  @override
+  Future<List<CommunitySub>> communitySubscriptions() async => subs;
+
+  @override
+  Future<CommunityBudgetState> communityBudget() async => CommunityBudgetState(
+    budgetMb: budgetMb,
+    countedBytes: countedBytes,
+    underFloor: underFloor,
+  );
+
+  @override
+  Future<CommunitySub> communitySubscribe({required String code}) async {
+    sent.add('subscribe $code');
+    return subs.first;
+  }
+
+  @override
+  Future<void> communityPause({required String id}) async =>
+      sent.add('pause $id');
+
+  @override
+  Future<void> communityResume({required String id}) async =>
+      sent.add('resume $id');
+
+  @override
+  Future<void> communityUnsubscribe({required String id}) async =>
+      sent.add('unsubscribe $id');
+
+  @override
+  Future<void> communityAddContact({
+    required String id,
+    required String endpoint,
+  }) async => sent.add('contact $id $endpoint');
+
+  @override
+  Future<void> communitySetLimit({required String id, int? mb}) async =>
+      sent.add('limit $id $mb');
+
+  @override
+  Future<CommunityBudgetState> communitySetBudget({required int mb}) async {
+    sent.add('budget $mb');
+    budgetMb = mb;
+    return communityBudget();
+  }
+
+  @override
+  Future<DiscoverPage> emergingGroups({
+    required bool dismissed,
+    required int page,
+  }) async => const DiscoverPage(groups: [], dismissed: [], more: false);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnimplementedError('${invocation.memberName}');
+}
+
+CommunitySub _sub({
+  String id = _gardeners,
+  String? name = 'Gardeners',
+  CommunityState state = CommunityState.active,
+  CommunityCatchUp? catchUp,
+  List<CommunityConditionKind> conditions = const [],
+  bool recognizedMember = false,
+  int? limitMb,
+}) => CommunitySub(
+  id: id,
+  name: name,
+  state: state,
+  catchUp: catchUp,
+  sinceMs: 1796904000000,
+  heldBytes: 3 * _gb,
+  files: 700,
+  recordsBytes: 100 * 1024 * 1024,
+  shareBytes: 5 * _gb,
+  limitMb: limitMb,
+  conditions: conditions,
+  recognizedMember: recognizedMember,
+);
+
+void main() {
+  late Directory root;
+  late FakeApp app;
+  late HomeNode node;
+
+  setUp(() async {
+    root = Directory.systemTemp.createTempSync('community_bridge_test');
+    app = FakeApp();
+    node = HomeNode.forTests(
+      app,
+      UploadsFolder(
+        Directory('${root.path}/uploads'),
+        pickerDir: Directory('${root.path}/cache'),
+      ),
+    );
+    node.paired = const NodeInfo(
+      name: 'Kim',
+      identity: 'id-Kim',
+      paired: '2026-11-21T00:00:00Z',
+    );
+    await node.checkStatus();
+  });
+  tearDown(() {
+    node.dispose();
+    root.deleteSync(recursive: true);
+  });
+
+  Future<void> show(WidgetTester tester, Widget screen) async {
+    await tester.pumpWidget(MaterialApp(home: screen));
+    await tester.pumpAndSettle();
+  }
+
+  test("the screens get the node's own figures and named conditions", () async {
+    app.subs = [
+      _sub(
+        catchUp: CommunityCatchUp.outOfDate,
+        conditions: const [
+          CommunityConditionKind.ownPostNoRoom,
+          CommunityConditionKind.membershipRecordsNotBack,
+        ],
+        recognizedMember: true,
+        limitMb: 100,
+      ),
+      _sub(id: _birds, name: null, state: CommunityState.checking),
+    ];
+    final bridge = BridgeCommunityNode(node);
+    final [gardeners, birds] = await bridge.subscriptions();
+    expect(gardeners.id, _gardeners);
+    expect(gardeners.name, 'Gardeners');
+    expect(gardeners.state, SubscriptionState.active);
+    expect(gardeners.catchUp, CatchUp.outOfDate);
+    expect(gardeners.sinceMs, 1796904000000);
+    expect(gardeners.heldBytes, 3 * _gb);
+    expect(gardeners.files, 700);
+    expect(gardeners.recordsBytes, 100 * 1024 * 1024);
+    expect(gardeners.shareBytes, 5 * _gb);
+    expect(gardeners.limitMb, 100);
+    expect(gardeners.conditions, [
+      CommunityCondition.ownPostNoRoom,
+      CommunityCondition.membershipRecordsNotBack,
+    ]);
+    expect(gardeners.recognizedMember, isTrue);
+    // Before its founding record is held, the code's start stands in.
+    expect(birds.name, '2f2f2f2f2f');
+    expect(birds.state, SubscriptionState.checking);
+    expect(birds.recognizedMember, isFalse);
+
+    // Free disk is the status answer's, as today (Doc 44, R4).
+    final b = await bridge.budget();
+    expect(b.budgetMb, 10 * 1024);
+    expect(b.countedBytes, 3328599654);
+    expect(b.underFloor, isFalse);
+    expect(b.diskFreeBytes, 40 * _gb);
+  });
+
+  test('each change goes to the node as she asked it', () async {
+    app.subs = [_sub()];
+    final bridge = BridgeCommunityNode(node);
+    await bridge.subscribe('$_gardeners nodecode');
+    await bridge.pause(_gardeners);
+    await bridge.resume(_gardeners);
+    await bridge.addContact(_gardeners, 'nodecode');
+    await bridge.setLimit(_gardeners, 100);
+    await bridge.setLimit(_gardeners, null);
+    await bridge.setBudget(2048);
+    await bridge.unsubscribe(_gardeners);
+    expect(app.sent, [
+      'subscribe $_gardeners nodecode',
+      'pause $_gardeners',
+      'resume $_gardeners',
+      'contact $_gardeners nodecode',
+      'limit $_gardeners 100',
+      'limit $_gardeners null',
+      'budget 2048',
+      'unsubscribe $_gardeners',
+    ]);
+  });
+
+  testWidgets('with the Front Page off, Your node has no communities row', (
+    tester,
+  ) async {
+    await show(tester, NodeSummaryScreen(node: node, open: (_) {}));
+    expect(find.textContaining('Communities'), findsNothing);
+  });
+
+  testWidgets('with it on, Your node has the row, and it opens the budget', (
+    tester,
+  ) async {
+    node.setFrontPage(true);
+    Widget? opened;
+    await show(
+      tester,
+      NodeSummaryScreen(node: node, open: (screen) => opened = screen),
+    );
+    expect(find.text('Communities: 3.1 of 10 GB'), findsOne);
+    expectPlainWords(tester);
+    await tester.ensureVisible(find.text('Communities: 3.1 of 10 GB'));
+    await tester.tap(find.text('Communities: 3.1 of 10 GB'));
+    expect(opened, isA<CommunityBudgetScreen>());
+  });
+
+  testWidgets('the Front Page opens Subscriptions', (tester) async {
+    node.setFrontPage(true);
+    Widget? opened;
+    await show(
+      tester,
+      Scaffold(
+        body: FrontPageTab(node: node, open: (screen) => opened = screen),
+      ),
+    );
+    expect(find.text('Subscriptions'), findsOne);
+    expectPlainWords(tester);
+    await tester.tap(find.text('Subscriptions'));
+    expect(opened, isA<SubscriptionsScreen>());
+  });
+
+  testWidgets('a code opens the sheet, and nothing is sent before it', (
+    tester,
+  ) async {
+    await show(tester, SubscriptionsScreen(communities: node.communities));
+    await tester.tap(find.byTooltip('Subscribe with a code'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), ' $_gardeners ');
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SubscribeSheet), findsOne);
+    expect(
+      tester.widget<SubscribeSheet>(find.byType(SubscribeSheet)).code,
+      _gardeners,
+    );
+    expect(app.sent, isEmpty);
+  });
+}

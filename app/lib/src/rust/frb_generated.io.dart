@@ -76,6 +76,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CarrierState dco_decode_box_autoadd_carrier_state(dynamic raw);
 
   @protected
+  CommunityCatchUp dco_decode_box_autoadd_community_catch_up(dynamic raw);
+
+  @protected
   GroupChoice dco_decode_box_autoadd_group_choice(dynamic raw);
 
   @protected
@@ -122,6 +125,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CarrierState dco_decode_carrier_state(dynamic raw);
+
+  @protected
+  CommunityBudgetState dco_decode_community_budget_state(dynamic raw);
+
+  @protected
+  CommunityCatchUp dco_decode_community_catch_up(dynamic raw);
+
+  @protected
+  CommunityConditionKind dco_decode_community_condition_kind(dynamic raw);
+
+  @protected
+  CommunityState dco_decode_community_state(dynamic raw);
+
+  @protected
+  CommunitySub dco_decode_community_sub(dynamic raw);
 
   @protected
   ConnectedPerson dco_decode_connected_person(dynamic raw);
@@ -200,6 +218,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CardPoint> dco_decode_list_card_point(dynamic raw);
+
+  @protected
+  List<CommunityConditionKind> dco_decode_list_community_condition_kind(
+    dynamic raw,
+  );
+
+  @protected
+  List<CommunitySub> dco_decode_list_community_sub(dynamic raw);
 
   @protected
   List<ConnectedPerson> dco_decode_list_connected_person(dynamic raw);
@@ -293,6 +319,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CarrierState? dco_decode_opt_box_autoadd_carrier_state(dynamic raw);
+
+  @protected
+  CommunityCatchUp? dco_decode_opt_box_autoadd_community_catch_up(dynamic raw);
 
   @protected
   GroupChoice? dco_decode_opt_box_autoadd_group_choice(dynamic raw);
@@ -491,6 +520,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityCatchUp sse_decode_box_autoadd_community_catch_up(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GroupChoice sse_decode_box_autoadd_group_choice(SseDeserializer deserializer);
 
   @protected
@@ -545,6 +579,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CarrierState sse_decode_carrier_state(SseDeserializer deserializer);
+
+  @protected
+  CommunityBudgetState sse_decode_community_budget_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityCatchUp sse_decode_community_catch_up(SseDeserializer deserializer);
+
+  @protected
+  CommunityConditionKind sse_decode_community_condition_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityState sse_decode_community_state(SseDeserializer deserializer);
+
+  @protected
+  CommunitySub sse_decode_community_sub(SseDeserializer deserializer);
 
   @protected
   ConnectedPerson sse_decode_connected_person(SseDeserializer deserializer);
@@ -631,6 +684,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CardPoint> sse_decode_list_card_point(SseDeserializer deserializer);
+
+  @protected
+  List<CommunityConditionKind> sse_decode_list_community_condition_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunitySub> sse_decode_list_community_sub(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ConnectedPerson> sse_decode_list_connected_person(
@@ -746,6 +809,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CarrierState? sse_decode_opt_box_autoadd_carrier_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityCatchUp? sse_decode_opt_box_autoadd_community_catch_up(
     SseDeserializer deserializer,
   );
 
@@ -970,6 +1038,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_community_catch_up(
+    CommunityCatchUp self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_group_choice(
     GroupChoice self,
     SseSerializer serializer,
@@ -1046,6 +1120,33 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_carrier_state(CarrierState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_community_budget_state(
+    CommunityBudgetState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_catch_up(
+    CommunityCatchUp self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_condition_kind(
+    CommunityConditionKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_state(
+    CommunityState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_sub(CommunitySub self, SseSerializer serializer);
 
   @protected
   void sse_encode_connected_person(
@@ -1146,6 +1247,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_card_point(
     List<CardPoint> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_condition_kind(
+    List<CommunityConditionKind> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_sub(
+    List<CommunitySub> self,
     SseSerializer serializer,
   );
 
@@ -1290,6 +1403,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_carrier_state(
     CarrierState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_community_catch_up(
+    CommunityCatchUp? self,
     SseSerializer serializer,
   );
 

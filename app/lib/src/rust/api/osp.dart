@@ -6,9 +6,9 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_code`, `community_id`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -74,6 +74,40 @@ abstract class OspApp implements RustOpaqueInterface {
 
   /// An OSP code for a post, with its author's invite code in it.
   Future<String> codeForPost({required String postId, required String author});
+
+  /// A node to reach a subscribed community through, by its media
+  /// endpoint.
+  Future<void> communityAddContact({
+    required String id,
+    required String endpoint,
+  });
+
+  /// The community budget and what's counted against it (Doc 44, R3).
+  Future<CommunityBudgetState> communityBudget();
+
+  Future<void> communityPause({required String id});
+
+  Future<void> communityResume({required String id});
+
+  /// Sets the community budget: applied at once on the node, which lets
+  /// go of what's over, and kept in its config.
+  Future<CommunityBudgetState> communitySetBudget({required int mb});
+
+  /// The owner's cap on one community, in megabytes; none takes it away.
+  Future<void> communitySetLimit({required String id, int? mb});
+
+  /// Subscribes from a community's code: its ID, then optionally a node's
+  /// media endpoint to reach it through, apart by a space. The node checks
+  /// the founding record; the answer is the subscription as it begins.
+  Future<CommunitySub> communitySubscribe({required String code});
+
+  /// The communities the node subscribes to, as it answers for its owner
+  /// (Doc 44, R2).
+  Future<List<CommunitySub>> communitySubscriptions();
+
+  /// Ends a subscription at once. As a recognized member, the node signs
+  /// a public withdrawal: the app says so before it asks.
+  Future<void> communityUnsubscribe({required String id});
 
   /// Carries on sending the pending post where it stopped.
   Stream<PostProgress> continuePost();
@@ -712,6 +746,127 @@ class CarrierState {
           seeds == other.seeds &&
           standing == other.standing &&
           probation == other.probation;
+}
+
+/// The community budget (Doc 44, R3): counted figures, not disk use.
+class CommunityBudgetState {
+  final int budgetMb;
+  final PlatformInt64 countedBytes;
+
+  /// Free disk is under the node's floor.
+  final bool underFloor;
+
+  const CommunityBudgetState({
+    required this.budgetMb,
+    required this.countedBytes,
+    required this.underFloor,
+  });
+
+  @override
+  int get hashCode =>
+      budgetMb.hashCode ^ countedBytes.hashCode ^ underFloor.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityBudgetState &&
+          runtimeType == other.runtimeType &&
+          budgetMb == other.budgetMb &&
+          countedBytes == other.countedBytes &&
+          underFloor == other.underFloor;
+}
+
+/// Why a subscription shows nothing yet (ADR 0047 §4.5).
+enum CommunityCatchUp { synchronizing, unavailable, outOfDate }
+
+/// Something the owner should know about a subscription, as the node names
+/// it; the app writes the words (Doc 44, R2).
+enum CommunityConditionKind {
+  recordsNeedRoom,
+  outOfDate,
+  wantsRoom,
+  recentHistoryOnly,
+  ownPostNoRoom,
+  diskNearlyFull,
+  earlierLeavingUnsettled,
+  membershipRecordsNotBack,
+}
+
+/// What a subscription's node does for its community (ADR 0047 §4.1).
+enum CommunityState { checking, active, paused }
+
+/// One community subscribed to. Every figure is the node's.
+class CommunitySub {
+  final String id;
+  final String? name;
+  final CommunityState state;
+  final CommunityCatchUp? catchUp;
+
+  /// When she subscribed, in Unix milliseconds.
+  final PlatformInt64 sinceMs;
+
+  /// Bytes of its files held for it, and how many files.
+  final PlatformInt64 heldBytes;
+  final PlatformInt64 files;
+
+  /// Bytes of its records kept.
+  final PlatformInt64 recordsBytes;
+
+  /// Its share of the community budget now.
+  final PlatformInt64 shareBytes;
+  final int? limitMb;
+  final List<CommunityConditionKind> conditions;
+
+  /// Unsubscribing would sign a public withdrawal.
+  final bool recognizedMember;
+
+  const CommunitySub({
+    required this.id,
+    this.name,
+    required this.state,
+    this.catchUp,
+    required this.sinceMs,
+    required this.heldBytes,
+    required this.files,
+    required this.recordsBytes,
+    required this.shareBytes,
+    this.limitMb,
+    required this.conditions,
+    required this.recognizedMember,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      state.hashCode ^
+      catchUp.hashCode ^
+      sinceMs.hashCode ^
+      heldBytes.hashCode ^
+      files.hashCode ^
+      recordsBytes.hashCode ^
+      shareBytes.hashCode ^
+      limitMb.hashCode ^
+      conditions.hashCode ^
+      recognizedMember.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunitySub &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          state == other.state &&
+          catchUp == other.catchUp &&
+          sinceMs == other.sinceMs &&
+          heldBytes == other.heldBytes &&
+          files == other.files &&
+          recordsBytes == other.recordsBytes &&
+          shareBytes == other.shareBytes &&
+          limitMb == other.limitMb &&
+          conditions == other.conditions &&
+          recognizedMember == other.recognizedMember;
 }
 
 class ConnectedPerson {

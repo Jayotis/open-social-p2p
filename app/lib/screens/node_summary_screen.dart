@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../communities.dart';
 import '../format.dart';
 import '../node.dart';
 import '../theme.dart';
 import 'advanced_screen.dart';
 import 'carrying_screen.dart';
+import 'community_budget_screen.dart';
 import 'events_screen.dart';
 import '../widgets/sky_bar.dart';
 
@@ -26,6 +28,7 @@ class _NodeSummaryScreenState extends State<NodeSummaryScreen> {
   void initState() {
     super.initState();
     widget.node.checkStatus();
+    if (widget.node.frontPage) widget.node.communities.refresh();
   }
 
   @override
@@ -102,6 +105,21 @@ class _NodeSummaryScreenState extends State<NodeSummaryScreen> {
                   text:
                       'It uses ${formatBytes(s.spaceBytes)} of space for OSP.',
                 ),
+                if (node.frontPage)
+                  ListenableBuilder(
+                    listenable: node.communities,
+                    builder: (context, _) => _Line(
+                      icon: Icons.groups_outlined,
+                      text: switch (node.communities.budget) {
+                        final b? => budgetRowWords(b),
+                        null => 'Communities',
+                      },
+                      detail: 'Your community budget',
+                      onTap: () => widget.open(
+                        CommunityBudgetScreen(communities: node.communities),
+                      ),
+                    ),
+                  ),
                 _Line(
                   icon: problems == 0 ? Icons.favorite_border : Icons.warning,
                   text: problems == 0

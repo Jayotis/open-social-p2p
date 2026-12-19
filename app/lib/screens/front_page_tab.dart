@@ -8,12 +8,14 @@ import '../widgets/empty_state.dart';
 import '../widgets/person_tile.dart';
 import '../widgets/post_card.dart';
 import '../widgets/sky_bar.dart';
+import 'subscriptions_screen.dart';
 
 /// The Front Page (ADR 0046 §3.5), behind a switch in Advanced until P12's
-/// core is done (Doc 42). For now it holds only Discover, which holds only
-/// the emerging groups: people the node sees resharing each other's posts
-/// under an `@-` tag. Each is a local observation. Nobody is a member of
-/// it and answering sends nothing.
+/// core is done (Doc 42). For now it holds her subscriptions' row, where
+/// stage 6's Joined view will be (Doc 44, R2), and Discover, which holds
+/// only the emerging groups: people the node sees resharing each other's
+/// posts under an `@-` tag. Each is a local observation. Nobody is a member
+/// of it and answering sends nothing.
 class FrontPageTab extends StatefulWidget {
   const FrontPageTab({super.key, required this.node, required this.open});
 
@@ -119,6 +121,18 @@ class _FrontPageTabState extends State<FrontPageTab> {
     );
   }
 
+  /// Her subscriptions, opened whatever Discover's state: they're read
+  /// apart from it.
+  Widget _subscriptions() => ListTile(
+    contentPadding: EdgeInsets.zero,
+    leading: const Icon(Icons.groups_outlined),
+    title: const Text('Subscriptions'),
+    subtitle: const Text('The communities your node works for'),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () =>
+        widget.open(SubscriptionsScreen(communities: widget.node.communities)),
+  );
+
   @override
   Widget build(BuildContext context) {
     final node = widget.node;
@@ -130,22 +144,39 @@ class _FrontPageTabState extends State<FrontPageTab> {
         message: 'Pair this phone with your node to see what it discovers.',
       );
     } else if (!_read && _error != null) {
-      body = EmptyState(
-        icon: Icons.cloud_off,
-        message: "Couldn't ask your node: $_error",
-        action: FilledButton(
-          onPressed: () => _load(fresh: true),
-          child: const Text('Try again'),
-        ),
+      body = ListView(
+        padding: const EdgeInsets.all(Space.m),
+        children: [
+          _subscriptions(),
+          EmptyState(
+            icon: Icons.cloud_off,
+            message: "Couldn't ask your node: $_error",
+            action: FilledButton(
+              onPressed: () => _load(fresh: true),
+              child: const Text('Try again'),
+            ),
+          ),
+        ],
       );
     } else if (!_read) {
-      body = const Center(child: CircularProgressIndicator());
+      body = ListView(
+        padding: const EdgeInsets.all(Space.m),
+        children: [
+          _subscriptions(),
+          const Padding(
+            padding: EdgeInsets.all(Space.l),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        ],
+      );
     } else {
       body = RefreshIndicator(
         onRefresh: () => _load(fresh: true),
         child: ListView(
           padding: const EdgeInsets.fromLTRB(Space.m, Space.m, Space.m, 96),
           children: [
+            _subscriptions(),
+            const SizedBox(height: Space.m),
             Text('Discover', style: text.titleLarge),
             const SizedBox(height: Space.xs),
             Text(

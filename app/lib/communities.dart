@@ -3,9 +3,8 @@
 /// the phone shows what the node last said and carries her decisions.
 ///
 /// Nothing here talks to the node itself. [CommunityNode] is what the
-/// screens need from it (Doc 44, R4), and the bridge will provide it once
-/// the node's own requests for it are settled; until then the screens are
-/// built and tested against fixed answers.
+/// screens need from it (Doc 44, R4); `community_bridge.dart` provides it
+/// over the bridge, and the tests provide fixed answers.
 library;
 
 import 'package:flutter/foundation.dart';

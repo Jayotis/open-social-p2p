@@ -1,6 +1,6 @@
 # P12 stage 4.7: app requirements
 
-**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Nothing here is built. Building follows stage 4.6's acceptance and the cleanup after it, so the app is built against the interfaces that remain. This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
+**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Built after stage 4.6's acceptance and the cleanup, against the interfaces that remain: the node's requests (R4) and the screens, wired behind the Front Page switch, with widget tests. Not yet judged done: the checks on devices under [How 4.7 is judged done](#how-47-is-judged-done) are still to run. This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
 
 ## What 4.7 is
 
@@ -25,7 +25,7 @@ The node does all the work. The phone shows state and carries her decisions, and
 | Free space on the node's disk | The node's status answer | Built |
 | The Front Page tab, showing emerging groups | `app/lib/screens/front_page_tab.dart` | Built (stage 3.5) |
 | You → Home node, with Carrying and Advanced details | `node_summary_screen.dart`, `carrying_screen.dart` | Built |
-| The phone's bridge: the Rust layer between the screens and the node | `app/rust/src/api/osp.rs` | No community functions yet |
+| The phone's bridge: the Rust layer between the screens and the node | `app/rust/src/api/osp.rs` | No community functions before 4.7 |
 | A community to subscribe to | – | None in a release build before stage 9. Test builds make fixtures. |
 
 ## What the architecture changes in ADR 0047 §4.7
@@ -145,6 +145,8 @@ Under You → Home node, a row "Communities: 3.1 of 10 GB" that opens the screen
 | The subscribe sheet's facts: the community's name, and that its founding record checks | The founding record, once pulled | Enough of it in the answer to subscribe to show a name |
 
 The app–node interface is the project's own and versioned with the app. None of this changes the protocol between nodes.
+
+**Built** (2026-12-19). Each row above as required: the budget's two requests, the named conditions, the recognized-member field and the community's name in the node; a bridge function for each in `app/rust/src/api/osp.rs`; and `app/lib/community_bridge.dart` giving the screens what they need from it. The name comes from the founding record once the node holds it. Until then, and in a release build, where no community can be founded before stage 9, the screens show the start of the community's code.
 
 ### R5. Honest state
 

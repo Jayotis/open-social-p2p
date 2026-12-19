@@ -5,6 +5,8 @@ import '../communities.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets/sky_bar.dart';
+import 'community_budget_screen.dart';
+import 'subscribe_sheet.dart';
 
 /// Her subscriptions (Doc 44, R2): each one's state, what it holds, and
 /// anything she should know. Opened from the Front Page. It's never a
@@ -29,7 +31,18 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
   Widget build(BuildContext context) {
     final c = widget.communities;
     return Scaffold(
-      appBar: SkyBar(AppBar(title: const Text('Subscriptions'))),
+      appBar: SkyBar(
+        AppBar(
+          title: const Text('Subscriptions'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.add),
+              tooltip: 'Subscribe with a code',
+              onPressed: _subscribe,
+            ),
+          ],
+        ),
+      ),
       body: ListenableBuilder(
         listenable: c,
         builder: (context, _) {
@@ -68,6 +81,33 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
             ],
           );
         },
+      ),
+    );
+  }
+
+  /// Asks for a community's code, then shows what subscribing means before
+  /// anything is sent. Until communities can be found (stages 6 and 9), a
+  /// code is how a subscription starts.
+  Future<void> _subscribe() async {
+    final code = await showDialog<String>(
+      context: context,
+      builder: (_) => const _CodeDialog(),
+    );
+    if (code == null || !mounted) return;
+    final c = widget.communities;
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (context) => SubscribeSheet(
+          communities: c,
+          code: code,
+          openBudget: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => CommunityBudgetScreen(communities: c),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -331,6 +371,52 @@ class _LastRead extends StatelessWidget {
       leading: const Icon(Icons.cloud_off),
       title: Text(lastReadWords(communities)),
     );
+  }
+}
+
+/// A community's code, as someone gave it to her.
+class _CodeDialog extends StatefulWidget {
+  const _CodeDialog();
+
+  @override
+  State<_CodeDialog> createState() => _CodeDialogState();
+}
+
+class _CodeDialogState extends State<_CodeDialog> {
+  final _code = TextEditingController();
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Subscribe with a code'),
+      content: TextField(
+        controller: _code,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: "The community's code"),
+        onSubmitted: (v) => _done(context, v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => _done(context, _code.text),
+          child: const Text('Next'),
+        ),
+      ],
+    );
+  }
+
+  void _done(BuildContext context, String code) {
+    if (code.trim().isEmpty) return;
+    Navigator.pop(context, code.trim());
   }
 }
 
