@@ -298,10 +298,17 @@ fn swept_whole(tx: &Transaction, community: &str, cut: i64) -> Result<Vec<String
 /// first and been displaced, and refuses it. Either way every node ends
 /// with the same rows, whatever order they came in.
 pub(super) fn admit(tx: &Transaction, community: &CommunityId, v: &VoucherFacts) -> Result<bool> {
-    let held: Option<String> = tx
-        .query_row(
+    // The period's rows that aren't displaced: the one that holds it. Rows
+    // of displaced vouchers are kept beside it, so the period can have
+    // several rows, and one picked from them all could be a displaced one
+    // with a higher ID, which let a second voucher into the period.
+    let held: Vec<String> = tx
+        .prepare_cached(
             "SELECT id FROM community_walk
-             WHERE community = ?1 AND issuer = ?2 AND subject = ?3 AND period = ?4",
+             WHERE community = ?1 AND issuer = ?2 AND subject = ?3 AND period = ?4
+               AND verdict != 'displaced'",
+        )?
+        .query_map(
             params![
                 community.to_string(),
                 v.issuer.to_string(),
@@ -309,13 +316,13 @@ pub(super) fn admit(tx: &Transaction, community: &CommunityId, v: &VoucherFacts)
                 standing::period(v.published_ms)
             ],
             |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(held) = held {
-        let held: ObjectId = held.parse()?;
-        if held < v.id {
-            return Ok(false);
-        }
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let held: Vec<ObjectId> = held.iter().map(|id| id.parse()).collect::<Result<_>>()?;
+    if held.iter().any(|held| *held < v.id) {
+        return Ok(false);
+    }
+    for held in held {
         displace(tx, community, &held)?;
     }
     Ok(true)
@@ -334,7 +341,10 @@ pub(super) fn keep_displaced(
         v,
         "displaced",
         Some("its period admits a lower ID"),
-    )
+    )?;
+    // A voucher that came before it and waits for it is walked again, and
+    // finds it displaced, as it would have had this one come first.
+    walk_again_above(tx, &v.id)
 }
 
 fn insert_row(
@@ -1189,15 +1199,16 @@ pub(super) mod tests {
         for seed in 1..=20 {
             let (_dir, db) = open();
             let mut draw = Draw(seed);
-            let communities: Vec<CommunityId> =
-                (1..=4u8).map(|n| CommunityId::from_bytes([n; 32])).collect();
+            let communities: Vec<CommunityId> = (1..=4u8)
+                .map(|n| CommunityId::from_bytes([n; 32]))
+                .collect();
             for c in &communities[..2] {
                 db.begin_subscription(c, T0).unwrap();
             }
             let conn = db.conn();
             for n in 0..300 {
-                let verdict = ["todo", "waiting", "valid", "refused", "displaced"]
-                    [draw.below(5) as usize];
+                let verdict =
+                    ["todo", "waiting", "valid", "refused", "displaced"][draw.below(5) as usize];
                 conn.execute(
                     "INSERT INTO community_walk
                          (id, community, issuer, subject, period, published_ms, basis, verdict)
@@ -1205,7 +1216,7 @@ pub(super) mod tests {
                     params![
                         format!("v{n}"),
                         communities[draw.below(4) as usize].to_string(),
-                        n,
+                        n as i64,
                         now - draw.below(120) as i64 * DAY_MS,
                         verdict
                     ],
@@ -1308,6 +1319,80 @@ pub(super) mod tests {
         assert_eq!(ends[0], ends[1]);
         // Without the higher one Kim had one issuer when she signed.
         assert_eq!(ends[0][2].as_deref(), Some("refused"));
+    }
+
+    /// Kim's voucher for Jimmy names one of Alice's that hasn't come, and
+    /// waits for it. When it comes it is turned away at the door, displaced
+    /// by the lower ID in its period. Kim's is walked again and refused, as
+    /// it is at a node the displaced one reached first. Found by the
+    /// generated sets below: it used to be left waiting, and Jimmy shown as
+    /// pending, for as long as the voucher was kept.
+    #[test]
+    fn a_voucher_waiting_for_one_displaced_as_it_comes_is_walked_again() {
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        let x = voucher(&alice, c, &kim, &[], 3);
+        let y = voucher(&alice, c, &kim, &[], 5);
+        let (low, high) = if x.id() < y.id() { (x, y) } else { (y, x) };
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let on_high = voucher(&kim, c, &jimmy, &[&high, &b], 10);
+
+        let (_dir, db) = open();
+        subscribed(&db, &found, &c);
+        for v in [&b, &low, &on_high] {
+            receive(&db, v).unwrap();
+        }
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &on_high).as_deref(), Some("waiting"));
+
+        let err = receive(&db, &high).unwrap_err();
+        assert!(err.to_string().contains("period"), "{err:#}");
+        assert_eq!(verdict(&db, &high).as_deref(), Some("displaced"));
+        assert_eq!(verdict(&db, &on_high).as_deref(), Some("todo"));
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &on_high).as_deref(), Some("refused"));
+        assert!(!db.community_has(&on_high.id()).unwrap());
+    }
+
+    /// Three of Alice's vouchers for Kim in one period, in each of the six
+    /// orders they can come in: the lowest ID is kept and valid, the other
+    /// two are displaced. Found by the generated sets below: with a
+    /// displaced row already kept for the period, the next arrival was
+    /// compared with whichever of the period's rows was read first, and a
+    /// second voucher could be let in.
+    #[test]
+    fn a_period_of_three_keeps_only_the_lowest_in_every_order() {
+        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (found, c) = gardeners(&alice, &bob);
+        let mut trio = [3, 4, 5].map(|day| voucher(&alice, c, &kim, &[], day));
+        trio.sort_by_key(|v| v.id());
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let (_dir, db) = open();
+            subscribed(&db, &found, &c);
+            for i in order {
+                // Stored, or turned away as displaced: the end says which.
+                let _ = receive(&db, &trio[i]);
+            }
+            walk_all(&db, &c);
+            let ends = [0, 1, 2].map(|i| verdict(&db, &trio[i]));
+            assert_eq!(
+                ends.each_ref().map(|v| v.as_deref()),
+                [Some("valid"), Some("displaced"), Some("displaced")],
+                "in the order {order:?}"
+            );
+            assert_eq!(
+                [0, 1, 2].map(|i| db.community_has(&trio[i].id()).unwrap()),
+                [true, false, false],
+                "in the order {order:?}"
+            );
+        }
     }
 
     /// A voucher runs to its expiry: a delete of one is refused, and one
@@ -1684,7 +1769,10 @@ pub(super) mod tests {
     ///   and walks it once. Another takes it in a different order and
     ///   walks a few vouchers at a time, some between arrivals. Both end
     ///   with the same verdict for every voucher, the same records kept,
-    ///   and the same standing for everyone.
+    ///   and the same standing for everyone. (These sets found the two
+    ///   cases the tests `a_period_of_three_keeps_only_the_lowest_in_every_order`
+    ///   and `a_voucher_waiting_for_one_displaced_as_it_comes_is_walked_again`
+    ///   now hold.)
     /// - **Pending grants nothing.** A third node is given two thirds of
     ///   the set. Every voucher it finds valid rests on founding standing
     ///   or on two vouchers it holds and found valid, from two issuers:
@@ -1712,7 +1800,12 @@ pub(super) mod tests {
             let mut draw = Draw(seed);
             let mut made: Vec<Made> = Vec::new();
             for _ in 0..10 + draw.below(30) {
-                let by = draw.below(8) as usize;
+                // Half are a founding member's, so that chains start.
+                let by = if draw.one_in(2) {
+                    draw.below(2) as usize
+                } else {
+                    draw.below(8) as usize
+                };
                 let to = (by + 1 + draw.below(7) as usize) % 8;
                 let day = 1 + draw.below(38) as i64;
                 let mut basis: BTreeSet<usize> = BTreeSet::new();
@@ -1723,13 +1816,21 @@ pub(super) mod tests {
                     let theirs: Vec<usize> = (0..made.len())
                         .filter(|&i| made[i].to == by && made[i].day < day)
                         .collect();
-                    for _ in 0..draw.below(4) {
+                    for _ in 0..1 + draw.below(4) {
                         if !theirs.is_empty() {
                             basis.insert(theirs[draw.below(theirs.len() as u64) as usize]);
                         }
                     }
                     if draw.one_in(6) && !made.is_empty() {
                         basis.insert(draw.below(made.len() as u64) as usize);
+                    }
+                    // A basis names 2 to 8: one alone can't be signed, so
+                    // it gets a second, any voucher, or none at all.
+                    while basis.len() == 1 && made.len() >= 2 {
+                        basis.insert(draw.below(made.len() as u64) as usize);
+                    }
+                    if basis.len() == 1 {
+                        basis.clear();
                     }
                 }
                 let basis: Vec<usize> = basis.into_iter().collect();
@@ -1764,7 +1865,8 @@ pub(super) mod tests {
             for &i in &shuffled {
                 let _ = receive(&b, &made[i].voucher);
                 if draw.one_in(3) {
-                    b.walk_vouchers(&c, 1 + draw.below(4) as usize, NOW).unwrap();
+                    b.walk_vouchers(&c, 1 + draw.below(4) as usize, NOW)
+                        .unwrap();
                 }
             }
             walk_out(&b, 1 + draw.below(4) as usize);
@@ -1818,7 +1920,10 @@ pub(super) mod tests {
                     continue;
                 }
                 if m.basis.is_empty() {
-                    assert!(m.by < 2, "seed {seed}, voucher {i}: valid on no founding standing");
+                    assert!(
+                        m.by < 2,
+                        "seed {seed}, voucher {i}: valid on no founding standing"
+                    );
                     continue;
                 }
                 let issuers: BTreeSet<usize> = m
@@ -1839,9 +1944,13 @@ pub(super) mod tests {
         }
         // The sets held every kind of outcome, and made members.
         for kind in ["valid", "refused", "displaced"] {
-            assert!(verdicts.get(kind).copied().unwrap_or(0) > 20, "{verdicts:?}");
+            assert!(
+                verdicts.get(kind).copied().unwrap_or(0) > 20,
+                "{verdicts:?}"
+            );
         }
         assert!(members > 100, "{members} members over the 60 sets");
+        println!("{verdicts:?}, {members} members");
     }
 
     /// Part 7's circle (stage 5.6), as a history fed to one node: six
@@ -1908,7 +2017,11 @@ pub(super) mod tests {
                     .filter(|issuer| keys.contains(issuer.as_ref().unwrap()) == theirs)
                     .count() as i64
             };
-            assert_eq!(valid(true), 0, "day {day}: a circle member's voucher is valid");
+            assert_eq!(
+                valid(true),
+                0,
+                "day {day}: a circle member's voucher is valid"
+            );
             honest_valid += valid(false);
         }
         // 12 times, 12 vouchers; and the walk does find vouchers valid:

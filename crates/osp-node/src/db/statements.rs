@@ -217,12 +217,12 @@ mod tests {
         let db = Db::open(&dir.path().join("t.db")).unwrap();
         db.conn()
             .execute_batch(
-                "CREATE TABLE listed (n INTEGER PRIMARY KEY, word TEXT);
+                "CREATE TABLE limited (n INTEGER PRIMARY KEY, word TEXT);
                  WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 50)
-                 INSERT INTO listed SELECT n, 'w' || n FROM s;",
+                 INSERT INTO limited SELECT n, 'w' || n FROM s;",
             )
             .unwrap();
-        let first = "SELECT n FROM listed WHERE n > ?1 ORDER BY n LIMIT ?2";
+        let first = "SELECT n FROM limited WHERE n > ?1 ORDER BY n LIMIT ?2";
         let list = |db: &Db| {
             for (after, limit) in [(0, 5), (10, 7), (20, 3)] {
                 let conn = db.conn();

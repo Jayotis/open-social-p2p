@@ -1307,7 +1307,10 @@ mod tests {
                     > 0;
             }
             // Not a comparison of nothing with nothing.
-            assert!(mixed, "seed {seed}: no community had every kind of row at once");
+            assert!(
+                mixed,
+                "seed {seed}: no community had every kind of row at once"
+            );
         }
     }
 
