@@ -871,9 +871,32 @@ impl Core {
         held
     }
 
+    /// How many peers nothing current is known of a fetch of `blob` asks
+    /// at `now` (`rank_sources`'s `explore`): none for a new post's file
+    /// while holders announce, which comes only from sources known to hold
+    /// it, never from peers asked at random (ADR 0047, amended
+    /// 2026-12-13); `EXPLORE_A_FETCH` for any other. The fetch and what
+    /// picks its files (`sourcing`) both read it here, so they judge a
+    /// file's sources alike (amended 2026-12-18).
+    pub(crate) fn explore_for(
+        &self,
+        community: &CommunityId,
+        blob: &BlobHash,
+        now: i64,
+    ) -> Result<usize> {
+        let new_since = now - self.sim.community_new_for.as_millis() as i64;
+        if self.announcing() && self.db.file_is_new(community, blob, new_since)? {
+            Ok(0)
+        } else {
+            Ok(EXPLORE_A_FETCH)
+        }
+    }
+
     /// Whether some peer in `ready` may be a source of `blob` at `now`: not
     /// every one said lately that it doesn't hold it, or couldn't be
-    /// reached for it, without claiming it since.
+    /// reached for it, without claiming it since. A peer nothing is known
+    /// of counts, so this stands only for a file whose fetch asks such
+    /// peers (`explore_for`).
     fn has_source(
         &self,
         community: &CommunityId,
@@ -889,6 +912,17 @@ impl Core {
     /// for the ready peers `waited`, which answered busy lately (§4.2, busy peers): its
     /// known holders are all among them, or, with none known, every peer
     /// that may be a source is. Otherwise no ready peer may be one.
+    ///
+    /// A peer counts as its fetch would offer it (amended 2026-12-18). The
+    /// fetch of a new post's file asks only peers known to hold it, its
+    /// authors' nodes apart (`explore_for`), so only those count for it
+    /// here: a peer nothing is known of doesn't. Before, such a peer
+    /// counted, the file was picked, its fetch found no source and began
+    /// no wait, and the file took a place in every round until a source
+    /// was known. Now it's passed over, at no cost to a peer, until a
+    /// holder announces it, a question finds one, or its author's node may
+    /// be asked again. For any other file a peer nothing is known of still
+    /// counts, as its fetch asks a few of them.
     pub(crate) fn sourcing(
         &self,
         community: &CommunityId,
@@ -897,16 +931,33 @@ impl Core {
         waited: &[EndpointId],
         now: i64,
     ) -> Result<Sourcing> {
-        if !waited.is_empty() {
-            let known = self.db.source_evidence(community, blob, now)?;
-            let holds = |p: &EndpointId| known.get(p).is_some_and(|e| known_holder(e, now));
-            if !free.iter().any(holds) && waited.iter().any(holds) {
-                return Ok(Sourcing::Waiting);
-            }
+        let known_only = self.explore_for(community, blob, now)? == 0;
+        let known = if known_only || !waited.is_empty() {
+            self.db.source_evidence(community, blob, now)?
+        } else {
+            HashMap::new()
+        };
+        let holds = |p: &EndpointId| known.get(p).is_some_and(|e| known_holder(e, now));
+        if !waited.is_empty() && !free.iter().any(holds) && waited.iter().any(holds) {
+            return Ok(Sourcing::Waiting);
         }
-        if self.has_source(community, blob, free, now)? {
+        // The file's authors' nodes aren't offered as peers: they come
+        // last, by `author_sources`, below.
+        let authors_of = if known_only {
+            self.blob_author_endpoints(community, blob)?
+        } else {
+            Vec::new()
+        };
+        let may = |peers: &[EndpointId]| -> Result<bool> {
+            if known_only {
+                Ok(peers.iter().any(|p| !authors_of.contains(p) && holds(p)))
+            } else {
+                self.has_source(community, blob, peers, now)
+            }
+        };
+        if may(free)? {
             Ok(Sourcing::Now)
-        } else if !waited.is_empty() && self.has_source(community, blob, waited, now)? {
+        } else if !waited.is_empty() && may(waited)? {
             Ok(Sourcing::Waiting)
         } else if !self.author_sources(community, blob, &[], now)?.is_empty() {
             // No peer, but an author's node (ADR 0047 item 5).

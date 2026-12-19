@@ -17,6 +17,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
+| [2026-12-18: a file is picked only when its fetch would have a source](#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source) | What picks a round's files judges a new post's sources as its fetch does: only peers known to hold it and its authors' nodes count. No new wait | Decided by the maintainer on 2026-12-18. Merges in the consolidation sequence, after the questions about opened files |
 | [2026-12-17: holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened) | Before a file the owner opened goes to its authors' nodes, a few established peers are asked whether they hold it, from the viewing endpoint for opened files | Accepted with five changes. Merges in the consolidation sequence, after copy counting and hosting notifications are removed |
 | [2026-12-16: a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in) | Introductions and the owner's contacts are tried first, with 8 tries a day kept for them. Retries count by the UTC day. Popular doors go to stage 9. | In force |
 | [2026-12-15: the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept) | The first spread's code is taken out. Recovery's first question comes at once. The author's help stays an experiment. | In force |
@@ -46,6 +47,42 @@ The table says what holds today of each part. *In force* means the code on main 
 | [4.5 One budget](#45-one-budget) | One budget, level shares, records within it, the disk floor | In force, as amended 2026-12-11 and 2026-12-12. Letting go "the scarcest last" is superseded: the least recently used go first |
 | [4.6 The measured run](#46-the-measured-run) | The run and its marks | Marks amended 2026-12-10. Not yet accepted |
 | [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Not built. Its wording on releases and "files under the target" is superseded. Its requirements are [Doc 44](../44-p12-4-7-app-requirements.md)'s, accepted 2026-12-16 |
+
+## Amendment (2026-12-18): a file is picked only when its fetch would have a source
+
+**Decided by the maintainer on 2026-12-18,** after [part 8's final results](../testing/p12-hosting.md#why-the-outage-missed-capped) and the review of them. It merges in the consolidation sequence, after the amendment below.
+
+### What was wrong
+
+Two parts of a node judged whether a file had a source, and they disagreed.
+
+- **What picks a round's files** counted as a source any reachable peer not known to lack the file. A peer nothing was known of counted.
+- **The fetch of a new post's file** asks only peers known to hold it, then its authors' nodes (since [2026-12-13](#amendment-2026-12-13-holders-announce-inside-the-community)). A peer nothing is known of isn't asked.
+
+So a new post's file that no peer was known to hold, and whose author's node couldn't be asked just then, was picked. Its fetch found no source and moved on. No wait began, so the file was picked again in the next round.
+
+A node fetches at most 2 files a round, the files its owner opened first. With Alice's node away, two files of hers that Kim had opened took both places of Kim's node's rounds, and it fetched nobody else's new posts until Alice's node could be asked again.
+
+- In part 8's outage runs of 2026-12-17, other authors' posts took up to 147 minutes to reach 95% of the subscribers with uploads capped (10 posts over 15 minutes), and up to 90 uncapped (4 posts).
+- In the last run at 1,000 subscribers, with every node online, 69 to 73% of the picks on days 3 to 5 found no source this way. Whether that delayed anything there isn't established.
+
+### The rule
+
+What picks a file judges its sources as its fetch would offer them.
+
+- **A new post's file** (its post published in the last 7 days, while holders announce): a peer counts only if it's known to hold the file, by a copy confirmed, a claim or an announcement still current. Its authors' nodes count as the fetch offers them: not while one waits out a failed ask for that file, and not while it's waited for as busy.
+- **Any other file:** as before. A peer nothing is known of counts, since its fetch asks up to 3 of them.
+
+A file with no source is passed over, and the place goes to the next wanted file. It's picked again once a holder announces it, a recovery question or a question about opened files finds a holder, or its author's node may be asked again.
+
+**No new wait, and nothing sent.** Passing a file over starts no timer and asks no peer anything. The other way considered, letting a fetch that finds no source start the file's own wait, wasn't taken: it would hold back for hours a file a holder may announce minutes later.
+
+### As built
+
+- One function, `explore_for`, says how many peers nothing is known of a file's fetch asks: none for a new post's file, 3 for any other. The fetch and what picks its files (`sourcing`) both read it, so they can't come to judge a file differently again.
+- A node test (`community_picker_sources`): Alice's node goes away, Kim has opened three of her files that nobody else holds, and Bob posts. In Kim's node's next round the three are passed over and Bob's file comes. When Alice's node is back and may be asked again, the three come from it.
+
+**Marks.** Part 8's outage mark of 2026-12-17 stays as recorded: missed with uploads capped, met uncapped with 4 delayed posts. No measured run is added for this change.
 
 ## Amendment (2026-12-17): holders of the files the owner opened
 

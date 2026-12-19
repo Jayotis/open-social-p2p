@@ -1097,16 +1097,9 @@ impl Core {
             // A new post's file comes only from sources known to hold it,
             // never from peers asked at random (ADR 0047, amended
             // 2026-12-13).
-            let explore = if self.announcing()
-                && self.db.file_is_new(
-                    community,
-                    &blob,
-                    now - self.sim.community_new_for.as_millis() as i64,
-                )? {
-                0
-            } else {
-                crate::community_copies::EXPLORE_A_FETCH
-            };
+            // What picked it judged its sources the same way
+            // (`Core::sourcing`, amended 2026-12-18).
+            let explore = self.explore_for(community, &blob, now)?;
             let (waited, ready): (Vec<EndpointId>, Vec<EndpointId>) =
                 ready.into_iter().partition(|p| self.busy.waiting(p, now));
             for p in &waited {
@@ -1139,7 +1132,8 @@ impl Core {
                 at_ms: now_ms(),
             });
             if peers.is_empty() {
-                // Every peer ready said no lately, since it was picked.
+                // Its last source went since it was picked: a busy answer
+                // or a word against the file, in this round.
                 diag.no_source();
                 continue;
             }
