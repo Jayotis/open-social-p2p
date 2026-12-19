@@ -3023,6 +3023,15 @@ impl Node {
         self.core.store.traffic.now()
     }
 
+    /// A fault for tests: while `busy`, this node answers busy at once to
+    /// a request for a whole community file, as one with no place free
+    /// answers after its wait. Its owner's followers and devices are
+    /// served, and so are piece checks.
+    #[cfg(feature = "sim")]
+    pub fn answer_busy_for_files(&self, busy: bool) {
+        self.core.store.answer_busy_for_files(busy);
+    }
+
     /// What the node's community rounds did since it started, counted
     /// (P12 4.6's diagnostic). For `osp-sim`.
     pub fn community_diag(&self) -> CommunityDiag {

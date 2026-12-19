@@ -147,9 +147,6 @@ pub struct Settings {
     /// The day by whose start every subscriber has joined: 3 as built; 2
     /// ends the joining a day earlier (ADR 0051, the hour-72 transition).
     pub join_days: i64,
-    /// Most whole copies of one file a node sends an hour: the node's own
-    /// (none) unless set.
-    pub file_copies: usize,
     /// Whether owners open files (4.6 as amended).
     pub opens: bool,
     /// Part 8's world and case (`fails`): more authors, and the troll or
@@ -253,7 +250,10 @@ pub struct Spread {
     /// Holders announce new posts' files, and nodes recover missed
     /// announcements.
     pub announce: bool,
-    /// A holder's own first spread, a variant.
+    /// A holder's own first spread, a variant that went with the per-file
+    /// upload limit (2026-12-18): read from the runs saved with it, for
+    /// their labels, and off in every run since.
+    #[serde(default)]
     pub holder_spread: bool,
     /// Peer recovery (amended 2026-12-13, second, part 4): recovery's
     /// question brought forward once a file. On since the maintainer kept
@@ -278,7 +278,7 @@ impl Default for Spread {
         let s = SimSettings::default();
         Spread {
             announce: s.community_announce,
-            holder_spread: s.community_holder_first_spread,
+            holder_spread: false,
             recover_early: s.community_recover_early,
             from_media: s.community_fetch_from_media,
         }
@@ -301,7 +301,6 @@ impl Spread {
     pub fn apply(&self, settings: SimSettings) -> SimSettings {
         SimSettings {
             community_announce: self.announce,
-            community_holder_first_spread: self.holder_spread,
             community_recover_early: self.recover_early,
             community_fetch_from_media: self.from_media,
             ..settings
@@ -312,9 +311,13 @@ impl Spread {
     pub fn describe(&self) -> String {
         let on = |b: bool| if b { "on" } else { "off" };
         format!(
-            "holders announce {}, a holder's own first spread {}, peer recovery {}; community files fetched from {}",
+            "holders announce {}{}, peer recovery {}; community files fetched from {}",
             on(self.announce),
-            on(self.holder_spread),
+            if self.holder_spread {
+                ", a holder's own first spread on"
+            } else {
+                ""
+            },
             on(self.recover_early),
             if self.from_media {
                 "each node's media endpoint"
@@ -1017,8 +1020,10 @@ pub struct Saved {
     /// setting).
     #[serde(default = "one")]
     pub room_files: usize,
-    /// Most whole copies of one file a node sends an hour, 0 for no limit
-    /// (none in runs before the setting).
+    /// Most whole copies of one file a node sent an hour, in the runs
+    /// saved while nodes could have such a limit: 0 for none, as in the
+    /// runs before the setting and in every run since it went
+    /// (2026-12-18).
     #[serde(default)]
     pub file_copies: usize,
     /// The late files, step by step (`late`).
@@ -1202,7 +1207,6 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_community_decisions: s.decision_record || s.trace,
         record_passed: s.trace,
         own_community_rounds: false,
-        community_file_copies_an_hour: s.file_copies,
         ..s.spread.apply(s.waits.apply(SimSettings::default()))
     };
     let homes = s.dir.join("homes");
@@ -1268,7 +1272,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         scarcity: "a".into(),
         join_days: s.join_days,
         room_files: PLAN_ROOM_FILES,
-        file_copies: s.file_copies,
+        file_copies: 0,
         counting: false,
         opens: s.opens,
         fails: s.fails.map(Seen::new),
@@ -3928,11 +3932,6 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
         Some(all.busy.refused_connections),
     );
     refusals_line(out, "Alice's node's", &alice.refusals, None);
-    let _ = writeln!(
-        out,
-        "- A holder's own first spread, every node's: {} strangers' requests taken in it, {} refused as past its copies.",
-        every.holder_spread_taken, every.holder_spread_over_copies
-    );
     let s = all.selection;
     let _ = writeln!(
         out,
@@ -3973,8 +3972,7 @@ fn refusals_line(out: &mut String, whose: &str, r: &Refusals, connections: Optio
     });
     let _ = writeln!(
         out,
-        "- Busy refusals by cause, a diagnostic (2026-12-14). {whose}: {} at once as past the file's copies for the hour; {waits} after waiting for places, by the limit still full: the asker's own {}, small files' {}, the strangers' half {}, all the places {}. At those, on average {} places free of all, {} of the strangers', {} kept for a part's next request.{upload} Places kept for a part's next request: {} taken by it, {} given back unused. Requests that waited and got places: {}, {} s each on average. The peers table written for serving: {} times, {} for an endpoint it had no row for, {:.1} s in all.{connections}",
-        r.file_copies,
+        "- Busy refusals by cause, a diagnostic (2026-12-14). {whose}: {waits} after waiting for places, by the limit still full: the asker's own {}, small files' {}, the strangers' half {}, all the places {}. At those, on average {} places free of all, {} of the strangers', {} kept for a part's next request.{upload} Places kept for a part's next request: {} taken by it, {} given back unused. Requests that waited and got places: {}, {} s each on average. The peers table written for serving: {} times, {} for an endpoint it had no row for, {:.1} s in all.{connections}",
         r.per_asker,
         r.small,
         r.strangers,
@@ -4704,7 +4702,6 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         perf_hours: Vec::new(),
         clock_start: None,
         join_days: saved.join_days,
-        file_copies: saved.file_copies,
         opens: saved.opens,
         fails: None,
         founders: None,
@@ -4740,7 +4737,6 @@ mod tests {
             perf_hours: Vec::new(),
             clock_start: None,
             join_days,
-            file_copies: 0,
             opens: true,
             fails: None,
             founders: None,

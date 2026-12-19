@@ -106,8 +106,9 @@ fn announced(d: &CommunityDiag) -> Announcements {
     d.announcements
 }
 
-/// Alice's node sends one whole copy of a file an hour. Bob's, Dan's and
-/// Kim's nodes subscribe and become each other's peers. Alice posts file
+/// Bob's, Dan's and Kim's nodes subscribe to Alice's Gardeners and become
+/// each other's peers. Alice's node is busy for files once Bob's has file
+/// a, so a copy that comes after is from a subscriber. Alice posts file
 /// a: her node announces it to all three, which haven't seen the post, so
 /// each keeps the announcement and pulls her records first in its next
 /// round. Bob's node fetches a from hers, the author's and its only
@@ -123,7 +124,7 @@ async fn a_new_posts_file_spreads_by_announcements() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(31);
-    let alice = start(root, &net, "Alice", |s| s.community_file_copies_an_hour = 1).await;
+    let alice = start(root, &net, "Alice", |_| {}).await;
     let found = ClientRequest::CommunityFixture {
         name: "Gardeners".into(),
         members: vec![alice.identity()],
@@ -165,6 +166,7 @@ async fn a_new_posts_file_spreads_by_announcements() {
     // fetches a from her node; then tells Dan's and Kim's.
     bob.pull_communities().await.unwrap();
     assert!(held(&bob, &a.blob).await, "a didn't come to Bob's node");
+    alice.answer_busy_for_files(true);
     let d = since(&bob, &b0);
     let n = announced(&d);
     assert_eq!(

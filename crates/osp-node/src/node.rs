@@ -200,17 +200,6 @@ pub struct SimSettings {
     /// Below this much free disk, community copies go at once. Tests raise
     /// it.
     pub community_disk_floor: u64,
-    /// Most whole copies of one community file the node sends an hour, to
-    /// nodes other than its owner's followers and devices; past them it
-    /// answers busy, so later fetchers copy from the first copies. 0, as
-    /// built, for no such limit. A sim setting until the maintainer
-    /// chooses (ADR 0047 §4.4, 2026-12-09).
-    pub community_file_copies_an_hour: usize,
-    /// Whether a holder's new posts' files have a first spread of their
-    /// own (ADR 0047, amended 2026-12-13, item 5): with a per-file limit,
-    /// up to 8 copies of one an hour in the node's first hour holding it.
-    /// A variant the small worlds try; off, as built.
-    pub community_holder_first_spread: bool,
     /// How long after it's published a community post's files count as new,
     /// fetched as their records arrive (ADR 0047, amended 2026-12-10).
     pub community_new_for: Duration,
@@ -370,8 +359,6 @@ impl Default for SimSettings {
             new_name_for: directory::NEW_NAME_FOR,
             groups_every: crate::groups::PASS_EVERY,
             community_disk_floor: health::LOW_DISK_BYTES,
-            community_file_copies_an_hour: 0,
-            community_holder_first_spread: false,
             community_new_for: crate::community_distribution::NEW_FOR,
             community_part_stall: crate::community_distribution::PART_STALL,
             community_cycle_sources: crate::community_file_wait::CYCLE_SOURCES,
@@ -1069,13 +1056,6 @@ impl Node {
         core.community_room.set_floor(core.sim.community_disk_floor);
         if let Some(share) = core.sim.serve_share {
             core.store.serve_only(share);
-        }
-        if core.sim.community_file_copies_an_hour > 0 {
-            core.store
-                .limit_file_copies(core.sim.community_file_copies_an_hour);
-        }
-        if core.sim.community_holder_first_spread {
-            core.store.holder_first_spread();
         }
         // Each community's room for records, before any record comes in
         // (ADR 0047 §4.5).
