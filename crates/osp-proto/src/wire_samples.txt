@@ -121,6 +121,8 @@ App CommunityPause	{"op":"community_pause","community":"1e1e1e1e1e1e1e1e1e1e1e1e
 App CommunityResume	{"op":"community_resume","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"}
 App CommunityUnsubscribe	{"op":"community_unsubscribe","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"}
 App CommunitySubscriptions	{"op":"community_subscriptions"}
+App CommunityBudget	{"op":"community_budget"}
+App SetCommunityBudget	{"op":"set_community_budget","mb":2048}
 App CommunityLimit	{"op":"community_limit","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","mb":100}
 App CommunityLimit bare	{"op":"community_limit","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","mb":null}
 App CommunityContact	{"op":"community_contact","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","endpoint":"0beef5a9e679e6a3e134fe27837bff32c7cb5f5d44ea09bcb0e542bad6a4c0cc"}
@@ -246,8 +248,9 @@ App answer PhoneRelays	{"result":"phone_relays","relays":{"urls":["https://relay
 App answer PhoneRelays bare	{"result":"phone_relays","relays":null}
 App answer Ticket	{"result":"ticket","ticket":"osp1follow"}
 App answer Community	{"result":"community","id":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"}
-App answer Subscription	{"result":"subscription","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"active","since_ms":1796904000000,"catch_up":"synchronizing","held_bytes":1000,"records_bytes":2000,"share_bytes":3000,"limit_mb":100,"files":4,"problems":["no peers"]}
-App answer Subscriptions	{"result":"subscriptions","subscriptions":[{"community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"checking","since_ms":1796904000000,"catch_up":null,"held_bytes":1000,"records_bytes":2000,"share_bytes":3000,"limit_mb":100,"files":4,"problems":["no peers"]},{"community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"paused","since_ms":1796904000000,"catch_up":"unavailable","held_bytes":1000,"records_bytes":2000,"share_bytes":3000,"limit_mb":100,"files":4,"problems":["no peers"]},{"community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"active","since_ms":1796904000000,"catch_up":"out_of_date","held_bytes":1000,"records_bytes":2000,"share_bytes":3000,"limit_mb":100,"files":4,"problems":["no peers"]}]}
+App answer Subscription	{"result":"subscription","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"active","since_ms":1796904000000,"catch_up":"synchronizing","held_bytes":1000,"records_bytes":2000,"share_bytes":3000,"limit_mb":100,"files":4,"problems":["no peers"],"conditions":["records_need_room"],"name":"Gardeners","recognized_member":true}
+App answer Subscriptions	{"result":"subscriptions","subscriptions":[{"community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"checking","since_ms":1796904000000,"catch_up":null,"held_bytes":1000,"records_bytes":2000,"share_bytes":3000,"limit_mb":100,"files":4,"problems":["no peers"],"conditions":["records_need_room"],"name":"Gardeners","recognized_member":true},{"community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"paused","since_ms":1796904000000,"catch_up":"unavailable","held_bytes":1000,"records_bytes":2000,"share_bytes":3000,"limit_mb":100,"files":4,"problems":["no peers"],"conditions":["records_need_room"],"name":"Gardeners","recognized_member":true},{"community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"active","since_ms":1796904000000,"catch_up":"out_of_date","held_bytes":1000,"records_bytes":2000,"share_bytes":3000,"limit_mb":100,"files":4,"problems":["no peers"],"conditions":["records_need_room"],"name":"Gardeners","recognized_member":true}]}
+App answer CommunityBudget	{"result":"community_budget","budget_mb":2048,"counted_bytes":5000,"under_floor":true}
 App answer WriterOffers	{"result":"writer_offers","offers":[{"recognition":"3030303030303030303030303030303030303030303030303030303030303030","moderator":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","published_ms":1796904000000,"open_until_ms":1796990400000}]}
 App answer WriterSuggestions	{"result":"writer_suggestions","suggestions":[{"subject":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","nominators":2,"served_here":true}]}
 App answer Sponsored	{"result":"sponsored","sponsorship":"3333333333333333333333333333333333333333333333333333333333333333"}
@@ -316,3 +319,11 @@ Direction both	"both"
 Reached direct	"direct"
 Reached relay	"relay"
 Reached tor	"tor"
+SubscriptionCondition records_need_room	"records_need_room"
+SubscriptionCondition out_of_date	"out_of_date"
+SubscriptionCondition wants_room	"wants_room"
+SubscriptionCondition recent_history_only	"recent_history_only"
+SubscriptionCondition own_post_no_room	"own_post_no_room"
+SubscriptionCondition disk_nearly_full	"disk_nearly_full"
+SubscriptionCondition earlier_leaving_unsettled	"earlier_leaving_unsettled"
+SubscriptionCondition membership_records_not_back	"membership_records_not_back"

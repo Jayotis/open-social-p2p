@@ -774,6 +774,13 @@ impl Core {
     }
 
     /// `community`'s name, from its founding record if this node holds it.
+    /// Only fixtures found communities so far: a release build names none.
+    #[cfg(not(feature = "community-fixtures"))]
+    fn community_name(&self, _community: &CommunityId) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    #[cfg(feature = "community-fixtures")]
     fn community_name(&self, community: &CommunityId) -> Result<Option<String>> {
         let Some(founding) = self.db.community_record(&community.founding())? else {
             return Ok(None);
