@@ -560,6 +560,32 @@ The cause was in serving, not in deriving: before serving a voucher, a node chec
 
 Part 11 is being rerun on the SBC on the fixed node (main 9033997). Part 1's rerun on seed 501 waits with the rest of the run ([below](#the-whole-run)).
 
+### A newcomer to an old community: found by a generated history, and fixed
+
+**What was wrong.** A node that subscribed to a community older than about 80 days, and had one peer to pull from, never proved anyone's membership. Jimmy's node, joining through Kim's:
+
+1. Kim's node lists the community's vouchers oldest first. Among them are vouchers past their 60 days that it keeps because newer ones name them as their proof (their basis).
+2. Jimmy's node takes a voucher that old only if something it holds names it. It holds nothing yet, so it passes them by, and Kim's node, having listed them, doesn't list them again.
+3. The newer vouchers come and are stored. Checking each one (the walk) needs the old ones it names, so each waits.
+4. Nothing asked for what a walk waits for. [ADR 0048](../decisions/0048-community-standing-and-sponsorship.md#issuer-basis) says a walk "fetches what's missing with `get`"; it hadn't been built.
+
+Jimmy's node then held the last 60 days' vouchers for good, none of them proved, and recognized nobody but founding members in their first month. With several peers it got one more generation of the chain from each new peer's first list. That is why the size trial didn't show it: 40 nodes, many peers each, and communities at most 120 days old.
+
+**How it was found.** Three ways, in this order:
+
+- The generated history written for the scale test below (20 members over 240 days, a second node catching up from the first): the second node ended with 180 vouchers, every one waiting, and 1,539 rows saying which voucher waits for which.
+- A test of 12 members over 150 days: the newcomer recognized 0 of 12 after 200 rounds.
+- Part 11's second run on the SBC (the commit 9033997, after #566), read from the newcomer's database while it ran: 23,552 vouchers held, every one waiting, the keeper's list read to its end, 5.0 million wait rows, and a database of 2.2 GB against the keeper's 289 MB. That run is left to reach its limit of 2,000 rounds, and its report is recorded as it ends.
+
+**The fix** (#572): each pull from a peer starts by asking it, by ID, for up to 100 of the vouchers this community's walks wait for and the node lacks, starting at a different place in their order each time, so that vouchers nobody holds don't keep the others from their turn. One that comes wakes the vouchers waiting for it, as before. Who is a member doesn't change: the same vouchers, checked by the same walk.
+
+**After it, part 11 at 1,000 members** (a 12-core desktop, the fix's commit, seed 501; the part asks for the SBC, where it runs next): the newcomer recognized all 1,000 members the keeper does after 135 rounds, which is 6.8 hours at a round every 3 minutes, in 175 s of its node's time, the longest round 12.8 s. It ended holding 28,599 vouchers, every one found valid, with no wait row left, in a database of 220 MB. The keeper holds 37,544. The first 70 rounds fetched the old vouchers, 100 a round; the rest walked them, 256 a round.
+
+**Still open:**
+
+- A waiting voucher has a wait row for every missing voucher its proof reaches, not only those it names itself. That is what made 5.0 million rows while nothing could be fetched. With the fix the missing ones come within rounds; how large the table gets on the way at 1,000 members wasn't measured.
+- One round of 12.8 s on a desktop is over a minute on an SBC. Which round, and why, isn't traced yet.
+
 ### The whole run
 
 22 worlds, each planned on 3 seeds: 66 runs, at the trial's pace about 9 to 11 days of a desktop, one world at a time. Every world carries the marks common to every part. Beyond those, 10 worlds have marks of their own (parts 1, 2, 4, 9 and 10, part 8's main world, and four of part 7's: the circle, the circle vouching, Sam and Oscar), part 3's six ways carry part 5's two marks and report their own tables, and six are reported only (parts 5 and 6, part 7's five nodes, part 8's Mallory alone, and part 12's two).

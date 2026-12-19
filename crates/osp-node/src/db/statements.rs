@@ -36,13 +36,20 @@ pub struct StatementCost {
     pub scanned: u64,
     /// The time SQLite gives for it: this machine's, for a report only.
     pub micros: u64,
+    /// Times SQLite planned it again after it was prepared, because a
+    /// value bound to it could have changed its plan. A statement kept
+    /// prepared should never be: planning costs more than running most of
+    /// them (ADR 0052).
+    #[serde(default)]
+    pub replanned: u64,
 }
 
 impl StatementCost {
-    fn add(&mut self, steps: u64, scanned: u64, micros: u64) {
+    fn add(&mut self, steps: u64, scanned: u64, replanned: u64, micros: u64) {
         self.runs += 1;
         self.steps += steps;
         self.scanned += scanned;
+        self.replanned += replanned;
         self.micros += micros;
     }
 }
@@ -55,6 +62,7 @@ struct Seen {
     runs: i32,
     steps: i32,
     scanned: i32,
+    replanned: i32,
 }
 
 #[derive(Default)]
@@ -83,11 +91,13 @@ impl Statements {
                 runs: 0,
                 steps: 0,
                 scanned: 0,
+                replanned: 0,
             });
         counting.seen.insert(sql.clone(), now);
         counting.by_sql.entry(sql).or_default().add(
             (now.steps - before.steps).max(0) as u64,
             (now.scanned - before.scanned).max(0) as u64,
+            (now.replanned - before.replanned).max(0) as u64,
             micros,
         );
     }
@@ -119,6 +129,7 @@ impl Db {
                     runs: stmt.get_status(StatementStatus::Run),
                     steps: stmt.get_status(StatementStatus::VmStep),
                     scanned: stmt.get_status(StatementStatus::FullscanStep),
+                    replanned: stmt.get_status(StatementStatus::RePrepare),
                 };
                 counts.note(&stmt.sql(), now, took.as_micros() as u64);
             }
@@ -136,7 +147,7 @@ impl Db {
 
 #[cfg(test)]
 mod tests {
-    use rusqlite::params;
+    use rusqlite::{config::DbConfig, params};
 
     use super::*;
 
@@ -182,6 +193,9 @@ mod tests {
         assert!(key.steps % 2 == 0 && key.steps < 40, "{key:?}");
         assert!(all.steps > 2 * 500, "{all:?}");
 
+        // Neither was planned again for the values bound to it.
+        assert_eq!((key.replanned, all.replanned), (0, 0));
+
         // Taken, they start again; off, nothing is counted.
         assert!(db.take_statements().is_empty());
         db.count_statements(false).unwrap();
@@ -190,5 +204,52 @@ mod tests {
             .query_row(through, params!["w1"], |r| r.get(0))
             .unwrap();
         assert!(db.take_statements().is_empty());
+    }
+
+    /// A statement's plan is made from its text and not from the values
+    /// bound to it, so a bound limit doesn't have SQLite plan the statement
+    /// again every time it runs. With the setting off, as SQLite comes, it
+    /// does: the listings of a round were planned again on every run, kept
+    /// prepared or not, which was most of a node's CPU time (ADR 0052).
+    #[test]
+    fn a_bound_limit_doesnt_have_a_statement_planned_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TABLE listed (n INTEGER PRIMARY KEY, word TEXT);
+                 WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 50)
+                 INSERT INTO listed SELECT n, 'w' || n FROM s;",
+            )
+            .unwrap();
+        let first = "SELECT n FROM listed WHERE n > ?1 ORDER BY n LIMIT ?2";
+        let list = |db: &Db| {
+            for (after, limit) in [(0, 5), (10, 7), (20, 3)] {
+                let conn = db.conn();
+                let rows: Vec<i64> = conn
+                    .prepare_cached(first)
+                    .unwrap()
+                    .query_map(params![after, limit], |r| r.get(0))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap();
+                assert_eq!(rows.len(), limit as usize);
+                assert_eq!(rows[0], after + 1);
+            }
+        };
+        db.count_statements(true).unwrap();
+        list(&db);
+        let as_opened = db.take_statements()[first];
+        assert_eq!((as_opened.runs, as_opened.replanned), (3, 0));
+
+        // The setting is what does it: without it, each run plans again.
+        db.conn()
+            .set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, false)
+            .unwrap();
+        db.count_statements(true).unwrap();
+        list(&db);
+        let as_sqlite_comes = db.take_statements()[first];
+        assert_eq!(as_sqlite_comes.runs, 3);
+        assert!(as_sqlite_comes.replanned >= 2, "{as_sqlite_comes:?}");
     }
 }

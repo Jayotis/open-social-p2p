@@ -317,7 +317,7 @@ pub(super) fn walk_out(peer: &Peer, community: &CommunityId) -> Result<(usize, u
 }
 
 /// How many of `members` the node's rows have as members now.
-fn recognized(peer: &Peer, community: &CommunityId, members: &[PublicKey]) -> Result<Vec<bool>> {
+pub(super) fn recognized(peer: &Peer, community: &CommunityId, members: &[PublicKey]) -> Result<Vec<bool>> {
     let rows = peer.node.community_standing_rows(community)?;
     Ok(members
         .iter()

@@ -133,6 +133,20 @@ async fn a_round_with_nothing_new_costs_the_same_in_a_history_four_times_as_long
         );
     }
 
+    // No statement of an idle round is planned again as it runs: a plan
+    // comes from the statement's text, never from the values bound to it.
+    let replanned: Vec<String> = [&short.keeper, &short.other, &long.keeper, &long.other]
+        .into_iter()
+        .flatten()
+        .filter(|(sql, cost)| !sql.starts_with(scale::CHECK) && cost.replanned > 0)
+        .map(|(sql, cost)| format!("{} times in {} runs: {sql}", cost.replanned, cost.runs))
+        .collect();
+    assert!(
+        replanned.is_empty(),
+        "these statements were planned again while they ran (ADR 0052):\n{}",
+        replanned.join("\n")
+    );
+
     // And in all: the whole round's steps, at either node, within a tenth.
     for (node, a, b) in [
         ("keeper", &short.keeper, &long.keeper),

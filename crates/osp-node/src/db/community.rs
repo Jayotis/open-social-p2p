@@ -1360,6 +1360,44 @@ pub(crate) fn record_of_live_row(conn: &Connection, id: &str) {
     .unwrap();
 }
 
+/// The same numbers from the same seed, for tests that make their rows at
+/// random: a failure names its seed, and that seed makes the rows again.
+#[cfg(test)]
+pub(crate) struct Draw(pub u64);
+
+#[cfg(test)]
+impl Draw {
+    /// The next number below `n`.
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
+        // xorshift64*.
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n
+    }
+
+    /// True once in `n` times.
+    pub(crate) fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+}
+
+/// Every row a statement gives, in its order, each value as SQLite holds
+/// it: for tests that run a statement written two ways and compare.
+#[cfg(test)]
+pub(crate) fn all_rows(
+    conn: &Connection,
+    sql: &str,
+    args: impl rusqlite::Params,
+) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut stmt = conn.prepare(sql).unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map(args, |r| (0..columns).map(|i| r.get(i)).collect())
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
 /// Derives the views from `community_records` alone: the live records in
 /// one query, the founding fields from the founding records' payloads.
 fn rebuild_views(tx: &Connection) -> Result<()> {

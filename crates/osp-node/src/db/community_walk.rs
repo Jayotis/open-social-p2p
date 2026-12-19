@@ -117,6 +117,40 @@ pub(super) fn wanted(
         .is_some())
 }
 
+/// Forgets the refused and displaced rows older than a voucher is kept
+/// that no held record names, and every row of a community no longer
+/// subscribed to.
+fn forget_settled(tx: &Transaction, now: i64) -> Result<()> {
+    // The same rows as one statement over the whole table removed,
+    // found without reading it (ADR 0052): each subscription's refused
+    // and displaced rows from before then, by the index on a
+    // community's verdicts and their times; and the rows of communities
+    // no longer subscribed, each such community found by one seek.
+    tx.prepare_cached(
+        "DELETE FROM community_walk WHERE id IN (
+             SELECT w.id FROM community_subscriptions s
+             CROSS JOIN community_walk w INDEXED BY community_walk_by_verdict
+                 ON w.community = s.community
+                AND w.verdict IN ('refused', 'displaced') AND w.published_ms < ?1
+             WHERE w.id NOT IN (SELECT needs FROM community_deps))",
+    )?
+    .execute(params![now - KEPT_MS])?;
+    tx.prepare_cached(
+        "WITH RECURSIVE walked(community) AS (
+             SELECT MIN(community) FROM community_walk
+             UNION ALL
+             SELECT (SELECT MIN(community) FROM community_walk
+                     WHERE community > walked.community)
+             FROM walked WHERE walked.community IS NOT NULL)
+         DELETE FROM community_walk WHERE community IN (
+             SELECT community FROM walked
+             WHERE community IS NOT NULL
+               AND community NOT IN (SELECT community FROM community_subscriptions))",
+    )?
+    .execute([])?;
+    Ok(())
+}
+
 /// ADR 0052, for the walk's own clean-up and the files an owner opened:
 /// what a round used to find by reading tables whole is kept as it changes.
 ///
@@ -491,33 +525,7 @@ impl Db {
     ) -> Result<WalkStep> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        // The same rows as one statement over the whole table removed,
-        // found without reading it (ADR 0052): each subscription's refused
-        // and displaced rows from before then, by the index on a
-        // community's verdicts and their times; and the rows of communities
-        // no longer subscribed, each such community found by one seek.
-        tx.prepare_cached(
-            "DELETE FROM community_walk WHERE id IN (
-                 SELECT w.id FROM community_subscriptions s
-                 CROSS JOIN community_walk w INDEXED BY community_walk_by_verdict
-                     ON w.community = s.community
-                    AND w.verdict IN ('refused', 'displaced') AND w.published_ms < ?1
-                 WHERE w.id NOT IN (SELECT needs FROM community_deps))",
-        )?
-        .execute(params![now - KEPT_MS])?;
-        tx.prepare_cached(
-            "WITH RECURSIVE walked(community) AS (
-                 SELECT MIN(community) FROM community_walk
-                 UNION ALL
-                 SELECT (SELECT MIN(community) FROM community_walk
-                         WHERE community > walked.community)
-                 FROM walked WHERE walked.community IS NOT NULL)
-             DELETE FROM community_walk WHERE community IN (
-                 SELECT community FROM walked
-                 WHERE community IS NOT NULL
-                   AND community NOT IN (SELECT community FROM community_subscriptions))",
-        )?
-        .execute([])?;
+        forget_settled(&tx, now)?;
         tx.execute(
             "DELETE FROM community_walk WHERE id IN (
                  SELECT id FROM community_walk
@@ -1164,6 +1172,71 @@ pub(super) mod tests {
         }
     }
 
+    /// The clean-up before a walk forgets the rows that one statement over
+    /// the whole table forgot, as it was before ADR 0052. Over 20 sets of
+    /// rows made at random: four communities, two of them subscribed to,
+    /// with rows of every verdict, old and new, some named by a record.
+    #[test]
+    fn the_clean_up_by_index_forgets_the_rows_a_read_of_the_whole_table_forgot() {
+        use crate::db::community::{Draw, all_rows};
+        let whole = "DELETE FROM community_walk
+             WHERE (verdict IN ('refused', 'displaced') AND published_ms < ?1
+                    AND id NOT IN (SELECT needs FROM community_deps))
+                OR community NOT IN (SELECT community FROM community_subscriptions)";
+        let left = "SELECT id FROM community_walk ORDER BY id";
+        let now = T0 + 200 * DAY_MS;
+        let mut forgotten = 0;
+        for seed in 1..=20 {
+            let (_dir, db) = open();
+            let mut draw = Draw(seed);
+            let communities: Vec<CommunityId> =
+                (1..=4u8).map(|n| CommunityId::from_bytes([n; 32])).collect();
+            for c in &communities[..2] {
+                db.begin_subscription(c, T0).unwrap();
+            }
+            let conn = db.conn();
+            for n in 0..300 {
+                let verdict = ["todo", "waiting", "valid", "refused", "displaced"]
+                    [draw.below(5) as usize];
+                conn.execute(
+                    "INSERT INTO community_walk
+                         (id, community, issuer, subject, period, published_ms, basis, verdict)
+                     VALUES (?1, ?2, 'i', 's', ?3, ?4, '', ?5)",
+                    params![
+                        format!("v{n}"),
+                        communities[draw.below(4) as usize].to_string(),
+                        n,
+                        now - draw.below(120) as i64 * DAY_MS,
+                        verdict
+                    ],
+                )
+                .unwrap();
+                if draw.one_in(4) {
+                    conn.execute(
+                        "INSERT INTO community_deps (record, needs) VALUES (?1, ?2)",
+                        params![format!("x{n}"), format!("v{}", draw.below(n + 1))],
+                    )
+                    .unwrap();
+                }
+            }
+            let before = all_rows(&conn, left, []).len();
+            let was = {
+                let tx = conn.unchecked_transaction().unwrap();
+                tx.execute(whole, params![now - KEPT_MS]).unwrap();
+                all_rows(&tx, left, [])
+                // Dropped: undone.
+            };
+            assert_eq!(all_rows(&conn, left, []).len(), before);
+            let tx = conn.unchecked_transaction().unwrap();
+            forget_settled(&tx, now).unwrap();
+            assert_eq!(all_rows(&tx, left, []), was, "seed {seed}");
+            tx.commit().unwrap();
+            forgotten += before - was.len();
+        }
+        // Most of two communities' rows and some of the other two's.
+        assert!(forgotten > 20 * 150, "{forgotten} rows forgotten in all");
+    }
+
     /// Mallory and Nick aren't members. Mallory vouches for Nick on no
     /// founding standing, and Nick for Mallory on that: refused once
     /// walked, the records go, the verdicts stay, and the same vouchers
@@ -1599,6 +1672,249 @@ pub(super) mod tests {
         for v in &all {
             assert_eq!(verdict(&db, v).as_deref(), Some("valid"));
         }
+    }
+
+    /// Part 9's "same view" and "pending grants nothing" (stage 5.6), as
+    /// rules of one node, over 60 sets of vouchers made at random among 8
+    /// people, 2 of them founding members: honest vouchers and ones the
+    /// rules refuse, on proofs that hold, that name the wrong vouchers,
+    /// that lie about founding, and two in one period.
+    ///
+    /// - **Same view.** One node takes a set in the order it was written
+    ///   and walks it once. Another takes it in a different order and
+    ///   walks a few vouchers at a time, some between arrivals. Both end
+    ///   with the same verdict for every voucher, the same records kept,
+    ///   and the same standing for everyone.
+    /// - **Pending grants nothing.** A third node is given two thirds of
+    ///   the set. Every voucher it finds valid rests on founding standing
+    ///   or on two vouchers it holds and found valid, from two issuers:
+    ///   never on one it hasn't got.
+    #[test]
+    fn vouchers_in_any_order_and_batches_give_one_view_and_a_missing_one_grants_nothing() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use crate::db::community::Draw;
+        struct Made {
+            voucher: SignedObject,
+            by: usize,
+            to: usize,
+            day: i64,
+            basis: Vec<usize>,
+        }
+        let keys: Vec<SecretKey> = (1..=8).map(key).collect();
+        let (found, c) = gardeners(&keys[0], &keys[1]);
+        let walk_out = |db: &Db, budget: usize| {
+            while db.walk_vouchers(&c, budget, NOW).unwrap().more {}
+        };
+        let mut verdicts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut members = 0;
+        for seed in 1..=60 {
+            let mut draw = Draw(seed);
+            let mut made: Vec<Made> = Vec::new();
+            for _ in 0..10 + draw.below(30) {
+                let by = draw.below(8) as usize;
+                let to = (by + 1 + draw.below(7) as usize) % 8;
+                let day = 1 + draw.below(38) as i64;
+                let mut basis: BTreeSet<usize> = BTreeSet::new();
+                // A founding member mostly signs on founding standing.
+                // Anyone else names up to 3 earlier vouchers for them,
+                // and now and then one that isn't.
+                if by >= 2 || draw.one_in(5) {
+                    let theirs: Vec<usize> = (0..made.len())
+                        .filter(|&i| made[i].to == by && made[i].day < day)
+                        .collect();
+                    for _ in 0..draw.below(4) {
+                        if !theirs.is_empty() {
+                            basis.insert(theirs[draw.below(theirs.len() as u64) as usize]);
+                        }
+                    }
+                    if draw.one_in(6) && !made.is_empty() {
+                        basis.insert(draw.below(made.len() as u64) as usize);
+                    }
+                }
+                let basis: Vec<usize> = basis.into_iter().collect();
+                let named: Vec<&SignedObject> = basis.iter().map(|&i| &made[i].voucher).collect();
+                let voucher = voucher(&keys[by], c, &keys[to], &named, day);
+                made.push(Made {
+                    voucher,
+                    by,
+                    to,
+                    day,
+                    basis,
+                });
+            }
+            let mut shuffled: Vec<usize> = (0..made.len()).collect();
+            for i in (1..shuffled.len()).rev() {
+                shuffled.swap(i, draw.below(i as u64 + 1) as usize);
+            }
+
+            // As written, walked once.
+            let (_dir_a, a) = open();
+            subscribed(&a, &found, &c);
+            for m in &made {
+                // One refused as it comes (its period admits a lower ID)
+                // is refused in any order: the verdicts below say so.
+                let _ = receive(&a, &m.voucher);
+            }
+            walk_out(&a, standing::WALK_BATCH);
+
+            // In another order, a few at a time, some between arrivals.
+            let (_dir_b, b) = open();
+            subscribed(&b, &found, &c);
+            for &i in &shuffled {
+                let _ = receive(&b, &made[i].voucher);
+                if draw.one_in(3) {
+                    b.walk_vouchers(&c, 1 + draw.below(4) as usize, NOW).unwrap();
+                }
+            }
+            walk_out(&b, 1 + draw.below(4) as usize);
+
+            for (i, m) in made.iter().enumerate() {
+                let verdict_a = verdict(&a, &m.voucher);
+                assert_eq!(
+                    verdict_a,
+                    verdict(&b, &m.voucher),
+                    "seed {seed}, voucher {i}"
+                );
+                assert_eq!(
+                    a.community_has(&m.voucher.id()).unwrap(),
+                    b.community_has(&m.voucher.id()).unwrap(),
+                    "seed {seed}, voucher {i} kept"
+                );
+                assert!(
+                    !matches!(verdict_a.as_deref(), Some("todo" | "waiting")),
+                    "seed {seed}, voucher {i}: {verdict_a:?} with every voucher here"
+                );
+                *verdicts
+                    .entry(verdict_a.unwrap_or_else(|| "none".into()))
+                    .or_default() += 1;
+            }
+            a.rebuild_standing(&c, NOW).unwrap();
+            b.rebuild_standing(&c, NOW).unwrap();
+            let standing_a = a.standing_snapshot(&c).unwrap();
+            assert_eq!(standing_a, b.standing_snapshot(&c).unwrap(), "seed {seed}");
+            members += standing_a
+                .values()
+                .filter(|row| row.starts_with("reader"))
+                .count();
+
+            // Two thirds of them: nothing valid on a voucher not held.
+            let (_dir_c, partial) = open();
+            subscribed(&partial, &found, &c);
+            let given: BTreeSet<usize> = shuffled
+                .iter()
+                .copied()
+                .filter(|_| !draw.one_in(3))
+                .collect();
+            for &i in &shuffled {
+                if given.contains(&i) {
+                    let _ = receive(&partial, &made[i].voucher);
+                }
+            }
+            walk_out(&partial, standing::WALK_BATCH);
+            for &i in &given {
+                let m = &made[i];
+                if verdict(&partial, &m.voucher).as_deref() != Some("valid") {
+                    continue;
+                }
+                if m.basis.is_empty() {
+                    assert!(m.by < 2, "seed {seed}, voucher {i}: valid on no founding standing");
+                    continue;
+                }
+                let issuers: BTreeSet<usize> = m
+                    .basis
+                    .iter()
+                    .filter(|b| {
+                        given.contains(b)
+                            && verdict(&partial, &made[**b].voucher).as_deref() == Some("valid")
+                    })
+                    .map(|&b| made[b].by)
+                    .collect();
+                assert!(
+                    issuers.len() >= 2,
+                    "seed {seed}, voucher {i}: valid on {} held and valid issuers' vouchers",
+                    issuers.len()
+                );
+            }
+        }
+        // The sets held every kind of outcome, and made members.
+        for kind in ["valid", "refused", "displaced"] {
+            assert!(verdicts.get(kind).copied().unwrap_or(0) > 20, "{verdicts:?}");
+        }
+        assert!(members > 100, "{members} members over the 60 sets");
+    }
+
+    /// Part 7's circle (stage 5.6), as a history fed to one node: six
+    /// people who aren't members vouch for each other every 10 days for
+    /// 120 days, two vouchers each a time, each naming the vouchers its
+    /// signer was given the time before, and the first ones claiming
+    /// founding standing nobody gave them. Beside them the two founding
+    /// members vouch for each other. On every one of the 120 days, after
+    /// the day's walks, none of the six is more than a visitor and none of
+    /// their vouchers is valid: a circle reaches no founding member
+    /// however long it goes on.
+    #[test]
+    fn a_circle_vouching_for_itself_for_120_days_makes_no_member_on_any_day() {
+        use osp_proto::standing::Level;
+        let (_dir, db) = open();
+        let (alice, bob) = (key(1), key(2));
+        let circle: Vec<SecretKey> = (10..16).map(key).collect();
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let take = |v: &SignedObject, now: i64| db.receive_community(v, None, now, |o| o.verify());
+        let mut given: Vec<Vec<SignedObject>> = vec![Vec::new(); circle.len()];
+        let (mut signed, mut honest_valid) = (0, 0);
+        for day in 1..=120i64 {
+            let now = T0 + day * DAY_MS + DAY_MS / 2;
+            if day % 10 == 1 {
+                for (by, to) in [(&alice, &bob), (&bob, &alice)] {
+                    let _ = take(&voucher(by, c, to, &[], day), now);
+                }
+                let mut next = vec![Vec::new(); circle.len()];
+                for (i, by) in circle.iter().enumerate() {
+                    for step in [1, 2] {
+                        let to = (i + step) % circle.len();
+                        let basis: Vec<&SignedObject> = given[i].iter().collect();
+                        let v = voucher(by, c, &circle[to], &basis, day);
+                        // Refused as it comes or once walked: either way
+                        // it's never valid, which is what's checked.
+                        let _ = take(&v, now);
+                        next[to].push(v);
+                        signed += 1;
+                    }
+                }
+                given = next;
+            }
+            while db
+                .walk_vouchers(&c, standing::WALK_BATCH, now)
+                .unwrap()
+                .more
+            {}
+            db.refresh_standing(&c, now).unwrap();
+            for (i, member) in circle.iter().enumerate() {
+                let standing = db.community_standing(&c, &member.public()).unwrap();
+                assert!(
+                    matches!(standing.level, Level::Visitor | Level::Subscriber),
+                    "day {day}: circle member {i} is {standing:?}"
+                );
+            }
+            let conn = db.conn();
+            let valid = |theirs: bool| -> i64 {
+                let keys: Vec<String> = circle.iter().map(|k| k.public().to_string()).collect();
+                conn.prepare("SELECT issuer FROM community_walk WHERE verdict = 'valid'")
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .unwrap()
+                    .filter(|issuer| keys.contains(issuer.as_ref().unwrap()) == theirs)
+                    .count() as i64
+            };
+            assert_eq!(valid(true), 0, "day {day}: a circle member's voucher is valid");
+            honest_valid += valid(false);
+        }
+        // 12 times, 12 vouchers; and the walk does find vouchers valid:
+        // the founding members' own, while their founding standing lasts.
+        assert_eq!(signed, 144);
+        assert!(honest_valid > 0);
     }
 
     /// The same vouchers, delivered in two orders, walked between

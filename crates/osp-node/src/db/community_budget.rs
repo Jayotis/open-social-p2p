@@ -1168,3 +1168,184 @@ fn reset_cursors(tx: &Transaction, community: &str) -> Result<()> {
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+
+    use super::*;
+    use crate::db::community::Draw;
+
+    /// The kept totals are the sums of the rows after every change, over
+    /// 3,000 changes made at random to each of 5 databases: records of
+    /// every kind stored and removed in three communities, records named
+    /// as needed before and after they come and no longer needed,
+    /// vouchers walked to every verdict and back, records waiting, and
+    /// tombstones. A total that follows one order of changes and not
+    /// another shows here.
+    #[test]
+    fn the_kept_totals_are_the_sums_after_any_changes_in_any_order() {
+        const KINDS: [&str; 8] = [
+            "fixture_note",
+            "membership_voucher",
+            "membership_voucher",
+            "delete",
+            "participation",
+            "membership_withdrawal",
+            "writer_recognition",
+            "nomination",
+        ];
+        const VERDICTS: [&str; 5] = ["todo", "waiting", "valid", "refused", "displaced"];
+        for seed in 1..=5 {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::open(&dir.path().join("t.db")).unwrap();
+            let conn = db.conn();
+            let mut draw = Draw(seed);
+            let communities = ["c0", "c1", "c2"];
+            // 40 record IDs, the first three the communities' founding
+            // records: each is stored, removed and stored again in turn.
+            let id = |n: u64| {
+                if n < 3 {
+                    communities[n as usize].to_string()
+                } else {
+                    format!("r{n}")
+                }
+            };
+            let (mut seq, mut mixed) = (0, false);
+            for step in 0..3000 {
+                let n = draw.below(40);
+                let done = match draw.below(11) {
+                    0..=2 => {
+                        seq += 1;
+                        let community = if n < 3 {
+                            communities[n as usize]
+                        } else {
+                            communities[draw.below(3) as usize]
+                        };
+                        let kind = if n < 3 {
+                            "fixture_founding"
+                        } else {
+                            KINDS[draw.below(8) as usize]
+                        };
+                        conn.execute(
+                            "INSERT OR IGNORE INTO community_records
+                                 (id, seq, community, kind, scope, actor, published_ms,
+                                  received_ms, signed, bytes)
+                             VALUES (?1, ?2, ?3, ?4, 'content', 'a', 0, 0, '', ?5)",
+                            params![id(n), seq, community, kind, 1 + draw.below(900) as i64],
+                        )
+                    }
+                    3 => conn.execute("DELETE FROM community_records WHERE id = ?1", [id(n)]),
+                    4 | 5 => conn.execute(
+                        "INSERT OR IGNORE INTO community_deps (record, needs) VALUES (?1, ?2)",
+                        params![id(draw.below(40)), id(n)],
+                    ),
+                    6 => conn.execute(
+                        "DELETE FROM community_deps WHERE needs = ?1 AND record = ?2",
+                        params![id(n), id(draw.below(40))],
+                    ),
+                    7 => conn.execute(
+                        "INSERT OR IGNORE INTO community_walk
+                             (id, community, issuer, subject, period, published_ms, basis, verdict)
+                         VALUES (?1, 'c0', 'i', 's', 0, 0, '', ?2)",
+                        params![id(n), VERDICTS[draw.below(5) as usize]],
+                    ),
+                    8 if draw.one_in(3) => {
+                        conn.execute("DELETE FROM community_walk WHERE id = ?1", [id(n)])
+                    }
+                    8 => conn.execute(
+                        "UPDATE community_walk SET verdict = ?2 WHERE id = ?1",
+                        params![id(n), VERDICTS[draw.below(5) as usize]],
+                    ),
+                    9 => match draw.below(3) {
+                        0 => conn.execute(
+                            "INSERT OR IGNORE INTO community_pending
+                                 (id, community, arrived_ms, signed, bytes, essential)
+                             VALUES (?1, ?2, 0, '', ?3, ?4)",
+                            params![
+                                format!("p{n}"),
+                                communities[draw.below(3) as usize],
+                                draw.below(500) as i64,
+                                draw.one_in(2)
+                            ],
+                        ),
+                        1 => conn.execute(
+                            "DELETE FROM community_pending WHERE id = ?1",
+                            [format!("p{n}")],
+                        ),
+                        _ => conn.execute(
+                            "UPDATE community_pending SET bytes = ?2, essential = ?3
+                             WHERE id = ?1",
+                            params![format!("p{n}"), draw.below(500) as i64, draw.one_in(2)],
+                        ),
+                    },
+                    _ if draw.one_in(2) => conn.execute(
+                        "INSERT OR IGNORE INTO community_tombstones (community, target, actor)
+                         VALUES (?1, ?2, 'a')",
+                        params![communities[draw.below(3) as usize], id(n)],
+                    ),
+                    _ => conn.execute(
+                        "DELETE FROM community_tombstones WHERE target = ?1",
+                        [id(n)],
+                    ),
+                };
+                done.unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
+                assert_eq!(
+                    record_totals_differing(&conn).unwrap(),
+                    0,
+                    "seed {seed}, after step {step}"
+                );
+                mixed |= conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM community_record_totals
+                         WHERE essential > 0 AND essential < records AND pending > 0
+                           AND tombstones > 0",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap()
+                    > 0;
+            }
+            // Not a comparison of nothing with nothing.
+            assert!(mixed, "seed {seed}: no community had every kind of row at once");
+        }
+    }
+
+    /// Totals that have come apart from their rows, as a fault or a hand
+    /// on the database could leave them, are found when the database is
+    /// opened and written again from the rows.
+    #[test]
+    fn totals_that_differ_from_their_rows_are_put_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO community_records
+                 (id, seq, community, kind, scope, actor, published_ms, received_ms, signed,
+                  bytes)
+             VALUES ('r1', 1, 'c0', 'fixture_note', 'content', 'a', 0, 0, '', 700),
+                    ('r2', 2, 'c0', 'participation', 'content', 'a', 0, 0, '', 50)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(record_totals_differing(&conn).unwrap(), 0);
+        conn.execute(
+            "UPDATE community_record_totals SET records = 1, essential = 999",
+            [],
+        )
+        .unwrap();
+        assert_eq!(record_totals_differing(&conn).unwrap(), 1);
+        assert_eq!(audit_record_totals(&conn).unwrap(), 1);
+        assert_eq!(record_totals_differing(&conn).unwrap(), 0);
+        let (records, essential): (i64, i64) = conn
+            .query_row(
+                "SELECT records, essential FROM community_record_totals WHERE community = 'c0'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((records, essential), (750, 50));
+        // And nothing to put right the second time.
+        assert_eq!(audit_record_totals(&conn).unwrap(), 0);
+    }
+}

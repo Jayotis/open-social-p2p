@@ -23,7 +23,7 @@ use osp_proto::{
 };
 
 use super::derive::{self, Plan};
-use crate::hosting::{DAY_MS, NETWORK_WAIT, Peer, ROUND_MS, clock_to};
+use crate::hosting::{DAY_MS, NETWORK_WAIT, Peer, clock_to};
 
 /// Room for everything at either node: nothing here is about a full
 /// budget.
@@ -36,6 +36,11 @@ const QUIET_DAYS: i64 = 10;
 /// How a statement starts that debug builds run to check kept totals and
 /// sweeps against a whole read of their rows: not a round's own work.
 pub const CHECK: &str = "/* check */";
+
+/// The rounds both nodes run before any is counted, and the time between
+/// rounds: 50 hours online.
+const RUN_IN: usize = 300;
+const STEP_MS: i64 = 10 * 60 * 1000;
 
 /// A history to generate.
 #[derive(Debug, Clone, Copy)]
@@ -55,7 +60,7 @@ pub struct Idle {
     /// Records the keeper held when the rounds began, and of them posts.
     pub records: usize,
     pub posts: usize,
-    /// Records the other node held: what a newcomer is given.
+    /// Records the other node held: the keeper's.
     pub caught_up: usize,
     /// The rounds counted.
     pub rounds: u64,
@@ -170,10 +175,13 @@ pub async fn idle_rounds(dir: &Path, history: &History, rounds: u64) -> Result<I
     let mut now = t0 + history.days * DAY_MS;
     let records = keeper.node.community_live(&id)?.len();
 
-    // The second node catches up from the keeper, a round at a time, until
-    // twelve rounds bring it nothing more. It ends with fewer records than
-    // the keeper, who took in every voucher as it was written: a newcomer
-    // is given the vouchers that still count.
+    // The second node subscribes through the keeper, and both run their
+    // rounds: a fixed number, the same for any history, so the rounds
+    // counted begin at the same moment after its end. Ten minutes apart,
+    // the most a round adds to a node's online time, so the two days a
+    // first fill may take are over (it reads every file of the community
+    // while it lasts), and long enough for the second node to fetch the
+    // chain, a generation a round.
     let other = Peer::start(&homes, &net, "Other", QUOTA_MB, settings).await?;
     other
         .node
@@ -181,8 +189,8 @@ pub async fn idle_rounds(dir: &Path, history: &History, rounds: u64) -> Result<I
         .await
         .context("the second node subscribing")?;
     let (mut had, mut same) = (0, 0);
-    for _ in 0..600 {
-        now += ROUND_MS;
+    for _ in 0..RUN_IN {
+        now += STEP_MS;
         clock_to(now);
         for peer in [&keeper, &other] {
             if let Err(e) = peer.node.pull_communities().await {
@@ -192,27 +200,31 @@ pub async fn idle_rounds(dir: &Path, history: &History, rounds: u64) -> Result<I
         let has = other.node.community_live(&id)?.len();
         same = if has == had { same + 1 } else { 0 };
         had = has;
-        if same == 12 {
-            break;
-        }
     }
+    // It ends where the keeper is: the same records, nothing left to
+    // walk, and the same members recognized. Rounds counted before that
+    // would be a node catching up, not one with nothing new.
+    let kept = keeper.node.community_live(&id)?.len();
     ensure!(
-        same == 12 && had > posts,
-        "the second node holds {had} of the keeper's {records} records, {posts} of them posts, \
-         and was still taking more in after 600 rounds"
+        same >= 100 && had == kept,
+        "the second node holds {had} of the keeper's {kept} records after {RUN_IN} rounds, \
+         the same for the last {same}"
     );
-    // A few more, so what catching up left to walk and settle is done.
-    for _ in 0..8 {
-        now += ROUND_MS;
-        clock_to(now);
-        for peer in [&keeper, &other] {
-            derive::walk_out(peer, &id)?;
-            if let Err(e) = peer.node.pull_communities().await {
-                tracing::debug!("{}'s round: {e:#}", peer.name);
-            }
-        }
+    for peer in [&keeper, &other] {
+        let (batches, _) = derive::walk_out(peer, &id)?;
+        ensure!(batches == 0, "{} still had vouchers to walk", peer.name);
     }
-
+    let members = derive::recognized(&keeper, &id, &chain.members)?;
+    ensure!(
+        members.iter().all(|&m| m),
+        "the keeper recognizes {} of the {} members",
+        members.iter().filter(|&&m| m).count(),
+        members.len()
+    );
+    ensure!(
+        derive::recognized(&other, &id, &chain.members)? == members,
+        "the second node doesn't recognize the members the keeper does"
+    );
     let held = [
         keeper.node.community_live(&id)?.len(),
         other.node.community_live(&id)?.len(),
@@ -221,7 +233,7 @@ pub async fn idle_rounds(dir: &Path, history: &History, rounds: u64) -> Result<I
         peer.node.count_statements(true)?;
     }
     for _ in 0..rounds {
-        now += ROUND_MS;
+        now += STEP_MS;
         clock_to(now);
         for peer in [&keeper, &other] {
             peer.node

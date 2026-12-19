@@ -14,7 +14,7 @@ use osp_proto::{
     rpc::{FollowInfo, PeerCounts, StorageInfo, Upload, UploadId},
     universe::{EVENT_HOURS, Event, EventWhat},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, config::DbConfig, params};
 use tracing::info;
 
 use crate::{events, meet, peers, trust};
@@ -2462,6 +2462,13 @@ impl Db {
         // themselves were cheap (ADR 0052's measurements). rusqlite keeps
         // 16 by default.
         conn.set_prepared_statement_cache_capacity(96);
+        // A plan is made once, from the statement's text, and never from
+        // the values bound to it. Without this SQLite reads a bound LIMIT
+        // (and a bound value a partial index could use) while planning,
+        // and so plans the statement again every time a value is bound:
+        // every run of every listing a round makes, kept prepared or not
+        // (ADR 0052's measurements: 60% of a node's CPU time by then).
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn).with_context(|| format!("updating {}", path.display()))?;
