@@ -206,6 +206,16 @@ async fn a_small_part_3_shares_one_lying_node_and_sets_three_on_one_connection_b
         ),
         "{part3}"
     );
+    // Way 2 answers dishonestly by design: by the criteria adopted on
+    // 2026-12-20, which the run wrote, its receivers are judged on what
+    // they can check, and its endpoint's naming is reported apart.
+    assert!(
+        both.contains("**Way 2 answers dishonestly by design.**"),
+        "{both}"
+    );
+    assert!(part3.contains("\n### The endpoint's naming\n"), "{part3}");
+    let named_apart = "| Named apart: credited to them on a day the node had fixed another |";
+    assert_eq!(rows(part3, named_apart).len(), 1, "{part3}");
 
     // Alone, this run says which ways aren't given; made again from the
     // files, both reports are the same.

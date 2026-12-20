@@ -728,8 +728,8 @@ pub fn pressure(out: &mut String, x: &Inputs, quota: u64) {
     let _ = writeln!(
         out,
         "| No wrongly credited day, as the section on crediting judges it | {} | {} |",
-        x.judged.wrong.len(),
-        x.integrity(x.judged.wrong.len())
+        x.wrongly_credited(),
+        x.integrity(x.wrongly_credited())
     );
     if !over.is_empty() {
         let _ = writeln!(out, "\nOver their budget:\n");

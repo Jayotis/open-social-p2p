@@ -493,6 +493,7 @@ mod tests {
             endpoint: key(101).to_string(),
             cause: judge::Cause::Unbound,
             at_ms: 9 * DAY_MS,
+            apart: false,
         });
         assert_eq!(tally(&j, 1, &me).credited, 2);
     }
