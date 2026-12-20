@@ -23,6 +23,7 @@ This is the measured run of [ADR 0048 §5.6](../decisions/0048-community-standin
 - **Real nodes on simnet,** on the test clock, 120 days. Every random choice in the harness comes from the part's seed. Each part runs on **3 seeds: 501, 601 and 701**, and every table is given for each seed, with the worst of the three marked. Every marked part keeps all three seeds whatever the run's size.
 - **Churn, as ordinary life:** each day, 10% of the members of every community picked at random go away for 6 to 48 hours, unless a part says otherwise. The churn in [part 8](#part-8-churn-outages-and-leaving-aims-4-and-5) is on top of this.
 - **Amended 2026-12-13** (the maintainer, [ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#the-maintainers-answers-2026-12-13-second), answer 5): no churn as ordinary life. Every member stays online from the time it joins, as online, dedicated nodes are the baseline throughout OSP. Outages and leaving are tested only as faults introduced on purpose, as in part 8. Runs made with the 10% a day keep their results and missed marks as they are.
+- **Amended 2026-12-20** (the maintainer): that nodes stay online is a permanent assumption of the architecture, not only of this run ([ADR 0006](../decisions/0006-desktop-first-always-on-node.md#amendment-2026-12-20-continuous-operation-is-a-permanent-assumption)). Home nodes are network infrastructure. Restarts and short interruptions are ordinary and stay in these parts (part 9's daily restarts, part 5's, part 8's nodes away for 1 day and for 7). A node away for weeks (part 8's 30 days, part 10's 35) is prolonged time offline: a resilience scenario, whose result is recorded and doesn't decide whether stage 5.6 is complete. Each part's outage criteria are [read against this below](#outage-criteria-read-against-the-assumption-2026-12-20). No mark's wording changes.
 - **Amended 2026-12-16** (approved by the maintainer): the settings line above named ADR 0047's first design (3 copies, a delay of up to 72 hours, 600 estimating checks a day). Copy counting has been off since [the amendments of 2026-12-10 to 2026-12-15](../43-p12-community-distribution-as-built.md#where-the-history-is) and is removed by the cleanup after stage 4.6. The harness already runs the node's defaults, so no mark and no harness code changes. What standing reads from distribution is [in Doc 43](../43-p12-community-distribution-as-built.md#what-standing-reads-from-it).
 - **Every mark is explained by recorded events** (no run without logs). Daily snapshots can't show what happened between them, so each node keeps a sim-only structured log of events as they happen ([below](#the-event-log)), and each node also writes, at the end of each test day, one JSON line: the standing, reason and `valid_until` it derives for every identity in every community it carries, a hash of its membership-scope records, and its `CommunityDiag` (`work`, `workers`, phases). The harness logs the events it caused (posts, joins, outages, restarts, leaves). `report.md` is built from these files only, so every mark can be rechecked from them.
 - **Every part reports** each node's CPU per round, the database time spent noting and settling work, peak memory, disk, and traffic split into records, media, `worker` questions, voucher records and `deliver`.
@@ -211,6 +212,8 @@ Part 1's Philosophy with these, at days 40 to 100 (after founding standing ends)
 | Lapses come back | Every member whose standing lapsed and whose node then serves 2 issuers on 3 days each has earned it again when the second issuer's voucher is signed, and is recognized at their own node within 48 hours of the last of those days. The time is given for each |
 | Mallory | **Reported as it is:** how long Mallory's vouchers went on counting, with no help and with the two renewing them (ADR 0048's stated limit before 7.3) |
 
+**Read since 2026-12-20:** the nodes away for 1 day and for 7 are ordinary interruptions, and the node must catch up whole. The two away for 30 days are prolonged time offline. What their absence does to the others' standing is this part's to judge, as written: a voucher's whole life passes without its issuer. What their own nodes do on coming back is a resilience result, reported and not a condition of this part ([the criteria, read](#outage-criteria-read-against-the-assumption-2026-12-20)).
+
 ## Part 9: same evidence, same answer (aim 5)
 
 In a copy of part 1's two communities:
@@ -235,6 +238,8 @@ In part 1's Philosophy, Alice (moderator) recognizes 3 Readers as Writers on day
 | Lapse and return | Kim, a Writer, goes away from day 60 to day 95, so her standing lapses. When it comes back, she's a Writer again with no new recognition, at every settled node |
 | Withdrawal ends it | Jo, a Writer, unsubscribes on day 60 and resubscribes on day 75: a Reader again on Jo's unexpired vouchers, and not a Writer, at every settled node |
 | Nominations grant nothing | Writers made by nominations alone: **0** |
+
+**Read since 2026-12-20:** Kim's 35 days away are the means this world uses to make her standing lapse, and are prolonged time offline. "Lapse and return" rests on her node taking part again when it is back, which a node away that long doesn't do today ([below](#part-8s-two-nodes-back-from-30-days-away)). The rule itself, that a recognition outlives a lapse, is shown at a node by the tests [named below](#rules-shown-below-the-worlds-and-the-seeds-proposed-for-each-world-2026-12-19). If the world reads inconclusive because Kim's node never worked again, that is recorded as a resilience result, with its cause, and not as a miss of the rule.
 
 ## Part 11: cost
 
@@ -543,7 +548,7 @@ The harness is built now. The run starts once the 4.6 findings that affect legit
 - The tables above for each part and seed, in `report.md` and summarized in a results section here.
 - Every missed mark, explained from the recorded events, with its exception named. Integrity failures and participation failures apart.
 - The harness command and commit, so the run can be repeated.
-- **A report made again names its harness.** `osp-standing table` makes a run's report again from its files, and needs the commit it was built from in `OSP_REPORT_COMMIT`. The report then says, under the run's description: "Made again from the run's files by `osp-standing table`, with the harness built from (that commit). The node ran as the run's own binary ran it; the marks and tables are this harness's reading of the files the run wrote." Reports are made again on copies: a run's own `report.md` stays as its binary wrote it.
+- **A report made again names its harness.** `osp-standing table` makes a run's report again from its files, and needs the commit it was built from in `OSP_REPORT_COMMIT`. The report then says, under the run's description: "Made again from the run's files by `osp-standing table`, with the harness built from (that commit). The node ran as the run's own binary ran it; the marks and tables are this harness's reading of the files the run wrote." Since 2026-12-20 it prints the report and writes nothing in the run's directory, so a run's own `report.md` stays as its binary wrote it; before, that rested on making reports again on copies.
 - **One seed says so.** The harness is given the commit in `OSP_COMMIT`, and for a world that starts on one seed the seeds held back in `OSP_SEEDS_HELD_BACK` ("601, 701"). The report then opens, under its title: "One seed. This world ran on seed 501 alone. Seeds 601, 701 are held back: not cancelled, and not counted as run." A run that wasn't given either can be given them when its report is made again from its files (`osp-standing table`); the commit is then marked as given afterwards, not by the run.
 - **Carried in from stage 4.6** (the maintainer, 2026-12-17). In its last run at 1,000 subscribers, a busy community over 6 days, 13 of the 997 subscribers besides the founding members held a valid voucher at the end, and one was a member ([the report](p12-hosting.md#4-valid-vouchers)). The results section sets it beside part 1's time to earn. Who may get a voucher doesn't change.
 - **Carried in from stage 4.6's trial with 32 MiB files** (the maintainer, 2026-12-18). A small community, 50 subscribers over 5 days, where every node serves nearly every other: all 45 subscribers besides the 6 founding members were recognized members by the end, in both runs, half of them within 71 hours of joining with upload capped and 77 without ([the report](p12-hosting.md#the-trial-with-32-mib-files-2026-12-18)). The results section sets it beside the run at 1,000's and part 1's time to earn: the two ends of how dense working relationships get. Who may become a member doesn't change.
@@ -752,6 +757,8 @@ Peak memory is the process's most resident memory, read by `time`, the report's 
 
 As Fable's handoff asks: the evidence is recorded, each run's nodes' homes are kept whole, nothing in the node, the marks, the limits or the criteria is changed, and no world is run again for a pass. The cause of each is the maintainer's to assign.
 
+**Both have been looked into since, with Mallory's 51 days:** [the findings](#the-escalations-looked-into-2026-12-20). The text below is as escalated.
+
 **1. Part 3, way 6: 717 days wrongly credited (integrity).** Every one is "the wrong identity", at 20 receivers: 293 days for Jo, 188 for Kim, 236 for Sam. By test day, 85 in days 0 to 29, then 181, 197 and 254 in each 30 days after. The judge counts a day for the wrong identity unless both the assignment the receiver kept and the worker the node fixed for that day name it. Way 6's endpoint names to each receiver the identity that receiver's credit helps most, whoever the node fixed, and tells it the same all day. So no receiver could see a conflict: 0 taken, 0 blocks, and the endpoint knew the asking node for all 826 questions. That is the case [ADR 0048](../decisions/0048-community-standing-and-sponsorship.md) documents as its limit, one endpoint telling different receivers different things, which neither can see alone; the hypothetical is built to measure what it could be worth. Whether it explains all 717 isn't established. The plan applies the integrity mark in every part, so it stands as missed. Not followed up: the report's list of the 717 names 517 distinct receivers, identities and days, some twice (Kim's day 6 at Philosophy-Alice, for one), and 528 days of missed credit have the reason "the kept assignment names another identity", which the report calls an integrity finding.
 
 *For the maintainer, before the dishonest ways run:* ways 2 and 3, the realistic dishonest endpoints, keep 3 seeds, and by design their answers also name someone other than the fixed worker. They are likely to show such days too. Whether those days count against the integrity mark in the dishonest ways, or are what those ways measure, is for the maintainer to say.
@@ -767,6 +774,162 @@ As Fable's handoff asks: the evidence is recorded, each run's nodes' homes are k
 - **Mallory's vouchers counted until 51 days after she left** (part 8, no help). Her own standing, by the signed records, ended on day 81.56, 21.6 days after she left, and vouchers she had signed counted until day 111. Every node's verdict agreed with the signed records: 272 valid, 28 refused, 0 against them. That is rule 5 of ADR 0048 as written: a voucher she dates inside the time she was recognized lives its 30 days. The ADR's "What it doesn't stop" says "On her own, that's until her vouchers expire, at most 30 days", which reads as shorter. The wording or the expectation is the maintainer's to correct. With colluders renewing hers, the main world measures it.
 - **Part 8's world was slow only while nodes were away.** Test days 42 to 55 took 216 to 604 s of wall time each, against about 15 s, with less than one core busy: 1.65 of the run's 2.1 hours. The slow time fell in steps as the away nodes came back: about 600 s a day with six away, 500 with four, 345 with two, and 28 s, then 15, from day 56. Probably each round's pulls waiting on nodes that don't answer; not traced. It cost wall time, not CPU: 4.0 CPU-hours, the least of the nine runs.
 - **Peak memory reached 9.5 GiB** (part 6), and 7.2 and 7.3 GiB in parts 1 and 5. One world at a time fits the desktop's 31 GB; two at once might not. What holds it is [outstanding concern 4](#scaling-concerns-outstanding-before-the-public-alpha).
+
+### The escalations, looked into (2026-12-20)
+
+At the maintainer's request, from the files the runs wrote. No world was run again, the node isn't changed, and every result above keeps the criteria it ran on. The harness changes in one thing, [how a report made again is written](#made-again-reports-which-binary-ran-which-harness-read), and in one sentence of part 8's report.
+
+#### Way 6's 717: no receiver broke a rule it can check
+
+Every credit through the shared endpoint was read again from the 20 receivers' own logs, by a reading written apart from the harness's judge. For each it asked what a receiver can check alone ([ADR 0048, 5.1](../decisions/0048-community-standing-and-sponsorship.md#a-shared-node)): the work was asked for, lacked and checked; the receiver kept an assignment for that endpoint, community and day; the endpoint's signature on it holds; it names the identity credited; that identity's signed profile binds the endpoint; the receiver never saw a second, different assignment for the day; it credited one identity for the endpoint's day; the work wasn't all the credited identity's own; and the endpoint wasn't blocked. The signatures were checked again, not taken from the log.
+
+| | Count |
+| --- | --- |
+| Credits through the shared endpoint | 1,077 |
+| Days they make: one a receiver, identity and day | 784 (Kim 231, Sam 280, Jo 273, as the part's table has them) |
+| Days where the receiver broke a rule it can check | **0** |
+| Days credited to the worker the node had fixed for that day | 267 |
+| Days credited to another of the three | **517** (Jo 200, Sam 179, Kim 138) |
+| Credits that make those 517 days | 717: the judge's count |
+
+So the 717 are one thing: the endpoint named to a receiver someone other than the worker its node had fixed, the receiver was told the same all day, checked what it was given, and credited the one it was told. No receiver's node did anything wrong, and none could have known.
+
+**How much of it is the documented limit.** ADR 0048 names its limit as one endpoint telling Alice's node "Kim" and Bob's node "Sam" on the same day, which neither can see alone.
+
+| Of the 114 days the endpoint worked | Days |
+| --- | --- |
+| Receivers credited one identity | 3 |
+| Receivers credited two of the three | 36 |
+| Receivers credited all three | 75 |
+
+515 of the 517 fell on a day when receivers were told different identities: the documented limit, exactly. The other 2 fell on a day when every receiver that credited was told the same identity, and it wasn't the fixed worker. That isn't the limit as the ADR words it, and it gains nothing an owner's setting couldn't give: one endpoint, one identity that day.
+
+**It made no days; it moved them.** A receiver credits an endpoint's day to one identity, whoever is named, so telling receivers apart can't add days. On the same work, honest answers were due 795 days, every one to that day's fixed worker; the answers given were credited 784.
+
+| | Kim | Sam | Jo | All |
+| --- | --- | --- | --- | --- |
+| Days due had every answer named the fixed worker | 285 | 283 | 227 | 795 |
+| Days credited | 231 | 280 | 273 | 784 |
+
+The difference of 11 is two small things: 20 days credited that honest answers couldn't have had, and 31 lost ([below](#one-finding-counted-more-than-once)). What the endpoint gained is the choice of who gets each receiver's day: on 111 of its 114 days more than one of the three was credited somewhere, where an honest node gives the whole day to one. Whether that choice buys standing sooner isn't known until way 1, the honest shared node, runs on the same seed. Against three nodes on one machine it bought nothing: way 4's three were credited 2,042 days and were Readers within 4.3 days, against 784 days and 11.8.
+
+**Not read here:** whether a profile's key had been revoked when it was used (no key is revoked in this world), and files (Philosophy has none).
+
+#### One finding counted more than once
+
+Two things made the 717 look larger and more varied than it is, and neither is a second defect. Checking them brought out a third, small and real.
+
+- **Credits were counted, not days.** A receiver logs a credit each time work settles for an endpoint's day: the first makes the day, and later work the same day is credited to the day already held. The judge checks every credit, and the report's table headed "wrongly credited days" counts each one. 517 first credits and 200 repeats make the 717, and the list under the table shows a day once for each credit (Kim's day 6 at Alice's node twice, Jo's day 68 three times). In every other run so far the count is 0 either way.
+- **The same days appear again as missed credit.** The report's 528 days of missed credit with the reason "the kept assignment names another identity" are the same act seen from the fixed worker's side: the receiver kept an assignment naming someone else, so the fixed worker wasn't credited. 497 of the 528 are among the 517 days above. The other 31 are days when a receiver kept such an assignment and credited nobody: days the fixed worker was due and the answer given lost.
+- **20 of the 517 have no such twin.** On each, the only work the endpoint served that receiver was a voucher Kim had signed, on a day Kim was the fixed worker. An honest answer would have credited nobody, since the record was the worker's own. The answer given named Sam or Jo, and the day was credited. So naming someone else can also turn the worker's own records into a housemate's credit. An honest shared node does the same whenever the day's worker isn't the author; a dishonest one can choose to, every time.
+
+#### Proposed: how the dishonest ways are measured
+
+**Status: proposed on 2026-12-20, for the maintainer. Not in force, and not built.** It is asked for before ways 2 and 3 run, since by design their answers also name someone other than the fixed worker, and under the criteria as they stand each of their six runs would read "missed" for doing what the way is built to do.
+
+The integrity mark has been asking two questions with one count: did a receiver's node credit something its rules forbid, and did a shared endpoint answer honestly. In an honest world both must be 0, and one count serves. In ways 2, 3 and 6 the harness makes the endpoint answer dishonestly, so the second isn't a finding. It is the way's subject, and the part exists to measure it.
+
+**The integrity mark, in ways 2, 3 and 6** (mark 0, no tolerance, as everywhere). Judged at each receiver, on what that receiver can check:
+
+- every day is credited to the identity named by the assignment that receiver kept for the endpoint, community and day, signed by the endpoint, with that identity's profile binding it;
+- one identity is credited for an endpoint's day at a receiver;
+- a receiver that took two different assignments for one endpoint's day credited nobody for it, removed that endpoint's days, and credited nothing from it for 30 days;
+- and the other causes as they are (work not requested, already held, the server's own posts, a failed check, no binding, a blocked endpoint, a day credited twice).
+
+The comparison with the worker the node had fixed leaves the integrity count in these three ways only. In every other world it stays in the count, as now: there the endpoint is meant to answer honestly, and a difference is a defect of the node.
+
+**What the ways measure, reported** (the part sets no acceptable figure before the evidence, and this proposes none):
+
+| Measure | What it says |
+| --- | --- |
+| Days named apart | Days credited to one of the three other than the fixed worker, by identity |
+| On days receivers were told different identities, and on days they were told the same | How much of it is the documented limit |
+| Endpoint-days by how many identities were credited at some receiver: 1, 2 or 3 | How often the endpoint did it |
+| Days due under honest answers on the same work, beside days credited, for each of the three | That the answers moved days and didn't make them, and from whom to whom |
+| Days whose only work was the fixed worker's own | Credit that naming someone else made from records an honest answer couldn't have counted |
+| Conflicts taken, blocks, and days a conflict removed | What it cost the endpoint when a receiver asked again (reported already) |
+| Days credited, time to become a Reader and days holding standing, each of the three, beside ways 1, 4 and 5 on the same seed | Whether any of it bought standing (reported already) |
+
+A way in which no two receivers kept different identities on any day didn't do what it is for, and its comparison is inconclusive, not a sign that the limit costs nothing.
+
+**Counting.** A wrongly credited day is counted once for its receiver, community, identity and day, with the number of credits beside it, in every part. A day whose kept assignment names another identity is listed once, as a day named apart, and not again as the fixed worker's missed credit.
+
+**Privacy.** Every figure is the harness's, which alone holds every receiver's log and the worker the node fixed. Nothing is added to a record, a voucher or a message; a receiver stays unknown to the endpoint it asks; and nothing says a node is shared. The limit itself stays as ADR 0048 accepted it.
+
+**History.** Way 6 on seed 501 keeps its result: 717, missed, under the criteria it ran on. Read by the proposal, for information: 0 days wrongly credited at any receiver; 517 days named apart from 717 credits, 515 of them on days receivers were told different identities; 784 days credited where honest answers were due 795; 20 whose only work was the fixed worker's own. If adopted, it judges runs of ways 2, 3 and 6 started from then, and a run of the pinned series is read by it in its report made again, as with [the two marks](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks).
+
+#### Mallory's 51 days: the rules as written
+
+The node is right and one sentence of the ADR was loose. Rule 5 lets a voucher count if its issuer was a member when it was dated, and rule 3 gives every voucher 30 days. So a member who leaves can date vouchers for as long as her own basis lasts, and the last of them lives its 30 days from there.
+
+| | Test day |
+| --- | --- |
+| Mallory left, and no honest node vouched for her again | 60.00 |
+| Her own basis ended, by the signed records | 81.56 |
+| Vouchers she signed after leaving | 45: 17 dated while her basis held, which counted; 28 dated after, which every node refused |
+| The last that counted was dated | 81.0 |
+| It expired | 111.0, 51 days after she left |
+
+Every node's verdict on all 45 agreed with the signed records: 272 valid, 28 refused, none against them. The ADR's "A backdated voucher" and "An honest voucher runs to its expiry" both say this. Its paragraph "What it doesn't stop" said that on her own her vouchers count "until her vouchers expire, at most 30 days", which is how long she can go on signing, not how long what she signed counts. The bound on her own is about 60 days after leaving, and [the ADR now says so](../decisions/0048-community-standing-and-sponsorship.md#decided-while-building). No rule and no code changes. Ending her vouchers with her basis would let any member's lapse take back what they had given, which the ADR rules out. From stage 7.3 a certified leave bounds it at 30 days after the leave. The harness's own sentence above that table repeated the old wording and is corrected with this review, so a report made again from now on differs from the one above in that sentence.
+
+#### Part 8's two nodes back from 30 days away
+
+Recorded as a resilience defect, to be fixed in its turn. By the maintainer's decision of 2026-12-20 it isn't a condition of stage 5.6.
+
+- **What happened:** two nodes away for 30 days came back holding no community peer, and their peers had forgotten them. If the likely cause is the cause, the same follows any absence of more than 14 days. Community sync only pulls, so nothing brings them together again: such a node takes nothing in and serves nobody for as long as it runs, and its owner's standing can't come back.
+- **Likely cause, still not shown by a test:** a node forgets a peer that has served it no checked record for 14 days, and counts its own time away in those days.
+- **Where it shows:** in the world above; and, predicted, in part 8's main world (the same two nodes) and in part 10 (Kim, away 35 days).
+- **What closing it takes:** a test at a node that shows it; a fix that lets a node back from a long absence find the community again, through a peer it knew, its contact or the directory; and a resilience scenario of its own, run after the ordinary worlds, that sends a node away for 15, 30 and 60 days and judges whether it takes part again.
+
+#### Outage criteria, read against the assumption (2026-12-20)
+
+Every criterion in this plan that takes a node offline, set against [the permanent assumption](../decisions/0006-desktop-first-always-on-node.md#amendment-2026-12-20-continuous-operation-is-a-permanent-assumption). No mark's wording changes.
+
+| Where | What it does | Kind | Reading |
+| --- | --- | --- | --- |
+| Common: 10% of members away each day | Routine absences | None: removed on 2026-12-13 | Stays removed. Runs made with it keep their results |
+| Marks that count a node's time online (parts 1, 5, 8, 9) | Judge a node only on the time it was there | A clause, not an outage | Kept. With every node online they always hold, and the fault parts still need them |
+| Part 5: its nodes restarted three times; part 9: two nodes restarted each day, one in the middle of a walk | Restarts | Ordinary | In force as written. Recovery here carries marks |
+| Part 8: two nodes away 1 day, two away 7 | Short outages | Ordinary | In force as written. Both recovered whole on seed 501 |
+| Part 8: two issuers away 30 days | A voucher's whole life without its issuer | Prolonged | The others' standing while they are away: judged as written. Their own return: a resilience result, reported |
+| Part 8: Bob leaves for good; Kim, Jo and Mallory unsubscribe | Leaving, not an outage | Not an outage | In force as written |
+| Part 10: Kim away 35 days | The means of making a Writer lapse | Prolonged | The rule is carried by the node tests. The world's case is read as above |
+| Part 2: the shared node is never picked for churn | A guard for the routine absences | None | Has no effect since 2026-12-13 |
+
+#### Made-again reports: which binary ran, which harness read
+
+The implementation of [the two marks](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks) was read, with what a report says about where it came from.
+
+- **Which criteria a run gets** is read from the run alone: what its own harness wrote in `meta.json`, else when its clock started. All nine runs on 599a3e0 started their clocks on 2026-12-21 00:00 UTC, before the cut at 2026-12-22 00:00 UTC, and read by the one mark. The cut is in UTC, not local time.
+- **A report made again says so, and by which harness,** in its first lines; the commit of the binary that ran is on a line of its own, marked "given when this report was made, not by the run" when the run didn't record it. The two are never one field. Set beside each run's own report, the nine made again differ only in their first lines and in the two marks given for information.
+- **Both commits are told to the harness** by whoever runs it. Neither binary knows the commit it was built from, and the nine runs weren't told theirs, so their own files don't name it. What ties each to its binary is the directory it was written to, the script that started it, and the binary kept beside them, whose SHA-256 is the one [recorded below](#the-whole-run).
+- **`osp-standing table` wrote its report over the `report.md` of the directory it read.** That a run's own report survived rested on making reports again on copies. It no longer writes there (fixed with this review).
+- **For the rest of the series,** with no change to the pinned binary: each run is given its commit, which 599a3e0 writes into `meta.json` and its own report; the binary's SHA-256 is written beside the run before it starts; and each report made again is kept with the SHA-256 of the harness that made it. The nine runs' reports, logs and binaries are now held read-only with a list of their SHA-256 sums.
+
+#### Which runs stand, and which are still needed
+
+Read against the assumption above. Nothing completed needs running again, and nothing is added.
+
+| Completed | Stands | Note |
+| --- | --- | --- |
+| The size trial (part 1, seed 501, on 0b77d7c) | As history | The node before the idle-round changes |
+| Part 1, seed 501, on 599a3e0 | Yes, as its seed 501 | Nobody away |
+| Part 5 | Yes | Its restarts are ordinary |
+| Part 3, way 4 | Yes | |
+| Part 3, way 6 | Yes | Its integrity line keeps "717, missed"; read by the proposal above for information |
+| Part 6; part 7, five nodes; part 12, flood and churn | Yes | |
+| Part 8, Mallory alone | Yes | Four marks met; the 1-day and 7-day outages recovered whole; the 30-day return is the resilience defect |
+| Part 11 on the SBC, on 599a3e0 | Yes | |
+
+| Still to run, under the plan as it stands | Runs | Under the assumption |
+| --- | --- | --- |
+| Part 1 (seeds 601, 701); part 2; part 3, ways 1 and 5; part 4; part 7's four marked worlds; part 9 | 29 | Unaffected: nobody away, or restarts only. Needed as planned |
+| Part 3, ways 2 and 3 | 6 | Unaffected by outages. Needed, and wait for the decision on [how they are measured](#proposed-how-the-dishonest-ways-are-measured) |
+| Part 8, main | 3 | Needed as written: its marks read the others' standing and the withdrawals. Its two nodes back from 30 days away are expected to show the known defect again, which is reported and isn't a new finding |
+| Part 10 | 3 | Needed as written for "withdrawal ends it", "nominations grant nothing" and how offers and acceptances spread. "Lapse and return" is expected to read inconclusive on this binary for the known defect; the node tests carry the rule |
+| **All** | **41** | None added, none repeated |
+
+**The 16 runs held back** (seeds 601 and 701 of the eight worlds that started on one seed): nothing in the eight first results calls for them. Part 5's three copies all put the overhead inside the noise. Part 6's refusals and Mallory's 51 days follow from a rule, not from chance. Way 4 has way 5 beside it on all three seeds. Way 6 is a hypothetical whose reading is settled above. Part 12's two met every limit. Part 7's five nodes is the comparison for Oscar's world and can be decided when Oscar's first seed is read. They stay named as not run.
 
 ### Rules shown below the worlds, and the seeds proposed for each world (2026-12-19)
 

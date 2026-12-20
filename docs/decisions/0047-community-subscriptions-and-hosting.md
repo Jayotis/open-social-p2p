@@ -384,7 +384,7 @@ Item 8 changes. A fetch offers the nodes of the file's authors after every other
 
 ### Part 3: worlds without routine outages
 
-Every ordinary world (part 1's, part 8's small worlds and any new one) keeps every node online from the time it joins. So does the standing simulator's ([ADR 0048](0048-community-standing-and-sponsorship.md) §5.6), which sent 10% of each community's members away a day (answer 5): online, dedicated nodes are the baseline throughout OSP. The marks keep their clauses for nodes away, which only the fault scenarios use now. The earlier worlds' results and missed marks stay as they ran.
+Every ordinary world (part 1's, part 8's small worlds and any new one) keeps every node online from the time it joins. So does the standing simulator's ([ADR 0048](0048-community-standing-and-sponsorship.md) §5.6), which sent 10% of each community's members away a day (answer 5): online, dedicated nodes are the baseline throughout OSP. The marks keep their clauses for nodes away, which only the fault scenarios use now. The earlier worlds' results and missed marks stay as they ran. Made a permanent assumption for every stage on 2026-12-20 ([ADR 0006](0006-desktop-first-always-on-node.md#amendment-2026-12-20-continuous-operation-is-a-permanent-assumption)).
 
 ### Part 4: recovery sooner, a variant (peer recovery)
 

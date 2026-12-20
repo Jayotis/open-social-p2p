@@ -11,6 +11,8 @@
 
 The maintainer's note on liveness (2026-11-29): a node exists to work while its owner is away, at work, asleep or on holiday, so it's always on, working in the background for its standing. Stage 7 still measures how quorum behaves when nodes fail.
 
+Made a permanent assumption on 2026-12-20 ([ADR 0006](decisions/0006-desktop-first-always-on-node.md#amendment-2026-12-20-continuous-operation-is-a-permanent-assumption)): home nodes are network infrastructure that stays online continuously. Every stage below designs for that, and its measured run keeps every node online from the time it joins. Recovery from power failures, network interruptions and restarts stays in each stage's tests. Nodes offline for weeks are tested apart, as resilience, and what such a test finds doesn't decide whether a stage is complete. Where a stage below names nodes offline (the author, the moderators, the administrators), that is a fault introduced on purpose in a scenario of its own.
+
 ## How each stage runs
 
 - **A spec first.** Each stage opens with a short ADR giving the exact records and fields, database tables, node requests, limits and the tests that will show it works. It lists the few choices the stage needs, each with a leaning, and the maintainer accepts it before code starts. Specs are written just before their stage, not all now, because what an earlier stage builds changes what a later one needs.
@@ -48,7 +50,7 @@ All six accepted by the maintainer, 2026-11-29.
 2. **Test-only communities are kept out of release builds by the compiler.** A `community-fixtures` cargo feature lets tests and development nodes start a community without a founding election. Stages 4–6 can then be built before elections exist. Release builds are compiled without the feature, and CI checks that they are. Doc 16 already allows labeled fixtures; this makes "never in production" hold mechanically.
 3. **Test the two big dependencies before building on them.** Semaphore V4 (anonymous proofs) and Malachite (consensus) each get a short trial, with go/no-go marks set below. If either fails, the alternatives come back to the maintainer before any election or certification code is written.
 4. **Use the private viewing endpoint to submit anonymous records.** Ballots, confidence-register entries and member report proofs go out from a fresh relay-only key (ADR 0024). Decision 42 already asks for no identity-bearing envelope, and that endpoint already exists.
-5. **Keep the test matrix bounded.** Doc 41's populations (5 to 10,000), hostile shares (1–50%) and outage levels (10–95%) are a menu for choosing scenarios. Run as a full cross product, they would come to about 150 long runs. Each stage picks the few scenarios that test what it built; the final lifecycle run picks a spread across the menu.
+5. **Keep the test matrix bounded.** Doc 41's populations (5 to 10,000), hostile shares (1–50%) and outage levels (10–95%) are a menu for choosing scenarios. The outage levels are faults for scenarios built to test them, never the ordinary state of a simulated community (2026-12-20). Run as a full cross product, they would come to about 150 long runs. Each stage picks the few scenarios that test what it built; the final lifecycle run picks a spread across the menu.
 6. **Build the core before the public release and the rare paths after it.** The rare paths are listed under [After the core](#after-the-core). They matter years into a community's life, and nothing in the core depends on them. Their specs stay as agreed in Docs 27 and 29.
 
 ## Order of work

@@ -55,7 +55,8 @@ enum Command {
         #[arg(long)]
         ways: Vec<PathBuf>,
     },
-    /// The report again, from the logs a run under `--dir` wrote. Set
+    /// The report again, from the logs a run under `--dir` wrote, printed
+    /// and not written under `--dir`: the run's own `report.md` stays. Set
     /// `OSP_REPORT_COMMIT` to the commit this harness was built from: the
     /// report says it was made again, and by which harness.
     Table {

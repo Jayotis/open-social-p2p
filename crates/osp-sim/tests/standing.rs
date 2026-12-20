@@ -167,6 +167,12 @@ async fn a_small_part_1_keeps_complete_logs() {
     let made = "**Made again** from the run's files by `osp-standing table`, with the harness built from abc1234. The node ran as the run's own binary ran it; the marks and tables are this harness's reading of the files the run wrote.\n\n";
     assert_eq!(again.matches(made).count(), 1, "{again}");
     assert_eq!(again.replacen(made, "", 1), report);
+    // The run's own report stays as it was written: nothing is written
+    // over it.
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("report.md")).unwrap(),
+        report
+    );
 
     // A run whose criteria are the one mark, as every run started before
     // 2026-12-21 is, keeps it, with the two read beside it for information.

@@ -4990,16 +4990,16 @@ pub fn table_ways(dir: &Path, ways: &[PathBuf]) -> Result<String> {
 /// not be the run's own (`osp-standing table`), with `beside` and `ways` as
 /// above: it says so under its first lines, naming `harness`, the commit
 /// the harness was built from, so that a report's marks are never read as
-/// the run's own binary's when they aren't.
+/// the run's own binary's when they aren't. It writes nothing under `dir`:
+/// the run's own `report.md` stays as its binary wrote it, and whoever
+/// asked keeps the text.
 pub fn table_again(
     dir: &Path,
     beside: Option<&Path>,
     ways: &[PathBuf],
     harness: &str,
 ) -> Result<String> {
-    let text = report(dir, beside, ways, Some(harness))?;
-    std::fs::write(dir.join("report.md"), &text)?;
-    Ok(text)
+    report(dir, beside, ways, Some(harness))
 }
 
 /// A run's files, as far as part 6's comparison reads them.
