@@ -2136,4 +2136,156 @@ mod tests {
         // Periods with more than one voucher did come up.
         assert!(shared > 1_000, "{shared}");
     }
+
+    /// Property (part 8 of stage 5.6, as rules): over 3,000 people with
+    /// vouchers, founding standing and a history of leaving and coming
+    /// back made at random, read at 40 moments each.
+    ///
+    /// - **No early ends.** A member told she is one until a time stays one
+    ///   up to it, unless she leaves.
+    /// - **Leavers and rejoiners alike.** While she isn't withdrawn, whether
+    ///   she is a member, and until when, is what it would be had she never
+    ///   left. While she is withdrawn she is no member.
+    /// - **Lapses come back.** Whoever isn't a member and hasn't left is one
+    ///   again with vouchers from two issuers.
+    /// - **The timer is right.** Her standing is the same from any moment
+    ///   up to the next time [`next_change`] names, and for good if it
+    ///   names none.
+    #[test]
+    fn standing_never_ends_early_and_leaving_changes_nothing_else() {
+        let kim = key(KIM).public();
+        let is_member = |s: &Standing| matches!(s.status, Status::Member { .. });
+        let (mut members, mut withdrawn, mut lapsed, mut came_back) = (0, 0, 0, 0);
+        for seed in 1..=3_000 {
+            let mut draw = Draw(seed);
+            let moment = |draw: &mut Draw| draw.below(150 * DAY_MS as u64) as i64;
+            let vouchers: Vec<VoucherFacts> = (0..draw.below(9))
+                .map(|n| VoucherFacts {
+                    id: id(100 + n as u32),
+                    issuer: key(1 + draw.below(5) as u8).public(),
+                    subject: kim,
+                    published_ms: moment(&mut draw),
+                    basis: IssuerBasis::Founding,
+                })
+                .collect();
+            let founding = draw.one_in(3).then(|| {
+                let from = moment(&mut draw);
+                (from, from + FOUNDING_MS)
+            });
+            // Leaving and coming back in turn, at times in order.
+            let mut times: Vec<i64> = (0..draw.below(5)).map(|_| moment(&mut draw)).collect();
+            times.sort_unstable();
+            times.dedup();
+            let chain: Vec<LinkFacts> = times
+                .iter()
+                .enumerate()
+                .map(|(i, at)| {
+                    let (n, before) = (500 + i as u32, i.checked_sub(1).map(|b| 500 + b as u32));
+                    if i % 2 == 0 {
+                        leave(n, *at, before)
+                    } else {
+                        rejoin(n, *at, before.expect("a withdrawal before it"))
+                    }
+                })
+                .collect();
+            let facts = Facts {
+                founding,
+                vouchers: &vouchers,
+                chain: &chain,
+                ..Facts::default()
+            };
+            let never_left = Facts {
+                chain: &[],
+                ..facts.clone()
+            };
+
+            for _ in 0..40 {
+                let t = moment(&mut draw);
+                let now = standing(&kim, t, &facts);
+                let had_she_stayed = standing(&kim, t, &never_left);
+                let left = withdrawn_since(&chain, t);
+
+                // Leavers and rejoiners alike.
+                match left {
+                    Some(since) => {
+                        assert_eq!(now.status, Status::Withdrawn { since }, "seed {seed}, {t}");
+                        assert_eq!(now.level, Level::Visitor, "seed {seed}, {t}");
+                        withdrawn += 1;
+                    }
+                    None => {
+                        assert_eq!(
+                            is_member(&now),
+                            is_member(&had_she_stayed),
+                            "seed {seed}, {t}"
+                        );
+                        if is_member(&now) {
+                            assert_eq!(now.status, had_she_stayed.status, "seed {seed}, {t}");
+                        }
+                    }
+                }
+
+                // No early ends.
+                if let Status::Member { valid_until } = now.status {
+                    assert!(valid_until > t, "seed {seed}, {t}");
+                    let later = t + draw.below((valid_until - t) as u64) as i64;
+                    let leaves_between = chain
+                        .iter()
+                        .any(|l| t < l.published_ms && l.published_ms <= later);
+                    if !leaves_between {
+                        let then = standing(&kim, later, &facts);
+                        assert!(
+                            matches!(then.status, Status::Member { valid_until: until } if until >= valid_until),
+                            "seed {seed}: a member at {t} until {valid_until}, at {later} {then:?}"
+                        );
+                    }
+                    members += 1;
+                }
+
+                // Lapses come back.
+                if left.is_none() && !is_member(&now) {
+                    lapsed += 1;
+                    let mut renewed = vouchers.clone();
+                    for issuer in [6, 7] {
+                        renewed.push(VoucherFacts {
+                            id: id(900 + issuer as u32),
+                            issuer: key(issuer).public(),
+                            subject: kim,
+                            published_ms: t,
+                            basis: IssuerBasis::Founding,
+                        });
+                    }
+                    let again = Facts {
+                        vouchers: &renewed,
+                        ..facts.clone()
+                    };
+                    assert_eq!(
+                        standing(&kim, t, &again).status,
+                        Status::Member {
+                            valid_until: t + VOUCHER_VALID_MS
+                        },
+                        "seed {seed}, {t}"
+                    );
+                    came_back += 1;
+                }
+
+                // The timer.
+                let between = match next_change(t, &facts) {
+                    Some(next) => {
+                        assert!(next > t, "seed {seed}, {t}");
+                        t + draw.below((next - t) as u64) as i64
+                    }
+                    None => t + 400 * DAY_MS,
+                };
+                assert_eq!(
+                    standing(&kim, between, &facts),
+                    now,
+                    "seed {seed}: from {t} to {between}, before the next change"
+                );
+            }
+        }
+        println!(
+            "{members} members, {withdrawn} withdrawn, {lapsed} not members, {came_back} back"
+        );
+        assert!(members > 10_000 && withdrawn > 10_000 && came_back > 10_000);
+    }
 }
