@@ -641,6 +641,46 @@ Jimmy's node then held the last 60 days' vouchers for good, none of them proved,
 - During a newcomer's first 48 online hours, its fill queries read all the community's files.
 
 **What a 120-day world should cost now: an estimate.** From the two ages measured (1.06 s of wall time a node-day in a world's first days, 1.35 s at day 120, and the trial's count of nodes each day), part 1 would take about 1.4 hours and 11 hours of CPU time, against the trial's 5.7 and 50. If the other worlds gain as part 1 does, the 66 runs come to about 2½ to 3 days of the desktop, one world at a time, against 9 to 11. That is arithmetic from short runs, not a measured 120-day world, and no such world has been started.
+### Proposed: the mark on displaced and declined work, as two marks
+
+**Status: proposed on 2026-12-19, for the maintainer's review. Not in force.** The maintainer asked for criteria that separate a limit being enforced from legitimate credit actually being lost. They would apply to runs started after they're accepted. **The size trial's result doesn't change:** 942, missed, under the criteria it ran on.
+
+**Why the present mark can't say much.** It is 0 "while every table is below its bound", and since 2026-12-19 a drop logged at its bound is set apart as inconclusive. But one bound is reached by design whenever a newcomer joins: a node keeps at most 8 author sets for one endpoint's UTC day, and a newcomer catching up takes work from more than 8 authors in a day. So in every world of this plan with a newcomer, on every seed, the mark would read "inconclusive". That tells the reader neither of the two things worth knowing: whether the limits did only what they're for, and whether anyone lost credit they had earned.
+
+**Mark A: a limit turns work away only at its bound** (integrity). Mark: 0. It counts:
+
+- a drop made by a bound (an assignment declined, an item not kept past 8 sets, a waiting endpoint-day pushed out, a row dropped at 1,000 subjects) while the node's log shows that table **below** its bound at that moment;
+- any reading of a table **above** its bound, at a drop, on the hour or at a day's end;
+- author sets kept as "anyone" and sources past 4 a row, exactly as now. No table's bound explains them, and this proposal doesn't move them.
+
+A drop logged at its bound doesn't count against mark A. It is the limit doing what it's for. For each table the report says whether its bound was reached, on how many nodes and from which day. For a table whose bound was never reached the report says "not reached", never "held": nothing was tested there.
+
+**Mark B: no allowed credit is lost to a limit** (participation). Mark: 0 lost. Every drop logged at its bound is followed to its day by the judge, which reads the logs apart from the node ([built in #567](#the-harness)):
+
+| The drop's day, in the judge's reading | Counts as |
+| --- | --- |
+| Credited after all at that receiver, and allowed | Not lost |
+| None due: the rules wouldn't have credited it | Not lost: a correct refusal |
+| Allowed and never credited, or removed by the bound | **Lost.** Listed: worker, receiver, UTC day, table, what was dropped |
+| Unknown | Listed with why |
+
+Mark B is **met** if at least one drop happened and none is lost or unknown, **missed** if any is lost, and **inconclusive** if any is unknown and none is lost, or if no bound was reached at all (nothing to judge). Beside each lost day the report would say whether the worker still reached 3 qualifying days with that receiver in the window, and whether the worker was a member at the window's end: what the loss cost in the end. That reading isn't built yet.
+
+**What stays as it is:** the node, every bound, what is credited, and the reported figures (how close each table came to its bound, the drops by kind and community).
+
+**How the trial would read under these, for information only.** Its logs have no reading of the table at each drop, so mark A couldn't be settled from them: inconclusive for the 942. Mark B: all 942 followed, 942 credited after all, 0 lost. Neither replaces its recorded result.
+
+**For the maintainer to decide:** whether to adopt the two marks; whether "anyone" sets and sources past 4 should stay under a mark of 0 or become reported figures (unchanged here); and whether mark B should be 0 in every world, or reported only in a world built to overfill a table.
+
+### Scaling concerns outstanding before the public alpha
+
+Recorded on 2026-12-19 at the maintainer's request. None blocks stage 5.6's marks. Each is about what a node costs its owner as communities grow and age, and each needs a measurement and a decision before the public alpha. The cost of a round as a node's history grows is tracked apart ([the whole run](#the-whole-run)).
+
+**1. The database is several times the size of what it stores.** Part 11's keeper, for a community of 1,000 members over 120 days, holds 37,280 vouchers of 55 MB signed in a database of 289 MB: 5.3 times. By SQLite's own page counts: the records 76 MB; the table of what each record needs and its two indexes 116 MB for 288,136 pairs, each pair stored three times; the vouchers' verdicts and their indexes 57 MB; the list of live records and its indexes 20 MB. Identifiers are stored as 64 characters of text everywhere. The owner's community budget counts a record at its signed size, so of those 289 MB it counts 55. *What would close it:* a measured redesign of how identifiers and dependencies are stored, on this same generated community, with a migration; and a decision on whether the budget should count what a record really costs on disk.
+
+**2. Writes to flash storage.** The node opens its database in SQLite's write-ahead mode and sets no `synchronous` level, so SQLite's default applies and every commit is flushed to storage. Part 11's run wrote 11.8 GB to the file system to produce its nodes' databases, the larger of them 289 MB. The usual node runs from an SD card or eMMC, where flushes are slow and writes wear the storage. *What would close it:* writes and flushes a day measured on an SBC for an idle node and a busy one; then grouping a round's writes, and a decision on the flush level. That decision needs care: with a lower level, a power cut can lose the last commits, and it has to be shown that losing them can't make a node sign something twice (a voucher for the same period, a sponsorship past its limit). *Measured since (2026-12-19, [idle rounds](#idle-rounds-before-and-after-2026-12-19)):* on a day with almost nothing new, a node of the size trial's world at 120 days made 35 commits a round, 17,000 a day. 15 of the 35 are each pull recording its place in a peer's list, whether or not it moved.
+
+**3. Vouchers in communities where everyone works with everyone.** A member needs 2 valid vouchers. In the size trial's communities of 20 members, a node held 63 vouchers after the first ten days and 1,422 at the end. Part 11's generated community gives each member 3 issuers: 38,600 vouchers for 1,000 members. How the count grows with membership in a community as closely connected as the trial's hasn't been measured past 20 members. If each member can be vouched for by every other, it grows with the square of the membership, and with it the storage in concern 1 and the time to walk. *What would close it:* generated communities of 100, 250 and 1,000 closely connected members (minutes each, not a measured world), reporting vouchers held, their bytes and the time to walk them; then, if the growth is what it looks like, a proposal for the maintainer. No rule of standing changes because of this record.
 
 ### The whole run
 
