@@ -642,13 +642,23 @@ fn naming(out: &mut String, x: &Inputs, community: &str, level: &str) {
     }
     let credited_days: BTreeSet<(usize, i64)> = credited.iter().map(|(r, _, d)| (*r, *d)).collect();
     let mut due: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut lost, mut own_only) = (0usize, 0usize);
+    // Of the days due and credited to nobody, those whose receiver kept an
+    // assignment naming another of the three: the naming's, where the rest
+    // are missed credit like any other.
+    let (mut lost, mut lost_named, mut own_only) = (0usize, 0usize, 0usize);
     for (key, (worker, others)) in &work {
         let was = credited_days.contains(key);
         if *others {
             *due.entry(worker.clone()).or_default() += 1;
             if !was {
                 lost += 1;
+                let kept = x
+                    .judged
+                    .kept
+                    .get(&(key.0, id.clone(), endpoint.to_string(), key.1));
+                if kept.is_some_and(|named| named != worker) {
+                    lost_named += 1;
+                }
             }
         } else if was {
             own_only += 1;
@@ -754,7 +764,7 @@ fn naming(out: &mut String, x: &Inputs, community: &str, level: &str) {
     );
     let _ = writeln!(
         out,
-        "- Due under honest answers and credited to nobody: {lost} days."
+        "- Due under honest answers and credited to nobody: {lost} days. On {lost_named} of them the receiver kept an assignment naming another of the three; any others are missed credit, in the section on crediting."
     );
     let _ = writeln!(
         out,

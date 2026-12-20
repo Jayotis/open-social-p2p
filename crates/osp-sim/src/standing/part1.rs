@@ -5878,16 +5878,35 @@ fn crediting(
             "The {left_out} days missed at an endpoint the harness left unbound are part 6's, counted there and not listed here.\n"
         );
     }
-    let sides = j.missed.iter().filter(|m| named_side(m)).count();
-    if sides > 0 && judge::dishonest(meta) {
+    // The fixed worker's days missed where the receiver kept an assignment
+    // naming another of the three: those it credited that one (a day named
+    // apart, seen from the fixed worker's side), and those it credited
+    // nobody.
+    let sides: Vec<&judge::Missed> = j.missed.iter().filter(|m| named_side(m)).collect();
+    if !sides.is_empty() && judge::dishonest(meta) {
+        let twins = sides
+            .iter()
+            .filter(|m| {
+                let media = m.server.map(|s| nodes[s].media.as_str());
+                j.named_apart.iter().any(|n| {
+                    n.receiver == m.receiver
+                        && n.community == m.community
+                        && Some(n.endpoint.as_str()) == media
+                        && n.day == m.day
+                })
+            })
+            .count();
+        let nobody = sides.len() - twins;
         let _ = match fixed {
             judge::FixedWorker::Measured => writeln!(
                 out,
-                "{sides} days are the days named apart seen from the side of the worker the shared node had fixed: the receiver kept an assignment naming another of the three. They are listed once, in part 3's section, and not here.\n"
+                "{} days the worker the shared node had fixed missed aren't listed here: each receiver kept an assignment naming another of the three. On {twins} it credited that one, the days named apart seen from the fixed worker's side; on {nobody} it credited nobody. Both are counted once, in part 3's section.\n",
+                sides.len()
             ),
             judge::FixedWorker::InIntegrity => writeln!(
                 out,
-                "By the criteria adopted on 2026-12-20, for information: {sides} of these days are the days named apart seen from the side of the worker the shared node had fixed, where the receiver kept an assignment naming another of the three. They would be listed once, in part 3's section, and not here.\n"
+                "By the criteria adopted on 2026-12-20, for information: on {} of these days the receiver kept an assignment naming another of the three than the worker the shared node had fixed. On {twins} it credited that one, the days named apart seen from the fixed worker's side; on {nobody} it credited nobody. Both would be counted once, in part 3's section, and not here.\n",
+                sides.len()
             ),
         };
     }
