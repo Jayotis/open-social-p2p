@@ -1277,7 +1277,27 @@ pub struct Meta {
     pub t0_ms: i64,
     /// The commit the run was built from, if `OSP_COMMIT` said.
     pub commit: Option<String>,
+    /// The world's other seeds, held back and not run, if
+    /// `OSP_SEEDS_HELD_BACK` said (as "601, 701"): the report then opens
+    /// by saying it is one seed.
+    #[serde(default)]
+    pub held_back: Option<String>,
     pub wall_secs: u64,
+}
+
+/// What a report of one seed opens with when the world's other seeds are
+/// held back, so that nobody reads one seed as the world's three.
+fn one_seed(seed: u64, held: &str) -> String {
+    format!(
+        "**One seed.** This world ran on seed {seed} alone. Seeds {held} are held back: not cancelled, and not counted as run.\n"
+    )
+}
+
+/// `report` with `line` as a paragraph of its own under the title.
+fn after_title(mut report: String, line: &str) -> String {
+    let at = report.find('\n').map_or(report.len(), |i| i + 1);
+    report.insert_str(at, &format!("\n{line}"));
+    report
 }
 
 /// What sets a node's settings apart from the world's.
@@ -4926,6 +4946,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         copy_days: s.copy_days,
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
+        held_back: std::env::var("OSP_SEEDS_HELD_BACK").ok(),
         wall_secs: started.elapsed().as_secs(),
     };
     std::fs::write(
@@ -5204,6 +5225,21 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
     } else {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
     }
+    // A run that wasn't told is told when its report is made again.
+    let held = meta
+        .held_back
+        .clone()
+        .or_else(|| std::env::var("OSP_SEEDS_HELD_BACK").ok());
+    if let Some(held) = held {
+        out = after_title(out, &one_seed(meta.seed, &held));
+    }
+    let commit = match (&meta.commit, std::env::var("OSP_COMMIT").ok()) {
+        (Some(commit), _) => commit.clone(),
+        (None, Some(commit)) => {
+            format!("{commit} (given when this report was made, not by the run)")
+        }
+        (None, None) => "not given (set `OSP_COMMIT`)".into(),
+    };
     // The world's communities, in part 1's order.
     let loads: Vec<Load> = LOADS
         .into_iter()
@@ -5218,9 +5254,7 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         meta.founders,
         meta.newcomer_days,
         meta.file_bytes,
-        meta.commit
-            .as_deref()
-            .unwrap_or("not given (set `OSP_COMMIT`)"),
+        commit,
         meta.wall_secs
     );
     let _ = writeln!(
@@ -5861,6 +5895,18 @@ fn natural_chances(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_of_one_seed_says_so_under_its_title() {
+        let report = after_title(
+            "# Part 5: what recording work costs\n\nSeed 501, 120 days.\n".into(),
+            &one_seed(501, "601, 701"),
+        );
+        assert_eq!(
+            report,
+            "# Part 5: what recording work costs\n\n**One seed.** This world ran on seed 501 alone. Seeds 601, 701 are held back: not cancelled, and not counted as run.\n\nSeed 501, 120 days.\n"
+        );
+    }
 
     fn key() -> PublicKey {
         SecretKey::generate().public()
