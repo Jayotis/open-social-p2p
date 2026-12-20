@@ -20,6 +20,10 @@
 //! work counts at Alice's node again once the 30 days are over (part 4's
 //! other marks).
 //!
+//! A third has part 2's two changes of whom the node carries the community
+//! for and its two restarts: one change after tomorrow's worker is fixed,
+//! one before, and no fixed day ever changes.
+//!
 //! It moves the clock, so it's a test file of its own.
 
 use std::{
@@ -575,4 +579,103 @@ async fn a_caught_conflict_takes_only_the_shared_endpoints_days_at_the_one_recei
         "credited again after"
     );
     assert_eq!(rows(&sam.public()).last(), Some(&(day, 1)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_changes_and_two_restarts_never_change_a_day_already_fixed() {
+    osp_proto::clock::to_next_midday();
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(97);
+    let alices_node = start(dir.path(), &net, "Alice", SimSettings::default(), true).await;
+    let mut kims_node = start(dir.path(), &net, "Kim", SimSettings::default(), true).await;
+    let (kim, sam, jo) = (
+        kims_node.identity(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+    );
+    let ClientResponse::Community { id: gardeners } = alices_node
+        .handle(ClientRequest::CommunityFixture {
+            name: "Gardeners".into(),
+            members: vec![alices_node.identity()],
+        })
+        .await
+    else {
+        panic!("no community made");
+    };
+    kims_node
+        .subscribe_community(&gardeners, Some(media(&alices_node).await))
+        .await
+        .unwrap();
+    for housemate in [&sam, &jo] {
+        kims_node
+            .keep_profile(&sams_profile(housemate, &[kims_node.profile()]))
+            .unwrap();
+    }
+    let today = day_of(osp_proto::clock::now_ms());
+    // The days fixed so far, each with its worker. A round fixes its day's
+    // and the next day's, so only those are read: reading a later day
+    // would fix it.
+    let mut fixed: Vec<(i64, PublicKey)> = Vec::new();
+    let round = async |node: &Node, fixed: &mut Vec<(i64, PublicKey)>, why: &str| {
+        node.pull_communities().await.unwrap();
+        let now = day_of(osp_proto::clock::now_ms());
+        for day in [now, now + 1] {
+            let worker = node.day_worker_now(&gardeners, day).unwrap();
+            match fixed.iter().find(|(d, _)| *d == day) {
+                Some((_, was)) => assert_eq!(worker, *was, "day {day} changed {why}"),
+                None => fixed.push((day, worker)),
+            }
+        }
+        for (day, was) in fixed.iter() {
+            assert_eq!(
+                node.day_worker_now(&gardeners, *day).unwrap(),
+                *was,
+                "day {day} changed {why}"
+            );
+        }
+    };
+    let restart = async |node: Node, carried: &[PublicKey]| {
+        node.shutdown().await.unwrap();
+        let node = start(dir.path(), &net, "Kim", SimSettings::default(), false).await;
+        // What it carries is kept in memory only: set again before a round.
+        node.set_day_worker_candidates(gardeners, carried.to_vec());
+        node
+    };
+
+    // Today and tomorrow are Kim's, the owner alone, and stay hers over the
+    // first restart.
+    round(&kims_node, &mut fixed, "in the first round").await;
+    kims_node = restart(kims_node, &[]).await;
+    round(&kims_node, &mut fixed, "over the first restart").await;
+
+    // The first change, after tomorrow's worker is fixed: Sam, from the
+    // day after tomorrow. The node restarts tomorrow, and tomorrow is
+    // still Kim's.
+    kims_node.set_day_worker_candidates(gardeners, vec![sam.public()]);
+    round(&kims_node, &mut fixed, "by the first change").await;
+    osp_proto::clock::advance(DAY);
+    kims_node = restart(kims_node, &[sam.public()]).await;
+    round(&kims_node, &mut fixed, "over the second restart").await;
+    osp_proto::clock::advance(DAY);
+    round(&kims_node, &mut fixed, "on the first change's day").await;
+
+    // The second change, as a day starts and before its round fixes
+    // tomorrow's worker: Jo, from tomorrow. Today stays Sam's.
+    osp_proto::clock::advance(DAY);
+    kims_node.set_day_worker_candidates(gardeners, vec![jo.public()]);
+    round(&kims_node, &mut fixed, "by the second change").await;
+    osp_proto::clock::advance(DAY);
+    round(&kims_node, &mut fixed, "on the second change's day").await;
+
+    assert_eq!(
+        fixed,
+        [
+            (today, kim),
+            (today + 1, kim),
+            (today + 2, sam.public()),
+            (today + 3, sam.public()),
+            (today + 4, jo.public()),
+            (today + 5, jo.public()),
+        ]
+    );
 }
