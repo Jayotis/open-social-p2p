@@ -2331,3 +2331,77 @@ How each was done, as the maintainer asked: a backup first, checked, then a chec
 - **Followers forgotten on restart.** Three of the nodes counted fewer followers once online again: 9 → 6, 2 → 1 and 3 → 0. A node forgets a follower it hasn't heard from in 30 days, checked when it starts (as built since October). These seven had been silent since mid-November, and these nodes hadn't restarted since then. The migrations didn't do it: started from the backups with no network, the new binary counted them all. A follower that comes back is taken again at its next sync.
 - **The backups stay** on each node, with the old binary, so going back is a copy.
 
+
+### Newcomer-assisted distribution: what the saved results say (2026-12-20)
+
+The maintainer asked for a proposed newcomer-assisted distribution mechanism to be recorded beside two open findings: the author's upload (the founder's mark) and newcomers short of peers. They also asked how established nodes could give newcomers three things: early chances to get new posts and pass them on, several useful peers, and standing earned by legitimate work. The aim is to turn rising demand into rising capacity, with nothing more asked of the author's node. The proposal is in [Doc 43](../43-p12-community-distribution-as-built.md#proposed-newcomer-assisted-distribution-2026-12-20-not-decided). This section covers what the runs already made say about it. No new run was made.
+
+**In short:**
+- Newcomers already get nearly everything they catch up on from established nodes, not from Alice's.
+- What grows with the community is the share of holders' announcements that are dropped because the node told doesn't count the teller as its peer: a third at 100 subscribers, seven in ten at 250.
+- Over the same step, the share of subscribers that fetched each of Alice's posts from her in its first hour rose from 28–29% to 34–35%.
+
+**What was read:** each run's saved counts, which nothing changes:
+- the whole files subscribers fetched each day, by who sent them and what the fetcher knew;
+- every node's announcement counters, hour by hour;
+- the peer tables.
+
+**The runs:**
+- [the cleanup's validation](#the-cleanups-validation-2026-12-19) at 100 and 250 subscribers, on both builds, where everyone joins on the first day;
+- [the last run at 1,000](#the-last-run-at-1000-subscribers-2026-12-17), where 100, 200 and 700 subscribers joined on days 0, 1 and 2.
+
+#### Newcomers catch up from established nodes
+
+At 1,000, the whole files fetched by subscribers in their first day:
+
+| Day | Subscribers who joined | Files they fetched | From Alice's node |
+| --- | --- | --- | --- |
+| 0 | 100 | 1,972 | 406 (20.6%) |
+| 1 | 200 | 8,737 | 571 (6.5%) |
+| 2 | 700 | 38,257 | 3,582 (9.4%) |
+| 3 | none (the day before's still in their first day) | 15,011 | 1,094 (7.3%) |
+
+On day 0 the community was its first 100 subscribers, and Alice's node was the first holder of everything. From day 1, established holders sent more than 90% of what newcomers caught up on: recovery's question and the holders' announcements found them. So newcomers aren't what makes Alice's part too large.
+
+#### Alice's part: a post's first hour, growing from 100 to 250
+
+In the cleanup's validation, days 2 to 4, when nobody joined:
+
+| | 100: tagged | 100: after | 250: tagged | 250: after |
+| --- | --- | --- | --- | --- |
+| Whole files Alice's node sent | 2,068 | 2,068 | 6,054 | 5,637 |
+| Of them, to a fetcher none of whose peers held the file at the hour's start | 1,683 | 1,733 | 5,235 | 5,092 |
+| Fetched that way, a post of hers: subscribers | 28 (28%) | 29 (29%) | 87 (35%) | 85 (34%) |
+
+Posts go up as their hour starts, so a fetch with no holder among the fetcher's peers at the hour's start is, in practice, one in the post's first hour. Alice posts 20 files a day.
+
+At 1,000, on days 4 and 5, when no one joined, it was 88 to 90 subscribers a post, about 9%. That run was on an earlier build, and its subscribers joined over three days, so it doesn't sit on the same line as the four runs above.
+
+#### Announcements dropped more as the community grows
+
+A holder tells up to 8 of its reachable peers. A node takes an announcement only from a node it counts as its own reachable peer: one it pulled a checked record from in the last 14 days. A pull doesn't say who made it, so the node pulled from can't count the puller back.
+
+So two nodes count each other only in two cases:
+- each pulled from the other;
+- one introduced itself to the other, from its community media endpoint, and the other then pulled from it.
+
+| | 100: tagged | 100: after | 250: tagged | 250: after | 1,000 |
+| --- | --- | --- | --- | --- | --- |
+| Announcement messages received, whole run | 132,923 | 132,374 | 321,600 | 320,965 | 691,329 |
+| Dropped as from a node the receiver doesn't count as a peer | 44,479 (33%) | 44,142 (33%) | 223,944 (70%) | 224,102 (70%) | 446,422 (65%) |
+| Reachable peers a node, at the end | 58.5 | 58.1 | 46.7 | 48.5 | 50.7 |
+
+A node keeps at most 64 reachable peers a community. In a community much larger than that, a node a holder tells is less and less often one that counts the holder. Each announcement dropped is a holder a fetcher didn't hear of, and in a post's first hour, a fetcher that heard of no holder fetches from the author's node.
+
+**What isn't established:**
+- **The cause of Alice's growing part.** That the dropped announcements are why her part grew from 100 to 250 is [an investigation put off](../43-p12-community-distribution-as-built.md#investigations-put-off). The two move together in these runs, and the rules say how one leads to the other, but no run separates them.
+- **Why 1,000 dropped fewer.** At 1,000, fewer were dropped than at 250. Its subscribers joined over three days, and many pairs met by introductions; why it dropped fewer isn't traced.
+
+#### Standing
+
+Credit is unchanged: a node records work only for a record or a file it asked for, lacked and checked.
+
+- **At 1,000:** 817 of the 997 subscribers besides the founding members were credited by some other node on 3 UTC days or more, so newcomers do legitimate work. Most joined on day 2, which leaves too few days in the run to say much about the credit members' nodes gave them.
+- **In the cleanup's validation:** fewer pairs of nodes worked together on 3 UTC days after the cleanup ([Membership comes later](#membership-comes-later)). Telling the same listening peers day after day might add such pairs. Only a run can show whether it does.
+
+No code, mark or pinned binary changes with this.
