@@ -44,14 +44,27 @@ async fn a_small_part_1_keeps_complete_logs() {
             && report.contains("Mark 0: 0 missed turns, met."),
         "{report}"
     );
-    // So is its mark on what's displaced and declined, and part 11's
-    // readings are under Cost.
-    let displaced = report
-        .split("## Displaced and declined (part 5's mark)")
-        .nth(1)
-        .expect("the section on what's displaced and declined");
-    let displaced = &displaced[..displaced.find("\n## ").unwrap_or(displaced.len())];
-    assert!(displaced.contains("Mark 0: 0, met."), "{displaced}");
+    // So are its two marks on what's displaced and declined, a run started
+    // now being judged by them: no limit turned work away off its bound,
+    // and with no drop at a bound, nothing to judge for lost credit. Each
+    // table's bound is reported, and none was reached. Part 11's readings
+    // are under Cost.
+    let displaced = section(&report, "## Displaced and declined (part 5's two marks)");
+    assert!(displaced.contains("Mark A, 0: 0, met."), "{displaced}");
+    assert!(
+        displaced.contains(
+            "Mark B, 0 lost: 0, inconclusive: no table's bound turned work away, so there was nothing to judge."
+        ),
+        "{displaced}"
+    );
+    assert!(
+        displaced.contains("- Film's author sets of one endpoint-day (bound 8): not reached."),
+        "{displaced}"
+    );
+    assert!(
+        !report.contains("## Displaced and declined (part 5's mark)"),
+        "{report}"
+    );
     assert!(
         report.contains("### The work table, the vouchers kept for others, and the database")
             && report.contains("### Database time noting and settling work (part 5)"),
@@ -147,4 +160,39 @@ async fn a_small_part_1_keeps_complete_logs() {
     assert!(files >= 4, "most of Film's 6 files: {files}");
     // The report is made again from the files alone.
     assert_eq!(part1::table(dir.path()).unwrap(), report);
+
+    // Made again by `osp-standing table`, it names the harness that made
+    // it, and nothing else changes.
+    let again = part1::table_again(dir.path(), None, &[], "abc1234").unwrap();
+    let made = "**Made again** from the run's files by `osp-standing table`, with the harness built from abc1234. The node ran as the run's own binary ran it; the marks and tables are this harness's reading of the files the run wrote.\n\n";
+    assert_eq!(again.matches(made).count(), 1, "{again}");
+    assert_eq!(again.replacen(made, "", 1), report);
+
+    // A run whose criteria are the one mark, as every run started before
+    // 2026-12-21 is, keeps it, with the two read beside it for information.
+    let path = dir.path().join("meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(meta["displaced_marks"], "two", "a run writes its criteria");
+    meta["displaced_marks"] = "one".into();
+    std::fs::write(&path, serde_json::to_string_pretty(&meta).unwrap()).unwrap();
+    let one = part1::table(dir.path()).unwrap();
+    let displaced = section(&one, "## Displaced and declined (part 5's mark)");
+    assert!(displaced.contains("\nMark 0: 0, met.\n"), "{displaced}");
+    assert!(
+        displaced.contains("**For information: the two marks adopted on 2026-12-20, not in force for this run.**")
+            && displaced.contains("mark A (a limit turns work away only at its bound) would be 0, met; mark B (no credit the rules allow is lost to a limit) 0 lost of 0 drops followed, inconclusive"),
+        "{displaced}"
+    );
+    assert!(!one.contains("(part 5's two marks)"), "{one}");
+}
+
+/// The section of `report` under `heading`, to the next heading of its
+/// level.
+fn section<'a>(report: &'a str, heading: &str) -> &'a str {
+    let s = report
+        .split(heading)
+        .nth(1)
+        .unwrap_or_else(|| panic!("no {heading:?}:\n{report}"));
+    &s[..s.find("\n## ").unwrap_or(s.len())]
 }

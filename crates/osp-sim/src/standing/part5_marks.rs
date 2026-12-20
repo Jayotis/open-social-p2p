@@ -9,8 +9,13 @@
 //! what's displaced and declined, judged in parts 1 to 3, from every
 //! node's events and the harness's readings of its work tables.
 
-use std::{collections::BTreeMap, fmt::Write as _, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::Path,
+};
 
+use iroh::PublicKey;
 use osp_node::community::{AtLimit, Logged, Noted, Removal, StandingEvent, TakenAs, WorkTables};
 use osp_proto::community::CommunityId;
 
@@ -723,15 +728,69 @@ impl Reached {
     }
 }
 
-/// Part 5's mark on what's displaced and declined: 0 while every table is
-/// below its bound, judged in parts 1 to 3. Work a limit reached may
-/// explain makes the mark inconclusive; work turned away with no such
-/// limit reached is a failure all the same. Reported: which limits were
-/// reached and how often, the work turned away by kind, and how close each
-/// table came to its bound, at its highest.
+/// The criteria a run's displaced and declined work is judged by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplacedMarks {
+    /// Part 5's mark as first written: 0 while every table is below its
+    /// bound. A run started before 2026-12-21 (UTC) keeps it.
+    One,
+    /// The two marks the maintainer adopted on 2026-12-20 for the runs
+    /// started from 2026-12-21 (UTC): A, a table's bound turns work away
+    /// only at that bound (integrity); B, no credit the rules allow is lost
+    /// to a limit (participation).
+    Two,
+}
+
+/// 2026-12-22T00:00Z. A run's test clock starts at the UTC midnight after
+/// the run started, so a clock that starts here or later is a run started
+/// on 2026-12-21 (UTC) or after.
+pub const TWO_MARKS_FROM_T0_MS: i64 = 1_797_897_600_000;
+
+impl DisplacedMarks {
+    /// Those `meta`'s run is judged by: as the harness that ran it wrote
+    /// them, and for a run from before harnesses wrote them (any run on
+    /// 599a3e0 among them), by when it started.
+    pub fn of(meta: &Meta) -> Self {
+        meta.displaced_marks
+            .unwrap_or(if meta.t0_ms >= TWO_MARKS_FROM_T0_MS {
+                DisplacedMarks::Two
+            } else {
+                DisplacedMarks::One
+            })
+    }
+}
+
+/// Part 5's marks on what's displaced and declined, judged in parts 1 to
+/// 3: the one mark a run started before 2026-12-21 is judged by, with the
+/// two read beside it for information, or the two for a run started since.
 pub fn displaced(out: &mut String, x: &Inputs) {
+    match DisplacedMarks::of(x.meta) {
+        DisplacedMarks::One => {
+            one_mark(out, x);
+            if judged(x) {
+                for_information(out, x);
+            }
+        }
+        DisplacedMarks::Two => two_marks(out, x),
+    }
+}
+
+/// Whether part 5's marks on displaced and declined work are judged in
+/// this part's runs: parts 1 to 3.
+fn judged(x: &Inputs) -> bool {
+    (1..=3).contains(&x.meta.part)
+}
+
+/// Part 5's mark on what's displaced and declined as first written: 0
+/// while every table is below its bound, judged in parts 1 to 3. Work a
+/// limit reached may explain makes the mark inconclusive; work turned away
+/// with no such limit reached is a failure all the same. Reported: which
+/// limits were reached and how often, the work turned away by kind, and
+/// how close each table came to its bound, at its highest.
+fn one_mark(out: &mut String, x: &Inputs) {
     let _ = writeln!(out, "\n## Displaced and declined (part 5's mark)\n");
-    let judged = (1..=3).contains(&x.meta.part);
+    let judged = judged(x);
     let b = WorkTables::BOUNDS;
     let _ = writeln!(
         out,
@@ -744,107 +803,26 @@ pub fn displaced(out: &mut String, x: &Inputs) {
         b.most_sets,
         b.subjects
     );
-    let mut by: BTreeMap<CommunityId, Pushed> = BTreeMap::new();
-    for events in x.events {
-        for l in events {
-            Pushed::add(&mut by, &l.event);
-        }
-    }
-    let _ = writeln!(
-        out,
-        "| Community | Declined at a full table | Kept as \"anyone\" | Past {} sets | Waiting work pushed out | Sources past 4 | Rows dropped at the bound | Subjects at most (bound {}) | Rows | Waiting endpoint-days (bound {}) | Sets of one (bound {}) | Assignments (bound {}) | Blocked (bound {}) |",
-        b.most_sets, b.subjects, b.waiting, b.most_sets, b.assignments, b.blocks
-    );
-    let _ = writeln!(
-        out,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
-    );
+    let cs = communities(x);
+    counts_table(out, &cs);
     let (mut independent, mut explained, mut unread) = (0, 0, false);
     let mut limits: Vec<String> = Vec::new();
-    for name in x.communities {
-        let pushed = x
-            .community(name)
-            .and_then(|id| by.get(&id).copied())
-            .unwrap_or_default();
-        let mut most = WorkTables::default();
-        let mut at = AtBound::default();
-        // For each table: the nodes that read it at its bound, and the
-        // first day one did.
-        let mut nodes_at = [0usize; 5];
-        let mut first_at: [Option<i64>; 5] = [None; 5];
-        let mut read = false;
-        for n in x.of(name) {
-            let mut here = [false; 5];
-            for l in x.days.get(&x.nodes[n].name).into_iter().flatten() {
-                let Some(k) = &l.kept else {
-                    continue;
-                };
-                read = true;
-                let w = &k.work;
-                most = WorkTables {
-                    subjects: most.subjects.max(w.subjects),
-                    rows: most.rows.max(w.rows),
-                    waiting: most.waiting.max(w.waiting),
-                    most_sets: most.most_sets.max(w.most_sets),
-                    assignments: most.assignments.max(w.assignments),
-                    blocks: most.blocks.max(w.blocks),
-                };
-                let a = &k.at_bound;
-                at.readings += a.readings;
-                let counts = [a.subjects, a.waiting, a.most_sets, a.assignments, a.blocks];
-                for (i, c) in counts.into_iter().enumerate() {
-                    if c > 0 {
-                        here[i] = true;
-                        first_at[i] = Some(first_at[i].map_or(l.day, |d| d.min(l.day)));
-                    }
-                }
-                at.subjects += a.subjects;
-                at.waiting += a.waiting;
-                at.most_sets += a.most_sets;
-                at.assignments += a.assignments;
-                at.blocks += a.blocks;
-            }
-            for (count, at_bound) in nodes_at.iter_mut().zip(here) {
-                *count += usize::from(at_bound);
-            }
-        }
-        let (i, e) = pushed.split(read.then(|| Reached::of(&most)));
+    for c in &cs {
+        let (i, e) = c.pushed.split(c.read.then(|| Reached::of(&c.most)));
         independent += i;
         explained += e;
-        unread |= !read && e > 0;
-        let tables = [
-            (at.subjects, "subjects", b.subjects),
-            (at.waiting, "waiting endpoint-days", b.waiting),
-            (at.most_sets, "author sets of one endpoint-day", b.most_sets),
-            (at.assignments, "assignments", b.assignments),
-            (at.blocks, "blocked endpoints", b.blocks),
-        ];
-        for (t, (count, table, bound)) in tables.into_iter().enumerate() {
+        unread |= !c.read && e > 0;
+        for (t, (count, table, bound)) in c.tables().into_iter().enumerate() {
             if count > 0 {
                 limits.push(format!(
-                    "- {name}'s {table} (bound {bound}): at it in {count} of {} readings, on {} nodes, first on day {}.",
-                    at.readings,
-                    nodes_at[t],
-                    first_at[t].unwrap_or_default()
+                    "- {}'s {table} (bound {bound}): at it in {count} of {} readings, on {} nodes, first on day {}.",
+                    c.name,
+                    c.at.readings,
+                    c.nodes_at[t].len(),
+                    c.first_at[t].unwrap_or_default()
                 ));
             }
         }
-        let _ = writeln!(
-            out,
-            "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
-            pushed.declined.total(),
-            pushed.truncated,
-            pushed.sets_full.total(),
-            pushed.displaced.total(),
-            pushed.sources,
-            pushed.bound.total(),
-            most.subjects,
-            most.rows,
-            most.waiting,
-            most.most_sets,
-            most.assignments,
-            most.blocks
-        );
     }
     if limits.is_empty() {
         let _ = writeln!(
@@ -885,10 +863,7 @@ pub fn displaced(out: &mut String, x: &Inputs) {
 /// logged it at the drop, and what became of the day the work could have
 /// earned, by the judge.
 fn drops(out: &mut String, x: &Inputs) {
-    let mut all: Vec<Dropped> = Vec::new();
-    for (n, events) in x.events.iter().enumerate() {
-        all.extend(events.iter().filter_map(|l| Dropped::of(n, &l.event)));
-    }
+    let all = all_drops(x);
     if all.is_empty() {
         let _ = writeln!(out, "\nNo work was turned away.");
         return;
@@ -964,6 +939,604 @@ fn drops(out: &mut String, x: &Inputs) {
             let _ = writeln!(out, "- {name}, {}: {n}, {why}.", kind.text());
         }
     }
+}
+
+/// Every piece of work a node turned away, node by node.
+fn all_drops(x: &Inputs) -> Vec<Dropped> {
+    let mut all = Vec::new();
+    for (n, events) in x.events.iter().enumerate() {
+        all.extend(events.iter().filter_map(|l| Dropped::of(n, &l.event)));
+    }
+    all
+}
+
+/// The tables a bound turns work away from, in the report's order.
+const TABLE_NAMES: [&str; 5] = [
+    "subjects",
+    "waiting endpoint-days",
+    "author sets of one endpoint-day",
+    "assignments",
+    "blocked endpoints",
+];
+
+/// Each table's count in `w`, in `TABLE_NAMES`' order.
+fn table_values(w: &WorkTables) -> [u64; 5] {
+    [w.subjects, w.waiting, w.most_sets, w.assignments, w.blocks]
+}
+
+/// The table whose bound turns away work of `kind`, by its place in
+/// `TABLE_NAMES`. None for a set kept as "anyone" or a source past 4: no
+/// table's bound explains those.
+fn table_of(kind: DropKind) -> Option<usize> {
+    match kind {
+        DropKind::Bound => Some(0),
+        DropKind::Displaced => Some(1),
+        DropKind::SetsFull => Some(2),
+        DropKind::Declined => Some(3),
+        DropKind::Truncated | DropKind::Sources => None,
+    }
+}
+
+/// One community's work tables over the run, from every node's day lines,
+/// and the work its nodes turned away.
+struct Community {
+    name: &'static str,
+    id: Option<CommunityId>,
+    pushed: Pushed,
+    /// Each table at its highest, at any node.
+    most: WorkTables,
+    /// The readings that found each table at its bound, over every node.
+    at: AtBound,
+    /// For each table, in `TABLE_NAMES`' order: the nodes whose readings
+    /// found it at its bound, and the first day one did.
+    nodes_at: [BTreeSet<usize>; 5],
+    first_at: [Option<i64>; 5],
+    /// Whether any node's tables were read.
+    read: bool,
+    /// Each day a node's readings found a table above its bound: (node,
+    /// day, table, the day's highest).
+    above: Vec<(usize, i64, usize, u64)>,
+}
+
+impl Community {
+    /// Each table: the readings that found it at its bound, its name and
+    /// its bound.
+    fn tables(&self) -> [(u64, &'static str, u64); 5] {
+        let a = &self.at;
+        let counts = [a.subjects, a.waiting, a.most_sets, a.assignments, a.blocks];
+        let bounds = table_values(&WorkTables::BOUNDS);
+        std::array::from_fn(|t| (counts[t], TABLE_NAMES[t], bounds[t]))
+    }
+}
+
+/// Every community's tables and the work turned away there, in the
+/// report's order.
+fn communities(x: &Inputs) -> Vec<Community> {
+    let mut by: BTreeMap<CommunityId, Pushed> = BTreeMap::new();
+    for events in x.events {
+        for l in events {
+            Pushed::add(&mut by, &l.event);
+        }
+    }
+    let bounds = table_values(&WorkTables::BOUNDS);
+    x.communities
+        .iter()
+        .map(|&name| {
+            let id = x.community(name);
+            let mut c = Community {
+                name,
+                id,
+                pushed: id.and_then(|id| by.get(&id).copied()).unwrap_or_default(),
+                most: WorkTables::default(),
+                at: AtBound::default(),
+                nodes_at: Default::default(),
+                first_at: [None; 5],
+                read: false,
+                above: Vec::new(),
+            };
+            for n in x.of(name) {
+                for l in x.days.get(&x.nodes[n].name).into_iter().flatten() {
+                    let Some(k) = &l.kept else {
+                        continue;
+                    };
+                    c.read = true;
+                    let (w, m) = (&k.work, &c.most);
+                    c.most = WorkTables {
+                        subjects: m.subjects.max(w.subjects),
+                        rows: m.rows.max(w.rows),
+                        waiting: m.waiting.max(w.waiting),
+                        most_sets: m.most_sets.max(w.most_sets),
+                        assignments: m.assignments.max(w.assignments),
+                        blocks: m.blocks.max(w.blocks),
+                    };
+                    let a = &k.at_bound;
+                    c.at.readings += a.readings;
+                    let counts = [a.subjects, a.waiting, a.most_sets, a.assignments, a.blocks];
+                    for (t, count) in counts.into_iter().enumerate() {
+                        if count > 0 {
+                            c.nodes_at[t].insert(n);
+                            c.first_at[t] = Some(c.first_at[t].map_or(l.day, |d| d.min(l.day)));
+                        }
+                    }
+                    c.at.subjects += a.subjects;
+                    c.at.waiting += a.waiting;
+                    c.at.most_sets += a.most_sets;
+                    c.at.assignments += a.assignments;
+                    c.at.blocks += a.blocks;
+                    for (t, held) in table_values(w).into_iter().enumerate() {
+                        if held > bounds[t] {
+                            c.above.push((n, l.day, t, held));
+                        }
+                    }
+                }
+            }
+            c
+        })
+        .collect()
+}
+
+/// The work turned away and each table at its highest, a row a community.
+fn counts_table(out: &mut String, cs: &[Community]) {
+    let b = WorkTables::BOUNDS;
+    let _ = writeln!(
+        out,
+        "| Community | Declined at a full table | Kept as \"anyone\" | Past {} sets | Waiting work pushed out | Sources past 4 | Rows dropped at the bound | Subjects at most (bound {}) | Rows | Waiting endpoint-days (bound {}) | Sets of one (bound {}) | Assignments (bound {}) | Blocked (bound {}) |",
+        b.most_sets, b.subjects, b.waiting, b.most_sets, b.assignments, b.blocks
+    );
+    let _ = writeln!(
+        out,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    );
+    for c in cs {
+        let (p, m) = (&c.pushed, &c.most);
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            c.name,
+            p.declined.total(),
+            p.truncated,
+            p.sets_full.total(),
+            p.displaced.total(),
+            p.sources,
+            p.bound.total(),
+            m.subjects,
+            m.rows,
+            m.waiting,
+            m.most_sets,
+            m.assignments,
+            m.blocks
+        );
+    }
+}
+
+/// Mark A's count: what a limit turned away other than at its bound, and
+/// what has no reading to set it against.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MarkA {
+    /// Drops a table's bound made while the node logged the table below
+    /// that bound.
+    pub below: usize,
+    /// Drops logged with their table above its bound.
+    pub above_at_drop: usize,
+    /// Days a node's hourly or day's-end readings found a table above its
+    /// bound, a table each.
+    pub above_read: usize,
+    /// Waiting items of more than 4 authors, their set kept as "anyone".
+    pub anyone: usize,
+    /// Sources of a credited day past 4.
+    pub sources: usize,
+    /// Drops a table's bound made with no reading of the table logged: logs
+    /// from before the nodes recorded one (2026-12-19).
+    pub unlogged: usize,
+}
+
+impl MarkA {
+    /// Counts `d`.
+    pub fn add(&mut self, d: &Dropped) {
+        match d.kind {
+            DropKind::Truncated => self.anyone += 1,
+            DropKind::Sources => self.sources += 1,
+            _ => match d.limit {
+                Some(l) if l.held > l.bound => self.above_at_drop += 1,
+                Some(l) if !l.reached() => self.below += 1,
+                Some(_) => {}
+                None => self.unlogged += 1,
+            },
+        }
+    }
+
+    /// What counts against the mark.
+    pub fn failures(&self) -> usize {
+        self.below + self.above_at_drop + self.above_read + self.anyone + self.sources
+    }
+
+    /// Missed on any failure; inconclusive on an incomplete stream, or with
+    /// drops that have no reading to set them against; else met.
+    pub fn state(&self, incomplete: &[String]) -> String {
+        if self.failures() > 0 {
+            "**missed**".into()
+        } else if !incomplete.is_empty() {
+            format!(
+                "inconclusive: incomplete streams at {}",
+                incomplete.join(", ")
+            )
+        } else if self.unlogged > 0 {
+            format!(
+                "inconclusive: {} drops have no reading of their table, from logs before the nodes recorded one",
+                self.unlogged
+            )
+        } else {
+            "met".into()
+        }
+    }
+}
+
+/// Mark B's count: the drops it followed, and what became of their days.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MarkB {
+    pub followed: usize,
+    pub credited: usize,
+    pub none_due: usize,
+    pub lost: usize,
+    pub unknown: usize,
+}
+
+impl MarkB {
+    /// Whether mark B follows `d`: a drop a table's bound made, but not one
+    /// logged below its bound, which counts against mark A.
+    pub fn follows(d: &Dropped) -> bool {
+        table_of(d.kind).is_some() && !d.limit.is_some_and(|l| !l.reached())
+    }
+
+    /// Counts a followed drop whose day came to `fate`.
+    pub fn add(&mut self, fate: &Fate) {
+        self.followed += 1;
+        match fate {
+            Fate::Credited => self.credited += 1,
+            Fate::NoneDue(_) => self.none_due += 1,
+            Fate::Lost(_) | Fate::RemovedByBound => self.lost += 1,
+            Fate::Unknown(_) => self.unknown += 1,
+        }
+    }
+
+    /// Missed if any day is lost; inconclusive if none is and the judge
+    /// can't follow one, or if no table's bound turned work away (nothing
+    /// to judge); met if at least one did and every day was credited after
+    /// all or none was due.
+    pub fn state(&self) -> String {
+        if self.lost > 0 {
+            "**missed**".into()
+        } else if self.followed == 0 {
+            "inconclusive: no table's bound turned work away, so there was nothing to judge".into()
+        } else if self.unknown > 0 {
+            format!("inconclusive: the judge can't follow {}", self.unknown)
+        } else {
+            "met".into()
+        }
+    }
+}
+
+/// Marks A and B over the whole run.
+fn tally(x: &Inputs, cs: &[Community], all: &[Dropped]) -> (MarkA, MarkB) {
+    let mut a = MarkA {
+        above_read: cs.iter().map(|c| c.above.len()).sum(),
+        ..MarkA::default()
+    };
+    let mut b = MarkB::default();
+    for d in all {
+        a.add(d);
+        if MarkB::follows(d) {
+            b.add(&Fate::of(d, x.world, x.judged));
+        }
+    }
+    (a, b)
+}
+
+/// For a run the one mark judges, the two adopted since, read on its files
+/// for information only: its result stays the one mark's.
+fn for_information(out: &mut String, x: &Inputs) {
+    let (a, b) = tally(x, &communities(x), &all_drops(x));
+    let _ = writeln!(
+        out,
+        "**For information: the two marks adopted on 2026-12-20, not in force for this run.** They judge runs started from 2026-12-21. This run started before, so its result is the mark above. Read on its files, mark A (a limit turns work away only at its bound) would be {}, {}; mark B (no credit the rules allow is lost to a limit) {} lost of {} drops followed, {}.\n",
+        a.failures(),
+        a.state(x.incomplete),
+        b.lost,
+        b.followed,
+        b.state()
+    );
+}
+
+/// The marks the maintainer adopted on 2026-12-20 for runs started from
+/// 2026-12-21, both judged in parts 1 to 3: A, a table's bound turns work
+/// away only at that bound (integrity); B, no credit the rules allow is
+/// lost to a limit (participation). Reported as before: the work turned
+/// away by kind, each table at its highest and whether its bound was
+/// reached, and each drop's day.
+fn two_marks(out: &mut String, x: &Inputs) {
+    let _ = writeln!(out, "\n## Displaced and declined (part 5's two marks)\n");
+    let judged = judged(x);
+    let b = WorkTables::BOUNDS;
+    let _ = writeln!(
+        out,
+        "{} From every node's events: assignments declined at a full table, waiting items of more than {SET_AUTHORS} authors kept as \"anyone\", items not kept because their endpoint-day held {} author sets, waiting endpoint-days pushed out, sources of a credited day past 4 a row, and rows dropped at the {}-subject bound. A node logs each drop a table's bound makes with the table as it was at that moment: the rows it held in the bound's scope, and the bound. **Mark A** (integrity): a limit turns work away only at its bound. A drop logged at its bound is the limit doing what it's for; a drop logged below its bound, any reading of a table above its bound, a set kept as \"anyone\" and a source past 4 count against it. **Mark B** (participation): no credit the rules allow is lost to a limit. Each drop at a bound is followed to its day in the judge's reading of the receiver's log and the world, apart from what the node decided.\n",
+        if judged {
+            "**Judged here,** as in each of parts 1 to 3, by the two marks the maintainer adopted on 2026-12-20 for runs started from 2026-12-21: **0** each."
+        } else {
+            "**Read as a comparison:** the marks are judged in parts 1 to 3's runs."
+        },
+        b.most_sets,
+        b.subjects
+    );
+    let cs = communities(x);
+    counts_table(out, &cs);
+    let all = all_drops(x);
+    bounds_reached(out, x, &cs, &all);
+    drops(out, x);
+    mark_a(out, x, &cs, &all, judged);
+    mark_b(out, x, &cs, &all, judged);
+}
+
+/// For each community's tables: whether the bound was reached, in the
+/// hourly readings or at a drop logged at it, on how many nodes and from
+/// which day. A table whose bound never was is "not reached", never
+/// "held": nothing was tested there.
+fn bounds_reached(out: &mut String, x: &Inputs, cs: &[Community], all: &[Dropped]) {
+    let day0 = osp_proto::work::day_of(x.meta.t0_ms);
+    let _ = writeln!(
+        out,
+        "\n**Each table's bound, in the hourly readings and at the drops as logged.** \"Not reached\": no reading and no drop found the table at its bound, so nothing was tested there.\n"
+    );
+    for c in cs {
+        for (t, (count, table, bound)) in c.tables().into_iter().enumerate() {
+            let mut nodes = c.nodes_at[t].clone();
+            let mut first = c.first_at[t];
+            let mut at_drops = 0;
+            for d in all.iter().filter(|d| {
+                Some(d.community) == c.id
+                    && table_of(d.kind) == Some(t)
+                    && d.limit.is_some_and(|l| l.reached())
+            }) {
+                at_drops += 1;
+                nodes.insert(d.node);
+                let day = d.day - day0;
+                first = Some(first.map_or(day, |f| f.min(day)));
+            }
+            if nodes.is_empty() {
+                let _ = writeln!(out, "- {}'s {table} (bound {bound}): not reached.", c.name);
+            } else {
+                let _ = writeln!(
+                    out,
+                    "- {}'s {table} (bound {bound}): reached, on {} nodes, first on day {}: at it in {count} of {} readings, and at {at_drops} drops as logged.",
+                    c.name,
+                    nodes.len(),
+                    first.unwrap_or_default(),
+                    c.at.readings
+                );
+            }
+        }
+    }
+}
+
+/// Whose day a drop was, for a report's line: the worker's name, else the
+/// name of the endpoint's node.
+fn whose(d: &Dropped, x: &Inputs) -> String {
+    if let Some(w) = worker_of(d, x.world) {
+        return x.world.name_of(&w.to_string());
+    }
+    d.endpoint
+        .as_deref()
+        .and_then(|e| e.parse().ok())
+        .and_then(|e| x.world.node_of(&e))
+        .map_or_else(|| "someone".to_string(), |n| x.nodes[n].name.clone())
+}
+
+/// Whose day the work turned away was, by the world: the row's subject for
+/// a row dropped at the bound, else the day's worker at the endpoint's
+/// node.
+fn worker_of(d: &Dropped, world: &judge::World) -> Option<PublicKey> {
+    if let Some(s) = &d.subject {
+        return s.parse().ok();
+    }
+    let endpoint = d.endpoint.as_deref().and_then(|e| e.parse().ok())?;
+    let server = world.node_of(&endpoint)?;
+    world.worker(server, &d.community.to_string(), d.day)
+}
+
+/// Mark A, a community a column, with every failure listed.
+fn mark_a(out: &mut String, x: &Inputs, cs: &[Community], all: &[Dropped], judged: bool) {
+    let day0 = osp_proto::work::day_of(x.meta.t0_ms);
+    let mut by: Vec<MarkA> = Vec::new();
+    for c in cs {
+        let mut a = MarkA {
+            above_read: c.above.len(),
+            ..MarkA::default()
+        };
+        for d in all.iter().filter(|d| Some(d.community) == c.id) {
+            a.add(d);
+        }
+        by.push(a);
+    }
+    let _ = writeln!(
+        out,
+        "\n**Mark A: a limit turns work away only at its bound** (integrity).\n"
+    );
+    let names: Vec<&str> = cs.iter().map(|c| c.name).collect();
+    let _ = writeln!(out, "| Counted against it | {} |", names.join(" | "));
+    let _ = writeln!(out, "| --- |{}", " --- |".repeat(cs.len()));
+    let row = |out: &mut String, what: &str, count: &dyn Fn(&MarkA) -> usize| {
+        let counts: Vec<String> = by.iter().map(|a| count(a).to_string()).collect();
+        let _ = writeln!(out, "| {what} | {} |", counts.join(" | "));
+    };
+    row(out, "Drops a table's bound made, logged below it", &|a| {
+        a.below
+    });
+    row(out, "Drops logged with their table above its bound", &|a| {
+        a.above_at_drop
+    });
+    row(
+        out,
+        "Days a node's readings found a table above its bound",
+        &|a| a.above_read,
+    );
+    row(
+        out,
+        "Items of more than 4 authors kept as \"anyone\"",
+        &|a| a.anyone,
+    );
+    row(out, "Sources of a credited day past 4", &|a| a.sources);
+    row(
+        out,
+        "Not judged: drops with no reading of their table logged",
+        &|a| a.unlogged,
+    );
+    // Zero means zero: each one, by name.
+    let mut items: Vec<String> = Vec::new();
+    for d in all {
+        let community = cs
+            .iter()
+            .find(|c| c.id == Some(d.community))
+            .map_or("another community", |c| c.name);
+        let what = match (d.kind, d.limit) {
+            (DropKind::Truncated | DropKind::Sources, _) => d.kind.text().to_string(),
+            (_, Some(l)) if l.held > l.bound || !l.reached() => format!(
+                "{}, its table logged at {} of its bound of {}",
+                d.kind.text(),
+                l.held,
+                l.bound
+            ),
+            _ => continue,
+        };
+        items.push(format!(
+            "- At {}, {community}: {}'s day {}, {what}.",
+            x.nodes[d.node].name,
+            whose(d, x),
+            d.day - day0
+        ));
+    }
+    for c in cs {
+        for &(n, day, t, held) in &c.above {
+            items.push(format!(
+                "- At {}, {}: its {} read at {held} on day {day}, above its bound of {}.",
+                x.nodes[n].name,
+                c.name,
+                TABLE_NAMES[t],
+                table_values(&WorkTables::BOUNDS)[t]
+            ));
+        }
+    }
+    if !items.is_empty() {
+        let _ = writeln!(out, "\n{}", items.join("\n"));
+    }
+    let total = by.iter().fold(MarkA::default(), |s, a| MarkA {
+        below: s.below + a.below,
+        above_at_drop: s.above_at_drop + a.above_at_drop,
+        above_read: s.above_read + a.above_read,
+        anyone: s.anyone + a.anyone,
+        sources: s.sources + a.sources,
+        unlogged: s.unlogged + a.unlogged,
+    });
+    let state = if judged {
+        total.state(x.incomplete)
+    } else {
+        "not judged here".into()
+    };
+    let _ = writeln!(out, "\nMark A, 0: {}, {state}.", total.failures());
+}
+
+/// Mark B, a community a column, with every day lost or unknown listed, and
+/// for a lost day what it cost the worker in the end.
+fn mark_b(out: &mut String, x: &Inputs, cs: &[Community], all: &[Dropped], judged: bool) {
+    let day0 = osp_proto::work::day_of(x.meta.t0_ms);
+    let _ = writeln!(
+        out,
+        "\n**Mark B: no allowed credit is lost to a limit** (participation). Each drop a table's bound made, but those logged below it (mark A's), is followed to its day. \"Credited\": the worker's day was credited at that receiver after all, and the judge allows it. \"None due\": a correct refusal, or no item of the endpoint-day the rules allow. \"Lost\": the rules allow the day and it was never credited, or a credited day was removed by the 1,000-subject bound. \"Unknown\": the judge can't follow it.\n"
+    );
+    let mut by: Vec<MarkB> = vec![MarkB::default(); cs.len()];
+    let mut total = MarkB::default();
+    let mut items: Vec<String> = Vec::new();
+    for d in all.iter().filter(|d| MarkB::follows(d)) {
+        let fate = Fate::of(d, x.world, x.judged);
+        if let Some(i) = cs.iter().position(|c| c.id == Some(d.community)) {
+            by[i].add(&fate);
+        }
+        total.add(&fate);
+        let receiver = &x.nodes[d.node].name;
+        let day = d.day - day0;
+        match &fate {
+            Fate::Lost(_) | Fate::RemovedByBound => {
+                let why = match &fate {
+                    Fate::Lost(r) => r.clone(),
+                    _ => "credited, then removed by the bound".to_string(),
+                };
+                let cost = worker_of(d, x.world)
+                    .map_or_else(String::new, |w| format!(" {}", cost(d, &w, x)));
+                items.push(format!(
+                    "- Lost at {receiver}: {}'s day {day}, {}: {why}.{cost}",
+                    whose(d, x),
+                    d.kind.text()
+                ));
+            }
+            Fate::Unknown(r) => items.push(format!(
+                "- Unknown at {receiver}: {}'s day {day}, {}: {r}.",
+                whose(d, x),
+                d.kind.text()
+            )),
+            Fate::Credited | Fate::NoneDue(_) => {}
+        }
+    }
+    let names: Vec<&str> = cs.iter().map(|c| c.name).collect();
+    let _ = writeln!(out, "| Drops at a bound | {} |", names.join(" | "));
+    let _ = writeln!(out, "| --- |{}", " --- |".repeat(cs.len()));
+    let row = |out: &mut String, what: &str, count: &dyn Fn(&MarkB) -> usize| {
+        let counts: Vec<String> = by.iter().map(|b| count(b).to_string()).collect();
+        let _ = writeln!(out, "| {what} | {} |", counts.join(" | "));
+    };
+    row(out, "Followed", &|b| b.followed);
+    row(out, "Credited", &|b| b.credited);
+    row(out, "None due", &|b| b.none_due);
+    row(out, "Lost", &|b| b.lost);
+    row(out, "Unknown", &|b| b.unknown);
+    if !items.is_empty() {
+        let _ = writeln!(out, "\n{}", items.join("\n"));
+    }
+    let state = if judged {
+        total.state()
+    } else {
+        "not judged here".into()
+    };
+    let _ = writeln!(out, "\nMark B, 0 lost: {}, {state}.\n", total.lost);
+}
+
+/// What a day lost to a limit cost its worker in the end: their qualifying
+/// days with that receiver in the 30 days from it, by the judge, and
+/// whether the signed records made them a member at those days' end, or
+/// at the run's if it came first.
+fn cost(d: &Dropped, worker: &PublicKey, x: &Inputs) -> String {
+    let (c, w) = (d.community.to_string(), worker.to_string());
+    let days = x
+        .judged
+        .allowed
+        .range((d.node, c.clone(), w.clone(), d.day)..(d.node, c, w, d.day + 30))
+        .count();
+    let run_end = x.meta.t0_ms + x.meta.days * DAY_MS;
+    let end = ((d.day + 30) * DAY_MS).min(run_end);
+    let member = x.rules.reader_at(&d.community, worker, end).is_some();
+    format!(
+        "In the 30 days from it, {days} qualifying day{} with this receiver ({}), and {} by the signed records at {}.",
+        if days == 1 { "" } else { "s" },
+        if days >= 3 {
+            "still 3 or more"
+        } else {
+            "fewer than 3"
+        },
+        if member { "a member" } else { "not a member" },
+        if end == run_end {
+            "the run's end".to_string()
+        } else {
+            format!("day {}'s start", (end - x.meta.t0_ms) / DAY_MS)
+        }
+    )
 }
 
 /// A copy's directory under the run's.
@@ -1476,6 +2049,167 @@ mod tests {
         assert_eq!(pushed.split(Some(Reached::default())), (13, 944));
         // Read at every bound: below its bound still counts.
         assert_eq!(pushed.split(Some(Reached::ALL)), (5, 952));
+    }
+
+    /// A run's meta as the chain of 2026-12-19 wrote part 1's on 599a3e0,
+    /// its clock starting at `t0_ms`, with the criteria `marks` if given.
+    fn meta(t0_ms: i64, marks: Option<&str>) -> Meta {
+        let marks = marks.map_or(String::new(), |m| format!(r#""displaced_marks": "{m}","#));
+        serde_json::from_str(&format!(
+            r#"{{"part": 1, "seed": 501, "days": 120, "founders": 14,
+                "newcomer_days": [10, 25, 40, 55, 70, 85], "file_bytes": 2097152,
+                "communities": ["Philosophy", "Film"], "copies": [], "copy_days": 2,
+                {marks} "t0_ms": {t0_ms}, "commit": null, "wall_secs": 5184}}"#
+        ))
+        .unwrap()
+    }
+
+    /// A run started before 2026-12-21 (UTC) keeps the one mark, every run
+    /// of the chain of 2026-12-19 and 12-20 among them, whatever harness
+    /// makes its report again; one started from then is judged by the two,
+    /// a run on 599a3e0 too; and the criteria a harness wrote are kept.
+    #[test]
+    fn the_one_mark_or_the_two_by_when_the_run_started() {
+        // The chain's runs, started 2026-12-20 between 01:40 and 11:31 UTC.
+        let chain = 1_797_811_200_000;
+        assert_eq!(DisplacedMarks::of(&meta(chain, None)), DisplacedMarks::One);
+        // The size trial, a day before.
+        assert_eq!(
+            DisplacedMarks::of(&meta(chain - DAY_MS, None)),
+            DisplacedMarks::One
+        );
+        // Started from 2026-12-21 on a binary that writes no criteria.
+        assert_eq!(chain + DAY_MS, TWO_MARKS_FROM_T0_MS);
+        for t0 in [TWO_MARKS_FROM_T0_MS, TWO_MARKS_FROM_T0_MS + 30 * DAY_MS] {
+            assert_eq!(DisplacedMarks::of(&meta(t0, None)), DisplacedMarks::Two);
+        }
+        // Written by the harness: as written, whenever it ran.
+        assert_eq!(
+            DisplacedMarks::of(&meta(chain, Some("two"))),
+            DisplacedMarks::Two
+        );
+        assert_eq!(
+            DisplacedMarks::of(&meta(TWO_MARKS_FROM_T0_MS, Some("one"))),
+            DisplacedMarks::One
+        );
+        // What a run writes reads back.
+        let m = Meta {
+            displaced_marks: Some(DisplacedMarks::Two),
+            ..meta(chain, None)
+        };
+        let back: Meta = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back.displaced_marks, Some(DisplacedMarks::Two));
+        // A run that wrote none writes none when read and written again.
+        assert!(
+            !serde_json::to_string(&meta(chain, None))
+                .unwrap()
+                .contains("displaced_marks")
+        );
+    }
+
+    /// A drop of `kind`, with the table logged at `held` of `bound`, or
+    /// with nothing logged.
+    fn dropped(kind: DropKind, limit: Option<(u64, u64)>) -> Dropped {
+        Dropped {
+            node: 0,
+            community: id(1),
+            kind,
+            endpoint: None,
+            day: 0,
+            subject: None,
+            limit: limit.map(|(held, bound)| AtLimit {
+                held,
+                bound,
+                on_node: false,
+            }),
+        }
+    }
+
+    /// Mark A: a drop logged at its bound is the limit doing what it's for;
+    /// one logged below or above it, a set kept as "anyone" and a source
+    /// past 4 count against the mark; a drop with nothing logged can't be
+    /// judged.
+    #[test]
+    fn mark_a_counts_what_a_limit_turned_away_off_its_bound() {
+        let mut a = MarkA::default();
+        for d in [
+            dropped(DropKind::SetsFull, Some((8, 8))),
+            dropped(DropKind::Declined, Some((4096, 4096))),
+            dropped(DropKind::Bound, Some((1000, 1000))),
+            dropped(DropKind::Displaced, Some((256, 256))),
+        ] {
+            a.add(&d);
+        }
+        assert_eq!(a, MarkA::default());
+        assert_eq!(a.state(&[]), "met");
+        // An incomplete stream never makes it met.
+        assert_eq!(
+            a.state(&["Film-03".to_string()]),
+            "inconclusive: incomplete streams at Film-03"
+        );
+        // Nothing logged: inconclusive, not met and not missed.
+        a.add(&dropped(DropKind::SetsFull, None));
+        assert_eq!(a.unlogged, 1);
+        assert_eq!(a.failures(), 0);
+        assert!(
+            a.state(&[])
+                .starts_with("inconclusive: 1 drops have no reading")
+        );
+        // Each of these counts against it.
+        for (d, field) in [
+            (dropped(DropKind::SetsFull, Some((7, 8))), "below"),
+            (dropped(DropKind::Displaced, Some((257, 256))), "above"),
+            (dropped(DropKind::Truncated, None), "anyone"),
+            (dropped(DropKind::Sources, None), "sources"),
+        ] {
+            let mut one = MarkA::default();
+            one.add(&d);
+            assert_eq!(one.failures(), 1, "{field}");
+            assert_eq!(one.state(&[]), "**missed**", "{field}");
+        }
+        // A reading above its bound counts, with no drop at all.
+        let read = MarkA {
+            above_read: 1,
+            ..MarkA::default()
+        };
+        assert_eq!(read.state(&[]), "**missed**");
+    }
+
+    /// Mark B follows every drop a table's bound made but those logged
+    /// below it (mark A's): met once at least one was followed and none
+    /// lost or unknown, missed on any lost, inconclusive with nothing to
+    /// follow or one the judge can't.
+    #[test]
+    fn mark_b_follows_each_drop_at_a_bound_to_its_day() {
+        assert!(MarkB::follows(&dropped(DropKind::SetsFull, Some((8, 8)))));
+        assert!(MarkB::follows(&dropped(
+            DropKind::Bound,
+            Some((1000, 1000))
+        )));
+        assert!(MarkB::follows(&dropped(DropKind::Displaced, None)));
+        assert!(!MarkB::follows(&dropped(DropKind::SetsFull, Some((7, 8)))));
+        assert!(!MarkB::follows(&dropped(DropKind::Truncated, None)));
+        assert!(!MarkB::follows(&dropped(DropKind::Sources, None)));
+
+        let mut b = MarkB::default();
+        assert!(
+            b.state()
+                .starts_with("inconclusive: no table's bound turned work away")
+        );
+        b.add(&Fate::Credited);
+        b.add(&Fate::NoneDue("a correct refusal".into()));
+        assert_eq!(b.state(), "met");
+        let mut unknown = b;
+        unknown.add(&Fate::Unknown("no endpoint".into()));
+        assert_eq!(unknown.state(), "inconclusive: the judge can't follow 1");
+        for lost in [Fate::Lost("never credited".into()), Fate::RemovedByBound] {
+            let mut missed = unknown;
+            missed.add(&lost);
+            assert_eq!(
+                (missed.followed, missed.lost, missed.state().as_str()),
+                (4, 1, "**missed**")
+            );
+        }
     }
 
     #[test]

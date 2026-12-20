@@ -55,7 +55,9 @@ enum Command {
         #[arg(long)]
         ways: Vec<PathBuf>,
     },
-    /// The report again, from the logs a run under `--dir` wrote.
+    /// The report again, from the logs a run under `--dir` wrote. Set
+    /// `OSP_REPORT_COMMIT` to the commit this harness was built from: the
+    /// report says it was made again, and by which harness.
     Table {
         #[arg(long)]
         dir: PathBuf,
@@ -199,11 +201,15 @@ async fn main() -> Result<()> {
             }
         }
         Command::Table { dir, beside, ways } => {
-            if ways.is_empty() {
-                println!("{}", part1::table_beside(&dir, beside.as_deref())?);
-            } else {
-                println!("{}", part1::table_ways(&dir, &ways)?);
-            }
+            let Ok(harness) = std::env::var("OSP_REPORT_COMMIT") else {
+                bail!(
+                    "set OSP_REPORT_COMMIT to the commit this harness was built from: a report made again says which harness made it"
+                );
+            };
+            println!(
+                "{}",
+                part1::table_again(&dir, beside.as_deref(), &ways, &harness)?
+            );
         }
         Command::Derive {
             seed,
