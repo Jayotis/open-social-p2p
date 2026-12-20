@@ -641,6 +641,43 @@ Jimmy's node then held the last 60 days' vouchers for good, none of them proved,
 - During a newcomer's first 48 online hours, its fill queries read all the community's files.
 
 **What a 120-day world should cost now: an estimate.** From the two ages measured (1.06 s of wall time a node-day in a world's first days, 1.35 s at day 120, and the trial's count of nodes each day), part 1 would take about 1.4 hours and 11 hours of CPU time, against the trial's 5.7 and 50. If the other worlds gain as part 1 does, the 66 runs come to about 2½ to 3 days of the desktop, one world at a time, against 9 to 11. That is arithmetic from short runs, not a measured 120-day world, and no such world has been started.
+### Rules shown below the worlds, and the seeds proposed for each world (2026-12-19)
+
+The maintainer accepted (2026-12-19) that a rule-level mark can be carried by deterministic evidence, with one simulated world confirming it end to end. A rule-level mark says something never happens, or always happens, at any node; three random worlds can fail to disprove it and can't prove it. The tests below run in CI on every change. None replaces a mark: each world still judges every mark of its part as written, on the seeds it runs.
+
+| Part | Mark | Shown by | What only the world shows |
+| --- | --- | --- | --- |
+| 2 | One identity an endpoint-day | The work tables' tests: `work_waits_for_its_assignment_then_goes_to_the_worker_unless_it_was_theirs`, `eviction_never_lets_one_endpoint_day_credit_two_identities` | That no path of real traffic among 46 nodes does otherwise |
+| 2 | Fixed in advance | `the_days_worker_is_fixed_once_and_kept`, `an_allocation_change_applies_from_the_first_day_not_yet_fixed`, and at a running node the plan's two changes and two restarts: `two_changes_and_two_restarts_never_change_a_day_already_fixed` (new) | The same over 120 days with receivers asking |
+| 2 | Each earns standing | Nothing below the world | All of it: it depends on who is served what |
+| 4 | Found; earlier days; the exclusion | `a_shared_nodes_days_are_fixed_and_a_changed_answer_is_caught`, through the real question and its check | That the set-up arises from natural work |
+| 4 | Other endpoints' days; vouchers already signed; other receivers | `a_caught_conflict_takes_only_the_shared_endpoints_days_at_the_one_receiver` (new): Sam at a node of his own too, Alice's node vouching for him by its own rule, Bob's node pulling from the shared one. It also shows the shared endpoint's work credited again a minute past the 30 days and not ten minutes before, which the world only reports | The same |
+| 7 | A circle makes 0 Readers | `with_no_founding_member_no_voucher_is_ever_valid` (49,095 vouchers made at random); at a node, `a_circle_vouching_for_itself_for_120_days_makes_no_member_on_any_day` | That members' nodes really serve and fetch from the circle and still credit nothing |
+| 8 | No early ends; leavers and rejoiners alike | `standing_never_ends_early_and_leaving_changes_nothing_else` (3,000 histories at 40 moments each) | Withdrawals spreading through real pulls |
+| 9 | Same view; pending grants nothing | `a_walk_in_any_steps_and_order_gives_what_the_plain_rule_gives` (2,000 sets), `vouchers_in_any_order_and_batches_give_one_view_and_a_missing_one_grants_nothing` (60 orders at a node), `incremental_equals_rebuild_in_any_order_and_across_a_restart` | Restarts in the middle of a round, and real catching up |
+| 10 | Lapse and return; withdrawal ends it | `a_recognition_accepted_makes_a_writer_who_lapses_returns_and_resigns`, `a_withdrawal_ends_a_recognition_and_an_old_resignation_ends_nothing_new` | That offers, acceptances and withdrawals reach every node |
+| 10 | Nominations grant nothing | `nominations_and_a_readers_recognition_make_no_writer` (new): five nominations, a nomination accepted as if it were an offer, and a Reader's recognition accepted | The same |
+
+Writing the second of part 4's tests showed one thing about tests of this kind, not about the node: a receiver that knows a third node may take a record from it and not from the endpoint under test, and credit that one. The test has the receiver pull while only the endpoint under test holds the record.
+
+**Seeds, world by world.** The plan gives every world 3 seeds, 501, 601 and 701: 22 worlds, 66 runs. What's proposed differs for nine of them, and each is listed on its own. A world not listed keeps its 3.
+
+| World | Plan | Proposed | Why, and what's held back |
+| --- | --- | --- | --- |
+| Part 3, way 4 | 3 | Seed 501, then decide | Reported only. As built it differs from way 5 by one shared link. Seeds 601 and 701 are named "not run" in its report until authorized |
+| Part 3, way 6 | 3 | Seed 501, then decide | Reported only, and labelled a hypothetical. The same |
+| Part 5 | 3 | Seed 501, then decide | No marks of its own: copies of part 1's world with questions and the log on and off. The same |
+| Part 6 | 3 | Seed 501, then decide | Reported only. The same |
+| Part 7, five nodes | 3 | Seed 501, then decide | Reported only: the comparison for Oscar's world, which keeps 3. The same |
+| Part 8, alone | 3 | Seed 501, then decide | Reported only. The same |
+| Part 12, flood | 3 | Seed 501, then decide | Reported only; the integrity and owner-limit marks apply on the seed run. The same |
+| Part 12, churn | 3 | Seed 501, then decide | The same |
+| Part 4 | 3 | Seed 501, if the maintainer agrees; 3 until then | The one marked world. All six of its marks are one receiver's rules, and the two tests above show each through the real paths. The world adds that the set-up arises from natural work, which one seed shows or doesn't. Seeds 601 and 701 would be named "not run", and run if seed 501's world disagrees with the tests in any mark |
+
+The first eight are the maintainer's instruction of 2026-12-19: reported-only worlds start on seed 501, and further seeds are authorized after each report is read. Each such report says "one seed" in its first line. The ninth is a proposal and changes nothing until decided. With the eight, the series is 50 runs, with 16 named as not run; with part 4 as well, 48 and 18.
+
+No reduction is proposed for part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8, part 9 or part 10. Parts 2, 7, 8, 9 and 10 have rule-level marks shown above, and each also has a mark only traffic can meet (who earns standing, what real fetching credits, how records spread), which is what seeds are for.
+
 ### Proposed: the mark on displaced and declined work, as two marks
 
 **Status: proposed on 2026-12-19, for the maintainer's review. Not in force.** The maintainer asked for criteria that separate a limit being enforced from legitimate credit actually being lost. They would apply to runs started after they're accepted. **The size trial's result doesn't change:** 942, missed, under the criteria it ran on.
