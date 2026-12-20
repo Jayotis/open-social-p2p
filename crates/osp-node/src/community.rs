@@ -71,6 +71,7 @@ use crate::{
         AnnounceCount, Ask, BusyPath, ConnKind, Connected, FailureCount, Fetch, Heard, PhaseKind,
         PlaceKind, PlaceOutcome, SourceKnown, Try,
     },
+    community_listeners::Sign,
     db::{
         BlobHold,
         community_peers::{Referral, ReferralTurn, TriesOut},
@@ -595,8 +596,15 @@ impl Core {
                 from,
             } => self.answer_announce(community, blobs, from, asker),
             CommunityRequest::Introduce { community } => {
-                let taken = self.db.add_introduction(community, asker, now_ms())?;
+                let now = now_ms();
+                let taken = self.db.add_introduction(community, asker, now)?;
                 self.community_diag.introduction(asker, taken);
+                // A node introduces itself only to its own reachable
+                // peers: this node is one. Kept only from a peer this
+                // node has now, as one taken or already known.
+                if matches!(taken, Referral::Taken | Referral::Known) {
+                    self.note_listening(community, asker, Sign::Introduced, now);
+                }
                 debug!(?taken, "an introduction for {}", community.fmt_short());
                 Ok(CommunityResponse::Introduced {
                     outcome: Some(introduction_outcome(taken)),
@@ -1524,6 +1532,11 @@ impl Core {
             return Ok(());
         };
         let referred = matches!(&asked, Ok(peers) if !peers.is_empty());
+        // A node refers only to its own reachable peers: this node is
+        // one. `peer` is one of this node's, as only those are asked.
+        if referred {
+            self.note_listening(community, &peer, Sign::Referred, now_ms());
+        }
         let waited_ms = self.db.note_referral_answer(id, referred)?;
         self.community_diag.ask(match &asked {
             Ok(peers) => Ask::Answered {

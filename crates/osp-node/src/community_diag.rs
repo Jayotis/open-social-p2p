@@ -735,6 +735,21 @@ pub struct Announcements {
     pub notes_kept: u64,
     pub notes_dropped: u64,
     pub noted_first: u64,
+    /// As a holder telling a file not its owner's own post's (step 1 of
+    /// newcomer-assisted distribution, proposed 2026-12-20): places given
+    /// to peers with a sign that they take its announcements, and places
+    /// given at random, the author's included; and the peers with a sign
+    /// it could have told, summed over those files.
+    pub to_listeners: u64,
+    pub at_random: u64,
+    pub listeners_known: u64,
+    /// Signs noted that a peer counts this node as its own: from an
+    /// announcement taken, an introduction taken or known, and an answer
+    /// with referrals; and signs let go past the bound.
+    pub signs_announced: u64,
+    pub signs_introduced: u64,
+    pub signs_referred: u64,
+    pub signs_let_go: u64,
 }
 
 /// Each count of `Announcements`, in its order.
@@ -791,9 +806,16 @@ pub(crate) enum AnnounceCount {
     NotesKept,
     NotesDropped,
     NotedFirst,
+    ToListeners,
+    AtRandom,
+    ListenersKnown,
+    SignsAnnounced,
+    SignsIntroduced,
+    SignsReferred,
+    SignsLetGo,
 }
 
-const ANNOUNCE_COUNTS: usize = AnnounceCount::NotedFirst as usize + 1;
+const ANNOUNCE_COUNTS: usize = AnnounceCount::SignsLetGo as usize + 1;
 
 /// The route community files are fetched by (ADR 0047, the route's
 /// correction): viewing endpoints leased for them, what that cost, and the
@@ -2543,6 +2565,13 @@ impl Diag {
                     notes_kept: n(C::NotesKept),
                     notes_dropped: n(C::NotesDropped),
                     noted_first: n(C::NotedFirst),
+                    to_listeners: n(C::ToListeners),
+                    at_random: n(C::AtRandom),
+                    listeners_known: n(C::ListenersKnown),
+                    signs_announced: n(C::SignsAnnounced),
+                    signs_introduced: n(C::SignsIntroduced),
+                    signs_referred: n(C::SignsReferred),
+                    signs_let_go: n(C::SignsLetGo),
                 }
             },
             route: {
@@ -2653,7 +2682,7 @@ tally!(Distribution { new_picked, new_done, new_bytes, opened_picked, opened_don
 tally!(Fills { begun, asked, answered, files_asked, files_held, ended_full, ended_covered, ended_deadline, known, held_by_none, held_by_one, unknown, online_ms } max {});
 tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_newer, refused, served_asks, served, unbound, stale } max {});
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
-tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, opened_out_of_time, notes_kept, notes_dropped, noted_first } max {});
+tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, opened_out_of_time, notes_kept, notes_dropped, noted_first, to_listeners, at_random, listeners_known, signs_announced, signs_introduced, signs_referred, signs_let_go } max {});
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
