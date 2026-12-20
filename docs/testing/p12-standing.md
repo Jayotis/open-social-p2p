@@ -586,6 +586,62 @@ Jimmy's node then held the last 60 days' vouchers for good, none of them proved,
 - A waiting voucher has a wait row for every missing voucher its proof reaches, not only those it names itself. That is what made 5.0 million rows while nothing could be fetched. With the fix the missing ones come within rounds; how large the table gets on the way at 1,000 members wasn't measured.
 - One round of 12.8 s on a desktop is over a minute on an SBC. Which round, and why, isn't traced yet.
 
+### Idle rounds, before and after (2026-12-19)
+
+**What was asked.** The trial's cost grew because a node's round did more as the node held more, with nothing new to take in. Before any 120-day world runs again, the node's idle rounds were to be made cheaper, shown to behave the same, and measured before and after on short runs ([ADR 0052](../decisions/0052-rounds-dont-read-history.md)).
+
+**How it was measured.** `osp-standing bench` carries a saved world on: each of the trial's 40 nodes starts from a copy of its database as the trial left it after 120 test days, and the world runs one more test day (480 rounds a node) with the same posting. One process on a 12-core desktop with nothing else running. "Before" is the commit the trial's cost was profiled at (f013fcb). "After" is this work (9978e44). A young world was measured too: part 1's first 12 days from nothing, against the same 12 days of the trial.
+
+| | Before | After | |
+| --- | --- | --- | --- |
+| **The world at 120 days, one more day (40 nodes)** | | | |
+| Wall time | 310 s | 53 to 55 s (two runs) | 5.7 times less |
+| CPU time | 2,714 s | 397 to 399 s | 6.8 times less |
+| CPU time a node's round | 141 ms | 21 ms | |
+| Steps of the database engine a node's round | 711,252 | 42,287 | 17 times fewer |
+| Time inside database statements a node's round | 132 ms | 7.7 ms | |
+| **A new world, its first 12 days (28 to 30 nodes)** | | | |
+| Wall time | 1,091 s | 350 s | 3.1 times less |
+| CPU time | 8,303 s | 2,852 s | 2.9 times less |
+| CPU time a node's round, days 1 to 9 | 52 ms | 18 ms | |
+| **How a node's round grows from a world's first days to its 120th** | 52 → 143 ms (×2.7) | 18 → 21 ms (×1.14) | |
+
+**What changed in the node.** Each was found by a profile of the run above, changed, and measured again:
+
+1. **The bytes a community's records take are kept, not added up.** The budget needs them at least four times a round, and each time every record was read. The database now keeps the totals as records come and go, in the same transaction, by triggers. This was half of all CPU time.
+2. **Looking for records to trim from communities the owner has left** read every record to find there were no such communities. It now starts from the list of communities left, which is nearly always empty.
+3. **A walk with no voucher waiting reads none** (#569, merged earlier).
+4. **Which files to fetch, which to recover, which authors to ask** each went through every file the community holds. They now start from the records of the last 48 hours, which is all they ever acted on.
+5. **Old vouchers to let go** were looked for among every voucher past 60 days, every round. They are now found by what happened: a day passed, or a record that named one went.
+6. **Statements are kept prepared, and their plan is made once.** This was the largest single piece, and the profile had hidden it. SQLite reads a bound `LIMIT` value while it plans a statement, and so plans the statement again every time a value is bound. Every listing a round makes has one. Once the statements themselves were cheap, planning them again was 60% of a node's CPU time. SQLite has a setting for exactly this (a plan comes from the statement's text only). With it on, the engine's steps were unchanged (813.2 million a day before, 812.1 million after), so no statement got a worse plan, and no statement is planned twice.
+
+**What a node's round is spent on now** (a profile of the "after" run): connections to peers (QUIC, TLS, packets) 38%; running database statements 21%; checking signatures 14%; planning the statements not yet kept prepared 7%; the event log and the harness 4%; the rest 16%. The database is no longer the larger part.
+
+**That it is the same node.**
+
+- *Tests, in CI.* The kept totals equal the plain sums after 15,000 random changes in any order, and are put right at start-up if they ever differ. Each rewritten query (files to fetch, files to recover, authors to ask, voucher rows to forget) is run beside the query it replaced on rows made at random, and must give the same rows. In every test build, every database is checked as it closes (totals against sums), and every sweep by what changed is followed by the old read of everything, which must find nothing left. So every existing test of the node also tests these.
+- *The scale test, in CI.* The same idle rounds on a generated history of 60 days and one of 240, with the engine's steps counted: 4,969 a round on the short one, 4,991 on the long one. It fails if any statement costs more on the longer history, and names it, and it fails if any statement is planned again as it runs.
+- *On the measured day,* before against after, at all 40 nodes: the same standing for every one of the 800 (node, person) pairs; the same posts held, record for record and byte for byte; the same files asked for and fetched (114); the same records removed for room (352).
+- *One difference:* 19 vouchers were signed that day before, 4 after. The other 15 were signed the next day, at the same hour, for the same people, renewing the same vouchers. Why is the next finding.
+
+**Found on the way: when a renewal is signed depends on milliseconds.** A node renews a voucher once it is 20 days old, and takes its vouching turn once a day at its own hour. So a voucher signed at that hour comes up for renewal 20 days later, at the same hour, to the millisecond. Whether the turn finds it 20 days old or a few milliseconds short of it depends on how long the round took to reach that step. On the measured day a baseline node reached it 116 ms after the mark and renewed. The faster node reached it 241 ms before the mark, found nothing due, and had used its turn for the day. The renewal came on day 21.
+
+- *What it means for members:* nothing is lost. A voucher is valid for 30 days and renewed at 20 or 21, by the toss of a coin, on any build.
+- *What it means for measuring:* vouchers signed in a day can't be compared between two builds, or between two machines. Compare membership, or vouchers over a renewal period.
+- *Not changed here.* Deciding by the day instead of the millisecond (renew on the 20th day after the day it was signed) would settle it, and it changes when vouchers are signed, so it is the maintainer's to decide.
+
+**Found on the way: the simulator's memory follows how fast it runs.** The same binary on the same day peaked at 1.11 GiB at full speed (53 s) and 0.65 GiB held to two cores (248 s). So something is released by the real clock, not the test clock, and a faster world holds more of it at once. Over six days at full speed the process grew from 1.2 to 1.8 GiB, more slowly each day. This is the simulator's process, 40 nodes in one, and not a measure of what a node needs. What holds the memory isn't traced. The trial's process reached 4.2 GiB by day 119; a 120-day world on the faster build should be watched, on a machine with room.
+
+**Still in proportion to what a node holds** (ADR 0052's list of what is left):
+
+- A walk batch that does have a voucher to walk loads every voucher the community holds.
+- The bytes of files held are added up four times a round: 15,600 engine steps a node's round, over a third of what is left. It is bounded by the owner's budget, not by the community's age.
+- 35 database transactions a node's round on a day with almost nothing new, 15 of them the cursors of pulls that brought nothing. This is the write activity recorded as a [scaling concern](#scaling-concerns-outstanding-before-the-public-alpha).
+- A voucher waiting has a row for every missing voucher its proof reaches, not only those it names.
+- During a newcomer's first 48 online hours, its fill queries read all the community's files.
+
+**What a 120-day world should cost now: an estimate.** From the two ages measured (1.06 s of wall time a node-day in a world's first days, 1.35 s at day 120, and the trial's count of nodes each day), part 1 would take about 1.4 hours and 11 hours of CPU time, against the trial's 5.7 and 50. If the other worlds gain as part 1 does, the 66 runs come to about 2½ to 3 days of the desktop, one world at a time, against 9 to 11. That is arithmetic from short runs, not a measured 120-day world, and no such world has been started.
+
 ### The whole run
 
 22 worlds, each planned on 3 seeds: 66 runs, at the trial's pace about 9 to 11 days of a desktop, one world at a time. Every world carries the marks common to every part. Beyond those, 10 worlds have marks of their own (parts 1, 2, 4, 9 and 10, part 8's main world, and four of part 7's: the circle, the circle vouching, Sam and Oscar), part 3's six ways carry part 5's two marks and report their own tables, and six are reported only (parts 5 and 6, part 7's five nodes, part 8's Mallory alone, and part 12's two).
