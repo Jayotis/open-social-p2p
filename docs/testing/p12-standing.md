@@ -693,7 +693,24 @@ The estimate made from short runs was 1.4 hours and 11 CPU-hours.
 
 **Memory grew more, and isn't explained.** The process's peak was 1.6, 2.7, 4.2, 5.6 and 6.7 GiB at days 9, 29, 59, 89 and 119, against 1.0, 2.0, 2.9, 3.3 and 4.2 GiB in the trial. It is memory the program allocated, not files it mapped. The machine has 31 GB, so nothing was at risk. But it grows with every test day in both runs, and it isn't known whether the 40 nodes hold it or the harness around them. If it were all the nodes', it would be about 1.4 MB more a node for each test day. That is recorded as an [outstanding concern](#scaling-concerns-outstanding-before-the-public-alpha), to be traced with a heap profile of a short run.
 
+*Since, from part 5's run:* part 5 is this same world, with every node stopped and started again from its home as days 10, 60 and 110 begin. After the stop at day 60 the process stayed under its earlier peak (4.1 GiB) for 11 test days, then grew as before. So stopping every node gave back about 0.6 GiB of 4.1, and the rest stayed with the process. That points at the harness, or at how the process's allocator keeps freed memory, more than at the nodes. It is a reading of peaks, not a trace, and the heap profile is still owed.
+
 **The estimate for the whole run, made again.** At the trial's pace the 66 runs were 9 to 11 days of the desktop. Part 1, measured, takes a quarter of the time it did. If the other worlds gain as part 1 does, the 66 runs come to about 2¼ to 2¾ days, one world at a time. The eight worlds that start on one seed are running on this same build, one at a time, and each one's measured time replaces its share of that figure as it ends.
+
+### The worlds on one seed (2026-12-19 and 12-20)
+
+The eight worlds that start on seed 501 alone ([the whole run](#the-whole-run)), on main at 599a3e0, one at a time on a 12-core desktop. Each is one seed: seeds 601 and 701 are held back and not counted as run. The harness doesn't yet write that in a report's first line, as the plan says it will, so it is said here. The reports don't name the commit either (the harness wasn't given it); the run directories do.
+
+| World | Wall time | CPU time | Peak memory | Result |
+| --- | --- | --- | --- | --- |
+| Part 5 | 1 h 44 min | 13.5 h | 7.3 GiB | Below |
+
+**Part 5: what recording work costs.** Part 1's world, copied as days 10, 60 and 110 begin. Each copy runs the same 2 days three times: with worker questions on, with them off, and with them on and the event log off.
+
+- *Worker questions cost a round nothing that can be measured.* A node's round with the questions on, against off: +1.0 ms at the median in the copy of day 10 (50.7 against 49.7), −2.4 ms at day 60 (61.8 against 64.1), +2.3 ms at day 110 (77.9 against 75.7). The sign changes from copy to copy, so the difference is below what two runs of the same thing differ by. The nodes together asked 504, 681 and 836 questions in the 2 days and spent 7 to 12 s on them. No round was cut short at its budget, none took over 3 minutes, and no turn was missed.
+- *The event log costs nothing that can be measured.* CPU time a test day with the log on, against off: +0.4%, +1.0% and −1.3% in the three copies. A node writes about 1,100 events and 250 to 280 KiB a day.
+- *The world itself,* read as a comparison (its nodes restart three times, so part 1's marks aren't judged here): 12 of 12 newcomers earned membership (median 5.8 days in the quiet community, 3.5 in the busy one, at most 8.5), 210 of 210 recognitions within 24 hours, no day wrongly credited, no endpoint-day expired uncredited. 927 items were turned away past 8 author sets, each logged at its bound and each credited after all.
+- *What it leaves unmeasured on one seed:* how much those differences vary by seed. All three copies put them inside the noise.
 
 ### Rules shown below the worlds, and the seeds proposed for each world (2026-12-19)
 
