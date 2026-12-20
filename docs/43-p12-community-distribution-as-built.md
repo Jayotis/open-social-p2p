@@ -426,6 +426,32 @@ Recorded at the maintainer's request, beside the founder's mark and newcomers sh
 - whether it waits for the end of stage 5.6's series. It can't change the series, whose binary is pinned, but it would change distribution on main;
 - whether step 2 comes with step 1, or only after step 1's result.
 
+**The maintainer's decision (2026-12-20):**
+
+- **Step 1 is investigated on its own.** Step 2 waits until step 1's effect is understood.
+- **Some places stay random,** so the peers told keep varying and the same established nodes aren't favoured again and again. As built for the comparison, 2 of the 8.
+- **The signs that a peer takes announcements are bounded and expire.** As built: 2 days from the last sign, only from the node's own peers, at most 4,096 on the node.
+- **The implementation and its tests are kept apart from stage 5.6's series.** The series isn't interrupted, and its binary stays pinned.
+- **A before-and-after comparison runs once the series allows it,** measuring:
+  - announcements taken and dropped;
+  - the author's upload, above all in each post's first hour;
+  - the time copies take to spread;
+  - how upload work is shared among subscribers;
+  - newcomers' peers and their chances to earn membership;
+  - failed asks and protocol overhead.
+- **The comparison is to determine whether dropped announcements actually cause the author's upload problem.**
+- **No author-centric holder tracking comes back, and no new protocol message,** unless the evidence shows a need.
+- **The production change merges only after the measured results.**
+
+**How the comparison is read,** fixed before it runs:
+
+- **Two builds of the simulator:** main, and main with step 1. They run the cleanup's validation world: seed 7, 100 and 250 subscribers, upload capped. The two builds run at once, one at each size, on the same cores, so both get the same load.
+- **Its reading:**
+  - If step 1 cuts the announcements dropped and Alice's first-hour copies a post fall with them, dropped announcements are a cause, and the size of the fall says how much of one.
+  - If the drops fall and her copies don't, they aren't the cause.
+  - If the drops barely fall, the comparison doesn't answer the question, and that is what's reported.
+- **The marks are unchanged.** Each comparison is one run a side, so a difference of a few files or minutes is within what two runs differ by.
+
 ### Consolidation decisions
 
 Stage 4.6 closes with a smaller implementation, not another investigation. The maintainer's decisions of 2026-12-16 on what goes, with those of 2026-12-17 and 18 on the conditional rows. Nothing was removed before the remaining results were reviewed and stage 4.6 was accepted, on 2026-12-18.
