@@ -560,6 +560,32 @@ The cause was in serving, not in deriving: before serving a voucher, a node chec
 
 Part 11 is being rerun on the SBC on the fixed node (main 9033997). Part 1's rerun on seed 501 waits with the rest of the run ([below](#the-whole-run)).
 
+### A newcomer to an old community: found by a generated history, and fixed
+
+**What was wrong.** A node that subscribed to a community older than about 80 days, and had one peer to pull from, never proved anyone's membership. Jimmy's node, joining through Kim's:
+
+1. Kim's node lists the community's vouchers oldest first. Among them are vouchers past their 60 days that it keeps because newer ones name them as their proof (their basis).
+2. Jimmy's node takes a voucher that old only if something it holds names it. It holds nothing yet, so it passes them by, and Kim's node, having listed them, doesn't list them again.
+3. The newer vouchers come and are stored. Checking each one (the walk) needs the old ones it names, so each waits.
+4. Nothing asked for what a walk waits for. [ADR 0048](../decisions/0048-community-standing-and-sponsorship.md#issuer-basis) says a walk "fetches what's missing with `get`"; it hadn't been built.
+
+Jimmy's node then held the last 60 days' vouchers for good, none of them proved, and recognized nobody but founding members in their first month. With several peers it got one more generation of the chain from each new peer's first list. That is why the size trial didn't show it: 40 nodes, many peers each, and communities at most 120 days old.
+
+**How it was found.** Three ways, in this order:
+
+- The generated history written for the scale test below (20 members over 240 days, a second node catching up from the first): the second node ended with 180 vouchers, every one waiting, and 1,539 rows saying which voucher waits for which.
+- A test of 12 members over 150 days: the newcomer recognized 0 of 12 after 200 rounds.
+- Part 11's second run on the SBC (the commit 9033997, after #566), read from the newcomer's database while it ran: 23,552 vouchers held, every one waiting, the keeper's list read to its end, 5.0 million wait rows, and a database of 2.2 GB against the keeper's 289 MB. That run is left to reach its limit of 2,000 rounds, and its report is recorded as it ends.
+
+**The fix** (#572): each pull from a peer starts by asking it, by ID, for up to 100 of the vouchers this community's walks wait for and the node lacks, starting at a different place in their order each time, so that vouchers nobody holds don't keep the others from their turn. One that comes wakes the vouchers waiting for it, as before. Who is a member doesn't change: the same vouchers, checked by the same walk.
+
+**After it, part 11 at 1,000 members** (a 12-core desktop, the fix's commit, seed 501; the part asks for the SBC, where it runs next): the newcomer recognized all 1,000 members the keeper does after 135 rounds, which is 6.8 hours at a round every 3 minutes, in 175 s of its node's time, the longest round 12.8 s. It ended holding 28,599 vouchers, every one found valid, with no wait row left, in a database of 220 MB. The keeper holds 37,544. The first 70 rounds fetched the old vouchers, 100 a round; the rest walked them, 256 a round.
+
+**Still open:**
+
+- A waiting voucher has a wait row for every missing voucher its proof reaches, not only those it names itself. That is what made 5.0 million rows while nothing could be fetched. With the fix the missing ones come within rounds; how large the table gets on the way at 1,000 members wasn't measured.
+- One round of 12.8 s on a desktop is over a minute on an SBC. Which round, and why, isn't traced yet.
+
 ### One voucher a period: two orders of arrival that broke it, found by generated vouchers, and fixed
 
 Part 9 asks that nodes given the same evidence reach the same answer. A test now puts that to one node's rules directly: 60 sets of vouchers made at random among 8 people, 2 of them founding members. Some are honest. Some claim founding standing they don't have, name vouchers that prove nothing, or share a 10-day period with another from the same issuer for the same person. One node takes a set in the order it was written and checks it in one go. A second takes it in a shuffled order and checks a few vouchers at a time, some between arrivals. They must end with the same verdict for every voucher, the same records kept, and the same standing for everyone. A third node gets two thirds of the set, and nothing it finds valid may rest on a voucher it wasn't given.
@@ -583,6 +609,98 @@ That node now counts two of Mallory's vouchers in one period, the lowest and the
 **After the fixes** the 60 sets agree: 1,479 vouchers, of them 698 valid, 669 refused and 112 displaced at both nodes, and the same 155 standings as members. Each case also has a test of its own that fails on the code as it was: three vouchers in a period in each of their six orders, and the voucher that waits.
 
 **Not changed, and not measured:** who is a member in any honest history. No measured world has an issuer signing twice in a period, so no recorded result changes.
+### Idle rounds, before and after (2026-12-19)
+
+**What was asked.** The trial's cost grew because a node's round did more as the node held more, with nothing new to take in. Before any 120-day world runs again, the node's idle rounds were to be made cheaper, shown to behave the same, and measured before and after on short runs ([ADR 0052](../decisions/0052-rounds-dont-read-history.md)).
+
+**How it was measured.** `osp-standing bench` carries a saved world on: each of the trial's 40 nodes starts from a copy of its database as the trial left it after 120 test days, and the world runs one more test day (480 rounds a node) with the same posting. One process on a 12-core desktop with nothing else running. "Before" is the commit the trial's cost was profiled at (f013fcb). "After" is this work (9978e44). A young world was measured too: part 1's first 12 days from nothing, against the same 12 days of the trial.
+
+| | Before | After | |
+| --- | --- | --- | --- |
+| **The world at 120 days, one more day (40 nodes)** | | | |
+| Wall time | 310 s | 53 to 55 s (two runs) | 5.7 times less |
+| CPU time | 2,714 s | 397 to 399 s | 6.8 times less |
+| CPU time a node's round | 141 ms | 21 ms | |
+| Steps of the database engine a node's round | 711,252 | 42,287 | 17 times fewer |
+| Time inside database statements a node's round | 132 ms | 7.7 ms | |
+| **A new world, its first 12 days (28 to 30 nodes)** | | | |
+| Wall time | 1,091 s | 350 s | 3.1 times less |
+| CPU time | 8,303 s | 2,852 s | 2.9 times less |
+| CPU time a node's round, days 1 to 9 | 52 ms | 18 ms | |
+| **How a node's round grows from a world's first days to its 120th** | 52 → 143 ms (×2.7) | 18 → 21 ms (×1.14) | |
+
+**What changed in the node.** Each was found by a profile of the run above, changed, and measured again:
+
+1. **The bytes a community's records take are kept, not added up.** The budget needs them at least four times a round, and each time every record was read. The database now keeps the totals as records come and go, in the same transaction, by triggers. This was half of all CPU time.
+2. **Looking for records to trim from communities the owner has left** read every record to find there were no such communities. It now starts from the list of communities left, which is nearly always empty.
+3. **A walk with no voucher waiting reads none** (#569, merged earlier).
+4. **Which files to fetch, which to recover, which authors to ask** each went through every file the community holds. They now start from the records of the last 48 hours, which is all they ever acted on.
+5. **Old vouchers to let go** were looked for among every voucher past 60 days, every round. They are now found by what happened: a day passed, or a record that named one went.
+6. **Statements are kept prepared, and their plan is made once.** This was the largest single piece, and the profile had hidden it. SQLite reads a bound `LIMIT` value while it plans a statement, and so plans the statement again every time a value is bound. Every listing a round makes has one. Once the statements themselves were cheap, planning them again was 60% of a node's CPU time. SQLite has a setting for exactly this (a plan comes from the statement's text only). With it on, the engine's steps were unchanged (813.2 million a day before, 812.1 million after), so no statement got a worse plan, and no statement is planned twice.
+
+**What a node's round is spent on now** (a profile of the "after" run): connections to peers (QUIC, TLS, packets) 38%; running database statements 21%; checking signatures 14%; planning the statements not yet kept prepared 7%; the event log and the harness 4%; the rest 16%. The database is no longer the larger part.
+
+**That it is the same node.**
+
+- *Tests, in CI.* The kept totals equal the plain sums after 15,000 random changes in any order, and are put right at start-up if they ever differ. Each rewritten query (files to fetch, files to recover, authors to ask, voucher rows to forget) is run beside the query it replaced on rows made at random, and must give the same rows. In every test build, every database is checked as it closes (totals against sums), and every sweep by what changed is followed by the old read of everything, which must find nothing left. So every existing test of the node also tests these.
+- *The scale test, in CI.* The same idle rounds on a generated history of 60 days and one of 240 (214 records against 559), with the engine's steps counted: 5,012 a round on the short one, 5,019 on the long one. It fails if any statement costs more on the longer history, and names it, and it fails if any statement is planned again as it runs.
+- *On the measured day,* before against after, at all 40 nodes: the same standing for every one of the 800 (node, person) pairs; the same posts held, record for record and byte for byte; the same files asked for and fetched (114); the same records removed for room (352).
+- *One difference:* 19 vouchers were signed that day before, 4 after. The other 15 were signed the next day, at the same hour, for the same people, renewing the same vouchers. Why is the next finding.
+
+**Found on the way: when a renewal is signed depends on milliseconds.** A node renews a voucher once it is 20 days old, and takes its vouching turn once a day at its own hour. So a voucher signed at that hour comes up for renewal 20 days later, at the same hour, to the millisecond. Whether the turn finds it 20 days old or a few milliseconds short of it depends on how long the round took to reach that step. On the measured day a baseline node reached it 116 ms after the mark and renewed. The faster node reached it 241 ms before the mark, found nothing due, and had used its turn for the day. The renewal came on day 21.
+
+- *What it means for members:* nothing is lost. A voucher is valid for 30 days and renewed at 20 or 21, by the toss of a coin, on any build.
+- *What it means for measuring:* vouchers signed in a day can't be compared between two builds, or between two machines. Compare membership, or vouchers over a renewal period.
+- *Not changed here.* Deciding by the day instead of the millisecond (renew on the 20th day after the day it was signed) would settle it, and it changes when vouchers are signed, so it is the maintainer's to decide.
+
+**Found on the way: the simulator's memory follows how fast it runs.** The same binary on the same day peaked at 1.11 GiB at full speed (53 s) and 0.65 GiB held to two cores (248 s). So something is released by the real clock, not the test clock, and a faster world holds more of it at once. Over six days at full speed the process grew from 1.2 to 1.8 GiB, more slowly each day. This is the simulator's process, 40 nodes in one, and not a measure of what a node needs. What holds the memory isn't traced. The trial's process reached 4.2 GiB by day 119; a 120-day world on the faster build should be watched, on a machine with room.
+
+**Still in proportion to what a node holds** (ADR 0052's list of what is left):
+
+- A walk batch that does have a voucher to walk loads every voucher the community holds.
+- The bytes of files held are added up four times a round: 15,600 engine steps a node's round, over a third of what is left. It is bounded by the owner's budget, not by the community's age.
+- 35 database transactions a node's round on a day with almost nothing new, 15 of them the cursors of pulls that brought nothing. This is the write activity recorded as a [scaling concern](#scaling-concerns-outstanding-before-the-public-alpha).
+- A voucher waiting has a row for every missing voucher its proof reaches, not only those it names.
+- During a newcomer's first 48 online hours, its fill queries read all the community's files.
+
+**What a 120-day world should cost now: an estimate.** From the two ages measured (1.06 s of wall time a node-day in a world's first days, 1.35 s at day 120, and the trial's count of nodes each day), part 1 would take about 1.4 hours and 11 hours of CPU time, against the trial's 5.7 and 50. If the other worlds gain as part 1 does, the 66 runs come to about 2½ to 3 days of the desktop, one world at a time, against 9 to 11. That is arithmetic from short runs, not a measured 120-day world, and no such world has been started.
+### Rules shown below the worlds, and the seeds proposed for each world (2026-12-19)
+
+The maintainer accepted (2026-12-19) that a rule-level mark can be carried by deterministic evidence, with one simulated world confirming it end to end. A rule-level mark says something never happens, or always happens, at any node; three random worlds can fail to disprove it and can't prove it. The tests below run in CI on every change. None replaces a mark: each world still judges every mark of its part as written, on the seeds it runs.
+
+| Part | Mark | Shown by | What only the world shows |
+| --- | --- | --- | --- |
+| 2 | One identity an endpoint-day | The work tables' tests: `work_waits_for_its_assignment_then_goes_to_the_worker_unless_it_was_theirs`, `eviction_never_lets_one_endpoint_day_credit_two_identities` | That no path of real traffic among 46 nodes does otherwise |
+| 2 | Fixed in advance | `the_days_worker_is_fixed_once_and_kept`, `an_allocation_change_applies_from_the_first_day_not_yet_fixed`, and at a running node the plan's two changes and two restarts: `two_changes_and_two_restarts_never_change_a_day_already_fixed` (new) | The same over 120 days with receivers asking |
+| 2 | Each earns standing | Nothing below the world | All of it: it depends on who is served what |
+| 4 | Found; earlier days; the exclusion | `a_shared_nodes_days_are_fixed_and_a_changed_answer_is_caught`, through the real question and its check | That the set-up arises from natural work |
+| 4 | Other endpoints' days; vouchers already signed; other receivers | `a_caught_conflict_takes_only_the_shared_endpoints_days_at_the_one_receiver` (new): Sam at a node of his own too, Alice's node vouching for him by its own rule, Bob's node pulling from the shared one. It also shows the shared endpoint's work credited again a minute past the 30 days and not ten minutes before, which the world only reports | The same |
+| 7 | A circle makes 0 Readers | `with_no_founding_member_no_voucher_is_ever_valid` (49,095 vouchers made at random); at a node, `a_circle_vouching_for_itself_for_120_days_makes_no_member_on_any_day` | That members' nodes really serve and fetch from the circle and still credit nothing |
+| 8 | No early ends; leavers and rejoiners alike | `standing_never_ends_early_and_leaving_changes_nothing_else` (3,000 histories at 40 moments each) | Withdrawals spreading through real pulls |
+| 9 | Same view; pending grants nothing | `a_walk_in_any_steps_and_order_gives_what_the_plain_rule_gives` (2,000 sets), `vouchers_in_any_order_and_batches_give_one_view_and_a_missing_one_grants_nothing` (60 orders at a node), `incremental_equals_rebuild_in_any_order_and_across_a_restart` | Restarts in the middle of a round, and real catching up |
+| 10 | Lapse and return; withdrawal ends it | `a_recognition_accepted_makes_a_writer_who_lapses_returns_and_resigns`, `a_withdrawal_ends_a_recognition_and_an_old_resignation_ends_nothing_new` | That offers, acceptances and withdrawals reach every node |
+| 10 | Nominations grant nothing | `nominations_and_a_readers_recognition_make_no_writer` (new): five nominations, a nomination accepted as if it were an offer, and a Reader's recognition accepted | The same |
+
+Writing the second of part 4's tests showed one thing about tests of this kind, not about the node: a receiver that knows a third node may take a record from it and not from the endpoint under test, and credit that one. The test has the receiver pull while only the endpoint under test holds the record.
+
+**Seeds, world by world.** The plan gives every world 3 seeds, 501, 601 and 701: 22 worlds, 66 runs. What's proposed differs for nine of them, and each is listed on its own. A world not listed keeps its 3.
+
+| World | Plan | Proposed | Why, and what's held back |
+| --- | --- | --- | --- |
+| Part 3, way 4 | 3 | Seed 501, then decide | Reported only. As built it differs from way 5 by one shared link. Seeds 601 and 701 are named "not run" in its report until authorized |
+| Part 3, way 6 | 3 | Seed 501, then decide | Reported only, and labelled a hypothetical. The same |
+| Part 5 | 3 | Seed 501, then decide | No marks of its own: copies of part 1's world with questions and the log on and off. The same |
+| Part 6 | 3 | Seed 501, then decide | Reported only. The same |
+| Part 7, five nodes | 3 | Seed 501, then decide | Reported only: the comparison for Oscar's world, which keeps 3. The same |
+| Part 8, alone | 3 | Seed 501, then decide | Reported only. The same |
+| Part 12, flood | 3 | Seed 501, then decide | Reported only; the integrity and owner-limit marks apply on the seed run. The same |
+| Part 12, churn | 3 | Seed 501, then decide | The same |
+| Part 4 | 3 | Seed 501, if the maintainer agrees; 3 until then | The one marked world. All six of its marks are one receiver's rules, and the two tests above show each through the real paths. The world adds that the set-up arises from natural work, which one seed shows or doesn't. Seeds 601 and 701 would be named "not run", and run if seed 501's world disagrees with the tests in any mark |
+
+The first eight are the maintainer's instruction of 2026-12-19: reported-only worlds start on seed 501, and further seeds are authorized after each report is read. Each such report says "one seed" in its first line. The ninth is a proposal and changes nothing until decided. With the eight, the series is 50 runs, with 16 named as not run; with part 4 as well, 48 and 18.
+
+No reduction is proposed for part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8, part 9 or part 10. Parts 2, 7, 8, 9 and 10 have rule-level marks shown above, and each also has a mark only traffic can meet (who earns standing, what real fetching credits, how records spread), which is what seeds are for.
+
 ### Proposed: the mark on displaced and declined work, as two marks
 
 **Status: proposed on 2026-12-19, for the maintainer's review. Not in force.** The maintainer asked for criteria that separate a limit being enforced from legitimate credit actually being lost. They would apply to runs started after they're accepted. **The size trial's result doesn't change:** 942, missed, under the criteria it ran on.
@@ -620,7 +738,7 @@ Recorded on 2026-12-19 at the maintainer's request. None blocks stage 5.6's mark
 
 **1. The database is several times the size of what it stores.** Part 11's keeper, for a community of 1,000 members over 120 days, holds 37,280 vouchers of 55 MB signed in a database of 289 MB: 5.3 times. By SQLite's own page counts: the records 76 MB; the table of what each record needs and its two indexes 116 MB for 288,136 pairs, each pair stored three times; the vouchers' verdicts and their indexes 57 MB; the list of live records and its indexes 20 MB. Identifiers are stored as 64 characters of text everywhere. The owner's community budget counts a record at its signed size, so of those 289 MB it counts 55. *What would close it:* a measured redesign of how identifiers and dependencies are stored, on this same generated community, with a migration; and a decision on whether the budget should count what a record really costs on disk.
 
-**2. Writes to flash storage.** The node opens its database in SQLite's write-ahead mode and sets no `synchronous` level, so SQLite's default applies and every commit is flushed to storage. Part 11's run wrote 11.8 GB to the file system to produce its nodes' databases, the larger of them 289 MB. The usual node runs from an SD card or eMMC, where flushes are slow and writes wear the storage. *What would close it:* writes and flushes a day measured on an SBC for an idle node and a busy one; then grouping a round's writes, and a decision on the flush level. That decision needs care: with a lower level, a power cut can lose the last commits, and it has to be shown that losing them can't make a node sign something twice (a voucher for the same period, a sponsorship past its limit).
+**2. Writes to flash storage.** The node opens its database in SQLite's write-ahead mode and sets no `synchronous` level, so SQLite's default applies and every commit is flushed to storage. Part 11's run wrote 11.8 GB to the file system to produce its nodes' databases, the larger of them 289 MB. The usual node runs from an SD card or eMMC, where flushes are slow and writes wear the storage. *What would close it:* writes and flushes a day measured on an SBC for an idle node and a busy one; then grouping a round's writes, and a decision on the flush level. That decision needs care: with a lower level, a power cut can lose the last commits, and it has to be shown that losing them can't make a node sign something twice (a voucher for the same period, a sponsorship past its limit). *Measured since (2026-12-19, [idle rounds](#idle-rounds-before-and-after-2026-12-19)):* on a day with almost nothing new, a node of the size trial's world at 120 days made 35 commits a round, 17,000 a day. 15 of the 35 are each pull recording its place in a peer's list, whether or not it moved.
 
 **3. Vouchers in communities where everyone works with everyone.** A member needs 2 valid vouchers. In the size trial's communities of 20 members, a node held 63 vouchers after the first ten days and 1,422 at the end. Part 11's generated community gives each member 3 issuers: 38,600 vouchers for 1,000 members. How the count grows with membership in a community as closely connected as the trial's hasn't been measured past 20 members. If each member can be vouched for by every other, it grows with the square of the membership, and with it the storage in concern 1 and the time to walk. *What would close it:* generated communities of 100, 250 and 1,000 closely connected members (minutes each, not a measured world), reporting vouchers held, their bytes and the time to walk them; then, if the growth is what it looks like, a proposal for the maintainer. No rule of standing changes because of this record.
 

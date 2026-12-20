@@ -1411,6 +1411,75 @@ mod tests {
         same_as_rebuild(&db, &c, day(38));
     }
 
+    /// Nominations grant nothing (ADR 0048 §5.6, part 10). Lee, a Reader,
+    /// is nominated by five members and is listed for Alice, the moderator,
+    /// with all five; he's a Reader. Nor is he a Writer by accepting a
+    /// nomination as if it were an offer, or by accepting a recognition
+    /// that Kim, a Reader and no moderator, signs. Once Alice recognizes
+    /// him and he accepts, he is one.
+    #[test]
+    fn nominations_and_a_readers_recognition_make_no_writer() {
+        use osp_proto::writer::Nomination;
+        let (_dir, db) = open();
+        let [alice, bob, kim, jimmy, pat, sam, lee, rita] = [1, 2, 3, 4, 5, 6, 7, 8].map(key);
+        let (found, c) = gardeners(&alice, &bob, &rita);
+        subscribed(&db, &found, &c);
+        for who in [&kim, &jimmy, &pat, &sam, &lee] {
+            for (by, from) in [(&alice, 3), (&bob, 4)] {
+                receive(&db, &voucher(by, c, who, &[], from)).unwrap();
+            }
+        }
+        walk_all(&db, &c);
+        let take = |obj: &SignedObject, d: i64| {
+            // Whether it's kept or refused, it's what it does to Lee's
+            // standing that's read.
+            let _ = db.receive_community(obj, None, day(d), |o| o.verify());
+        };
+        let writers = |d: i64| {
+            db.refresh_standing(&c, day(d)).unwrap();
+            [&alice, &bob, &kim, &jimmy, &pat, &sam, &lee]
+                .into_iter()
+                .filter(|k| db.community_standing(&c, &k.public()).unwrap().level == Level::Writer)
+                .map(|k| k.public())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            writers(5),
+            [bob.public()],
+            "Bob, a Writer from the founding"
+        );
+
+        let mut nominations = Vec::new();
+        for (by, d) in [(&bob, 6), (&kim, 6), (&jimmy, 7), (&pat, 7), (&sam, 8)] {
+            let body = CommunityBody::Nomination(Nomination {
+                subject: lee.public(),
+            });
+            let obj = sign_at(by, Some(c), body, day(d));
+            take(&obj, d);
+            nominations.push(obj);
+        }
+        let listed = db.writer_suggestions(&c, &alice.public(), day(9)).unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!((listed[0].subject, listed[0].nominators), (lee.public(), 5));
+        assert_eq!(writers(9), [bob.public()], "five nominations");
+
+        take(&accept(&lee, c, &nominations[0], day(10)), 10);
+        assert_eq!(writers(10), [bob.public()], "a nomination accepted");
+
+        let kims = recognize(&kim, c, &lee, day(11));
+        take(&kims, 11);
+        take(&accept(&lee, c, &kims, day(12)), 12);
+        assert_eq!(writers(12), [bob.public()], "a Reader's recognition");
+        same_as_rebuild(&db, &c, day(12));
+        assert_eq!(writers(20), [bob.public()], "and none later");
+
+        let alices = recognize(&alice, c, &lee, day(21));
+        take(&alices, 21);
+        take(&accept(&lee, c, &alices, day(22)), 22);
+        assert_eq!(writers(22), [bob.public(), lee.public()]);
+        same_as_rebuild(&db, &c, day(22));
+    }
+
     /// A membership withdrawal ends Kim's recognition for good: back with
     /// valid vouchers she's a Reader, not a Writer. A resignation naming
     /// that older recognition does nothing to a new one she accepts.

@@ -82,6 +82,30 @@ enum Command {
         #[arg(long, default_value_t = 120)]
         days: i64,
     },
+    /// Carries a saved part 1 world on for a few test days, on copies of
+    /// its nodes' homes, and reports what the nodes' rounds cost: for
+    /// measuring a change to the node on a world of that age, before and
+    /// after. Nothing is judged, and the saved run is only read.
+    Bench {
+        /// A finished part 1 run's directory, with its nodes' homes.
+        #[arg(long)]
+        from: PathBuf,
+        /// An empty directory for the copies and the logs.
+        #[arg(long)]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        days: i64,
+        /// Seeds the posts of those days.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Runs with the nodes' standing event log off.
+        #[arg(long)]
+        no_log: bool,
+        /// Counts what each database statement costs, in steps of SQLite's
+        /// engine. Not for a run that is timed.
+        #[arg(long)]
+        statements: bool,
+    },
 }
 
 fn empty(dir: &Path) -> Result<()> {
@@ -194,6 +218,25 @@ async fn main() -> Result<()> {
                 ..derive::Plan::new(seed)
             };
             println!("{}", derive::run(&dir, &plan).await?.report);
+        }
+        Command::Bench {
+            from,
+            dir,
+            days,
+            seed,
+            no_log,
+            statements,
+        } => {
+            empty(&dir)?;
+            let bench = part1::Bench {
+                from,
+                dir,
+                days,
+                seed,
+                log: !no_log,
+                statements,
+            };
+            println!("{}", part1::bench(&bench).await?);
         }
     }
     Ok(())

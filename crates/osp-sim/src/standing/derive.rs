@@ -100,6 +100,9 @@ pub struct Chain {
     /// Each voucher with its time, the oldest first.
     pub vouchers: Vec<(i64, SignedObject)>,
     pub members: Vec<PublicKey>,
+    /// The members' keys, in the same order: for a test that has them
+    /// post.
+    pub keys: Vec<SecretKey>,
     /// Whether each member holds standing at the end, by the generator's
     /// own count: two issuers' vouchers valid then.
     pub standing: Vec<bool>,
@@ -282,6 +285,7 @@ pub fn chain(plan: &Plan, t0: i64) -> Result<Chain> {
         founding,
         vouchers,
         members,
+        keys,
         standing,
         bytes,
     })
@@ -289,7 +293,7 @@ pub fn chain(plan: &Plan, t0: i64) -> Result<Chain> {
 
 /// Walks the node's undecided vouchers a batch at a time until none is
 /// left. Returns the batches, and the time the node logged for them.
-fn walk_out(peer: &Peer, community: &CommunityId) -> Result<(usize, u64)> {
+pub(super) fn walk_out(peer: &Peer, community: &CommunityId) -> Result<(usize, u64)> {
     let (mut batches, mut ms) = (0, 0);
     loop {
         peer.node.walk_community_vouchers(community)?;
@@ -313,7 +317,11 @@ fn walk_out(peer: &Peer, community: &CommunityId) -> Result<(usize, u64)> {
 }
 
 /// How many of `members` the node's rows have as members now.
-fn recognized(peer: &Peer, community: &CommunityId, members: &[PublicKey]) -> Result<Vec<bool>> {
+pub(super) fn recognized(
+    peer: &Peer,
+    community: &CommunityId,
+    members: &[PublicKey],
+) -> Result<Vec<bool>> {
     let rows = peer.node.community_standing_rows(community)?;
     Ok(members
         .iter()

@@ -303,7 +303,7 @@ impl Db {
             "SELECT peer FROM community_peers WHERE community = ?1 AND {filter}
              ORDER BY served_ms DESC, added_ms, peer"
         );
-        let mut stmt = conn.prepare(&sql)?;
+        let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt
             .query_map(args, |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;

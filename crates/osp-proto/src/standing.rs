@@ -1885,4 +1885,407 @@ mod tests {
         assert_eq!(standing(&kim, at(41), &f).level, Level::Reader);
         assert_eq!(next_change(at(10), &f), Some(at(20)));
     }
+
+    /// The same numbers from the same seed, for the tests below that make
+    /// their vouchers at random: a failure names its seed, and that seed
+    /// makes the set again.
+    struct Draw(u64);
+
+    impl Draw {
+        /// The next number below `n` (xorshift64*).
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) % n
+        }
+
+        fn one_in(&mut self, n: u64) -> bool {
+            self.below(n) == 0
+        }
+    }
+
+    /// 5 to 44 vouchers among `people`, the first `founders` of them with
+    /// founding standing from day 100 for 30 days, signed over days 100 to
+    /// 159, most in the order they were made. Their IDs are in no order of
+    /// time. A founding member mostly
+    /// signs on founding standing, also after it has run out. Anyone else
+    /// mostly names 2 to 4 vouchers: usually ones for them, sometimes any,
+    /// so some name vouchers for somebody else, later ones, ones in a
+    /// period another holds, or their own. Some who never founded anything
+    /// claim founding standing.
+    fn drawn(draw: &mut Draw, people: u8, founders: u8) -> Held {
+        let mut held = Held::default();
+        for who in 1..=founders {
+            held.found(who, 100);
+        }
+        let mut made: Vec<VoucherFacts> = Vec::new();
+        let count = 5 + draw.below(40);
+        let mut ids: Vec<u32> = (1..=count as u32).collect();
+        for i in (1..ids.len()).rev() {
+            ids.swap(i, draw.below(i as u64 + 1) as usize);
+        }
+        for (k, n) in ids.into_iter().enumerate() {
+            // Half are a founding member's, so that chains start.
+            let issuer = if founders > 0 && draw.one_in(2) {
+                1 + draw.below(founders as u64) as u8
+            } else {
+                1 + draw.below(people as u64) as u8
+            };
+            let subject = 1 + (issuer + draw.below(people as u64 - 1) as u8) % people;
+            // Mostly later than those made before it, so that what it
+            // names is earlier; now and then at any time.
+            let day = if draw.one_in(6) {
+                draw.below(60)
+            } else {
+                k as u64 * 60 / count
+            };
+            let at = (100 + day) as i64 * DAY_MS + draw.below(DAY_MS as u64) as i64;
+            let founding = if issuer <= founders {
+                !draw.one_in(6)
+            } else {
+                draw.one_in(8)
+            };
+            let basis = if founding || made.len() < 2 {
+                IssuerBasis::Founding
+            } else {
+                let theirs: Vec<ObjectId> = made
+                    .iter()
+                    .filter(|v| v.subject == key(issuer).public())
+                    .map(|v| v.id)
+                    .collect();
+                let mut named = BTreeSet::new();
+                while named.len() < 2 + draw.below(3) as usize {
+                    if !theirs.is_empty() && !draw.one_in(5) {
+                        named.insert(theirs[draw.below(theirs.len() as u64) as usize]);
+                    } else {
+                        named.insert(made[draw.below(made.len() as u64) as usize].id);
+                    }
+                    if named.len() == made.len() {
+                        break;
+                    }
+                }
+                by(&named.into_iter().collect::<Vec<_>>())
+            };
+            let v = VoucherFacts {
+                id: id(n),
+                issuer: key(issuer).public(),
+                subject: key(subject).public(),
+                published_ms: at,
+                basis,
+            };
+            made.push(v.clone());
+            held.add(v);
+        }
+        held
+    }
+
+    /// The rule a walk follows, written the plain way with nothing kept
+    /// and no steps: a voucher is valid if its issuer had founding standing
+    /// when it was signed and it says so, or if at least two issuers'
+    /// vouchers among those it names were for its issuer, earlier, still
+    /// running, admitted by their period, and valid by this same rule.
+    fn valid_plainly(
+        v: &VoucherFacts,
+        held: &Held,
+        admitted: &BTreeSet<ObjectId>,
+        seen: &mut HashMap<ObjectId, bool>,
+    ) -> bool {
+        if let Some(valid) = seen.get(&v.id) {
+            return *valid;
+        }
+        let valid = match &v.basis {
+            IssuerBasis::Founding => held
+                .founding
+                .get(&v.issuer)
+                .is_some_and(|(from, until)| *from <= v.published_ms && v.published_ms < *until),
+            IssuerBasis::Vouchers { vouchers } => {
+                let mut issuers = BTreeSet::new();
+                for named in vouchers.iter().filter_map(|id| held.vouchers.get(id)) {
+                    if named.subject == v.issuer
+                        && named.published_ms < v.published_ms
+                        && valid_at(named.published_ms, v.published_ms)
+                        && admitted.contains(&named.id)
+                        && valid_plainly(named, held, admitted, seen)
+                    {
+                        issuers.insert(named.issuer);
+                    }
+                }
+                issuers.len() >= MIN_ISSUERS
+            }
+        };
+        seen.insert(v.id, valid);
+        valid
+    }
+
+    /// Property: over 2,000 sets of vouchers made at random, the walk gives
+    /// every voucher the verdict the plain rule gives it, whether it walks
+    /// each voucher in one step or in steps of 1 to 3 records, and whatever
+    /// order the vouchers are walked in. Nothing is left waiting when every
+    /// named voucher is held.
+    #[test]
+    fn a_walk_in_any_steps_and_order_gives_what_the_plain_rule_gives() {
+        let (mut valid, mut refused) = (0, 0);
+        for seed in 1..=2_000 {
+            let mut draw = Draw(seed);
+            let mut whole = drawn(&mut draw, 8, 2);
+            let all: Vec<VoucherFacts> = whole.vouchers.values().cloned().collect();
+            let admitted = admitted(&all);
+            let mut seen = HashMap::new();
+
+            // Another copy, walked in another order, a few records a step.
+            let mut stepped = Held {
+                vouchers: whole.vouchers.clone(),
+                founding: whole.founding.clone(),
+                kept: HashMap::new(),
+            };
+            let mut order: Vec<ObjectId> = all.iter().map(|v| v.id).collect();
+            order.sort_unstable();
+            let mut shuffled = order.clone();
+            for i in (1..shuffled.len()).rev() {
+                shuffled.swap(i, draw.below(i as u64 + 1) as usize);
+            }
+            for id in &shuffled {
+                stepped.walk_in(*id, 1 + draw.below(3) as usize);
+            }
+
+            for id in &order {
+                let v = &whole.vouchers[id].clone();
+                let plain = valid_plainly(v, &whole, &admitted, &mut seen);
+                let (at_once, _) = whole.walk_all(*id);
+                let (in_steps, _) = stepped.walk_all(*id);
+                for (how, verdict) in [("at once", &at_once), ("in steps", &in_steps)] {
+                    match verdict {
+                        Verdict::Valid => assert!(plain, "seed {seed}, {id}: valid {how}"),
+                        Verdict::Refused(_) => assert!(!plain, "seed {seed}, {id}: refused {how}"),
+                        Verdict::Waiting { missing } => {
+                            panic!("seed {seed}, {id}: waiting {how} for {missing:?}")
+                        }
+                    }
+                }
+                if plain {
+                    valid += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+        println!("{valid} valid, {refused} refused");
+        // The sets made both kinds, in number.
+        assert!(
+            valid > 10_000 && refused > 10_000,
+            "{valid} valid, {refused} refused"
+        );
+    }
+
+    /// Property (part 7's circle and Oscar, stage 5.6, as a rule): where
+    /// nobody has founding standing, nothing anybody signs is valid.
+    /// 2,000 sets among 6 people who vouch for each other on every kind of
+    /// basis, false claims of founding among them.
+    #[test]
+    fn with_no_founding_member_no_voucher_is_ever_valid() {
+        let mut walked = 0;
+        for seed in 1..=2_000 {
+            let mut draw = Draw(seed);
+            let mut held = drawn(&mut draw, 6, 0);
+            let ids: Vec<ObjectId> = held.vouchers.keys().copied().collect();
+            for id in ids {
+                let (verdict, _) = held.walk_in(id, 1 + draw.below(4) as usize);
+                assert!(
+                    matches!(verdict, Verdict::Refused(_)),
+                    "seed {seed}, {id}: {verdict:?}"
+                );
+                walked += 1;
+            }
+        }
+        println!("{walked} walked");
+        assert!(walked > 40_000, "{walked}");
+    }
+
+    /// Property: a period's admitted voucher doesn't depend on the order
+    /// the vouchers are read in, and is the lowest ID of each issuer,
+    /// subject and period, one for each.
+    #[test]
+    fn what_a_period_admits_is_its_lowest_id_in_any_order() {
+        let mut shared = 0;
+        for seed in 1..=2_000 {
+            let mut draw = Draw(seed);
+            let held = drawn(&mut draw, 4, 1);
+            let mut all: Vec<VoucherFacts> = held.vouchers.values().cloned().collect();
+            all.sort_by_key(|v| v.id);
+            let want = admitted(&all);
+            for i in (1..all.len()).rev() {
+                all.swap(i, draw.below(i as u64 + 1) as usize);
+            }
+            assert_eq!(admitted(&all), want, "seed {seed}");
+
+            let mut groups: BTreeMap<(PublicKey, PublicKey, i64), Vec<ObjectId>> = BTreeMap::new();
+            for v in &all {
+                groups
+                    .entry((v.issuer, v.subject, period(v.published_ms)))
+                    .or_default()
+                    .push(v.id);
+            }
+            assert_eq!(want.len(), groups.len(), "seed {seed}");
+            for ids in groups.values() {
+                assert!(want.contains(ids.iter().min().unwrap()), "seed {seed}");
+                shared += usize::from(ids.len() > 1);
+            }
+        }
+        println!("{shared} periods with more than one voucher");
+        // Periods with more than one voucher did come up.
+        assert!(shared > 1_000, "{shared}");
+    }
+
+    /// Property (part 8 of stage 5.6, as rules): over 3,000 people with
+    /// vouchers, founding standing and a history of leaving and coming
+    /// back made at random, read at 40 moments each.
+    ///
+    /// - **No early ends.** A member told she is one until a time stays one
+    ///   up to it, unless she leaves.
+    /// - **Leavers and rejoiners alike.** While she isn't withdrawn, whether
+    ///   she is a member, and until when, is what it would be had she never
+    ///   left. While she is withdrawn she is no member.
+    /// - **Lapses come back.** Whoever isn't a member and hasn't left is one
+    ///   again with vouchers from two issuers.
+    /// - **The timer is right.** Her standing is the same from any moment
+    ///   up to the next time [`next_change`] names, and for good if it
+    ///   names none.
+    #[test]
+    fn standing_never_ends_early_and_leaving_changes_nothing_else() {
+        let kim = key(KIM).public();
+        let is_member = |s: &Standing| matches!(s.status, Status::Member { .. });
+        let (mut members, mut withdrawn, mut lapsed, mut came_back) = (0, 0, 0, 0);
+        for seed in 1..=3_000 {
+            let mut draw = Draw(seed);
+            let moment = |draw: &mut Draw| draw.below(150 * DAY_MS as u64) as i64;
+            let vouchers: Vec<VoucherFacts> = (0..draw.below(9))
+                .map(|n| VoucherFacts {
+                    id: id(100 + n as u32),
+                    issuer: key(1 + draw.below(5) as u8).public(),
+                    subject: kim,
+                    published_ms: moment(&mut draw),
+                    basis: IssuerBasis::Founding,
+                })
+                .collect();
+            let founding = draw.one_in(3).then(|| {
+                let from = moment(&mut draw);
+                (from, from + FOUNDING_MS)
+            });
+            // Leaving and coming back in turn, at times in order.
+            let mut times: Vec<i64> = (0..draw.below(5)).map(|_| moment(&mut draw)).collect();
+            times.sort_unstable();
+            times.dedup();
+            let chain: Vec<LinkFacts> = times
+                .iter()
+                .enumerate()
+                .map(|(i, at)| {
+                    let (n, before) = (500 + i as u32, i.checked_sub(1).map(|b| 500 + b as u32));
+                    if i % 2 == 0 {
+                        leave(n, *at, before)
+                    } else {
+                        rejoin(n, *at, before.expect("a withdrawal before it"))
+                    }
+                })
+                .collect();
+            let facts = Facts {
+                founding,
+                vouchers: &vouchers,
+                chain: &chain,
+                ..Facts::default()
+            };
+            let never_left = Facts {
+                chain: &[],
+                ..facts.clone()
+            };
+
+            for _ in 0..40 {
+                let t = moment(&mut draw);
+                let now = standing(&kim, t, &facts);
+                let had_she_stayed = standing(&kim, t, &never_left);
+                let left = withdrawn_since(&chain, t);
+
+                // Leavers and rejoiners alike.
+                match left {
+                    Some(since) => {
+                        assert_eq!(now.status, Status::Withdrawn { since }, "seed {seed}, {t}");
+                        assert_eq!(now.level, Level::Visitor, "seed {seed}, {t}");
+                        withdrawn += 1;
+                    }
+                    None => {
+                        assert_eq!(
+                            is_member(&now),
+                            is_member(&had_she_stayed),
+                            "seed {seed}, {t}"
+                        );
+                        if is_member(&now) {
+                            assert_eq!(now.status, had_she_stayed.status, "seed {seed}, {t}");
+                        }
+                    }
+                }
+
+                // No early ends.
+                if let Status::Member { valid_until } = now.status {
+                    assert!(valid_until > t, "seed {seed}, {t}");
+                    let later = t + draw.below((valid_until - t) as u64) as i64;
+                    let leaves_between = chain
+                        .iter()
+                        .any(|l| t < l.published_ms && l.published_ms <= later);
+                    if !leaves_between {
+                        let then = standing(&kim, later, &facts);
+                        assert!(
+                            matches!(then.status, Status::Member { valid_until: until } if until >= valid_until),
+                            "seed {seed}: a member at {t} until {valid_until}, at {later} {then:?}"
+                        );
+                    }
+                    members += 1;
+                }
+
+                // Lapses come back.
+                if left.is_none() && !is_member(&now) {
+                    lapsed += 1;
+                    let mut renewed = vouchers.clone();
+                    for issuer in [6, 7] {
+                        renewed.push(VoucherFacts {
+                            id: id(900 + issuer as u32),
+                            issuer: key(issuer).public(),
+                            subject: kim,
+                            published_ms: t,
+                            basis: IssuerBasis::Founding,
+                        });
+                    }
+                    let again = Facts {
+                        vouchers: &renewed,
+                        ..facts.clone()
+                    };
+                    assert_eq!(
+                        standing(&kim, t, &again).status,
+                        Status::Member {
+                            valid_until: t + VOUCHER_VALID_MS
+                        },
+                        "seed {seed}, {t}"
+                    );
+                    came_back += 1;
+                }
+
+                // The timer.
+                let between = match next_change(t, &facts) {
+                    Some(next) => {
+                        assert!(next > t, "seed {seed}, {t}");
+                        t + draw.below((next - t) as u64) as i64
+                    }
+                    None => t + 400 * DAY_MS,
+                };
+                assert_eq!(
+                    standing(&kim, between, &facts),
+                    now,
+                    "seed {seed}: from {t} to {between}, before the next change"
+                );
+            }
+        }
+        println!(
+            "{members} members, {withdrawn} withdrawn, {lapsed} not members, {came_back} back"
+        );
+        assert!(members > 10_000 && withdrawn > 10_000 && came_back > 10_000);
+    }
 }

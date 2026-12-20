@@ -26,7 +26,10 @@ use iroh::EndpointId;
 use osp_proto::{BlobHash, community::CommunityId};
 use rusqlite::{OptionalExtension, params};
 
-use super::Db;
+use super::{
+    Db,
+    community_distribution::{NEW_FILES, NEW_SINCE},
+};
 use crate::db::carriers::DAY_MS;
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -82,6 +85,26 @@ pub(crate) enum Unseen {
     /// Kept already.
     Again,
     Full,
+}
+
+/// The statement of `recovery_candidates`, reading the new posts as
+/// `files` and `since` say (`community_distribution::NEW_FILES`).
+pub(super) fn recovery_sql(files: &str, since: &str) -> String {
+    format!(
+        "SELECT m.blob, MIN(r.received_ms) > ?3
+         FROM {files}
+         WHERE {since}
+           AND NOT EXISTS (SELECT 1 FROM holds h
+                           WHERE h.kind = 'community' AND h.post = ?1 AND h.hash = m.blob)
+           AND NOT EXISTS (SELECT 1 FROM community_use u
+                           WHERE u.community = ?1 AND u.blob = m.blob)
+         GROUP BY m.blob
+         HAVING MIN(r.received_ms) <= ?3
+             OR NOT EXISTS (SELECT 1 FROM community_recovery_asks a
+                            WHERE a.community = ?1 AND a.blob = m.blob)
+         ORDER BY MAX(l.published_ms) DESC, m.blob
+         LIMIT ?4"
+    )
 }
 
 impl Db {
@@ -359,22 +382,7 @@ impl Db {
         limit: usize,
     ) -> Result<Vec<(BlobHash, bool)>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare_cached(
-            "SELECT m.blob, MIN(r.received_ms) > ?3 FROM community_media m
-             JOIN community_live l ON l.id = m.record
-             JOIN community_records r ON r.id = m.record
-             WHERE m.community = ?1 AND l.published_ms >= ?2
-               AND NOT EXISTS (SELECT 1 FROM holds h
-                               WHERE h.kind = 'community' AND h.post = ?1 AND h.hash = m.blob)
-               AND NOT EXISTS (SELECT 1 FROM community_use u
-                               WHERE u.community = ?1 AND u.blob = m.blob)
-             GROUP BY m.blob
-             HAVING MIN(r.received_ms) <= ?3
-                 OR NOT EXISTS (SELECT 1 FROM community_recovery_asks a
-                                WHERE a.community = ?1 AND a.blob = m.blob)
-             ORDER BY MAX(l.published_ms) DESC, m.blob
-             LIMIT ?4",
-        )?;
+        let mut stmt = conn.prepare_cached(&recovery_sql(NEW_FILES, NEW_SINCE))?;
         let rows = stmt
             .query_map(
                 params![

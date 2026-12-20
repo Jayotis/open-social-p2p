@@ -575,7 +575,7 @@ impl Db {
         if let Some(a) = author {
             args.push(Value::Text(a.to_string()));
         }
-        let mut stmt = conn.prepare(&servable_ids_sql(author.is_some()))?;
+        let mut stmt = conn.prepare_cached(&servable_ids_sql(author.is_some()))?;
         let rows = stmt
             .query_map(rusqlite::params_from_iter(args), |r| {
                 Ok((
@@ -629,7 +629,8 @@ impl Db {
     pub(crate) fn community_epoch(&self) -> Result<String> {
         Ok(self
             .conn()
-            .query_row("SELECT epoch FROM community_state", [], |r| r.get(0))?)
+            .prepare_cached("SELECT epoch FROM community_state")?
+            .query_row([], |r| r.get(0))?)
     }
 
     /// Picks a new epoch, as a rebuild or trim of the records would, so
@@ -666,9 +667,11 @@ impl Db {
     ) -> Result<Option<(u64, String)>> {
         Ok(self
             .conn()
-            .query_row(
+            .prepare_cached(
                 "SELECT after_seq, epoch FROM community_cursors
                  WHERE peer = ?1 AND community = ?2 AND scope = ?3",
+            )?
+            .query_row(
                 params![peer.to_string(), community.to_string(), scope.as_str()],
                 |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get(1)?)),
             )
@@ -685,20 +688,21 @@ impl Db {
     ) -> Result<()> {
         // Only while subscribed: a pull that ends after an unsubscription
         // leaves no cursor behind.
-        self.conn().execute(
-            "INSERT INTO community_cursors (peer, community, scope, after_seq, epoch)
-             SELECT ?1, ?2, ?3, ?4, ?5
-             WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?2)
-             ON CONFLICT (peer, community, scope)
-             DO UPDATE SET after_seq = excluded.after_seq, epoch = excluded.epoch",
-            params![
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO community_cursors (peer, community, scope, after_seq, epoch)
+                 SELECT ?1, ?2, ?3, ?4, ?5
+                 WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?2)
+                 ON CONFLICT (peer, community, scope)
+                 DO UPDATE SET after_seq = excluded.after_seq, epoch = excluded.epoch",
+            )?
+            .execute(params![
                 peer.to_string(),
                 community.to_string(),
                 scope.as_str(),
                 i64::try_from(after).unwrap_or(i64::MAX),
                 epoch
-            ],
-        )?;
+            ])?;
         Ok(())
     }
 }
@@ -1306,6 +1310,13 @@ pub(super) fn build_views(conn: &Connection) -> Result<()> {
              ON community_live(actor, scope, community)",
             [],
         )?;
+        // And the posts by community and author (ADR 0052): the authors
+        // of a community's posts are read from it, one seek an author.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS community_live_posters
+             ON community_live(community, actor, published_ms) WHERE scope = 'content'",
+            [],
+        )?;
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;
@@ -1313,6 +1324,40 @@ pub(super) fn build_views(conn: &Connection) -> Result<()> {
     rebuild_views(&tx)?;
     tx.commit()?;
     Ok(())
+}
+
+/// How many live rows aren't their record's: with no record stored, or
+/// with another community or time than it has. None ever should be: a live
+/// row is written from its record, in the record's transaction. Queries
+/// that start from the records' index on their time and go on to the live
+/// rows rest on it (`distribution_wanted`, `recovery_candidates`), so a
+/// test build checks it as each database closes.
+#[cfg(debug_assertions)]
+pub(super) fn live_rows_astray(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM community_live l
+         LEFT JOIN community_records r ON r.id = l.id
+         WHERE r.id IS NULL OR r.community <> l.community
+            OR r.published_ms <> l.published_ms",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// For tests that write a live row by hand: stores the record it would be
+/// the live row of, with its community and time and nothing signed, as no
+/// live row is without its record (`live_rows_astray`).
+#[cfg(test)]
+pub(crate) fn record_of_live_row(conn: &Connection, id: &str) {
+    conn.execute(
+        "INSERT INTO community_records
+             (id, seq, community, kind, scope, actor, published_ms, received_ms, signed, bytes)
+         SELECT l.id, (SELECT COALESCE(MAX(seq), 0) + 1 FROM community_records),
+                l.community, l.kind, l.scope, l.actor, l.published_ms, l.published_ms, '', 0
+         FROM community_live l WHERE l.id = ?1",
+        params![id],
+    )
+    .unwrap();
 }
 
 /// The same numbers from the same seed, for tests that make their rows at
@@ -1335,6 +1380,22 @@ impl Draw {
     pub(crate) fn one_in(&mut self, n: u64) -> bool {
         self.below(n) == 0
     }
+}
+
+/// Every row a statement gives, in its order, each value as SQLite holds
+/// it: for tests that run a statement written two ways and compare.
+#[cfg(test)]
+pub(crate) fn all_rows(
+    conn: &Connection,
+    sql: &str,
+    args: impl rusqlite::Params,
+) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut stmt = conn.prepare(sql).unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map(args, |r| (0..columns).map(|i| r.get(i)).collect())
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
 }
 
 /// Derives the views from `community_records` alone: the live records in

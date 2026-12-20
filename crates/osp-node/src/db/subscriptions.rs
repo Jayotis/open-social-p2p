@@ -142,11 +142,10 @@ impl Db {
     pub(crate) fn subscription(&self, community: &CommunityId) -> Result<Option<Subscription>> {
         let found: Option<Row> = self
             .conn()
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM community_subscriptions WHERE community = ?1"),
-                params![community.to_string()],
-                row,
-            )
+            .prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM community_subscriptions WHERE community = ?1"
+            ))?
+            .query_row(params![community.to_string()], row)
             .optional()?;
         found.map(parse).transpose()
     }
@@ -154,7 +153,7 @@ impl Db {
     /// Every subscription, oldest first.
     pub(crate) fn subscriptions(&self) -> Result<Vec<Subscription>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT {COLUMNS} FROM community_subscriptions ORDER BY since_ms, community"
         ))?;
         let rows = stmt

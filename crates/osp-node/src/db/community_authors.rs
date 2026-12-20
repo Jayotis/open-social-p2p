@@ -45,28 +45,42 @@ impl Db {
     ) -> Result<Vec<PublicKey>> {
         let actors: Vec<String> = {
             let conn = self.conn();
-            let mut stmt = conn.prepare_cached(
-                "SELECT l.actor FROM community_live l
-                 LEFT JOIN community_author_asks a ON a.actor = l.actor
-                 WHERE l.community = ?1 AND l.scope = ?2 AND l.actor != ?3
-                   AND (a.actor IS NULL OR a.due_ms <= ?4)
+            // The community's authors, each found by one seek in the index
+            // of its posts by author (`community_live_posters`): the first
+            // author, then the first after that one, and so on. Reading
+            // the posts themselves visited every post the community holds
+            // to learn, nearly always, that every author's profile was
+            // here (ADR 0052). Then each author's newest post, by a seek.
+            // The same authors in the same order; two whose newest posts
+            // have the same time come by their keys.
+            let mut stmt = conn.prepare_cached(&format!(
+                "WITH RECURSIVE poster(actor) AS (
+                     SELECT MIN(actor) FROM community_live INDEXED BY community_live_posters
+                     WHERE community = ?1 AND scope = '{CONTENT}'
+                     UNION ALL
+                     SELECT (SELECT MIN(actor) FROM community_live
+                                 INDEXED BY community_live_posters
+                             WHERE community = ?1 AND scope = '{CONTENT}'
+                               AND actor > poster.actor)
+                     FROM poster WHERE poster.actor IS NOT NULL)
+                 SELECT p.actor FROM poster p
+                 LEFT JOIN community_author_asks a ON a.actor = p.actor
+                 WHERE p.actor IS NOT NULL AND p.actor != ?2
+                   AND (a.actor IS NULL OR a.due_ms <= ?3)
                    AND (COALESCE(a.stale, 0) = 1
-                        OR (NOT EXISTS (SELECT 1 FROM community_authors c WHERE c.actor = l.actor)
-                            AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.actor = l.actor)))
+                        OR (NOT EXISTS (SELECT 1 FROM community_authors c WHERE c.actor = p.actor)
+                            AND NOT EXISTS (SELECT 1 FROM profiles f WHERE f.actor = p.actor)))
                    AND NOT EXISTS (SELECT 1 FROM blocks b
-                                   WHERE b.kind = 'account' AND b.target = l.actor)
-                 GROUP BY l.actor
-                 ORDER BY MAX(l.published_ms) DESC
-                 LIMIT ?5",
-            )?;
+                                   WHERE b.kind = 'account' AND b.target = p.actor)
+                 ORDER BY (SELECT MAX(published_ms) FROM community_live
+                               INDEXED BY community_live_posters
+                           WHERE community = ?1 AND scope = '{CONTENT}'
+                             AND actor = p.actor) DESC,
+                          p.actor
+                 LIMIT ?4"
+            ))?;
             stmt.query_map(
-                params![
-                    community.to_string(),
-                    CONTENT,
-                    own.to_string(),
-                    now,
-                    limit as i64
-                ],
+                params![community.to_string(), own.to_string(), now, limit as i64],
                 |r| r.get(0),
             )?
             .collect::<rusqlite::Result<_>>()?
@@ -268,6 +282,120 @@ mod tests {
                 params![id, c.to_string(), actor.to_string(), published_ms],
             )
             .unwrap();
+        crate::db::community::record_of_live_row(&db.conn(), id);
+    }
+
+    /// The authors to ask about, found by a seek for each author
+    /// (`authors_to_ask`), are those found by reading every post, as it
+    /// was before ADR 0052: the same authors in the same order, at any
+    /// limit. Over 20 sets of rows made at random: posts and vouchers by
+    /// 12 authors in two communities, no two at the same moment, with
+    /// authors asked about and due or not, stale or not, known, and
+    /// blocked among them.
+    #[test]
+    fn the_authors_found_by_a_seek_each_are_those_found_by_reading_every_post() {
+        use crate::db::community::{Draw, all_rows};
+        let whole = "SELECT l.actor FROM community_live l
+             LEFT JOIN community_author_asks a ON a.actor = l.actor
+             WHERE l.community = ?1 AND l.scope = ?2 AND l.actor != ?3
+               AND (a.actor IS NULL OR a.due_ms <= ?4)
+               AND (COALESCE(a.stale, 0) = 1
+                    OR (NOT EXISTS (SELECT 1 FROM community_authors c WHERE c.actor = l.actor)
+                        AND NOT EXISTS (SELECT 1 FROM profiles p WHERE p.actor = l.actor)))
+               AND NOT EXISTS (SELECT 1 FROM blocks b
+                               WHERE b.kind = 'account' AND b.target = l.actor)
+             GROUP BY l.actor
+             ORDER BY MAX(l.published_ms) DESC
+             LIMIT ?5";
+        let now = 1_000 * HOUR;
+        let mut found = 0;
+        for seed in 1..=20 {
+            let (_dir, db) = crate::db::community_walk::tests::open();
+            let mut draw = Draw(seed);
+            let authors: Vec<PublicKey> = (1..=12u8)
+                .map(|n| SecretKey::from_bytes(&[n; 32]).public())
+                .collect();
+            let communities = [
+                CommunityId::from_bytes([1; 32]),
+                CommunityId::from_bytes([2; 32]),
+            ];
+            for n in 0..200 {
+                let c = &communities[draw.below(2) as usize];
+                // Two of three authors post much, the others seldom.
+                let actor = &authors[(draw.below(12) * draw.below(3) / 2) as usize];
+                let id = format!("r{n}");
+                if draw.one_in(6) {
+                    db.conn()
+                        .execute(
+                            "INSERT INTO community_live
+                                 (id, community, kind, scope, actor, published_ms, seq)
+                             VALUES (?1, ?2, 'membership_voucher', 'membership', ?3, ?4, 0)",
+                            params![id, c.to_string(), actor.to_string(), n],
+                        )
+                        .unwrap();
+                    crate::db::community::record_of_live_row(&db.conn(), &id);
+                } else {
+                    // No two posts at the same moment.
+                    post(&db, c, &id, actor, draw.below(1000) as i64 * 1000 + n);
+                }
+            }
+            for actor in &authors {
+                let conn = db.conn();
+                if draw.one_in(3) {
+                    conn.execute(
+                        "INSERT INTO community_author_asks (actor, due_ms, tries, stale)
+                         VALUES (?1, ?2, 1, ?3)",
+                        params![
+                            actor.to_string(),
+                            now + draw.below(3) as i64 - 1,
+                            draw.below(2) as i64
+                        ],
+                    )
+                    .unwrap();
+                }
+                if draw.one_in(3) {
+                    conn.execute(
+                        "INSERT INTO community_authors (actor, published_ms, signed, at_ms)
+                         VALUES (?1, 0, '', 0)",
+                        params![actor.to_string()],
+                    )
+                    .unwrap();
+                }
+                if draw.one_in(6) {
+                    conn.execute(
+                        "INSERT INTO blocks (kind, target, at_ms) VALUES ('account', ?1, 0)",
+                        params![actor.to_string()],
+                    )
+                    .unwrap();
+                }
+            }
+            for c in &communities {
+                for own in [&authors[0], &authors[7]] {
+                    for limit in [1, 3, 100] {
+                        let was: Vec<String> = all_rows(
+                            &db.conn(),
+                            whole,
+                            params![c.to_string(), CONTENT, own.to_string(), now, limit as i64],
+                        )
+                        .into_iter()
+                        .map(|row| match &row[0] {
+                            rusqlite::types::Value::Text(actor) => actor.clone(),
+                            other => panic!("an author that isn't text: {other:?}"),
+                        })
+                        .collect();
+                        let is: Vec<String> = db
+                            .authors_to_ask(c, own, now, limit)
+                            .unwrap()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect();
+                        assert_eq!(is, was, "seed {seed}, limit {limit}");
+                        found += is.len();
+                    }
+                }
+            }
+        }
+        assert!(found > 200, "{found} authors in all");
     }
 
     fn profile(key: &SecretKey, published_ms: i64) -> SignedObject {

@@ -83,6 +83,7 @@ mod part6_marks;
 mod part7_marks;
 mod part8_marks;
 mod part9_marks;
+pub mod scale;
 
 use std::{
     collections::BTreeMap,

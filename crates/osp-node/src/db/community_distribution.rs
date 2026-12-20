@@ -138,6 +138,63 @@ pub(super) fn opened_in_place(
     Ok(kept)
 }
 
+/// A community's new posts with their files, from its records published
+/// since `?2` (`NEW_SINCE`) by their index on that time, to their live
+/// rows and those rows' files: the work is in proportion to the new posts.
+/// Read from the files, it visited every file the community ever posted
+/// to find, in most rounds, that none was new (ADR 0052). The same rows: a
+/// live row is its record's, with its community and time
+/// (`live_rows_astray`), and a test reads both ways and compares.
+pub(super) const NEW_FILES: &str = "community_records r INDEXED BY community_records_by_age
+     CROSS JOIN community_live l ON l.id = r.id
+     CROSS JOIN community_media m ON m.record = l.id";
+pub(super) const NEW_SINCE: &str = "r.community = ?1 AND r.published_ms >= ?2
+     AND m.community = ?1 AND l.published_ms >= ?2";
+
+/// The same rows read from the community's files, as they were before
+/// ADR 0052: what the tests hold `NEW_FILES` to.
+#[cfg(test)]
+pub(super) const NEW_FILES_WHOLE: &str = "community_media m
+     JOIN community_live l ON l.id = m.record
+     JOIN community_records r ON r.id = m.record";
+#[cfg(test)]
+pub(super) const NEW_SINCE_WHOLE: &str = "m.community = ?1 AND l.published_ms >= ?2";
+
+/// The statements of `distribution_wanted`, for new posts' files never
+/// tried and for those tried and failed, reading the posts as `files` and
+/// `since` say.
+fn wanted_sql(files: &str, since: &str) -> (String, String) {
+    let lacked = format!(
+        "FROM {files}
+         LEFT JOIN community_failed x ON x.community = m.community AND x.blob = m.blob
+         WHERE {since}
+           AND NOT EXISTS (SELECT 1 FROM holds h
+                           WHERE h.hash = m.blob AND h.kind = 'community'
+                             AND h.post = m.community)
+           AND NOT EXISTS (SELECT 1 FROM community_use u
+                           WHERE u.community = m.community AND u.blob = m.blob)"
+    );
+    let untried = format!(
+        "SELECT blob, size, published, author FROM (
+             SELECT blob, size, published, author,
+                    ROW_NUMBER() OVER (PARTITION BY author
+                                       ORDER BY published DESC, blob) AS turn
+             FROM (SELECT m.blob AS blob, MAX(m.size) AS size,
+                          MAX(l.published_ms) AS published, MIN(l.actor) AS author
+                   {lacked}
+                     AND x.blob IS NULL
+                   GROUP BY m.blob))
+         ORDER BY turn, author <= ?4, author, blob LIMIT ?3"
+    );
+    let tried = format!(
+        "SELECT m.blob, MAX(m.size), MAX(l.published_ms),
+                MAX(x.first_ms), MAX(x.last_ms) AS last, MAX(x.fails) {lacked}
+           AND x.blob IS NOT NULL
+         GROUP BY m.blob ORDER BY last, m.blob LIMIT ?3"
+    );
+    (untried, tried)
+}
+
 impl Db {
     /// The files the owner opened in `community` since the node last had
     /// them, that it doesn't hold for it, the earliest opened first, at
@@ -149,15 +206,15 @@ impl Db {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let opened = format!(
             "SELECT u.blob, MAX(m.size), u.wanted_ms
-             FROM community_use u
-             JOIN community_media m ON m.community = u.community AND m.blob = u.blob
+             FROM community_use u INDEXED BY community_use_opened
+             CROSS JOIN community_media m ON m.community = u.community AND m.blob = u.blob
              WHERE u.community = ?1 AND u.why = 'opened'
                AND (u.fetched_ms IS NULL OR u.fetched_ms < u.wanted_ms)
                AND NOT {HELD}
              GROUP BY u.blob ORDER BY u.wanted_ms LIMIT ?2"
         );
         let rows: Vec<(String, i64, i64)> = conn
-            .prepare(&opened)?
+            .prepare_cached(&opened)?
             .query_map(params![community.to_string(), limit], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
@@ -201,29 +258,10 @@ impl Db {
         let c = community.to_string();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let left = limit.saturating_sub(out.len() as i64);
-        let lacked = "FROM community_media m JOIN community_live l ON l.id = m.record
-             LEFT JOIN community_failed x ON x.community = m.community AND x.blob = m.blob
-             WHERE m.community = ?1 AND l.published_ms >= ?2
-               AND NOT EXISTS (SELECT 1 FROM holds h
-                               WHERE h.hash = m.blob AND h.kind = 'community'
-                                 AND h.post = m.community)
-               AND NOT EXISTS (SELECT 1 FROM community_use u
-                               WHERE u.community = m.community AND u.blob = m.blob)";
-        let untried = format!(
-            "SELECT blob, size, published, author FROM (
-                 SELECT blob, size, published, author,
-                        ROW_NUMBER() OVER (PARTITION BY author
-                                           ORDER BY published DESC, blob) AS turn
-                 FROM (SELECT m.blob AS blob, MAX(m.size) AS size,
-                              MAX(l.published_ms) AS published, MIN(l.actor) AS author
-                       {lacked}
-                         AND x.blob IS NULL
-                       GROUP BY m.blob))
-             ORDER BY turn, author <= ?4, author, blob LIMIT ?3"
-        );
+        let (untried, tried) = wanted_sql(NEW_FILES, NEW_SINCE);
         let after = after.map(|a| a.to_string()).unwrap_or_default();
         let rows: Vec<(String, i64, i64, String)> = conn
-            .prepare(&untried)?
+            .prepare_cached(&untried)?
             .query_map(params![c, new_since, left, after], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
@@ -238,15 +276,9 @@ impl Db {
                 author: author.parse().ok(),
             });
         }
-        let tried = format!(
-            "SELECT m.blob, MAX(m.size), MAX(l.published_ms),
-                    MAX(x.first_ms), MAX(x.last_ms) AS last, MAX(x.fails) {lacked}
-               AND x.blob IS NOT NULL
-             GROUP BY m.blob ORDER BY last, m.blob LIMIT ?3"
-        );
         type Row = (String, i64, i64, i64, i64, i64);
         let rows: Vec<Row> = conn
-            .prepare(&tried)?
+            .prepare_cached(&tried)?
             .query_map(params![c, new_since, left], |r| {
                 Ok((
                     r.get(0)?,
@@ -517,6 +549,7 @@ mod tests {
                     params![record, c.to_string(), now - age * DAY, i64::from(n)],
                 )
                 .unwrap();
+            crate::db::community::record_of_live_row(&db.conn(), &record);
             db.conn()
                 .execute(
                     "INSERT INTO community_media (record, community, blob, size)
@@ -531,6 +564,150 @@ mod tests {
                 .unwrap();
         }
         c
+    }
+
+    /// New posts' files read from the records published since then
+    /// (`NEW_FILES`) are those read from every file the community posted
+    /// (`NEW_FILES_WHOLE`, how it was before ADR 0052): the same rows in
+    /// the same order, for the files never tried, those tried and failed,
+    /// and those recovery may ask about. Over 20 sets of rows made at
+    /// random: two communities' posts and vouchers of the last 20 days,
+    /// some deleted, sharing files with each other and across the two,
+    /// with files held, opened, failed and asked about among them.
+    #[test]
+    fn new_posts_files_read_from_their_records_are_those_read_from_all_the_files() {
+        use crate::db::{
+            community::{Draw, all_rows},
+            community_announce::recovery_sql,
+        };
+        let now = 400 * DAY;
+        let communities = ["c1", "c2"];
+        for seed in 1..=20 {
+            let (_dir, db) = temp_db();
+            let conn = db.conn();
+            let mut draw = Draw(seed);
+            for n in 0..150 {
+                let id = format!("r{n}");
+                let c = communities[draw.below(2) as usize];
+                let actor = format!("a{}", draw.below(5));
+                let published = now - draw.below(20 * DAY as u64) as i64;
+                let received = published + draw.below(2 * DAY as u64) as i64;
+                let (kind, scope) = if draw.one_in(8) {
+                    ("membership_voucher", "membership")
+                } else {
+                    ("fixture_note", "content")
+                };
+                conn.execute(
+                    "INSERT INTO community_records
+                         (id, seq, community, kind, scope, actor, published_ms, received_ms,
+                          signed, bytes)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', ?9)",
+                    params![id, n, c, kind, scope, actor, published, received, n],
+                )
+                .unwrap();
+                // A record with no live row is a deleted one: it has no
+                // files either.
+                if draw.one_in(8) {
+                    continue;
+                }
+                conn.execute(
+                    "INSERT INTO community_live
+                         (id, community, kind, scope, actor, published_ms, seq)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![id, c, kind, scope, actor, published, n],
+                )
+                .unwrap();
+                for _ in 0..draw.below(4) {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO community_media (record, community, blob, size)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![
+                            id,
+                            c,
+                            format!("b{}", draw.below(60)),
+                            draw.below(5000) as i64
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
+            for c in communities {
+                for b in 0..60 {
+                    let blob = format!("b{b}");
+                    if draw.one_in(5) {
+                        conn.execute(
+                            "INSERT INTO holds (hash, kind, post, added_ms)
+                             VALUES (?1, 'community', ?2, 0)",
+                            params![blob, c],
+                        )
+                        .unwrap();
+                    }
+                    if draw.one_in(6) {
+                        conn.execute(
+                            "INSERT INTO community_use (community, blob, why, wanted_ms)
+                             VALUES (?1, ?2, ?3, ?4)",
+                            params![c, blob, ["opened", "fill"][draw.below(2) as usize], b],
+                        )
+                        .unwrap();
+                    }
+                    if draw.one_in(4) {
+                        conn.execute(
+                            "INSERT INTO community_failed (community, blob, first_ms, last_ms, fails)
+                             VALUES (?1, ?2, ?3, ?4, 1)",
+                            params![c, blob, b, draw.below(1000) as i64],
+                        )
+                        .unwrap();
+                    }
+                    if draw.one_in(4) {
+                        conn.execute(
+                            "INSERT INTO community_recovery_asks
+                                 (community, blob, peer, asks, last_ms)
+                             VALUES (?1, ?2, 'p', 1, 0)",
+                            params![c, blob],
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            let (untried, tried) = wanted_sql(NEW_FILES, NEW_SINCE);
+            let (untried_whole, tried_whole) = wanted_sql(NEW_FILES_WHOLE, NEW_SINCE_WHOLE);
+            let recovery = recovery_sql(NEW_FILES, NEW_SINCE);
+            let recovery_whole = recovery_sql(NEW_FILES_WHOLE, NEW_SINCE_WHOLE);
+            let mut found = 0;
+            for c in communities {
+                for since in [now - 30 * DAY, now - 7 * DAY, now - 2 * DAY, now + 1] {
+                    for limit in [4, 1000] {
+                        for after in ["", "a2"] {
+                            let rows = all_rows(&conn, &untried, params![c, since, limit, after]);
+                            assert_eq!(
+                                rows,
+                                all_rows(&conn, &untried_whole, params![c, since, limit, after]),
+                                "untried, seed {seed}, {c}, since {since}, {limit}, {after:?}"
+                            );
+                            found += rows.len();
+                        }
+                        let rows = all_rows(&conn, &tried, params![c, since, limit]);
+                        assert_eq!(
+                            rows,
+                            all_rows(&conn, &tried_whole, params![c, since, limit]),
+                            "tried, seed {seed}, {c}, since {since}, {limit}"
+                        );
+                        found += rows.len();
+                        for by in [now - 19 * DAY, now - 5 * DAY, now + 3 * DAY] {
+                            let rows = all_rows(&conn, &recovery, params![c, since, by, limit]);
+                            assert_eq!(
+                                rows,
+                                all_rows(&conn, &recovery_whole, params![c, since, by, limit]),
+                                "recovery, seed {seed}, {c}, since {since}, by {by}, {limit}"
+                            );
+                            found += rows.len();
+                        }
+                    }
+                }
+            }
+            // The comparison is of something: hundreds of rows a seed.
+            assert!(found > 300, "seed {seed} gave {found} rows");
+        }
     }
 
     fn blobs(wanted: &[Want]) -> Vec<(BlobHash, Why)> {
@@ -626,6 +803,7 @@ mod tests {
                 ],
             )
             .unwrap();
+        crate::db::community::record_of_live_row(&db.conn(), &record);
         db.conn()
             .execute(
                 "INSERT INTO community_media (record, community, blob, size)

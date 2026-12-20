@@ -193,6 +193,7 @@ mod tests {
                 params![record, c.to_string(), at],
             )
             .unwrap();
+        crate::db::community::record_of_live_row(&db.conn(), &record);
     }
 
     fn add_reachable(db: &Db, c: &CommunityId, p: &EndpointId) {

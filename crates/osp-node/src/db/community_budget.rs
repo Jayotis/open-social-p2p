@@ -41,7 +41,7 @@ use osp_proto::{
     BlobHash, ObjectId,
     community::{CommunityId, Scope},
 };
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{Db, community_holds::NOT_OWN, refresh_class};
 
@@ -136,6 +136,252 @@ const ESSENTIAL: &str = "(r.id = r.community
     OR (r.kind = 'membership_voucher'
         AND EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.verdict = 'valid')))";
 
+/// The migration that starts keeping each community's record bytes as its
+/// records change (ADR 0052): `community_record_bytes` reads one row where
+/// it added up every record the community holds, several times a round and
+/// once for each record taken in.
+///
+/// The table holds, for a community, the bytes of its stored records and
+/// of the essential ones among them (as `ESSENTIAL` says), the bytes of
+/// those waiting for a record they depend on and of the essential ones
+/// among those, and its tombstones, counted. Triggers keep it, in the
+/// transaction of the change itself, so it is never behind the rows:
+///
+/// - A record stored or removed adds or takes its bytes, and its bytes as
+///   essential if it is essential then. Its removal is reckoned before the
+///   row goes, with what depends on it and its walk as they stand, since
+///   removing a voucher removes its walk's verdict after it.
+/// - What makes a stored record essential can change while it stays: the
+///   first record that depends on it arriving, the last one going, and its
+///   walk finding it valid or no longer so. Each adds or takes its bytes
+///   as essential, unless it is essential anyway.
+/// - A stored record's size, kind and community never change, and neither
+///   does a dependency or a walk's voucher: a statement that tried would
+///   leave the totals wrong, so it is refused.
+///
+/// A migration's text is fixed: if `ESSENTIAL` ever changes, a new
+/// migration makes these triggers again and fills the table again. A test
+/// build compares the kept totals with the sums at every read
+/// (`community_record_bytes`), and a node does once each time it starts.
+pub(super) const RECORD_TOTALS_STEP: &str = "
+    CREATE TABLE community_record_totals (
+        community         TEXT PRIMARY KEY,
+        records           INTEGER NOT NULL DEFAULT 0,
+        essential         INTEGER NOT NULL DEFAULT 0,
+        pending           INTEGER NOT NULL DEFAULT 0,
+        pending_essential INTEGER NOT NULL DEFAULT 0,
+        tombstones        INTEGER NOT NULL DEFAULT 0
+    ) WITHOUT ROWID;
+    INSERT INTO community_record_totals
+        (community, records, essential, pending, pending_essential, tombstones)
+    SELECT community, SUM(records), SUM(essential), SUM(pending), SUM(pending_essential),
+           SUM(tombstones)
+    FROM (SELECT r.community AS community, r.bytes AS records,
+                 CASE WHEN (r.id = r.community
+            OR r.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+            OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
+            OR (r.kind = 'membership_voucher'
+                AND EXISTS (SELECT 1 FROM community_walk w
+                            WHERE w.id = r.id AND w.verdict = 'valid')))
+                      THEN r.bytes ELSE 0 END AS essential,
+                 0 AS pending, 0 AS pending_essential, 0 AS tombstones
+          FROM community_records r
+          UNION ALL
+          SELECT community, 0, 0, bytes, CASE WHEN essential THEN bytes ELSE 0 END, 0
+          FROM community_pending
+          UNION ALL
+          SELECT community, 0, 0, 0, 0, 1 FROM community_tombstones)
+    GROUP BY community;
+
+    CREATE TRIGGER community_totals_record_in AFTER INSERT ON community_records
+    BEGIN
+        INSERT OR IGNORE INTO community_record_totals (community) VALUES (NEW.community);
+        UPDATE community_record_totals
+           SET records = records + NEW.bytes,
+               essential = essential + CASE WHEN (NEW.id = NEW.community
+            OR NEW.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+            OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = NEW.id)
+            OR (NEW.kind = 'membership_voucher'
+                AND EXISTS (SELECT 1 FROM community_walk w
+                            WHERE w.id = NEW.id AND w.verdict = 'valid')))
+                   THEN NEW.bytes ELSE 0 END
+         WHERE community = NEW.community;
+    END;
+    CREATE TRIGGER community_totals_record_out BEFORE DELETE ON community_records
+    BEGIN
+        UPDATE community_record_totals
+           SET records = records - OLD.bytes,
+               essential = essential - CASE WHEN (OLD.id = OLD.community
+            OR OLD.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+            OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = OLD.id)
+            OR (OLD.kind = 'membership_voucher'
+                AND EXISTS (SELECT 1 FROM community_walk w
+                            WHERE w.id = OLD.id AND w.verdict = 'valid')))
+                   THEN OLD.bytes ELSE 0 END
+         WHERE community = OLD.community;
+    END;
+    CREATE TRIGGER community_totals_record_fixed
+        BEFORE UPDATE OF id, community, kind, bytes ON community_records
+    BEGIN
+        SELECT RAISE(ABORT, 'a stored community record keeps its size, kind and community');
+    END;
+
+    CREATE TRIGGER community_totals_dep_in AFTER INSERT ON community_deps
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.needs)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_deps d
+                           WHERE d.needs = NEW.needs AND d.record <> NEW.record)
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.needs AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR (x.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = x.id AND w.verdict = 'valid'))));
+    END;
+    CREATE TRIGGER community_totals_dep_out AFTER DELETE ON community_deps
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = OLD.needs)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = OLD.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_deps d
+                           WHERE d.needs = OLD.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = OLD.needs AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR (x.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = x.id AND w.verdict = 'valid'))));
+    END;
+    CREATE TRIGGER community_totals_dep_fixed BEFORE UPDATE ON community_deps
+    BEGIN
+        SELECT RAISE(ABORT, 'a community record dependency is added or removed, never changed');
+    END;
+
+    CREATE TRIGGER community_totals_walk_in AFTER INSERT ON community_walk WHEN NEW.verdict = 'valid'
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_valid AFTER UPDATE OF verdict ON community_walk\n        WHEN NEW.verdict = 'valid' AND OLD.verdict <> 'valid'
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_not_valid AFTER UPDATE OF verdict ON community_walk\n        WHEN OLD.verdict = 'valid' AND NEW.verdict <> 'valid'
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_out AFTER DELETE ON community_walk WHEN OLD.verdict = 'valid'
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = OLD.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = OLD.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = OLD.id AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_fixed BEFORE UPDATE OF id ON community_walk
+    BEGIN
+        SELECT RAISE(ABORT, 'a walk keeps its voucher');
+    END;
+
+    CREATE TRIGGER community_totals_pending_in AFTER INSERT ON community_pending
+    BEGIN
+        INSERT OR IGNORE INTO community_record_totals (community) VALUES (NEW.community);
+        UPDATE community_record_totals
+           SET pending = pending + NEW.bytes,
+               pending_essential = pending_essential
+                   + CASE WHEN NEW.essential THEN NEW.bytes ELSE 0 END
+         WHERE community = NEW.community;
+    END;
+    CREATE TRIGGER community_totals_pending_out AFTER DELETE ON community_pending
+    BEGIN
+        UPDATE community_record_totals
+           SET pending = pending - OLD.bytes,
+               pending_essential = pending_essential
+                   - CASE WHEN OLD.essential THEN OLD.bytes ELSE 0 END
+         WHERE community = OLD.community;
+    END;
+    CREATE TRIGGER community_totals_pending_changed
+        AFTER UPDATE OF community, bytes, essential ON community_pending
+    BEGIN
+        UPDATE community_record_totals
+           SET pending = pending - OLD.bytes,
+               pending_essential = pending_essential
+                   - CASE WHEN OLD.essential THEN OLD.bytes ELSE 0 END
+         WHERE community = OLD.community;
+        INSERT OR IGNORE INTO community_record_totals (community) VALUES (NEW.community);
+        UPDATE community_record_totals
+           SET pending = pending + NEW.bytes,
+               pending_essential = pending_essential
+                   + CASE WHEN NEW.essential THEN NEW.bytes ELSE 0 END
+         WHERE community = NEW.community;
+    END;
+
+    CREATE TRIGGER community_totals_tombstone_in AFTER INSERT ON community_tombstones
+    BEGIN
+        INSERT OR IGNORE INTO community_record_totals (community) VALUES (NEW.community);
+        UPDATE community_record_totals SET tombstones = tombstones + 1
+         WHERE community = NEW.community;
+    END;
+    CREATE TRIGGER community_totals_tombstone_out AFTER DELETE ON community_tombstones
+    BEGIN
+        UPDATE community_record_totals SET tombstones = tombstones - 1
+         WHERE community = OLD.community;
+    END;
+    CREATE TRIGGER community_totals_tombstone_fixed
+        BEFORE UPDATE OF community ON community_tombstones
+    BEGIN
+        SELECT RAISE(ABORT, 'a tombstone keeps its community');
+    END;";
+
 /// What a former subscription may keep at most: its founding record, the
 /// owner's own declarations and, from 5.3c, the owner's own membership
 /// withdrawals and reactivations (ADR 0047 §4.5 item 6).
@@ -149,32 +395,157 @@ pub(crate) struct RecordBytes {
     pub essential: u64,
 }
 
+/// `community`'s record bytes as the database keeps them.
+fn kept_record_bytes(conn: &Connection, community: &CommunityId) -> Result<RecordBytes> {
+    let kept: Option<(i64, i64)> = conn
+        .prepare_cached(
+            "SELECT records + pending + tombstones * ?2,
+                    essential + pending_essential + tombstones * ?2
+             FROM community_record_totals WHERE community = ?1",
+        )?
+        .query_row(
+            params![community.to_string(), TOMBSTONE_BYTES as i64],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (all, essential) = kept.unwrap_or((0, 0));
+    Ok(RecordBytes {
+        all: all.max(0) as u64,
+        essential: essential.max(0) as u64,
+    })
+}
+
+/// `community`'s record bytes added up from its rows: what the kept totals
+/// must equal. It visits every record the community holds, so nothing a
+/// round or a request runs may call it.
+#[cfg(any(test, debug_assertions))]
+fn summed_record_bytes(conn: &Connection, community: &CommunityId) -> Result<RecordBytes> {
+    let (all, essential): (i64, i64) = conn.query_row(
+        &format!(
+            "/* check */ SELECT
+               (SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
+                WHERE r.community = ?1)
+               + (SELECT COALESCE(SUM(bytes), 0) FROM community_pending
+                  WHERE community = ?1)
+               + (SELECT COUNT(*) * ?2 FROM community_tombstones WHERE community = ?1),
+               (SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
+                WHERE r.community = ?1 AND {ESSENTIAL})
+               + (SELECT COALESCE(SUM(bytes), 0) FROM community_pending
+                  WHERE community = ?1 AND essential)
+               + (SELECT COUNT(*) * ?2 FROM community_tombstones WHERE community = ?1)"
+        ),
+        params![community.to_string(), TOMBSTONE_BYTES as i64],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(RecordBytes {
+        all: all.max(0) as u64,
+        essential: essential.max(0) as u64,
+    })
+}
+
+/// Every community's totals as its rows add up to, in the columns of
+/// `community_record_totals`, by `ESSENTIAL` as the code has it.
+fn summed_totals_sql() -> String {
+    format!(
+        "SELECT community, SUM(records), SUM(essential), SUM(pending),
+                SUM(pending_essential), SUM(tombstones)
+         FROM (SELECT r.community AS community, r.bytes AS records,
+                      CASE WHEN {ESSENTIAL} THEN r.bytes ELSE 0 END AS essential,
+                      0 AS pending, 0 AS pending_essential, 0 AS tombstones
+               FROM community_records r
+               UNION ALL
+               SELECT community, 0, 0, bytes, CASE WHEN essential THEN bytes ELSE 0 END, 0
+               FROM community_pending
+               UNION ALL
+               SELECT community, 0, 0, 0, 0, 1 FROM community_tombstones)
+         GROUP BY community"
+    )
+}
+
+/// How many communities' kept totals differ from the sums of their rows.
+/// A community with no row left may keep totals of nothing. It reads
+/// every record, so nothing a round or a request runs may call it.
+pub(super) fn record_totals_differing(conn: &Connection) -> Result<usize> {
+    type Totals = std::collections::BTreeMap<String, [i64; 5]>;
+    let read = |sql: &str| -> Result<Totals> {
+        Ok(conn
+            .prepare(sql)?
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?],
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let mut summed = read(&summed_totals_sql())?;
+    // Rows that add up to nothing and no totals kept are the same.
+    summed.retain(|_, totals| *totals != [0; 5]);
+    let mut kept = read(
+        "SELECT community, records, essential, pending, pending_essential, tombstones
+         FROM community_record_totals",
+    )?;
+    kept.retain(|_, totals| *totals != [0; 5]);
+    Ok(summed
+        .keys()
+        .chain(kept.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter(|c| summed.get(*c) != kept.get(*c))
+        .count())
+}
+
+/// Checks every community's kept totals against the sums of its rows, and
+/// sets them all from the rows if any differs. Returns how many differed.
+///
+/// Once as a node starts: a pass over every record, which a round never
+/// makes (ADR 0052, rule 5). Nothing is known to make the two differ. If
+/// something ever did, the owner's budget would be reckoned wrongly from
+/// then on, so a start puts it right and says so, and a test build stops.
+pub(super) fn audit_record_totals(conn: &Connection) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let differing = record_totals_differing(&tx)?;
+    if differing > 0 {
+        tracing::warn!(
+            communities = differing,
+            "the totals kept for community records differed from their rows: set from the rows"
+        );
+        tx.execute("DELETE FROM community_record_totals", [])?;
+        tx.execute(
+            &format!(
+                "INSERT INTO community_record_totals
+                     (community, records, essential, pending, pending_essential, tombstones)
+                 {}",
+                summed_totals_sql()
+            ),
+            [],
+        )?;
+    }
+    tx.commit()?;
+    Ok(differing)
+}
+
 impl Db {
     /// Bytes of the records this node keeps for `community`, and of the
     /// essential ones among them: those stored, those waiting for one they
     /// depend on, and its tombstones, which are essential.
+    ///
+    /// Read from the totals the database keeps as the rows change
+    /// (`RECORD_TOTALS_STEP`, ADR 0052): one row by its key, however many
+    /// records the community holds. A test build also adds the rows up, as
+    /// every build did before, and stops at any difference.
     pub(crate) fn community_record_bytes(&self, community: &CommunityId) -> Result<RecordBytes> {
-        let (all, essential): (i64, i64) = self.conn().query_row(
-            &format!(
-                "SELECT
-                   (SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
-                    WHERE r.community = ?1)
-                   + (SELECT COALESCE(SUM(bytes), 0) FROM community_pending
-                      WHERE community = ?1)
-                   + (SELECT COUNT(*) * ?2 FROM community_tombstones WHERE community = ?1),
-                   (SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
-                    WHERE r.community = ?1 AND {ESSENTIAL})
-                   + (SELECT COALESCE(SUM(bytes), 0) FROM community_pending
-                      WHERE community = ?1 AND essential)
-                   + (SELECT COUNT(*) * ?2 FROM community_tombstones WHERE community = ?1)"
-            ),
-            params![community.to_string(), TOMBSTONE_BYTES as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        Ok(RecordBytes {
-            all: all.max(0) as u64,
-            essential: essential.max(0) as u64,
-        })
+        let conn = self.conn();
+        let kept = kept_record_bytes(&conn, community)?;
+        #[cfg(debug_assertions)]
+        {
+            let summed = summed_record_bytes(&conn, community)?;
+            assert_eq!(
+                kept, summed,
+                "the totals kept for {community}'s records differ from their sum"
+            );
+        }
+        Ok(kept)
     }
 
     /// What `community` would keep if paused for room with its founding
@@ -372,9 +743,14 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let untrimmed: Vec<String> = tx
-            .prepare(&format!(
+            // `CROSS JOIN` holds SQLite to this order: each former
+            // subscription, then its own records by their community. Left
+            // to choose, it read every record the node holds to find that
+            // none belonged to a former subscription, in every round (ADR
+            // 0052).
+            .prepare_cached(&format!(
                 "SELECT DISTINCT f.community FROM community_former f
-                 JOIN community_records r ON r.community = f.community
+                 CROSS JOIN community_records r ON r.community = f.community
                  WHERE NOT {REMAINS}"
             ))?
             .query_map([], |r| r.get(0))?
@@ -462,15 +838,12 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
-        let taken = tx.execute(
-            "DELETE FROM community_catch_up WHERE community = ?1 AND scope = ?2",
-            params![c, scope.as_str()],
-        )?;
-        let left: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM community_catch_up WHERE community = ?1",
-            params![c],
-            |r| r.get(0),
-        )?;
+        let taken = tx
+            .prepare_cached("DELETE FROM community_catch_up WHERE community = ?1 AND scope = ?2")?
+            .execute(params![c, scope.as_str()])?;
+        let left: i64 = tx
+            .prepare_cached("SELECT COUNT(*) FROM community_catch_up WHERE community = ?1")?
+            .query_row(params![c], |r| r.get(0))?;
         let caught_up = taken > 0 && left == 0;
         if caught_up {
             tx.execute(
@@ -794,4 +1167,188 @@ fn reset_cursors(tx: &Transaction, community: &str) -> Result<()> {
         params![community],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+
+    use super::*;
+    use crate::db::community::Draw;
+
+    /// The kept totals are the sums of the rows after every change, over
+    /// 3,000 changes made at random to each of 5 databases: records of
+    /// every kind stored and removed in three communities, records named
+    /// as needed before and after they come and no longer needed,
+    /// vouchers walked to every verdict and back, records waiting, and
+    /// tombstones. A total that follows one order of changes and not
+    /// another shows here.
+    #[test]
+    fn the_kept_totals_are_the_sums_after_any_changes_in_any_order() {
+        const KINDS: [&str; 8] = [
+            "fixture_note",
+            "membership_voucher",
+            "membership_voucher",
+            "delete",
+            "participation",
+            "membership_withdrawal",
+            "writer_recognition",
+            "nomination",
+        ];
+        const VERDICTS: [&str; 5] = ["todo", "waiting", "valid", "refused", "displaced"];
+        for seed in 1..=5 {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::open(&dir.path().join("t.db")).unwrap();
+            let conn = db.conn();
+            let mut draw = Draw(seed);
+            let communities = ["c0", "c1", "c2"];
+            // 40 record IDs, the first three the communities' founding
+            // records: each is stored, removed and stored again in turn.
+            let id = |n: u64| {
+                if n < 3 {
+                    communities[n as usize].to_string()
+                } else {
+                    format!("r{n}")
+                }
+            };
+            let (mut seq, mut mixed) = (0, false);
+            for step in 0..3000 {
+                let n = draw.below(40);
+                let done = match draw.below(11) {
+                    0..=2 => {
+                        seq += 1;
+                        let community = if n < 3 {
+                            communities[n as usize]
+                        } else {
+                            communities[draw.below(3) as usize]
+                        };
+                        let kind = if n < 3 {
+                            "fixture_founding"
+                        } else {
+                            KINDS[draw.below(8) as usize]
+                        };
+                        conn.execute(
+                            "INSERT OR IGNORE INTO community_records
+                                 (id, seq, community, kind, scope, actor, published_ms,
+                                  received_ms, signed, bytes)
+                             VALUES (?1, ?2, ?3, ?4, 'content', 'a', 0, 0, '', ?5)",
+                            params![id(n), seq, community, kind, 1 + draw.below(900) as i64],
+                        )
+                    }
+                    3 => conn.execute("DELETE FROM community_records WHERE id = ?1", [id(n)]),
+                    4 | 5 => conn.execute(
+                        "INSERT OR IGNORE INTO community_deps (record, needs) VALUES (?1, ?2)",
+                        params![id(draw.below(40)), id(n)],
+                    ),
+                    6 => conn.execute(
+                        "DELETE FROM community_deps WHERE needs = ?1 AND record = ?2",
+                        params![id(n), id(draw.below(40))],
+                    ),
+                    7 => conn.execute(
+                        "INSERT OR IGNORE INTO community_walk
+                             (id, community, issuer, subject, period, published_ms, basis, verdict)
+                         VALUES (?1, 'c0', 'i', 's', 0, 0, '', ?2)",
+                        params![id(n), VERDICTS[draw.below(5) as usize]],
+                    ),
+                    8 if draw.one_in(3) => {
+                        conn.execute("DELETE FROM community_walk WHERE id = ?1", [id(n)])
+                    }
+                    8 => conn.execute(
+                        "UPDATE community_walk SET verdict = ?2 WHERE id = ?1",
+                        params![id(n), VERDICTS[draw.below(5) as usize]],
+                    ),
+                    9 => match draw.below(3) {
+                        0 => conn.execute(
+                            "INSERT OR IGNORE INTO community_pending
+                                 (id, community, arrived_ms, signed, bytes, essential)
+                             VALUES (?1, ?2, 0, '', ?3, ?4)",
+                            params![
+                                format!("p{n}"),
+                                communities[draw.below(3) as usize],
+                                draw.below(500) as i64,
+                                draw.one_in(2)
+                            ],
+                        ),
+                        1 => conn.execute(
+                            "DELETE FROM community_pending WHERE id = ?1",
+                            [format!("p{n}")],
+                        ),
+                        _ => conn.execute(
+                            "UPDATE community_pending SET bytes = ?2, essential = ?3
+                             WHERE id = ?1",
+                            params![format!("p{n}"), draw.below(500) as i64, draw.one_in(2)],
+                        ),
+                    },
+                    _ if draw.one_in(2) => conn.execute(
+                        "INSERT OR IGNORE INTO community_tombstones (community, target, actor)
+                         VALUES (?1, ?2, 'a')",
+                        params![communities[draw.below(3) as usize], id(n)],
+                    ),
+                    _ => conn.execute(
+                        "DELETE FROM community_tombstones WHERE target = ?1",
+                        [id(n)],
+                    ),
+                };
+                done.unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
+                assert_eq!(
+                    record_totals_differing(&conn).unwrap(),
+                    0,
+                    "seed {seed}, after step {step}"
+                );
+                mixed |= conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM community_record_totals
+                         WHERE essential > 0 AND essential < records AND pending > 0
+                           AND tombstones > 0",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap()
+                    > 0;
+            }
+            // Not a comparison of nothing with nothing.
+            assert!(
+                mixed,
+                "seed {seed}: no community had every kind of row at once"
+            );
+        }
+    }
+
+    /// Totals that have come apart from their rows, as a fault or a hand
+    /// on the database could leave them, are found when the database is
+    /// opened and written again from the rows.
+    #[test]
+    fn totals_that_differ_from_their_rows_are_put_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO community_records
+                 (id, seq, community, kind, scope, actor, published_ms, received_ms, signed,
+                  bytes)
+             VALUES ('r1', 1, 'c0', 'fixture_note', 'content', 'a', 0, 0, '', 700),
+                    ('r2', 2, 'c0', 'participation', 'content', 'a', 0, 0, '', 50)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(record_totals_differing(&conn).unwrap(), 0);
+        conn.execute(
+            "UPDATE community_record_totals SET records = 1, essential = 999",
+            [],
+        )
+        .unwrap();
+        assert_eq!(record_totals_differing(&conn).unwrap(), 1);
+        assert_eq!(audit_record_totals(&conn).unwrap(), 1);
+        assert_eq!(record_totals_differing(&conn).unwrap(), 0);
+        let (records, essential): (i64, i64) = conn
+            .query_row(
+                "SELECT records, essential FROM community_record_totals WHERE community = 'c0'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((records, essential), (750, 50));
+        // And nothing to put right the second time.
+        assert_eq!(audit_record_totals(&conn).unwrap(), 0);
+    }
 }

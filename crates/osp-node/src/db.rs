@@ -14,7 +14,7 @@ use osp_proto::{
     rpc::{FollowInfo, PeerCounts, StorageInfo, Upload, UploadId},
     universe::{EVENT_HOURS, Event, EventWhat},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, config::DbConfig, params};
 use tracing::info;
 
 use crate::{events, meet, peers, trust};
@@ -56,6 +56,8 @@ mod profiles;
 mod replies;
 mod reply_backup;
 mod sent_replies;
+#[cfg(feature = "sim")]
+pub(crate) mod statements;
 pub(crate) mod subscriptions;
 pub(crate) mod tags;
 mod universe;
@@ -1955,6 +1957,11 @@ const MIGRATIONS: &[&str] = &[
     // migrations leave the whole schema, and a later one may change a
     // column. The work is this migration's step in `migrate`.
     tags::TAG_INDEX_STEP,
+    // ADR 0052: each community's record bytes, kept as its records change.
+    community_budget::RECORD_TOTALS_STEP,
+    // ADR 0052: the walk's clean-up and the files an owner opened, each
+    // found by what changed.
+    community_walk::IDLE_ROUNDS_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -1987,6 +1994,8 @@ CREATE TABLE community_live (
 );
 CREATE INDEX community_live_by_community ON community_live(community, seq);
 CREATE INDEX community_live_by_actor ON community_live(actor, scope, community);
+CREATE INDEX community_live_posters ON community_live(community, actor, published_ms)
+    WHERE scope = 'content';
 CREATE TABLE community_media (
     record    TEXT NOT NULL,
     community TEXT NOT NULL,
@@ -2404,6 +2413,38 @@ pub struct Db {
     events: crate::standing_events::EventLog,
     /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
     fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
+    /// What each statement cost, while a test or `osp-sim` has it counted.
+    #[cfg(feature = "sim")]
+    statements: statements::Statements,
+}
+
+/// In a test build, every database is checked as it closes: the totals
+/// kept for its communities' records (ADR 0052) must equal the sums of the
+/// rows, and every live row must be its record's. So every test that
+/// stores, removes or walks a record also tests the triggers that keep the
+/// totals, whatever it was written for.
+#[cfg(debug_assertions)]
+impl Drop for Db {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let conn = self.conn.get_mut().unwrap_or_else(|e| e.into_inner());
+        // A database a test left without its tables, or closed on purpose
+        // partway, has nothing to check.
+        if let Ok(differing) = community_budget::record_totals_differing(conn) {
+            assert_eq!(
+                differing, 0,
+                "record totals differed from their rows as the database closed"
+            );
+        }
+        if let Ok(astray) = community::live_rows_astray(conn) {
+            assert_eq!(
+                astray, 0,
+                "live rows differed from their records as the database closed"
+            );
+        }
+    }
 }
 
 /// The current time in Unix milliseconds, from the one clock (ADR 0045).
@@ -2415,6 +2456,19 @@ impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         refuse_newer(&conn).with_context(|| format!("opening {}", path.display()))?;
+        // A round runs some 60 statements over and over; kept prepared,
+        // their text isn't parsed and planned again each time, which had
+        // become a quarter of a node's CPU time once the statements
+        // themselves were cheap (ADR 0052's measurements). rusqlite keeps
+        // 16 by default.
+        conn.set_prepared_statement_cache_capacity(96);
+        // A plan is made once, from the statement's text, and never from
+        // the values bound to it. Without this SQLite reads a bound LIMIT
+        // (and a bound value a partial index could use) while planning,
+        // and so plans the statement again every time a value is bound:
+        // every run of every listing a round makes, kept prepared or not
+        // (ADR 0052's measurements: 60% of a node's CPU time by then).
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn).with_context(|| format!("updating {}", path.display()))?;
@@ -2426,10 +2480,15 @@ impl Db {
             .with_context(|| format!("recording the tag evidence of {}", path.display()))?;
         community::build_views(&conn)
             .with_context(|| format!("building the community views of {}", path.display()))?;
+        let differing = community_budget::audit_record_totals(&conn)
+            .with_context(|| format!("checking the record totals of {}", path.display()))?;
+        debug_assert_eq!(differing, 0, "record totals differed from their rows");
         Ok(Self {
             conn: Mutex::new(conn),
             events: Default::default(),
             fixture_posters: Default::default(),
+            #[cfg(feature = "sim")]
+            statements: Default::default(),
         })
     }
 
@@ -9550,6 +9609,8 @@ pub(crate) mod tests {
                      DROP TABLE partners; DROP TABLE partner_days;
                      DROP TABLE holds;
                      DROP TABLE community_state; DROP TABLE community_records;
+                     DROP TABLE community_record_totals; DROP TABLE community_sweep;
+                     DROP TABLE community_sweep_again;
                      DROP TABLE community_pending; DROP TABLE community_waits;
                      DROP TABLE community_cursors; DROP TABLE community_subscriptions;
                      DROP TABLE community_peers; DROP TABLE community_excluded;
