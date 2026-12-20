@@ -35,6 +35,16 @@ A mark is a result decided in advance: what a run must show to pass.
 - **A test is never trimmed to make CI faster.** If CI is slow, the build or the split changes, or the limit is raised.
 - **Inconclusive isn't passed.** A mark whose situation never arose says so.
 
+## Nodes stay online
+
+A permanent assumption since 2026-12-20 ([ADR 0006](../decisions/0006-desktop-first-always-on-node.md#amendment-2026-12-20-continuous-operation-is-a-permanent-assumption)): a home node is network infrastructure that runs continuously, not a client that connects now and then. For tests at every tier:
+
+- **An ordinary world keeps every node online from the time it joins.** No node goes away at random or on a schedule. A new plan says so in its first lines, or says that it is a fault scenario.
+- **Ordinary interruptions are tested everywhere:** a power failure, a network interruption, a restart in the middle of work. The node must come back by itself and catch up whole. These belong in every stage's tests and may carry marks.
+- **Prolonged time offline is tested apart.** A node away for weeks is a resilience scenario of its own, run after the ordinary behaviour is accepted. What it finds is recorded and fixed in its turn; it doesn't decide whether a stage is complete, and no mark of ordinary behaviour rests on a node returning from it.
+- **A node that never returns** is a fault the others must survive, and each stage tests what that costs them.
+- **Results from before keep their criteria.** A run that sent nodes away as ordinary life stays as it ran, labelled.
+
 ## Where each tier lives
 
 - Tier 1: `crates/osp-proto` (`standing.rs` and the record types), tests beside the code. The first property tests (2026-12-19) are there: over 2,000 sets of vouchers made at random, the walk gives every voucher what the rule written plainly gives it, in any steps and order; with no founding member nothing is ever valid; a period admits its lowest ID in any order; and over 3,000 random histories of leaving and coming back, a member's standing never ends before the time it was given, leaving changes nothing but the time away, a lapsed member is one again with two vouchers, and the node's timer names the next change.
