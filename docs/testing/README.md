@@ -42,6 +42,8 @@ A permanent assumption since 2026-12-20 ([ADR 0006](../decisions/0006-desktop-fi
 - **An ordinary world keeps every node online from the time it joins.** No node goes away at random or on a schedule. A new plan says so in its first lines, or says that it is a fault scenario.
 - **Ordinary interruptions are tested everywhere:** a power failure, a network interruption, a restart in the middle of work. The node must come back by itself and catch up whole. These belong in every stage's tests and may carry marks.
 - **Prolonged time offline is tested apart.** A node away for weeks is a resilience scenario of its own, run after the ordinary behaviour is accepted. What it finds is recorded and fixed in its turn; it doesn't decide whether a stage is complete, and no mark of ordinary behaviour rests on a node returning from it.
+- **No number of days divides ordinary from prolonged** (the maintainer, 2026-12-20). A scenario says which kind it tests, and why.
+- **What prolonged time offline finds is recorded apart,** in [the resilience record](resilience.md), and doesn't hold up ordinary development.
 - **A node that never returns** is a fault the others must survive, and each stage tests what that costs them.
 - **Results from before keep their criteria.** A run that sent nodes away as ordinary life stays as it ran, labelled.
 

@@ -61,7 +61,7 @@ Set by the maintainer on 2026-12-20, after stage 5.6's first results. It makes p
 | Prolonged time offline | A node switched off or cut off for weeks | **Resilience, tested apart.** What a node and its peers do then is measured in scenarios built for it, after the ordinary behaviour is accepted. A defect found there is recorded and fixed in its turn. It doesn't decide whether a stage's ordinary behaviour is accepted |
 | A node that never returns | Hardware lost, an owner who stops | A fault the others must survive: what it held, signed and was owed is each stage's to handle (vouchers running to their expiry, a withdrawal, a quorum counted without it) |
 
-The validation plans test interruptions of 1 day and of 7 days and restarts in the middle of work, and the node recovers from all of them whole: those are ordinary. A node away for 30 days is prolonged. Where the line falls between 7 and 30 days isn't set here.
+The validation plans test interruptions of 1 day and of 7 days and restarts in the middle of work, and the node recovers from all of them whole: those are ordinary. A node away for 30 days is prolonged. No number of days divides the two: the maintainer accepted the assumption on 2026-12-20 without one. A scenario says which kind it tests, and why.
 
 **What follows for validation:**
 
@@ -72,4 +72,4 @@ The validation plans test interruptions of 1 day and of 7 days and restarts in t
 
 **What it doesn't change.** Results recorded before keep their criteria and their misses. The clauses in marks that count a node's time online stay, for the scenarios that take nodes offline. Stage 7 still measures how a quorum behaves when nodes fail ([Doc 42](../42-p12-build-plan.md)).
 
-**Known today** ([stage 5.6's results](../testing/p12-standing.md#part-8s-two-nodes-back-from-30-days-away)): a node back from 30 days away keeps no community peer and takes no further part. It is a resilience defect, on the list of work to do, and not a condition of stage 5.6.
+**Known today** ([stage 5.6's results](../testing/p12-standing.md#part-8s-two-nodes-back-from-30-days-away)): a node back from 30 days away keeps no community peer and takes no further part. It is a resilience defect, on the list of work to do, and not a condition of stage 5.6. Such findings are kept in [the resilience record](../testing/resilience.md), apart from the stages' results, and don't hold up ordinary development (2026-12-20).
