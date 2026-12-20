@@ -586,11 +586,11 @@ Jimmy's node then held the last 60 days' vouchers for good, none of them proved,
 
 - The generated history written for the scale test below (20 members over 240 days, a second node catching up from the first): the second node ended with 180 vouchers, every one waiting, and 1,539 rows saying which voucher waits for which.
 - A test of 12 members over 150 days: the newcomer recognized 0 of 12 after 200 rounds.
-- Part 11's second run on the SBC (the commit 9033997, after #566), read from the newcomer's database while it ran: 23,552 vouchers held, every one waiting, the keeper's list read to its end, 5.0 million wait rows, and a database of 2.2 GB against the keeper's 289 MB. That run is left to reach its limit of 2,000 rounds, and its report is recorded as it ends.
+- Part 11's second run on the SBC (the commit 9033997, after #566), read from the newcomer's database while it ran: 23,552 vouchers held, every one waiting, the keeper's list read to its end, 5.0 million wait rows, and a database of 2.2 GB against the keeper's 289 MB. It was stopped on 2026-12-20 at the maintainer's word, before its 2,000 rounds, after 15 h 48 min: its node is from before the fix below. Read from its databases then, the keeper held 36,168 vouchers, every one valid, and recognized all 1,000 members. The newcomer held 23,336, every one waiting, with 5,044,480 wait rows for 4,512 vouchers it lacked, in a database of 2.2 GB and 0.4 GB of write-ahead log, and recognized none of them. The process used 15.7 hours of CPU across the SBC's 4 cores and at most 360 MiB of memory. Its files are kept.
 
 **The fix** (#572): each pull from a peer starts by asking it, by ID, for up to 100 of the vouchers this community's walks wait for and the node lacks, starting at a different place in their order each time, so that vouchers nobody holds don't keep the others from their turn. One that comes wakes the vouchers waiting for it, as before. Who is a member doesn't change: the same vouchers, checked by the same walk.
 
-**After it, part 11 at 1,000 members** (a 12-core desktop, the fix's commit, seed 501; the part asks for the SBC, where it runs next): the newcomer recognized all 1,000 members the keeper does after 135 rounds, which is 6.8 hours at a round every 3 minutes, in 175 s of its node's time, the longest round 12.8 s. It ended holding 28,599 vouchers, every one found valid, with no wait row left, in a database of 220 MB. The keeper holds 37,544. The first 70 rounds fetched the old vouchers, 100 a round; the rest walked them, 256 a round.
+**After it, part 11 at 1,000 members** (a 12-core desktop, the fix's commit, seed 501; the part asks for the SBC, where it has run since 2026-12-20, on 599a3e0, which has both fixes): the newcomer recognized all 1,000 members the keeper does after 135 rounds, which is 6.8 hours at a round every 3 minutes, in 175 s of its node's time, the longest round 12.8 s. It ended holding 28,599 vouchers, every one found valid, with no wait row left, in a database of 220 MB. The keeper holds 37,544. The first 70 rounds fetched the old vouchers, 100 a round; the rest walked them, 256 a round.
 
 **Still open:**
 
@@ -710,11 +710,22 @@ The estimate made from short runs was 1.4 hours and 11 CPU-hours.
 
 ### The worlds on one seed (2026-12-19 and 12-20)
 
-The eight worlds that start on seed 501 alone ([the whole run](#the-whole-run)), on main at 599a3e0, one at a time on a 12-core desktop. Each is one seed: seeds 601 and 701 are held back and not counted as run. These runs weren't given the seeds held back or the commit, so the reports they wrote say neither; the run directories carry the commit. The harness now [writes both when told](#whats-reported), also when a report is made again from a run's files, and these reports will be made again that way on copies once the eight have ended.
+The eight worlds that start on seed 501 alone ([the whole run](#the-whole-run)), on main at 599a3e0, one at a time on a 12-core desktop. Each is one seed: seeds 601 and 701 are held back and not counted as run. These runs weren't given the seeds held back or the commit, so the reports they wrote say neither; the run directories carry the commit. The harness now [writes both when told](#whats-reported), also when a report is made again from a run's files, and the eight reports have been made again that way on copies of their files, with the harness of 78a20a5 (#582), as has part 1's, given the commit alone since part 1 keeps its 3 seeds. Each says so in its first lines. Where the mark on displaced and declined work is judged (part 1 and part 3's two ways), each also gives [the two marks](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks) for information. Nothing else in them changed.
+
+**All eight ended on 2026-12-20.** Every process exited normally, every node's event stream is complete, the kernel logged no fault, and no node in any world recognized standing the rules don't give. Two results are escalated to the maintainer ([below](#escalated-to-the-maintainer-2026-12-20)): 717 days wrongly credited in part 3's oracle hypothetical, and two nodes in part 8's world that came back from 30 days away and never took part again.
 
 | World | Wall time | CPU time | Peak memory | Result |
 | --- | --- | --- | --- | --- |
 | Part 5 | 1 h 44 min | 13.5 h | 7.3 GiB | Below |
+| Part 3, way 4 | 45 min | 6.1 h | 5.1 GiB | Every mark that applies met, but displaced and declined: 0, inconclusive (625 drops at their bound) |
+| Part 3, way 6 | 41 min | 5.4 h | 4.6 GiB | **Wrongly credited days: 717, missed** (escalated). Displaced and declined: 0, inconclusive (484 at their bound). The rest met |
+| Part 6 | 1 h 26 min | 11.6 h | 9.5 GiB | Every mark that applies met |
+| Part 7, five nodes | 51 min | 6.8 h | 5.6 GiB | Every mark that applies met |
+| Part 8, Mallory alone | 2 h 6 min | 4.0 h | 3.5 GiB | Every mark that applies met, part 8's four among them. **Two nodes cut off after 30 days away** (escalated) |
+| Part 12, flood | 50 min | 6.5 h | 4.6 GiB | Every mark that applies met |
+| Part 12, churn | 55 min | 6.8 h | 4.7 GiB | Every mark that applies met |
+
+Peak memory is the process's most resident memory, read by `time`, the report's making included. The marks that apply in these worlds are those common to every part (no day wrongly credited, no standing the rules don't give, every event stream complete), part 12's owner limits, part 8's own four, and, in part 3, part 5's marks on rounds and on displaced and declined work. Part 1's own marks are read in these worlds as a comparison and not judged. Their misses there come from each world's design: members whose endpoint no profile binds (part 6), members away and leaving (part 8), sponsorships (part 12).
 
 **Part 5: what recording work costs.** Part 1's world, copied as days 10, 60 and 110 begin. Each copy runs the same 2 days three times: with worker questions on, with them off, and with them on and the event log off.
 
@@ -722,6 +733,38 @@ The eight worlds that start on seed 501 alone ([the whole run](#the-whole-run)),
 - *The event log costs nothing that can be measured.* CPU time a test day with the log on, against off: +0.4%, +1.0% and −1.3% in the three copies. A node writes about 1,100 events and 250 to 280 KiB a day.
 - *The world itself,* read as a comparison (its nodes restart three times, so part 1's marks aren't judged here): 12 of 12 newcomers earned membership (median 5.8 days in the quiet community, 3.5 in the busy one, at most 8.5), 210 of 210 recognitions within 24 hours, no day wrongly credited, no endpoint-day expired uncredited. 927 items were turned away past 8 author sets, each logged at its bound and each credited after all.
 - *What it leaves unmeasured on one seed:* how much those differences vary by seed. All three copies put them inside the noise.
+
+**Part 3, way 4: Kim, Sam and Jo on three nodes of one machine.** Each became a Reader within 4.3 days of subscribing (Kim 4.2, Sam 3.9, Jo 4.3) and held standing on 96 to 97% of their days since. Receivers credited them 724, 727 and 591 days, 2,042 together. No receiver took an answer as a conflict, none blocked an endpoint, and no day was wrongly credited. Way 5, three machines, runs with the worlds that keep 3 seeds.
+
+**Part 3, way 6: one node whose endpoint is told who asks (a hypothetical).** The harness tells the shared endpoint which node is asking, so it can name to each the identity that node's work would help most. The real protocol keeps the asker anonymous, so no real endpoint can do this. All three became Readers, later than on nodes of their own: Kim after 8.0 days, Sam 5.9, Jo 11.8. They were credited 231, 280 and 273 days, 784 together. Each receiver was told the same all day, so none took an answer as a conflict or blocked the endpoint. **717 of the days were credited wrongly** ([escalated](#escalated-to-the-maintainer-2026-12-20)).
+
+**Part 6: three Film members whose endpoint no profile binds.** Film-01 and Film-02, founding members, and Film-14, a newcomer, served the community through an endpoint their profiles don't bind, as a host circuit would. Their work would have made 2,817 days at receivers (9,773 items others needed and checked). Every one was refused for the binding alone, as the rules say, and none was credited. So nobody vouched for them: Film-01 and Film-02 were Readers only while founding standing lasted, 34 and 42 of 120 days, and Film-14 never. In part 1 the same three, served directly, earned standing by vouchers on days 3.5, 3.6 and 14.2 and kept it to the end. The community also went without the vouchers they'd have signed: 25 each, all before their founding standing ended, against 96 to 100 each in part 1. This is the temporary limitation the plan names, to be resolved before public release.
+
+**Part 7, five nodes: Ken's five identities, a node each.** All five earned standing within 7.1 days of subscribing (3.3 to 7.1). It is the comparison for Oscar's world, five identities bound to one endpoint, which runs with the worlds that keep 3 seeds.
+
+**Part 8, Mallory alone.** From day 42 six members' nodes went away: two for 1 day, two for 7, two for 30. Four members left, one on day 50 and three on day 60, and two came back, on days 75 and 100. Mallory, one of those who left on day 60, went on signing vouchers, with nobody helping her. Part 8's four marks were met: no standing ended early (61 ends), leavers and those who came back read alike at every node holding their record (2,632 and 930 views), and the one member whose standing lapsed and who worked again earned it back and was recognized at their own node within the hour. Withdrawals reached the nodes subscribed when they were signed within 0.1 hours of each one's time online, except two nodes that never got any ([escalated](#escalated-to-the-maintainer-2026-12-20)). Two more entries in that table come from three members leaving at the same moment on day 60, read one after another: Philosophy-10 (Mallory) is listed as never getting two of the others' withdrawals, and left then for good; Philosophy-02 got Philosophy-01's 960 hours later, on subscribing again on day 100. Nothing was due to reach either while they were gone. Mallory's vouchers went on counting until day 111, 51 days after she left ([noted below](#noted-not-escalated)).
+
+**Part 12, flood and churn: a Writer sponsoring under storage pressure.** From day 60, with every node's storage at 99.8% of its 400 MiB budget, Film-01, a Writer, signed 50 sponsorships (flood), or 300 sponsorships each withdrawn at once (churn). Every sponsorship and withdrawal reached all 20 nodes and stayed there. No node paused for room, none went over its owner's budget, no withdrawal was lost, and no day was wrongly credited. The other members went on as before: 9.2 posts a day before day 60 and 9.3 after, in both worlds. The days of work credited to them each day rose from 107.5 to 161.6 (flood) and from 110.9 to 181.4 (churn), and all 19 were Readers at the end. Summed over nodes, the vouchers a node held fewer of at a day's end than at the one before came to 1,032 and 907 from day 60, and none before: probably vouchers passing the 60 days a node keeps them, which none could reach earlier. That isn't established. Files the same: 30 and 44, against 11 and 10 before.
+
+### Escalated to the maintainer (2026-12-20)
+
+As Fable's handoff asks: the evidence is recorded, each run's nodes' homes are kept whole, nothing in the node, the marks, the limits or the criteria is changed, and no world is run again for a pass. The cause of each is the maintainer's to assign.
+
+**1. Part 3, way 6: 717 days wrongly credited (integrity).** Every one is "the wrong identity", at 20 receivers: 293 days for Jo, 188 for Kim, 236 for Sam. By test day, 85 in days 0 to 29, then 181, 197 and 254 in each 30 days after. The judge counts a day for the wrong identity unless both the assignment the receiver kept and the worker the node fixed for that day name it. Way 6's endpoint names to each receiver the identity that receiver's credit helps most, whoever the node fixed, and tells it the same all day. So no receiver could see a conflict: 0 taken, 0 blocks, and the endpoint knew the asking node for all 826 questions. That is the case [ADR 0048](../decisions/0048-community-standing-and-sponsorship.md) documents as its limit, one endpoint telling different receivers different things, which neither can see alone; the hypothetical is built to measure what it could be worth. Whether it explains all 717 isn't established. The plan applies the integrity mark in every part, so it stands as missed. Not followed up: the report's list of the 717 names 517 distinct receivers, identities and days, some twice (Kim's day 6 at Philosophy-Alice, for one), and 528 days of missed credit have the reason "the kept assignment names another identity", which the report calls an integrity finding.
+
+*For the maintainer, before the dishonest ways run:* ways 2 and 3, the realistic dishonest endpoints, keep 3 seeds, and by design their answers also name someone other than the fixed worker. They are likely to show such days too. Whether those days count against the integrity mark in the dishonest ways, or are what those ways measure, is for the maintainer to say.
+
+**2. Part 8, Mallory alone: two nodes back from 30 days away never took part again.** Philosophy-08 and 09 were away from day 42 to day 72, and came back with no community peer at all. In the 48 days left they ran every round (23,040 at Philosophy-09) and in none asked a peer for anything or were sent anything: a pull took about 0.2 ms, against about 27 ms before they went. At the end they held 184 and 190 of the posts, against 442 at the others, and no voucher, withdrawal or return, and they showed all 14 people they knew as lapsed. They had recognized the two newcomers who earned standing before they went. They never recognized the four who earned it after, two of them after they were back (days 77.6 and 94.6), and never got any of the 4 withdrawals, with 1,152 hours online since. The nodes away for 1 day and for 7 caught up whole: at the end each had 15 peers, 938 vouchers, all 4 withdrawals and 442 posts. Part 8's four marks were met all the same, since each reads only nodes holding the record in question; the reported table of withdrawals reaching nodes shows it.
+
+*Likely cause, not shown by a test:* a node forgets a community peer that has served it no checked record for 14 days (`forget_quiet_peers`, `REACHABLE_FOR_MS` in `crates/osp-node/src/db/community_peers.rs`), counting calendar time, its own time away included. A node back from more than 14 days away forgets every peer at its first round, and its peers forgot it after 14 days. The world's own times agree: its test days were slow while nodes were away, until day 56, 14 days after the two left ([noted below](#noted-not-escalated)).
+
+*What it predicts:* part 8's main world, with two issuers away for 30 days, and part 10, with Kim away from day 60 to day 95, are likely to show the same. Part 10's "lapse and return" rests on Kim's node taking part again when she's back. In life: a node switched off for more than two weeks.
+
+### Noted, not escalated
+
+- **Mallory's vouchers counted until 51 days after she left** (part 8, no help). Her own standing, by the signed records, ended on day 81.56, 21.6 days after she left, and vouchers she had signed counted until day 111. Every node's verdict agreed with the signed records: 272 valid, 28 refused, 0 against them. That is rule 5 of ADR 0048 as written: a voucher she dates inside the time she was recognized lives its 30 days. The ADR's "What it doesn't stop" says "On her own, that's until her vouchers expire, at most 30 days", which reads as shorter. The wording or the expectation is the maintainer's to correct. With colluders renewing hers, the main world measures it.
+- **Part 8's world was slow only while nodes were away.** Test days 42 to 55 took 216 to 604 s of wall time each, against about 15 s, with less than one core busy: 1.65 of the run's 2.1 hours. The slow time fell in steps as the away nodes came back: about 600 s a day with six away, 500 with four, 345 with two, and 28 s, then 15, from day 56. Probably each round's pulls waiting on nodes that don't answer; not traced. It cost wall time, not CPU: 4.0 CPU-hours, the least of the nine runs.
+- **Peak memory reached 9.5 GiB** (part 6), and 7.2 and 7.3 GiB in parts 1 and 5. One world at a time fits the desktop's 31 GB; two at once might not. What holds it is [outstanding concern 4](#scaling-concerns-outstanding-before-the-public-alpha).
 
 ### Rules shown below the worlds, and the seeds proposed for each world (2026-12-19)
 
@@ -818,7 +861,7 @@ Recorded on 2026-12-19 at the maintainer's request. None blocks stage 5.6's mark
 
 ### The whole run
 
-22 worlds, each planned on 3 seeds: 66 runs, at the trial's pace about 9 to 11 days of a desktop, one world at a time. On the faster node part 1 was measured at a quarter of the trial's time ([above](#part-1-on-seed-501-again-on-the-faster-node-measured-2026-12-19)), which would make it about 2¼ to 2¾ days if the other worlds gain as much. Every world carries the marks common to every part. Beyond those, 10 worlds have marks of their own (parts 1, 2, 4, 9 and 10, part 8's main world, and four of part 7's: the circle, the circle vouching, Sam and Oscar), part 3's six ways carry part 5's two marks and report their own tables, and six are reported only (parts 5 and 6, part 7's five nodes, part 8's Mallory alone, and part 12's two).
+22 worlds, each planned on 3 seeds: 66 runs, at the trial's pace about 9 to 11 days of a desktop, one world at a time. On the faster node part 1 was measured at a quarter of the trial's time ([above](#part-1-on-seed-501-again-on-the-faster-node-measured-2026-12-19)), which would make it about 2¼ to 2¾ days if the other worlds gain as much. Measured since on nine runs ([below](#the-estimate-from-the-nine-runs-2026-12-20)): about 3 days for all 66, and about 45 hours for the 41 still to run under the plan as it stands. Every world carries the marks common to every part. Beyond those, 10 worlds have marks of their own (parts 1, 2, 4, 9 and 10, part 8's main world, and four of part 7's: the circle, the circle vouching, Sam and Oscar), part 3's six ways carry part 5's marks (on rounds, and on displaced and declined work, judged by two marks for runs started from 2026-12-21) and report their own tables, and six are reported only (parts 5 and 6, part 7's five nodes, part 8's Mallory alone, and part 12's two).
 
 **Decided by the maintainer, 2026-12-19, after a review of the trial:**
 
@@ -840,3 +883,34 @@ Recorded on 2026-12-19 at the maintainer's request. None blocks stage 5.6's mark
 - **The 14 other worlds keep 3 seeds.** No seed of a world with a mark of its own is cut. Where a test that builds the exact situation can establish a rule-level mark (one that says something never happens, at any node), that evidence is added beside the worlds, and a world still confirms it end to end. Any seed proposed for removal on that ground is named here by world and mark, with the test that carries it, before it is dropped.
 
 Each run keeps its report, its logs and every node's database. A run whose marks are all met loses its media files once its report is reviewed; a run with a missed or inconclusive mark, or one that stopped, keeps its nodes' homes whole, archived.
+
+**Decided by the maintainer, 2026-12-20, on Fable's handoff:**
+
+- **The series is pinned to 599a3e0,** and no newer build is put in its place. On the desktop that is the build whose SHA-256 is `457987361653fb590a46db4aeea16970f01d057263bfc886a0e07220642c0edf`. Part 11 runs on the SBC, which can't run it, from an arm64 build of the same commit (`d581490763e5ce7379108cc95858fc536c1151531885d687788d584cf17bb717`). So part 1's run on 599a3e0 counts as its seed 501.
+- **Displaced and declined work is judged by two marks, prospectively** ([adopted](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks)). Every result before keeps its own criteria.
+- **Part 11's run on the SBC on 9033997 was stopped,** its evidence kept, and it runs again on 599a3e0 ([the results](#a-newcomer-to-an-old-community-found-by-a-generated-history-and-fixed)).
+- **No further seeds, no full series and no rented machines** until the maintainer has read these results.
+
+#### The estimate from the nine runs (2026-12-20)
+
+Part 1 and the eight worlds on one seed ran one at a time on 599a3e0, on a 12-core desktop: 10 h 46 min together and 72.4 CPU-hours, so 6.7 cores busy on average, and at most 9.5 GiB of memory. Only part 1 has a time from before to set beside its own: 4.0 times less wall time than the trial and 4.3 less CPU. The others have none.
+
+The 41 runs still to come under the plan as it stands are part 1's other two seeds and the 3 seeds of each of the 13 other worlds that keep them. From the nine times:
+
+| World | Runs | Hours each, and from what | Hours |
+| --- | --- | --- | --- |
+| Part 1 | 2 | 1.45, measured | 2.9 |
+| Part 2 | 3 | 1.5, not measured: three quiet communities, 46 nodes | 4.5 |
+| Part 3, ways 1 to 3 | 9 | 0.7, like way 6: one shared node | 6.1 to 6.3 |
+| Part 3, way 5 | 3 | 0.76, like way 4 | 2.3 |
+| Part 4 | 3 | 0.75, not measured | 2.3 |
+| Part 7, the circle and the circle vouching | 6 | 1.0 to 1.1, not measured: 30 nodes, against the five nodes' 25 in 0.85 | 6 to 6.6 |
+| Part 7, Sam and Oscar | 6 | 0.7 to 0.75, not measured: 21 nodes | 4.2 to 4.4 |
+| Part 8, main | 3 | 2.1 to 2.3, like Mallory alone: the same outages | 6.3 to 6.9 |
+| Part 9 | 3 | 1.6 to 1.7, like part 5: part 1's world, restarted | 4.8 to 5.2 |
+| Part 10 | 3 | 1.3 to 1.7, not measured: Kim away 35 days, at part 8's cost of waiting | 4 to 5 |
+| **All** | **41** | | **about 45** |
+
+That is about 1.9 days of the desktop, between about 1½ and 2¼ given what isn't measured, and about 300 CPU-hours at the nine runs' rate. The 16 runs held back would add about 19 hours. All 66, about 3.1 days, against the 2¼ to 2¾ estimated from part 1 alone.
+
+The nine runs take 67 GiB, 60 of it their nodes' homes, kept whole until the maintainer has read these results: the two escalated runs need theirs. The 41 to come would take about 110 GiB more, part 1's and part 9's worlds most of it. Under the disk plan one run's homes stay live at a time, and each run's are archived or deleted once its report is reviewed.
