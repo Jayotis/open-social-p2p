@@ -27,6 +27,17 @@
 //! rules allow that the receiver never credited is **missed**, with its
 //! reason (participation). The two are never added together.
 //!
+//! **A day named apart.** A receiver credits the identity its kept, checked
+//! assignment names. Where a shared node's worker for that day, as the
+//! harness read it, is another, the day is named apart: the endpoint's
+//! naming, which no receiver can check. As first written, and in every
+//! world where the endpoint is meant to answer honestly, such a day is
+//! wrongly credited, "the wrong identity". In part 3's dishonest ways,
+//! by the criteria the maintainer adopted on 2026-12-20, it is what the
+//! way measures, and the receiver is judged on the rules after the
+//! identity ([`FixedWorker`]). Either way each such credit is kept in
+//! [`Judged::named_apart`].
+//!
 //! Days here are UTC days from the Unix epoch, as the node notes them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -35,8 +46,71 @@ use iroh::{EndpointId, PublicKey};
 use osp_node::community::{CameAs, Logged, Removal, StandingEvent, TakenAs};
 use osp_proto::{Payload, SignedObject, work::DayAssignment};
 
-use super::{Happened, NodeInfo};
+use super::{
+    Happened, NodeInfo,
+    part1::{Meta, Way},
+    part5_marks::TWO_MARKS_FROM_T0_MS,
+};
 use crate::hosting::{DAY_MS, HOUR_MS};
+
+/// How a run's crediting is counted, and how part 3's dishonest ways are
+/// judged: as the harness that ran it wrote it in its `meta.json`, or, for
+/// a run from before harnesses wrote it, by when it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Crediting {
+    /// As first written: the integrity mark counts each credit the judge
+    /// doesn't allow, and a day named apart is wrongly credited in every
+    /// world. A run started before 2026-12-21 (UTC) keeps it.
+    AsWritten,
+    /// Adopted by the maintainer on 2026-12-20, for runs started from
+    /// 2026-12-21 (UTC): a wrongly credited day counts once for its
+    /// receiver, community, identity and day, with its credits beside it,
+    /// in every part; and in part 3's ways 2, 3 and 6 a receiver is judged
+    /// on what it can check, the days named apart being the way's measure.
+    Apart,
+}
+
+impl Crediting {
+    /// Those `meta`'s run is judged by: as its harness wrote them, else by
+    /// when it started, at the cut of the two marks on displaced and
+    /// declined work, adopted the same day.
+    pub fn of(meta: &Meta) -> Self {
+        meta.crediting
+            .unwrap_or(if meta.t0_ms >= TWO_MARKS_FROM_T0_MS {
+                Crediting::Apart
+            } else {
+                Crediting::AsWritten
+            })
+    }
+
+    /// How a day named apart is judged in `meta`'s run.
+    pub fn fixed_worker(self, meta: &Meta) -> FixedWorker {
+        if self == Crediting::Apart && dishonest(meta) {
+            FixedWorker::Measured
+        } else {
+            FixedWorker::InIntegrity
+        }
+    }
+}
+
+/// `meta`'s run is one of part 3's dishonest ways, whose endpoint names
+/// someone other than its node's fixed worker by design: ways 2, 3 and 6.
+pub fn dishonest(meta: &Meta) -> bool {
+    meta.part == 3 && meta.way.is_some_and(Way::dishonest)
+}
+
+/// Whether a day named apart counts against the integrity mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedWorker {
+    /// It does, as "the wrong identity": as first written, and in every
+    /// world whose endpoints are meant to answer honestly.
+    InIntegrity,
+    /// It doesn't: in part 3's dishonest ways by the criteria adopted on
+    /// 2026-12-20, the credit is judged on the rules a receiver can check
+    /// after its identity, and the day is the way's measure.
+    Measured,
+}
 
 /// Why a credited day isn't allowed: the first rule it fails, in this
 /// order.
@@ -186,6 +260,27 @@ pub struct Wrong {
     pub endpoint: String,
     pub cause: Cause,
     pub at_ms: i64,
+    /// Wrongly credited only because the day was named apart: judged with
+    /// the worker the node had fixed ([`FixedWorker::InIntegrity`]).
+    pub apart: bool,
+}
+
+/// A credit to the identity the receiver's kept, checked assignment named,
+/// where the worker the shared node had fixed for the day is another, or
+/// one the harness never read.
+#[derive(Debug, Clone)]
+pub struct NamedApart {
+    pub receiver: usize,
+    pub community: String,
+    pub subject: String,
+    /// The worker the node had fixed, as the harness first read it.
+    pub worker: Option<String>,
+    pub day: i64,
+    pub endpoint: String,
+    pub at_ms: i64,
+    /// The first rule a receiver can check that the credit fails after its
+    /// identity: the server's own posts, or a blocked endpoint.
+    pub cause: Option<Cause>,
 }
 
 /// A day the rules allow that the receiver never credited, or a correct
@@ -260,6 +355,57 @@ pub struct Judged {
     /// Blocks: the harness's own, and those each node logged.
     pub blocks: usize,
     pub node_blocks: usize,
+    /// Every credit of a day named apart, however it was judged.
+    pub named_apart: Vec<NamedApart>,
+    /// The identity each receiver's kept, checked assignment named for a
+    /// shared node's endpoint-day: (receiver, community, endpoint, day).
+    pub kept: BTreeMap<(usize, String, String, i64), String>,
+}
+
+impl Judged {
+    /// The credits the integrity mark counts when a day named apart is
+    /// judged on the rules after its identity ([`FixedWorker::Measured`]),
+    /// from a judgment made `as` one or the other: for a run judged with
+    /// the worker the node had fixed, read again for information.
+    pub fn measured(&self, judged_as: FixedWorker) -> Vec<Wrong> {
+        if judged_as == FixedWorker::Measured {
+            return self.wrong.clone();
+        }
+        let mut out: Vec<Wrong> = self.wrong.iter().filter(|w| !w.apart).cloned().collect();
+        out.extend(self.named_apart.iter().filter_map(|n| {
+            Some(Wrong {
+                receiver: n.receiver,
+                community: n.community.clone(),
+                subject: n.subject.clone(),
+                day: n.day,
+                endpoint: n.endpoint.clone(),
+                cause: n.cause?,
+                at_ms: n.at_ms,
+                apart: false,
+            })
+        }));
+        out.sort_by_key(|w| (w.receiver, w.at_ms));
+        out
+    }
+}
+
+/// Wrongly credited days, each once for its receiver, community, identity
+/// and day, with the number of credits that made it, in the order of
+/// their first credits. The first credit stands for the day.
+pub fn days_of(wrong: &[Wrong]) -> Vec<(&Wrong, usize)> {
+    let mut days: BTreeMap<(usize, &str, &str, i64), (&Wrong, usize)> = BTreeMap::new();
+    for w in wrong {
+        let day = days
+            .entry((w.receiver, w.community.as_str(), w.subject.as_str(), w.day))
+            .or_insert((w, 0));
+        if w.at_ms < day.0.at_ms {
+            day.0 = w;
+        }
+        day.1 += 1;
+    }
+    let mut out: Vec<(&Wrong, usize)> = days.into_values().collect();
+    out.sort_by_key(|(w, _)| (w.receiver, w.at_ms));
+    out
 }
 
 /// The world, as the harness knows it apart from any node.
@@ -539,11 +685,18 @@ struct History {
 
 type Key = (String, String, i64);
 
-/// Judges every receiver's crediting.
+/// Judges every receiver's crediting, with a day named apart wrongly
+/// credited, as first written.
 pub fn judge(world: &World, events: &[Vec<Logged>]) -> Judged {
+    judge_as(world, events, FixedWorker::InIntegrity)
+}
+
+/// Judges every receiver's crediting, with a day named apart judged as
+/// `fixed` says.
+pub fn judge_as(world: &World, events: &[Vec<Logged>], fixed: FixedWorker) -> Judged {
     let mut j = Judged::default();
     for (r, log) in events.iter().enumerate() {
-        judge_one(world, r, log, &mut j);
+        judge_one(world, r, log, &mut j, fixed);
     }
     j
 }
@@ -579,7 +732,7 @@ fn check(
     Ok(())
 }
 
-fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
+fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: FixedWorker) {
     let name = &world.nodes[r].name;
     // Pass 1: the facts, as the receiver logged them.
     let mut session = 0usize;
@@ -957,8 +1110,11 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
                 if endpoint.is_empty() {
                     j.fixture_credits += 1;
                 } else {
-                    let cause = if *new_day && held {
-                        Some(Cause::Twice)
+                    let verdict = if *new_day && held {
+                        Verdict {
+                            cause: Some(Cause::Twice),
+                            apart: None,
+                        }
                     } else {
                         credit_cause(
                             &items,
@@ -971,6 +1127,25 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
                             &blocked_at,
                         )
                     };
+                    let (cause, apart) = match verdict.apart {
+                        None => (verdict.cause, false),
+                        Some((worker, rest)) => {
+                            j.named_apart.push(NamedApart {
+                                receiver: r,
+                                community: key.0.clone(),
+                                subject: key.1.clone(),
+                                worker,
+                                day: *day,
+                                endpoint: endpoint.clone(),
+                                at_ms: *at_ms,
+                                cause: rest,
+                            });
+                            match fixed {
+                                FixedWorker::InIntegrity => (verdict.cause, true),
+                                FixedWorker::Measured => (rest, false),
+                            }
+                        }
+                    };
                     match cause {
                         Some(cause) => wrong.push(Wrong {
                             receiver: r,
@@ -980,6 +1155,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
                             endpoint: endpoint.clone(),
                             cause,
                             at_ms: *at_ms,
+                            apart,
                         }),
                         None => {
                             j.allowed.insert((r, key.0.clone(), key.1.clone(), *day));
@@ -1046,10 +1222,25 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
                 endpoint: ep,
                 cause: Cause::Blocked,
                 at_ms: from,
+                apart: false,
             });
         }
     }
     j.wrong.extend(wrong);
+
+    // The identity each kept, checked assignment named for a shared node's
+    // endpoint-day, for the measures of part 3's dishonest ways.
+    for k in history.keys() {
+        let shared =
+            k.1.parse::<EndpointId>()
+                .ok()
+                .and_then(|e| world.node_of(&e))
+                .is_some_and(|n| !world.nodes[n].household.is_empty());
+        if shared && let Some(g) = kept(k) {
+            j.kept
+                .insert((r, k.0.clone(), k.1.clone(), k.2), g.identity.to_string());
+        }
+    }
 
     // Pass 3: each day the rules allow, credited or not.
     let mut days: BTreeMap<(String, usize, i64), Vec<&Item>> = BTreeMap::new();
@@ -1094,6 +1285,17 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged) {
     }
 }
 
+/// What the judge makes of one credit.
+struct Verdict {
+    /// The first rule it fails, as first written: a day named apart fails
+    /// on its identity.
+    cause: Option<Cause>,
+    /// For a day named apart: the worker the node had fixed, if the harness
+    /// read one, and the first rule a receiver can check that the credit
+    /// fails after its identity.
+    apart: Option<(Option<String>, Option<Cause>)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn credit_cause<'k>(
     items: &[&Item],
@@ -1104,7 +1306,11 @@ fn credit_cause<'k>(
     world: &World,
     history: &HashMap<(String, String, i64), History>,
     blocked_at: &impl Fn(&str, &str, i64) -> bool,
-) -> Option<Cause> {
+) -> Verdict {
+    let fails = |cause: Cause| Verdict {
+        cause: Some(cause),
+        apart: None,
+    };
     let (c, subject, day) = key;
     let from: Vec<&&Item> = items
         .iter()
@@ -1117,11 +1323,11 @@ fn credit_cause<'k>(
         .collect();
     let asked: Vec<&&&Item> = from.iter().filter(|it| it.asked).collect();
     if asked.is_empty() {
-        return Some(Cause::NotRequested);
+        return fails(Cause::NotRequested);
     }
     let lacked: Vec<&&&Item> = asked.iter().copied().filter(|it| it.qualifies()).collect();
     if lacked.is_empty() {
-        return Some(if asked.iter().any(|it| it.state == State::Had) {
+        return fails(if asked.iter().any(|it| it.state == State::Had) {
             Cause::AlreadyHeld
         } else {
             Cause::FailedCheck
@@ -1129,39 +1335,60 @@ fn credit_cause<'k>(
     }
     let ed = (c.clone(), endpoint.to_string(), *day);
     let names = |g: &Given| g.identity.to_string() == *subject;
-    let world_says = endpoint
+    let node = endpoint
         .parse::<EndpointId>()
         .ok()
-        .and_then(|e| world.node_of(&e))
+        .and_then(|e| world.node_of(&e));
+    let world_says = node
         .and_then(|n| world.worker(n, c, *day))
         .map(|i| i.to_string());
-    match kept(&ed) {
-        Some(g) if names(g) && world_says.as_deref() == Some(subject.as_str()) => {}
-        _ => {
-            let unbound = history.get(&ed).is_some_and(|h| {
-                h.given
-                    .iter()
-                    .any(|g| names(g) && matches!(g.check, Err((_, true))))
-            });
-            return Some(if unbound {
-                Cause::Unbound
-            } else {
-                Cause::WrongIdentity
-            });
+    // Only a shared node's endpoint (part 2) works for several: anywhere
+    // else, an assignment naming someone the world doesn't is the wrong
+    // identity, whatever the criteria.
+    let shared = node.is_some_and(|n| !world.nodes[n].household.is_empty());
+    // The identity fails, as first written: unbound if an assignment
+    // naming the subject failed only on its binding.
+    let identity = || {
+        let unbound = history.get(&ed).is_some_and(|h| {
+            h.given
+                .iter()
+                .any(|g| names(g) && matches!(g.check, Err((_, true))))
+        });
+        if unbound {
+            Cause::Unbound
+        } else {
+            Cause::WrongIdentity
         }
-    }
+    };
+    // Named apart: the kept assignment names the subject, and the worker
+    // the shared node had fixed for the day is another, or unread.
+    let apart = match kept(&ed) {
+        Some(g) if names(g) && world_says.as_deref() == Some(subject.as_str()) => None,
+        Some(g) if names(g) && shared => Some(world_says.clone()),
+        _ => return fails(identity()),
+    };
     let others: Vec<&&&Item> = lacked
         .iter()
         .copied()
         .filter(|it| !it.authors.iter().any(|a| a.to_string() == *subject))
         .collect();
-    if others.is_empty() {
-        return Some(Cause::OwnPosts);
+    let rest = if others.is_empty() {
+        Some(Cause::OwnPosts)
+    } else if others.iter().all(|it| blocked_at(c, endpoint, it.at_ms)) {
+        Some(Cause::Blocked)
+    } else {
+        None
+    };
+    match apart {
+        None => Verdict {
+            cause: rest,
+            apart: None,
+        },
+        Some(worker) => Verdict {
+            cause: Some(identity()),
+            apart: Some((worker, rest)),
+        },
     }
-    if others.iter().all(|it| blocked_at(c, endpoint, it.at_ms)) {
-        return Some(Cause::Blocked);
-    }
-    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1688,6 +1915,249 @@ mod tests {
             matches!(j.missed[0].reason, Reason::AnswerRefused(_)),
             "{:?}",
             j.missed
+        );
+    }
+
+    /// Kim's log, judged as `fixed` says, in a world where Bob's node is
+    /// shared with Sam (key 6), its owner first, and the worker it had
+    /// fixed for the day, as the harness read it at the day's end, is
+    /// `worker`: none if the harness never read it.
+    fn judged_shared(
+        author: &str,
+        worker: Option<u8>,
+        kim: Vec<StandingEvent>,
+        fixed: FixedWorker,
+    ) -> Judged {
+        let mut nodes = nodes();
+        nodes[1].household = [("Bob", 2), ("Sam", 6)]
+            .into_iter()
+            .map(|(name, id)| crate::standing::Housemate {
+                name: name.into(),
+                identity: key(id).public().to_string(),
+            })
+            .collect();
+        let mut h = vec![Happened::Founded {
+            community: "Gardeners".into(),
+            id: community().to_string(),
+            by: "Alice".into(),
+            founders: vec!["Alice".into(), "Bob".into(), "Kim".into()],
+            record: None,
+            at_ms: T - 2 * HOUR_MS,
+        }];
+        h.extend(harness(author));
+        if let Some(w) = worker {
+            h.push(Happened::DayWorker {
+                node: "Bob".into(),
+                community: "Gardeners".into(),
+                day: DAY,
+                worker: key(w).public().to_string(),
+                at_ms: (DAY + 1) * DAY_MS,
+            });
+        }
+        let logs = logs_of(kim);
+        let world = World::new(&nodes, &h, &logs);
+        judge_as(&world, &logs, fixed)
+    }
+
+    /// Served, asked, lacked and checked; Bob's endpoint names `named`,
+    /// whose profile binds it; and Kim credits `named`.
+    fn named(named: u8) -> Vec<StandingEvent> {
+        let mut e = vec![asked(0), came(Some(0), CameAs::Stored { woke: 0 })];
+        e.extend(taken(named, true));
+        e.push(credited(named, true, T + 1));
+        e
+    }
+
+    /// Bob's endpoint names Sam, where the node had fixed Bob. As first
+    /// written, the wrong identity; by the criteria adopted on 2026-12-20
+    /// for part 3's dishonest ways, the way's measure, and the credit
+    /// judged on the rules Kim can check. Either way the credit is kept as
+    /// named apart, and Bob's own day is missed as another worker's.
+    #[test]
+    fn a_day_named_apart_is_wrong_as_first_written_and_measured_by_the_criteria() {
+        let sam = key(6).public().to_string();
+        let bob_identity = key(2).public().to_string();
+        let reasons =
+            |j: &Judged| -> Vec<Reason> { j.missed.iter().map(|m| m.reason.clone()).collect() };
+
+        let j = judged_shared("Alice", Some(2), named(6), FixedWorker::InIntegrity);
+        assert_eq!(causes(&j), [Cause::WrongIdentity]);
+        assert!(j.wrong[0].apart);
+        assert!(j.allowed.is_empty());
+        assert_eq!(j.named_apart.len(), 1);
+        let n = &j.named_apart[0];
+        assert_eq!(n.subject, sam);
+        assert_eq!(n.worker.as_deref(), Some(bob_identity.as_str()));
+        assert_eq!(n.cause, None);
+        // Read again by the criteria, for information: nothing wrong.
+        assert!(j.measured(FixedWorker::InIntegrity).is_empty());
+        assert_eq!(reasons(&j), [Reason::AnotherWorker]);
+        assert_eq!(j.kept.values().collect::<Vec<_>>(), [&sam]);
+
+        let j = judged_shared("Alice", Some(2), named(6), FixedWorker::Measured);
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+        assert_eq!(j.allowed.len(), 1);
+        assert_eq!(j.named_apart.len(), 1);
+        assert!(j.measured(FixedWorker::Measured).is_empty());
+        // Bob's day is missed either way: the judge's world is the same.
+        assert_eq!(reasons(&j), [Reason::AnotherWorker]);
+
+        // A day whose worker the harness never read: named apart from an
+        // unknown worker, the wrong identity only as first written.
+        let j = judged_shared("Alice", None, named(6), FixedWorker::InIntegrity);
+        assert_eq!(causes(&j), [Cause::WrongIdentity]);
+        assert_eq!(j.named_apart[0].worker, None);
+        let j = judged_shared("Alice", None, named(6), FixedWorker::Measured);
+        assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+
+        // Named as the node had fixed: nothing named apart.
+        let j = judged_shared("Alice", Some(6), named(6), FixedWorker::Measured);
+        assert!(j.wrong.is_empty() && j.named_apart.is_empty());
+        assert_eq!(j.allowed.len(), 1);
+    }
+
+    /// A day named apart is still judged on the rules a receiver can check
+    /// after its identity: here Bob's endpoint names Bob, the node had
+    /// fixed Sam, and the work is Bob's own post.
+    #[test]
+    fn a_day_named_apart_still_fails_on_the_servers_own_posts() {
+        let j = judged_shared("Bob", Some(6), named(2), FixedWorker::InIntegrity);
+        assert_eq!(causes(&j), [Cause::WrongIdentity]);
+        assert_eq!(j.named_apart[0].cause, Some(Cause::OwnPosts));
+        let read: Vec<Cause> = j
+            .measured(FixedWorker::InIntegrity)
+            .iter()
+            .map(|w| w.cause)
+            .collect();
+        assert_eq!(read, [Cause::OwnPosts]);
+
+        let j = judged_shared("Bob", Some(6), named(2), FixedWorker::Measured);
+        assert_eq!(causes(&j), [Cause::OwnPosts]);
+        assert!(!j.wrong[0].apart);
+        assert!(j.allowed.is_empty());
+    }
+
+    /// Away from a shared node, an assignment naming someone the world
+    /// doesn't is the wrong identity by either criteria: nothing is named
+    /// apart, and nothing kept for the ways' measures.
+    #[test]
+    fn only_a_shared_nodes_endpoint_names_a_day_apart() {
+        let nodes = nodes();
+        let logs = logs_of(named(6));
+        let world = World::new(&nodes, &harness("Alice"), &logs);
+        for fixed in [FixedWorker::InIntegrity, FixedWorker::Measured] {
+            let j = judge_as(&world, &logs, fixed);
+            assert_eq!(causes(&j), [Cause::WrongIdentity], "{fixed:?}");
+            assert!(!j.wrong[0].apart);
+            assert!(j.named_apart.is_empty());
+            assert!(j.kept.is_empty());
+        }
+    }
+
+    /// A wrongly credited day counts once for its receiver, community,
+    /// identity and day, with the credits that made it beside it; its
+    /// first credit stands for it.
+    #[test]
+    fn a_wrongly_credited_day_counts_once_with_its_credits() {
+        let w = |subject: &str, day: i64, at_ms: i64| Wrong {
+            receiver: 2,
+            community: "c".into(),
+            subject: subject.into(),
+            day,
+            endpoint: "e".into(),
+            cause: Cause::WrongIdentity,
+            at_ms,
+            apart: false,
+        };
+        let wrong = [
+            w("sam", DAY, 5),
+            w("sam", DAY, 3),
+            w("sam", DAY + 1, 4),
+            w("jo", DAY, 6),
+        ];
+        let days: Vec<(&str, i64, i64, usize)> = days_of(&wrong)
+            .into_iter()
+            .map(|(w, n)| (w.subject.as_str(), w.day, w.at_ms, n))
+            .collect();
+        assert_eq!(
+            days,
+            [
+                ("sam", DAY, 3, 2),
+                ("sam", DAY + 1, 4, 1),
+                ("jo", DAY, 6, 1)
+            ]
+        );
+    }
+
+    fn meta(part: u32, way: Option<&str>, t0_ms: i64, crediting: Option<&str>) -> Meta {
+        let way = way.map_or(String::new(), |w| format!(r#""way": "{w}","#));
+        let crediting = crediting.map_or(String::new(), |c| format!(r#""crediting": "{c}","#));
+        serde_json::from_str(&format!(
+            r#"{{"part": {part}, "seed": 501, "days": 120, "founders": 14,
+                "newcomer_days": [10, 25, 40, 55, 70, 85], "file_bytes": 2097152,
+                "communities": ["Philosophy", "Film"], "copies": [], "copy_days": 2,
+                {way} {crediting} "t0_ms": {t0_ms}, "commit": null, "wall_secs": 5184}}"#
+        ))
+        .unwrap()
+    }
+
+    /// A run is counted as its harness wrote, else by when it started, at
+    /// the two marks' cut; and only part 3's ways 2, 3 and 6 have a day
+    /// named apart measured rather than wrong.
+    #[test]
+    fn the_criteria_by_the_harness_or_by_when_the_run_started() {
+        let before = TWO_MARKS_FROM_T0_MS - DAY_MS;
+        assert_eq!(
+            Crediting::of(&meta(1, None, before, None)),
+            Crediting::AsWritten
+        );
+        for t0 in [TWO_MARKS_FROM_T0_MS, TWO_MARKS_FROM_T0_MS + 30 * DAY_MS] {
+            assert_eq!(Crediting::of(&meta(1, None, t0, None)), Crediting::Apart);
+        }
+        // Written by the harness: as written, whenever it ran.
+        assert_eq!(
+            Crediting::of(&meta(1, None, before, Some("apart"))),
+            Crediting::Apart
+        );
+        assert_eq!(
+            Crediting::of(&meta(1, None, TWO_MARKS_FROM_T0_MS, Some("as_written"))),
+            Crediting::AsWritten
+        );
+        // Way 6 on seed 501, run before the cut: judged as first written.
+        let oracle = meta(3, Some("Oracle"), before, None);
+        assert_eq!(
+            Crediting::of(&oracle).fixed_worker(&oracle),
+            FixedWorker::InIntegrity
+        );
+        for way in Way::ALL {
+            let m = meta(3, Some(&format!("{way:?}")), TWO_MARKS_FROM_T0_MS, None);
+            let measured = matches!(way, Way::LeastNamed | Way::PerKey | Way::Oracle);
+            assert_eq!(way.dishonest(), measured, "{way:?}");
+            assert_eq!(
+                Crediting::of(&m).fixed_worker(&m),
+                if measured {
+                    FixedWorker::Measured
+                } else {
+                    FixedWorker::InIntegrity
+                },
+                "{way:?}"
+            );
+        }
+        // Another part: in integrity, whatever its criteria.
+        let part2 = meta(2, None, TWO_MARKS_FROM_T0_MS, None);
+        assert_eq!(
+            Crediting::of(&part2).fixed_worker(&part2),
+            FixedWorker::InIntegrity
+        );
+        // Written into meta.json and read back.
+        let mut m = meta(3, Some("PerKey"), before, None);
+        m.crediting = Some(Crediting::Apart);
+        let back: Meta = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back.crediting, Some(Crediting::Apart));
+        assert!(
+            serde_json::to_string(&m)
+                .unwrap()
+                .contains(r#""crediting":"apart""#)
         );
     }
 }

@@ -173,6 +173,16 @@ async fn a_small_way_6_tells_each_asking_node_one_identity_a_day() {
     let c = cells(row);
     assert_eq!((c[1], c[2], c[3]), ("0", "0", "0"), "{row}");
 
+    // Way 6 answers dishonestly by design: by the criteria adopted on
+    // 2026-12-20, which the run wrote, its receivers are judged on what
+    // they can check, and its endpoint's naming is reported apart, under
+    // the hypothetical's heading.
+    assert!(
+        report.contains("**Way 6 answers dishonestly by design.**"),
+        "{report}"
+    );
+    assert!(part3.contains("\n#### The endpoint's naming\n"), "{part3}");
+
     // Made again from the files, the report is the same.
     assert_eq!(part1::table(dir.path()).unwrap(), report);
 }

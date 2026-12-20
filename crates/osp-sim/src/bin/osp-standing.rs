@@ -58,7 +58,9 @@ enum Command {
     /// The report again, from the logs a run under `--dir` wrote, printed
     /// and not written under `--dir`: the run's own `report.md` stays. Set
     /// `OSP_REPORT_COMMIT` to the commit this harness was built from: the
-    /// report says it was made again, and by which harness.
+    /// report says it was made again, and by which harness. For a world run
+    /// on one seed: `OSP_SEEDS_HELD_BACK` names the seeds held back, or
+    /// `OSP_SEEDS_NOT_RUN` those the maintainer decided not to run.
     Table {
         #[arg(long)]
         dir: PathBuf,

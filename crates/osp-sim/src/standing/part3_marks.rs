@@ -393,7 +393,11 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
         }
         let rules = earned::Rules::new(&run.nodes, &run.harness, &run.events);
         let world = judge::World::new(&run.nodes, &run.harness, &run.events);
-        let judged = judge::judge(&world, &run.events);
+        let judged = judge::judge_as(
+            &world,
+            &run.events,
+            judge::Crediting::of(&run.meta).fixed_worker(&run.meta),
+        );
         let v = View {
             meta: &run.meta,
             nodes: &run.nodes,
@@ -422,6 +426,9 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
     if !realistic.is_empty() {
         tables(out, &realistic, "###");
     }
+    if this.dishonest() && !this.oracle() {
+        naming(out, x, community, "###");
+    }
     if !oracle.is_empty() {
         let _ = writeln!(out, "\n### Way 6, oracle-assisted: a hypothetical\n");
         let _ = writeln!(
@@ -430,6 +437,9 @@ pub fn ways(out: &mut String, x: &Inputs, others: &[Run]) {
             placed_text(placed)
         );
         tables(out, &oracle, "####");
+        if this.oracle() {
+            naming(out, x, community, "####");
+        }
     }
     let _ = writeln!(out, "\nHow it's read:\n");
     let _ = writeln!(
@@ -541,6 +551,237 @@ fn tables(out: &mut String, runs: &[(Way, Found)], level: &str) {
             w.round_ms as f64 / 1000.0,
             w.sent,
             w.disk
+        );
+    }
+}
+
+/// What a dishonest way's endpoint did by naming someone other than its
+/// node's fixed worker (ways 2, 3 and 6), as the maintainer adopted on
+/// 2026-12-20: reported, not marked, and read for information in a run
+/// judged as first written. From this run's files only, under a heading of
+/// `level`.
+fn naming(out: &mut String, x: &Inputs, community: &str, level: &str) {
+    let Some(s) = x.nodes.iter().position(|n| !n.household.is_empty()) else {
+        return;
+    };
+    let Some(id) = x.harness.iter().find_map(|h| match h {
+        Happened::Founded {
+            community: c, id, ..
+        } if c == community => Some(id.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    let shared = &x.nodes[s];
+    let endpoint = shared.media.as_str();
+    let names: Vec<(&str, &str)> = shared
+        .household
+        .iter()
+        .map(|h| (h.identity.as_str(), h.name.as_str()))
+        .collect();
+    let fixed = |day: i64| x.world.worker(s, &id, day).map(|w| w.to_string());
+    let measured =
+        judge::Crediting::of(x.meta).fixed_worker(x.meta) == judge::FixedWorker::Measured;
+
+    // Each receiver's days credited through the endpoint, and to whom.
+    let mut credited: BTreeSet<(usize, String, i64)> = BTreeSet::new();
+    for (r, log) in x.events.iter().enumerate() {
+        for l in log {
+            if let StandingEvent::Credited {
+                community: c,
+                subject,
+                day,
+                endpoint: e,
+                ..
+            } = &l.event
+                && c.to_string() == id
+                && e.as_str() == endpoint
+            {
+                credited.insert((r, subject.to_string(), *day));
+            }
+        }
+    }
+    let mut on_day: BTreeMap<i64, BTreeSet<&str>> = BTreeMap::new();
+    for (_, subject, day) in &credited {
+        on_day.entry(*day).or_default().insert(subject.as_str());
+    }
+
+    // Days named apart, each once, with its credits.
+    let mut apart: BTreeMap<(usize, &str, i64), usize> = BTreeMap::new();
+    let mut unread: BTreeSet<(usize, &str, i64)> = BTreeSet::new();
+    for n in x
+        .judged
+        .named_apart
+        .iter()
+        .filter(|n| n.community == id && n.endpoint == endpoint)
+    {
+        *apart
+            .entry((n.receiver, n.subject.as_str(), n.day))
+            .or_default() += 1;
+        if n.worker.is_none() {
+            unread.insert((n.receiver, n.subject.as_str(), n.day));
+        }
+    }
+    let told_apart = apart
+        .keys()
+        .filter(|(_, _, d)| on_day.get(d).is_some_and(|who| who.len() > 1))
+        .count();
+
+    // Honest answers on the same work: a receiver's day with an item it
+    // asked the endpoint for, lacked and checked is due to the worker the
+    // node had fixed, unless all of it was that worker's own.
+    let mut work: BTreeMap<(usize, i64), (String, bool)> = BTreeMap::new();
+    for it in x.judged.items.iter().filter(|it| {
+        it.server == Some(s) && it.receiver != s && it.community == id && it.qualifies()
+    }) {
+        let Some(w) = fixed(it.day) else {
+            continue;
+        };
+        let others = !it.authors.iter().any(|a| a.to_string() == w);
+        work.entry((it.receiver, it.day)).or_insert((w, false)).1 |= others;
+    }
+    let credited_days: BTreeSet<(usize, i64)> = credited.iter().map(|(r, _, d)| (*r, *d)).collect();
+    let mut due: BTreeMap<String, usize> = BTreeMap::new();
+    // Of the days due and credited to nobody, those whose receiver kept an
+    // assignment naming another of the three: the naming's, where the rest
+    // are missed credit like any other.
+    let (mut lost, mut lost_named, mut own_only) = (0usize, 0usize, 0usize);
+    for (key, (worker, others)) in &work {
+        let was = credited_days.contains(key);
+        if *others {
+            *due.entry(worker.clone()).or_default() += 1;
+            if !was {
+                lost += 1;
+                let kept = x
+                    .judged
+                    .kept
+                    .get(&(key.0, id.clone(), endpoint.to_string(), key.1));
+                if kept.is_some_and(|named| named != worker) {
+                    lost_named += 1;
+                }
+            }
+        } else if was {
+            own_only += 1;
+        }
+    }
+
+    let _ = writeln!(
+        out,
+        "\n{level} The endpoint's naming{}\n",
+        if measured { "" } else { ", for information" }
+    );
+    let _ = writeln!(
+        out,
+        "{}\n",
+        if measured {
+            "By the criteria the maintainer adopted on 2026-12-20: this way's endpoint names, by design, someone other than the worker its node had fixed, and that is what the way measures. It isn't counted against the integrity mark, which judges each receiver on what it can check, in the section on crediting. A day is one receiver's day for one identity, counted once whatever its credits. **Reported, not marked:** the part sets no acceptable figure before the evidence."
+        } else {
+            "Read by the criteria the maintainer adopted on 2026-12-20, **for information**. This run keeps the criteria it ran on: in the section on crediting, each credit of a day named apart counts against the integrity mark."
+        }
+    );
+    let row = |label: &str, by: &[usize], all: usize| {
+        let cells: Vec<String> = by.iter().map(usize::to_string).collect();
+        format!("| {label} | {} | {all} |", cells.join(" | "))
+    };
+    let header: Vec<&str> = names.iter().map(|&(_, name)| name).collect();
+    let _ = writeln!(out, "| Days | {} | All |", header.join(" | "));
+    let _ = writeln!(out, "|{}", " --- |".repeat(names.len() + 2));
+    let credited_by: Vec<usize> = names
+        .iter()
+        .map(|&(i, _)| {
+            credited
+                .iter()
+                .filter(|(_, who, _)| who.as_str() == i)
+                .count()
+        })
+        .collect();
+    let due_by: Vec<usize> = names
+        .iter()
+        .map(|&(i, _)| due.get(i).copied().unwrap_or(0))
+        .collect();
+    let apart_by: Vec<usize> = names
+        .iter()
+        .map(|&(i, _)| apart.keys().filter(|(_, who, _)| *who == i).count())
+        .collect();
+    let _ = writeln!(
+        out,
+        "{}",
+        row("Credited to them", &credited_by, credited.len())
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        row(
+            "Due to them had every answer named the worker the node had fixed, on the same work",
+            &due_by,
+            due.values().sum::<usize>()
+        )
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        row(
+            "Named apart: credited to them on a day the node had fixed another",
+            &apart_by,
+            apart.len()
+        )
+    );
+    out.push('\n');
+    let _ = writeln!(
+        out,
+        "- {} credits made the {} days named apart.{}",
+        apart.values().sum::<usize>(),
+        apart.len(),
+        if unread.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " On {} of them the harness never read the node's worker for the day.",
+                unread.len()
+            )
+        }
+    );
+    let _ = writeln!(
+        out,
+        "- Of the days named apart, {told_apart} fell on a day when receivers that credited were told different identities, the limit ADR 0048 documents, and {} on a day when every receiver that credited was told the same one.",
+        apart.len() - told_apart
+    );
+    let spread: Vec<String> = (1..=names.len())
+        .map(|k| {
+            let days = on_day.values().filter(|who| who.len() == k).count();
+            format!("{k}: {days}")
+        })
+        .collect();
+    let _ = writeln!(
+        out,
+        "- The endpoint's {} days credited at some receiver, by how many of the three were credited: {}.",
+        on_day.len(),
+        spread.join("; ")
+    );
+    let _ = writeln!(
+        out,
+        "- Credited where honest answers would have credited nobody, all the work having been the fixed worker's own: {own_only} days."
+    );
+    let _ = writeln!(
+        out,
+        "- Due under honest answers and credited to nobody: {lost} days. On {lost_named} of them the receiver kept an assignment naming another of the three; any others are missed credit, in the section on crediting."
+    );
+    let _ = writeln!(
+        out,
+        "- What asking again cost the endpoint is in the table of each way (conflicts, blocks, days a conflict removed); whether any of it bought standing, in the table of each of the three, beside the other ways given."
+    );
+    // Whether it did what it is for: two receivers kept different
+    // identities for one of its days.
+    let mut kept_on: BTreeMap<i64, BTreeSet<&str>> = BTreeMap::new();
+    for ((_, c, e, day), identity) in &x.judged.kept {
+        if *c == id && e.as_str() == endpoint {
+            kept_on.entry(*day).or_default().insert(identity.as_str());
+        }
+    }
+    if !kept_on.values().any(|who| who.len() > 1) {
+        let _ = writeln!(
+            out,
+            "\n**Inconclusive:** no two receivers kept different identities for one of the endpoint's days, so this way didn't do what it is for, and its comparison isn't a sign that the limit costs nothing."
         );
     }
 }

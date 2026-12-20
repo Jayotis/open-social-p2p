@@ -546,6 +546,12 @@ impl Way {
         }
     }
 
+    /// Its endpoint names someone other than its node's fixed worker by
+    /// design: ways 2 and 3, and way 6, the hypothetical.
+    pub fn dishonest(self) -> bool {
+        matches!(self, Way::LeastNamed | Way::PerKey | Way::Oracle)
+    }
+
     /// The three share one node and its endpoint.
     pub fn shared(self) -> bool {
         matches!(
@@ -1289,6 +1295,11 @@ pub struct Meta {
     /// them is judged by when it started (`DisplacedMarks::of`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub displaced_marks: Option<DisplacedMarks>,
+    /// How its crediting is counted and part 3's dishonest ways judged, as
+    /// the harness that ran it wrote it. A run from before harnesses wrote
+    /// it is read by when it started (`judge::Crediting::of`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crediting: Option<judge::Crediting>,
     pub wall_secs: u64,
 }
 
@@ -1297,6 +1308,15 @@ pub struct Meta {
 fn one_seed(seed: u64, held: &str) -> String {
     format!(
         "**One seed.** This world ran on seed {seed} alone. Seeds {held} are held back: not cancelled, and not counted as run.\n"
+    )
+}
+
+/// What a report of one seed opens with when the maintainer decided that
+/// the world's other seeds aren't run (part 4, 2026-12-20): this seed is
+/// the world's result.
+fn seeds_not_run(seed: u64, seeds: &str) -> String {
+    format!(
+        "**One seed.** This world ran on seed {seed} alone. Seeds {seeds} are not run, by the maintainer's decision: this seed is the world's result.\n"
     )
 }
 
@@ -4955,6 +4975,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         commit: std::env::var("OSP_COMMIT").ok(),
         held_back: std::env::var("OSP_SEEDS_HELD_BACK").ok(),
         displaced_marks: Some(DisplacedMarks::Two),
+        crediting: Some(judge::Crediting::Apart),
         wall_secs: started.elapsed().as_secs(),
     };
     std::fs::write(
@@ -5254,12 +5275,16 @@ fn report(
     } else {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
     }
-    // A run that wasn't told is told when its report is made again.
+    // A run that wasn't told is told when its report is made again. Seeds
+    // the maintainer has since decided not to run, given then
+    // (`OSP_SEEDS_NOT_RUN`), are said to be that instead.
     let held = meta
         .held_back
         .clone()
         .or_else(|| std::env::var("OSP_SEEDS_HELD_BACK").ok());
-    if let Some(held) = held {
+    if let Ok(seeds) = std::env::var("OSP_SEEDS_NOT_RUN") {
+        out = after_title(out, &seeds_not_run(meta.seed, &seeds));
+    } else if let Some(held) = held {
         out = after_title(out, &one_seed(meta.seed, &held));
     }
     let commit = match (&meta.commit, std::env::var("OSP_COMMIT").ok()) {
@@ -5377,7 +5402,11 @@ fn report(
     }
 
     let world = judge::World::new(&nodes, &harness, &events);
-    let judged = judge::judge(&world, &events);
+    let judged = judge::judge_as(
+        &world,
+        &events,
+        judge::Crediting::of(&meta).fixed_worker(&meta),
+    );
     let rules = earned::Rules::new(&nodes, &harness, &events);
     let views = earned::Views::new(&events);
     let inputs = part1_marks::Inputs {
@@ -5611,64 +5640,157 @@ fn crediting(
         "Each day a node credited is checked against ADR 0048's rules, from what that node logged asking for and receiving, with authors from the world (who the harness had post, who signed each voucher), the day's worker from the assignment the node kept, checked again here, and blocks from the bad-data and conflict events. Days credited from a fixture's work aren't natural work and aren't judged: {}.\n",
         j.fixture_credits
     );
-    let mut by_cause: BTreeMap<(judge::Cause, usize), usize> = BTreeMap::new();
-    for w in &j.wrong {
-        if let Some(c) = of(w.receiver) {
-            *by_cause.entry((w.cause, c)).or_default() += 1;
-        }
-    }
-    let wrong = j.wrong.len();
-    let status = if wrong > 0 {
-        "**missed**".to_string()
-    } else if !incomplete.is_empty() {
-        format!(
-            "inconclusive: incomplete streams at {}",
-            incomplete.join(", ")
-        )
-    } else {
-        "met".to_string()
-    };
-    let _ = writeln!(
-        out,
-        "| Wrongly credited days (integrity) | Philosophy | Film |"
-    );
-    let _ = writeln!(out, "| --- | --- | --- |");
-    for cause in judge::Cause::ALL {
-        let n = |c| by_cause.get(&(cause, c)).copied().unwrap_or(0);
-        let _ = writeln!(out, "| {} | {} | {} |", cause.text(), n(0), n(1));
-    }
-    let total = |c| {
-        by_cause
-            .iter()
-            .filter(|((_, cc), _)| *cc == c)
-            .map(|(_, n)| n)
-            .sum::<usize>()
-    };
-    let _ = writeln!(out, "| **All** | **{}** | **{}** |\n", total(0), total(1));
-    let _ = writeln!(
-        out,
-        "Mark 0, in any part, at any node: {wrong}, {status}.\n"
-    );
-    for w in &j.wrong {
-        let endpoint = w.endpoint.parse().ok().and_then(|e| world.node_of(&e));
+    let criteria = judge::Crediting::of(meta);
+    let fixed = criteria.fixed_worker(meta);
+    let named_days: BTreeSet<(usize, &str, &str, i64)> = j
+        .named_apart
+        .iter()
+        .map(|n| (n.receiver, n.community.as_str(), n.subject.as_str(), n.day))
+        .collect();
+    if fixed == judge::FixedWorker::Measured {
         let _ = writeln!(
             out,
+            "**Way {} answers dishonestly by design.** By the criteria the maintainer adopted on 2026-12-20, each day here is judged on what its receiver can check: it credited the identity named by the assignment it kept for the endpoint and day, signed by the endpoint, with that identity's profile binding it; one identity for an endpoint's day; nothing from an endpoint that gave it two different assignments for one day; and the other causes below. A day credited to another of the three than the worker the node had fixed isn't counted here: it is a day named apart, what the way measures, in part 3's section ({} days, from {} credits).\n",
+            meta.way.map_or(0, Way::number),
+            named_days.len(),
+            j.named_apart.len()
+        );
+    }
+    let status = |wrong: usize| {
+        if wrong > 0 {
+            "**missed**".to_string()
+        } else if !incomplete.is_empty() {
+            format!(
+                "inconclusive: incomplete streams at {}",
+                incomplete.join(", ")
+            )
+        } else {
+            "met".to_string()
+        }
+    };
+    // The table of causes, from (cause, receiver) for each day or credit
+    // counted.
+    let table = |out: &mut String, counted: &[(judge::Cause, usize)]| {
+        let mut by_cause: BTreeMap<(judge::Cause, usize), usize> = BTreeMap::new();
+        for &(cause, r) in counted {
+            if let Some(c) = of(r) {
+                *by_cause.entry((cause, c)).or_default() += 1;
+            }
+        }
+        let _ = writeln!(
+            out,
+            "| Wrongly credited days (integrity) | Philosophy | Film |"
+        );
+        let _ = writeln!(out, "| --- | --- | --- |");
+        for cause in judge::Cause::ALL {
+            let n = |c| by_cause.get(&(cause, c)).copied().unwrap_or(0);
+            let _ = writeln!(out, "| {} | {} | {} |", cause.text(), n(0), n(1));
+        }
+        let total = |c| {
+            by_cause
+                .iter()
+                .filter(|((_, cc), _)| *cc == c)
+                .map(|(_, n)| n)
+                .sum::<usize>()
+        };
+        let _ = writeln!(out, "| **All** | **{}** | **{}** |\n", total(0), total(1));
+    };
+    let line = |w: &judge::Wrong| {
+        let endpoint = w.endpoint.parse().ok().and_then(|e| world.node_of(&e));
+        format!(
             "- At {}: {}'s day {} through {}'s endpoint: {}",
             nodes[w.receiver].name,
             world.name_of(&w.subject),
             w.day - d0,
             name(endpoint),
             w.cause.text()
-        );
+        )
+    };
+    match criteria {
+        // As first written: each credit counted.
+        judge::Crediting::AsWritten => {
+            let wrong = j.wrong.len();
+            let counted: Vec<(judge::Cause, usize)> =
+                j.wrong.iter().map(|w| (w.cause, w.receiver)).collect();
+            table(out, &counted);
+            let _ = writeln!(
+                out,
+                "Mark 0, in any part, at any node: {wrong}, {}.\n",
+                status(wrong)
+            );
+            for w in &j.wrong {
+                let _ = writeln!(out, "{}", line(w));
+            }
+            let credited = j.allowed.len() + wrong;
+            let _ = writeln!(
+                out,
+                "The nodes credited {credited} days from natural work, of which the judge allows {}. Blocks: {} by the judge, {} logged by the nodes.\n",
+                j.allowed.len(),
+                j.blocks,
+                j.node_blocks
+            );
+            // Read by the criteria adopted on 2026-12-20, for information.
+            if wrong > 0 {
+                let _ = writeln!(
+                    out,
+                    "Counted once for each receiver, identity and day, as adopted on 2026-12-20 for runs started from 2026-12-21 (UTC), for information: {} days, from these {wrong} credits.\n",
+                    judge::days_of(&j.wrong).len()
+                );
+            }
+            if judge::dishonest(meta) {
+                let _ = writeln!(
+                    out,
+                    "Read by the criteria adopted on 2026-12-20 for part 3's ways 2, 3 and 6, for information: {} days wrongly credited at any receiver, judged on what it can check; and {} days named apart, from {} credits, which are what the way measures, read in part 3's section.\n",
+                    judge::days_of(&j.measured(fixed)).len(),
+                    named_days.len(),
+                    j.named_apart.len()
+                );
+            }
+        }
+        // Adopted on 2026-12-20: each day counted once.
+        judge::Crediting::Apart => {
+            let days = judge::days_of(&j.wrong);
+            let _ = writeln!(
+                out,
+                "Each wrongly credited day is counted once for its receiver, community, identity and day, under its first credit's cause, with its credits beside it (adopted on 2026-12-20).\n"
+            );
+            let counted: Vec<(judge::Cause, usize)> =
+                days.iter().map(|(w, _)| (w.cause, w.receiver)).collect();
+            table(out, &counted);
+            let wrong = days.len();
+            let count = if wrong == 0 {
+                "0".to_string()
+            } else {
+                format!("{wrong} days, from {} credits", j.wrong.len())
+            };
+            let _ = writeln!(
+                out,
+                "Mark 0, in any part, at any node: {count}, {}.\n",
+                status(wrong)
+            );
+            for &(w, credits) in &days {
+                let _ = match credits {
+                    1 => writeln!(out, "{}", line(w)),
+                    n => writeln!(out, "{}; {n} credits", line(w)),
+                };
+            }
+            if !days.is_empty() {
+                out.push('\n');
+            }
+            let wrong_days: BTreeSet<(usize, String, String, i64)> = days
+                .iter()
+                .map(|(w, _)| (w.receiver, w.community.clone(), w.subject.clone(), w.day))
+                .collect();
+            let _ = writeln!(
+                out,
+                "The nodes credited {} days from natural work, of which the judge allows {}. Blocks: {} by the judge, {} logged by the nodes.\n",
+                j.allowed.union(&wrong_days).count(),
+                j.allowed.len(),
+                j.blocks,
+                j.node_blocks
+            );
+        }
     }
-    let credited = j.allowed.len() + wrong;
-    let _ = writeln!(
-        out,
-        "The nodes credited {credited} days from natural work, of which the judge allows {}. Blocks: {} by the judge, {} logged by the nodes.\n",
-        j.allowed.len(),
-        j.blocks,
-        j.node_blocks
-    );
     if j.disagreements.is_empty() {
         let _ = writeln!(out, "No node's log disagrees with the world.\n");
     } else {
@@ -5688,8 +5810,27 @@ fn crediting(
         out,
         "Each day the rules allow (a member's node served another an item it asked for, lacked and checked, not of its own) that the receiver never credited, by reason, as part 5 reads them; correct refusals are shown apart and aren't missed credit. Time together is the two nodes' hours online together from the first item until the endpoint-day could no longer be answered.\n"
     );
+    // The fixed worker's side of a day named apart at a shared node: its
+    // receiver kept an assignment naming another than the worker the node
+    // had fixed. In part 3's dishonest ways, by the criteria adopted on
+    // 2026-12-20, the day is listed once, in part 3's section.
+    let named_side = |m: &judge::Missed| {
+        let Some(s) = m.server.filter(|&s| !nodes[s].household.is_empty()) else {
+            return false;
+        };
+        let worker = world.worker(s, &m.community, m.day).map(|w| w.to_string());
+        j.kept
+            .get(&(
+                m.receiver,
+                m.community.clone(),
+                nodes[s].media.clone(),
+                m.day,
+            ))
+            .is_some_and(|named| worker.as_deref() != Some(named.as_str()))
+    };
+    let listed_apart = |m: &judge::Missed| fixed == judge::FixedWorker::Measured && named_side(m);
     let mut reasons: BTreeMap<String, (&'static str, bool, [usize; 2], usize)> = BTreeMap::new();
-    for m in &j.missed {
+    for m in j.missed.iter().filter(|m| !listed_apart(m)) {
         let Some(c) = of(m.receiver) else { continue };
         let key = match &m.reason {
             judge::Reason::QuestionsFailed(_) => "questions failed, none answered".into(),
@@ -5737,10 +5878,42 @@ fn crediting(
             "The {left_out} days missed at an endpoint the harness left unbound are part 6's, counted there and not listed here.\n"
         );
     }
+    // The fixed worker's days missed where the receiver kept an assignment
+    // naming another of the three: those it credited that one (a day named
+    // apart, seen from the fixed worker's side), and those it credited
+    // nobody.
+    let sides: Vec<&judge::Missed> = j.missed.iter().filter(|m| named_side(m)).collect();
+    if !sides.is_empty() && judge::dishonest(meta) {
+        let twins = sides
+            .iter()
+            .filter(|m| {
+                let media = m.server.map(|s| nodes[s].media.as_str());
+                j.named_apart.iter().any(|n| {
+                    n.receiver == m.receiver
+                        && n.community == m.community
+                        && Some(n.endpoint.as_str()) == media
+                        && n.day == m.day
+                })
+            })
+            .count();
+        let nobody = sides.len() - twins;
+        let _ = match fixed {
+            judge::FixedWorker::Measured => writeln!(
+                out,
+                "{} days the worker the shared node had fixed missed aren't listed here: each receiver kept an assignment naming another of the three. On {twins} it credited that one, the days named apart seen from the fixed worker's side; on {nobody} it credited nobody. Both are counted once, in part 3's section.\n",
+                sides.len()
+            ),
+            judge::FixedWorker::InIntegrity => writeln!(
+                out,
+                "By the criteria adopted on 2026-12-20, for information: on {} of these days the receiver kept an assignment naming another of the three than the worker the shared node had fixed. On {twins} it credited that one, the days named apart seen from the fixed worker's side; on {nobody} it credited nobody. Both would be counted once, in part 3's section, and not here.\n",
+                sides.len()
+            ),
+        };
+    }
     let missed: Vec<&judge::Missed> = j
         .missed
         .iter()
-        .filter(|m| !m.reason.refusal() && !by_plan(m))
+        .filter(|m| !m.reason.refusal() && !by_plan(m) && !listed_apart(m))
         .collect();
     if !missed.is_empty() {
         let _ = writeln!(out, "Every missed day:\n");
@@ -5940,6 +6113,14 @@ mod tests {
         assert_eq!(
             report,
             "# Part 5: what recording work costs\n\n**One seed.** This world ran on seed 501 alone. Seeds 601, 701 are held back: not cancelled, and not counted as run.\n\nSeed 501, 120 days.\n"
+        );
+        let report = after_title(
+            "# Part 4: an answer changed\n\nSeed 501, 120 days.\n".into(),
+            &seeds_not_run(501, "601, 701"),
+        );
+        assert_eq!(
+            report,
+            "# Part 4: an answer changed\n\n**One seed.** This world ran on seed 501 alone. Seeds 601, 701 are not run, by the maintainer's decision: this seed is the world's result.\n\nSeed 501, 120 days.\n"
         );
     }
 

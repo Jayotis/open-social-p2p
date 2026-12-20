@@ -70,6 +70,16 @@ impl Inputs<'_> {
         self.nodes[node].identity.parse().ok()
     }
 
+    /// What the integrity mark on crediting counts, as the run's criteria
+    /// count it: each credit as first written, each day once from those
+    /// adopted on 2026-12-20.
+    pub(super) fn wrongly_credited(&self) -> usize {
+        match judge::Crediting::of(self.meta) {
+            judge::Crediting::AsWritten => self.judged.wrong.len(),
+            judge::Crediting::Apart => judge::days_of(&self.judged.wrong).len(),
+        }
+    }
+
     /// An integrity mark's state: missed if any failed, inconclusive on an
     /// incomplete stream, else met.
     pub(super) fn integrity(&self, failed: usize) -> String {
