@@ -348,8 +348,83 @@ As of 2026-12-18. None of it changes what's described above. Three kinds, kept a
   - The last run at 1,000: records 1.2 to 1.3%, file bytes 11.7 to 16.4% on days 3 to 5, still missed. After a post's first hour, her copies nearly all went to nodes whose own peers held the file but which knew no holder other than her. The maintainer asked for a targeted correction (2026-12-17): before the author's node, a node asks a few established peers about a file its owner opened ([the decisions](testing/p12-hosting.md#the-maintainers-decisions-2026-12-17)). The mark isn't rewritten.
   - The cleanup's validation, at 100 and 250 subscribers with upload capped: her file bytes on the last day 15.8% and 15.9% at 100, 19.6% and 18.3% at 250, before and after the cleanup, still missed ([the validation](testing/p12-hosting.md#the-cleanups-validation-2026-12-19)). The correction cut the tries for opened files and her upload a little, but not her share.
   - **Still outstanding** (the maintainer, 2026-12-19): the cleanup made distribution cheaper; it didn't solve how an author's upload grows with the community. The mark's targets stay as written.
-- **Newcomers short of peers.** After the correction of 2026-12-16, every newcomer found its peers in the two runs at 250, and 994 of 1,000 did in the run at 1,000. 5 of the 6 short had an introduction taken. A node test shows one way that happens by the rules: the contact's first try fails ([Peers](#peers)). No defect was found, so by the maintainer's decision of 2026-12-17 it's an outstanding limitation. The run's own cause isn't established.
+  - **A proposal that bears on it,** not decided: [newcomer-assisted distribution](#proposed-newcomer-assisted-distribution-2026-12-20-not-decided).
+- **Newcomers short of peers.** After the correction of 2026-12-16, every newcomer found its peers in the two runs at 250, and 994 of 1,000 did in the run at 1,000. 5 of the 6 short had an introduction taken. A node test shows one way that happens by the rules: the contact's first try fails ([Peers](#peers)). No defect was found, so by the maintainer's decision of 2026-12-17 it's an outstanding limitation. The run's own cause isn't established. A proposal that bears on it, not decided: [newcomer-assisted distribution](#proposed-newcomer-assisted-distribution-2026-12-20-not-decided).
 - **Decided on the run at 1,000** ([the maintainer, 2026-12-17](testing/p12-hosting.md#the-maintainers-decisions-2026-12-17)). The 2 late posts are a named exception, storage turnover, with no change to what's kept or let go. The first vouchers, 13 of 997, go into stage 5.6 and stage 6's review of participation, and with them the trial with 32 MiB files' membership results (the maintainer, 2026-12-18): who may become a member doesn't change. The correction for the founder's mark merged with the cleanup; its effect is read in the cleanup's validation, above.
+
+### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
+
+Recorded at the maintainer's request, beside the founder's mark and newcomers short of peers (above).
+
+**Its aim:** each subscriber that joins soon becomes a source the others hear of. Rising demand then brings rising capacity, and nothing more is asked of the author's node.
+
+**What it holds up:** nothing. It isn't built, and nothing of it is decided. It holds up neither the prototype nor stage 5.6's series, whose binary stays pinned.
+
+**What the saved results say** ([the investigation](testing/p12-hosting.md#newcomer-assisted-distribution-what-the-saved-results-say-2026-12-20)):
+
+- **Newcomers already catch up from established nodes.** At 1,000, on the day 700 joined, 9.4% of what newcomers fetched came from Alice's node.
+- **Alice's part is a post's first hour.** From 100 to 250 subscribers, the share of subscribers that fetched each of her posts from her in its first hour rose from 28–29% to 34–35%.
+- **Announcements are dropped more as the community grows.** Over the same step, the share of announcements dropped because the receiver doesn't count the sender as its peer rose from 33% to 70%. It was 65% at 1,000.
+  - **Why it happens:** Kim's reachable peers are the nodes she pulled from. A pull doesn't say who made it, so Bob, whom she pulled from, counts her back only if she introduced herself to him or he happened to pull from her too.
+  - **Not established:** whether this is why Alice's part grows.
+
+**The proposal: two steps.** The second comes only if the first leaves newcomers unheard.
+
+1. **Tell first the peers that listen.** Kim's node already learns which of its reachable peers count it as theirs. A peer could do any of these only because it counts Kim's node:
+   - announce to it;
+   - introduce itself to it;
+   - answer its ask for referrals with referrals.
+
+   When Kim's node comes to hold a new post's file, it fills its 8 places in this order:
+   1. the peers it noted asking about that file, as now;
+   2. peers known to count it, at random among them;
+   3. any places left, at random, as now.
+
+   **What doesn't change:**
+   - The wire.
+   - The node told.
+   - Whom a node fetches from or serves. One-way service stays normal.
+   - The author's node announcing her own post. It keeps its 64 as they are: if more of those were heard, more nodes would likely fetch from her early.
+
+   **For Kim, as a newcomer:**
+   - She introduced herself to Bob, her contact, so Bob knows she listens, and his announcements reach her early.
+   - Hers reach him.
+   - When Bob fetches from her a file he lacked, his node credits her work.
+2. **Newcomers counted both ways.** In its first week in a community, Kim's node keeps introducing itself until 4 of its reachable peers are known to count it. Today it stops once it has 4 usable peers. The per-peer limits stay as they are, and so do every node's 8 introductions a community a day.
+
+**Considered and not proposed:**
+
+- **Taking an announcement from a node the receiver doesn't count, as a hint.** Only established peers' announcements count. That way, a node must serve checked records before it can steer anyone's fetches ([ADR 0047, 2026-12-13, part 1](decisions/0047-community-subscriptions-and-hosting.md#part-1-unknown-senders-announcements-are-dropped)).
+- **A list of what established nodes hold, sent to a newcomer.** Its catch-up already comes more than 90% from them.
+- **Places kept for a node's newest peers.** Step 1 already puts a newcomer that introduced itself among the few peers its contact tells first. Going further would favour being new rather than doing the work.
+- **Anything about standing.** Credit stays work asked for, lacked and checked. Who may become a member doesn't change ([the maintainer, 2026-12-18](testing/p12-hosting.md#stage-46-accepted-2026-12-18)). Distribution can bring members' fetches to a newcomer; it can't make members want more.
+
+**Harm and attacker effort:**
+
+- **Step 1.** To be among those a node tells first, Mallory's node must be its reachable peer, serving it checked records, and must announce or introduce itself to it.
+  - **What she can do:** a node that takes the places and never serves wastes them, as it does today when it's picked at random.
+  - **At scale:** a crowd of such nodes could take most of a node's places. If a run shows that, 2 places would stay at random.
+  - **What leaks:** nothing new. What a node tells is that it holds a new post's file, which every subscriber fetches anyway.
+- **Step 2.** More introductions in newcomers' first week compete for the 8 each node takes a day. That competition is what turned newcomers away on [2026-12-13](testing/p12-hosting.md#the-small-worlds-with-holders-announcing-2026-12-13), so it is measured against the newcomers' mark before anything else. A newcomer's media endpoint also becomes known to a few more nodes ([what others can learn](#peers)).
+
+**How it would be judged,** once a run is authorized: small worlds first, then 100 and 250 subscribers on the cleanup's validation's seed, against its saved runs.
+
+- **Marked:**
+  - the founder's mark as written, with Alice's copies of a post in its first hour;
+  - other authors' posts reaching 95%;
+  - newcomers with 3 peers within a day, which must not get worse;
+  - failed asks a subscriber a day.
+- **Reported, not marked:**
+  - announcements dropped as from a node the receiver doesn't count;
+  - newcomers' credited work;
+  - pairs working together on 3 UTC days;
+  - the curve of membership.
+
+**For the maintainer to decide:**
+
+- whether to take it forward;
+- whether it waits for the end of stage 5.6's series. It can't change the series, whose binary is pinned, but it would change distribution on main;
+- whether step 2 comes with step 1, or only after step 1's result.
 
 ### Consolidation decisions
 
@@ -426,7 +501,7 @@ What the author's help adds, to be justified: two protocol messages, five tables
 Neither held up acceptance, and neither holds up the cleanup.
 
 - **The route's small cost under an upload cap:** about 2 more failed asks a subscriber a day through viewing endpoints. Its cause isn't established. The old route went on 2026-12-18, so the two can't be run side by side any more: the comparison is [the saved runs](testing/p12-hosting.md) of 2026-12-14 and 15.
-- **Why the author's part stops falling between 100 and 250 subscribers.** The copies show that it does; why asking her node last doesn't spread a post's first half hour better isn't traced.
+- **Why the author's part stops falling between 100 and 250 subscribers.** The copies show that it does; why asking her node last doesn't spread a post's first half hour better isn't traced. A lead from the saved results (2026-12-20): over that step, the announcements dropped as from a node the receiver doesn't count rose from 33% to 70% ([the investigation](testing/p12-hosting.md#announcements-dropped-more-as-the-community-grows)). It isn't established as the cause.
 
 ### Settled, for later stages
 
