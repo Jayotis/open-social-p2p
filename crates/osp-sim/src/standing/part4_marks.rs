@@ -11,8 +11,10 @@
 //!   `Blocked`.
 //! - **Earlier days:** the days Bob's node held credited with the shared
 //!   endpoint as a source just before (each `Credited` that kept it as a
-//!   source, less each `SourceRemoved` before), and those of them the
-//!   conflict didn't take (`SourceRemoved` for a conflict, then).
+//!   source, less each `SourceRemoved` before and each row `Removed` whole
+//!   before, as a day older than the 30 days kept is, with no
+//!   `SourceRemoved`), and those of them the conflict didn't take
+//!   (`SourceRemoved` for a conflict, then).
 //! - **Other endpoints' days:** the days Bob's node credited through
 //!   Kim's second endpoint, and those a conflict took from it.
 //! - **The exclusion:** `Credited` from the shared endpoint at Bob's node
@@ -85,32 +87,47 @@ fn who(x: &Inputs, key: &str) -> String {
 
 /// The days `events` credited with `endpoint` as a source before the
 /// event at `before`, as subject and UTC day, less those taken from it
-/// before then.
+/// before then, and less the rows removed whole before then.
 fn held_through(events: &[Logged], endpoint: &str, before: usize) -> BTreeSet<(String, i64)> {
-    let mut held = BTreeSet::new();
+    // By community too: a row removed whole is one community's.
+    let mut held: BTreeSet<(String, String, i64)> = BTreeSet::new();
     for l in &events[..before] {
         match &l.event {
             StandingEvent::Credited {
+                community,
                 subject,
                 day,
                 endpoint: e,
                 source_kept: true,
                 ..
             } if e == endpoint => {
-                held.insert((subject.to_string(), *day));
+                held.insert((community.to_string(), subject.to_string(), *day));
             }
             StandingEvent::SourceRemoved {
+                community,
                 subject,
                 day,
                 endpoint: e,
                 ..
             } if e == endpoint => {
-                held.remove(&(subject.to_string(), *day));
+                held.remove(&(community.to_string(), subject.to_string(), *day));
+            }
+            // A row removed whole takes its sources with it, and the node
+            // logs no `SourceRemoved` for them: a day older than the 30
+            // days kept, the subject past the community's bound, or a row
+            // left with no source.
+            StandingEvent::Removed {
+                community,
+                subject,
+                day,
+                ..
+            } => {
+                held.remove(&(community.to_string(), subject.to_string(), *day));
             }
             _ => {}
         }
     }
-    held
+    held.into_iter().map(|(_, s, d)| (s, d)).collect()
 }
 
 /// Where the write that `found`, Bob's node's `WorkerTaken` for a
@@ -308,8 +325,10 @@ pub fn changed(out: &mut String, x: &Inputs) {
     let left = held.iter().filter(|d| !taken.contains(*d)).count();
 
     // Other endpoints' days: Kim's second endpoint's.
+    // Held when the conflict came: by the run's end, days older than the 30
+    // days kept have gone for their age.
     let through_second: BTreeSet<(String, i64)> = second_media
-        .map(|e| held_through(at_bob, e, at_bob.len()))
+        .map(|e| held_through(at_bob, e, start))
         .unwrap_or_default();
     let credited_second: BTreeSet<(String, i64)> = second_media.map_or_else(BTreeSet::new, |e| {
         at_bob
@@ -457,7 +476,7 @@ pub fn changed(out: &mut String, x: &Inputs) {
                 "none was credited through it here: nothing to keep".to_string()
             }
             Some(_) => format!(
-                "{second_taken} removed for a conflict, of {} credited; {} still held at the end",
+                "{second_taken} removed for a conflict, of {} credited; {} held when the conflict came",
                 credited_second.len(),
                 through_second.len()
             ),
@@ -550,23 +569,45 @@ mod tests {
                 removal,
                 at_ms,
             };
+        // A row removed whole, as the node logs a day older than the 30
+        // days kept: `Removed`, with no `SourceRemoved` for its sources.
+        let gone = |community, day: i64, removal: Removal, at_ms: i64| StandingEvent::Removed {
+            community,
+            subject,
+            day,
+            removal,
+            limit: None,
+            at_ms,
+        };
+        let elsewhere =
+            osp_proto::community::CommunityId::of_founding(osp_proto::ObjectId::of(b"elsewhere"));
         let events = vec![
             logged(0, credited(1, "shared", 10)),
             logged(1, credited(2, "shared", 20)),
             logged(2, credited(2, "second", 21)),
-            logged(3, removed(1, "shared", Removal::Age, 30)),
+            logged(3, gone(community, 1, Removal::Age, 30)),
             logged(4, credited(3, "shared", 40)),
-            // The conflict, then what it took.
-            logged(5, removed(2, "shared", Removal::Conflict, 50)),
-            logged(6, removed(3, "shared", Removal::Conflict, 50)),
+            // Another community's row: not this one's.
+            logged(5, gone(elsewhere, 3, Removal::Age, 45)),
+            // The conflict, then what it took: day 3's row had no other
+            // source, and goes whole.
+            logged(6, removed(2, "shared", Removal::Conflict, 50)),
+            logged(7, removed(3, "shared", Removal::Conflict, 50)),
+            logged(8, gone(community, 3, Removal::Conflict, 50)),
+            // Day 2, kept through the second endpoint, goes for its age
+            // before the run's end.
+            logged(9, gone(community, 2, Removal::Age, 90)),
         ];
-        let held = held_through(&events, "shared", 5);
+        let held = held_through(&events, "shared", 6);
         let days: Vec<i64> = held.iter().map(|(_, d)| *d).collect();
         assert_eq!(days, [2, 3], "day 1 went for its age before");
-        let taken = taken_for_conflict(&events, "shared", 5);
+        let taken = taken_for_conflict(&events, "shared", 6);
         assert_eq!(held.difference(&taken).count(), 0);
         assert!(taken_for_conflict(&events, "second", 0).is_empty());
-        assert_eq!(held_through(&events, "second", events.len()).len(), 1);
+        // The second endpoint's day was held when the conflict came, and
+        // had gone for its age by the end.
+        assert_eq!(held_through(&events, "second", 6).len(), 1);
+        assert!(held_through(&events, "second", events.len()).is_empty());
     }
 
     #[test]
