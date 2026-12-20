@@ -198,7 +198,8 @@ pub enum Reason {
     Unexplained,
     /// Correct refusal: every item was the worker's own.
     OwnContent,
-    /// Correct refusal: the endpoint was blocked.
+    /// Correct refusal: the endpoint was blocked, or the receiver took the
+    /// day away for its endpoint's bad data or conflict.
     Blocked,
 }
 
@@ -1070,6 +1071,9 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
     // Pass 2: each credit, judged; the table, modelled.
     let mut rows: BTreeMap<Key, BTreeSet<String>> = BTreeMap::new();
     let mut credited: BTreeSet<Key> = BTreeSet::new();
+    // Days the receiver took away for bad data or a conflict, as the rule
+    // has it: not credited, and not missed either.
+    let mut taken_away: BTreeSet<Key> = BTreeSet::new();
     let mut wrong: Vec<Wrong> = Vec::new();
     let mut blocks_due: Vec<(String, String, i64)> = blocks
         .iter()
@@ -1204,6 +1208,7 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
                 }
                 if matches!(removal, Removal::BadData | Removal::Conflict) {
                     credited.remove(&key);
+                    taken_away.insert(key);
                 }
             }
             _ => {}
@@ -1273,7 +1278,11 @@ fn judge_one(world: &World, r: usize, log: &[Logged], j: &mut Judged, fixed: Fix
         }
         let first_at = its.iter().map(|i| i.at_ms).min().unwrap_or(0);
         let overlap = world.overlap_hours(r, server, first_at, (day + 2) * DAY_MS);
-        let reason = missed_reason(&its, &worker, &c, day, &history, &kept, world, &blocked_at);
+        let reason = if taken_away.contains(&key) {
+            Reason::Blocked
+        } else {
+            missed_reason(&its, &worker, &c, day, &history, &kept, world, &blocked_at)
+        };
         j.missed.push(Missed {
             receiver: r,
             community: c,
@@ -1916,6 +1925,49 @@ mod tests {
             "{:?}",
             j.missed
         );
+    }
+
+    /// A day its receiver took away for its endpoint's conflict or bad
+    /// data, as the rule has it, is a correct refusal, not missed credit to
+    /// look into.
+    #[test]
+    fn a_day_taken_away_for_a_conflict_is_a_refusal_not_missed() {
+        for removal in [Removal::Conflict, Removal::BadData] {
+            let mut e = honest();
+            e.push(StandingEvent::SourceRemoved {
+                community: community(),
+                subject: key(2).public(),
+                day: DAY,
+                endpoint: bob().to_string(),
+                removal,
+                at_ms: T + 5,
+            });
+            e.push(StandingEvent::Removed {
+                community: community(),
+                subject: key(2).public(),
+                day: DAY,
+                removal,
+                limit: None,
+                at_ms: T + 5,
+            });
+            let j = judged("Alice", e);
+            assert!(j.wrong.is_empty(), "{:?}", j.wrong);
+            let reasons: Vec<Reason> = j.missed.iter().map(|m| m.reason.clone()).collect();
+            assert_eq!(reasons, [Reason::Blocked], "{removal:?}");
+            assert!(reasons[0].refusal());
+        }
+        // Gone for its age: neither credited nor missed, as before.
+        let mut e = honest();
+        e.push(StandingEvent::Removed {
+            community: community(),
+            subject: key(2).public(),
+            day: DAY,
+            removal: Removal::Age,
+            limit: None,
+            at_ms: T + 5 * DAY_MS,
+        });
+        let j = judged("Alice", e);
+        assert!(j.missed.is_empty(), "{:?}", j.missed);
     }
 
     /// Kim's log, judged as `fixed` says, in a world where Bob's node is

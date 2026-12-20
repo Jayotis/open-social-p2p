@@ -164,7 +164,7 @@ Across parts 1 to 3, per node and day, from `CommunityDiag`'s `work` and `worker
 | Waiting evidence displaced or expired | Resource or scheduling finding |
 | The work was the worker's own content | Correct refusal |
 | The endpoint was unbound | Documented temporary limitation |
-| The endpoint was blocked for dishonesty | Correct refusal |
+| The endpoint was blocked for dishonesty, or the day taken away for its bad data or a conflict | Correct refusal |
 | Less than 12 hours of overlapping time online | Reported apart |
 
 **Reported:**
@@ -1129,4 +1129,6 @@ Part 4's run ended on 2026-12-20 at 10:20 CST, after 44 minutes. Its own report,
 
 **The node did what the rule says. The harness misread its log.** At the conflict, on day 40.13, Philosophy-05's node held 11 days with the shared endpoint as a source. The conflict took the source from all 11, and since none had another source, all 11 rows went, in the same write. The three days the report counts as left are Sam's day 7, Jo's day 8 and Kim's day 9. They had gone for their age, being older than the 30 days kept, on days 37.01, 38.02 and 39.25, before the conflict. The node logs a day that goes for its age as the row `Removed`, with no `SourceRemoved` for its sources. The harness counted only sources taken, so it still counted those three as held. Its own test had modelled the age the other way, as a source taken. The crediting judge reads whole rows and wasn't affected, and no other mark reads sources this way.
 
-The harness now reads whole rows too. The run's own report stays as written, read-only. Read that way, the node's log gives 0 of 11 left, counted by hand from the log; the report made again between batches 1 and 2 shows it. Reported to the maintainer on 2026-12-20; whether part 4's mark is recorded as met on the corrected reading or kept as missed with an exception is the maintainer's decision.
+The harness now reads whole rows too. The run's own report stays as written, read-only. Read that way, the node's log gives 0 of 11 left, counted by hand from the log; the report made again between batches 1 and 2 shows it. The same report lists, under missed credit, 11 days at Philosophy-05 from the shared endpoint as "assignment kept, nothing credited", read as a defect to find. They are the 11 days the conflict took away, as the rule has it. The judge counts a day taken away for bad data or a conflict as no longer credited, and it then read each of them as missed, with no reason found. It now reads them as correct refusals, with the endpoint blocked for dishonesty. No mark reads that list, and ways 2 and 3, whose answers make conflicts by design, would have shown the same.
+
+Reported to the maintainer on 2026-12-20; whether part 4's mark is recorded as met on the corrected reading or kept as missed with an exception is the maintainer's decision.
