@@ -560,6 +560,29 @@ The cause was in serving, not in deriving: before serving a voucher, a node chec
 
 Part 11 is being rerun on the SBC on the fixed node (main 9033997). Part 1's rerun on seed 501 waits with the rest of the run ([below](#the-whole-run)).
 
+### One voucher a period: two orders of arrival that broke it, found by generated vouchers, and fixed
+
+Part 9 asks that nodes given the same evidence reach the same answer. A test now puts that to one node's rules directly: 60 sets of vouchers made at random among 8 people, 2 of them founding members. Some are honest. Some claim founding standing they don't have, name vouchers that prove nothing, or share a 10-day period with another from the same issuer for the same person. One node takes a set in the order it was written and checks it in one go. A second takes it in a shuffled order and checks a few vouchers at a time, some between arrivals. They must end with the same verdict for every voucher, the same records kept, and the same standing for everyone. A third node gets two thirds of the set, and nothing it finds valid may rest on a voucher it wasn't given.
+
+It found two cases where the order mattered. Both need an issuer who signs more than one voucher for the same person in one period, which an honest node never does.
+
+**A period could admit two vouchers.** Mallory, a member, signs three vouchers for Kim in one period. A node that gets the one with the highest ID first, then the lowest, then the middle one:
+
+1. keeps the highest;
+2. replaces it with the lowest, and keeps a row saying the highest was displaced, so that it isn't taken in again;
+3. compares the middle one with a row of that period, and the row it read was the displaced one. The middle one has the lower ID of the two, so it is let in.
+
+That node now counts two of Mallory's vouchers in one period, the lowest and the middle. A node that got them lowest first counts one. Mallory still counts as one issuer for Kim at both. But a voucher of Kim's that names the middle one as its proof is valid at the first node and refused at the second, and so is anyone's membership that rests on it. One dishonest member could make honest nodes disagree about who is a member, by choosing who gets which voucher first.
+
+*Fixed:* a new arrival is compared with the voucher that holds the period, not with any row of it.
+
+**A voucher waiting for one that is turned away stayed waiting.** Kim's voucher for Jimmy names one of Mallory's that hasn't arrived, so it waits. When Mallory's arrives it is turned away at the door, displaced by a lower ID in its period. Nothing told Kim's voucher. It stayed waiting, and Jimmy showed as pending, for as long as the voucher was kept: up to 60 days. A node that got Mallory's first refused Kim's at once. Jimmy was a member at neither.
+
+*Fixed:* a voucher turned away as displaced has those waiting for it checked again, as already happened when a stored voucher was displaced.
+
+**After the fixes** the 60 sets agree: 1,479 vouchers, of them 698 valid, 669 refused and 112 displaced at both nodes, and the same 155 standings as members. Each case also has a test of its own that fails on the code as it was: three vouchers in a period in each of their six orders, and the voucher that waits.
+
+**Not changed, and not measured:** who is a member in any honest history. No measured world has an issuer signing twice in a period, so no recorded result changes.
 ### Proposed: the mark on displaced and declined work, as two marks
 
 **Status: proposed on 2026-12-19, for the maintainer's review. Not in force.** The maintainer asked for criteria that separate a limit being enforced from legitimate credit actually being lost. They would apply to runs started after they're accepted. **The size trial's result doesn't change:** 942, missed, under the criteria it ran on.
