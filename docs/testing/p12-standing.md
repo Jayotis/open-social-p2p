@@ -172,7 +172,7 @@ Across parts 1 to 3, per node and day, from `CommunityDiag`'s `work` and `worker
 | --- | --- |
 | Worker questions | Asked, answered, failed and refused, per node and day |
 | Round time | Time a round spends on worker questions: median, 95th percentile and maximum. Rounds cut short, counted |
-| Displaced and declined | Assignments declined at a full table, author sets truncated to "anyone", sources past 4 a row, rows dropped at the 1,000-subject bound. **Mark: 0** while every table is below its bound; how close each came to its bound, at its highest, is reported |
+| Displaced and declined | Assignments declined at a full table, author sets truncated to "anyone", sources past 4 a row, rows dropped at the 1,000-subject bound. **Mark: 0** while every table is below its bound, for runs started before 2026-12-21. For runs started from then, two marks ([adopted 2026-12-20](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks)): **A** (integrity), a limit turns work away only at its bound, **0**; and **B** (participation), no credit the rules allow is lost to a limit, **0 lost**. How close each table came to its bound, at its highest, is reported under either |
 | Database time | Time noting and settling work per node and day: median and maximum |
 
 ## Part 6: work through an unbound endpoint (from the maintainer's review of #408)
@@ -511,6 +511,15 @@ Part 4's report then carries part 1's sections on the same files, as a compariso
 
 The tests check that a drop is set against its table as logged, with old logs falling back to the readings; that a drop is followed to credited, lost, none due and unknown; that a node logs each bound's table (1,001 subjects of 1,000, 257 waiting endpoint-days of 256, 8 sets of 8, 4,096 assignments of 4,096); that a node taking Kim's work counts records taken in and Kim's node its answers; that a copy with the log off is read beside the one with it on, and a run without one says so; and the aging windows from two nodes over 20 days.
 
+**The two marks on displaced and declined work, built** (the maintainer, 2026-12-20: [adopted](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks) prospectively, every result before kept against its own criteria). Choices this made, each for the maintainer to confirm or change:
+
+- **A run's criteria are read from the run, never from the harness reading it.** The run's `meta.json` says which (a harness built since writes `"displaced_marks": "two"`), or else the day its clock started does. So a report made again from a run's files, by any harness, keeps the criteria the run ran under: a run of the one mark keeps its result, with the two marks' reading under it, marked for information.
+- **Mark B's last reading, built:** beside each lost day, the worker's qualifying days with that receiver in the 30 days from it, by the judge, and whether the signed records made the worker a member when those days ended, or when the run did.
+- **The two questions the proposal left open, built as proposed:** "anyone" sets and sources past 4 stay under mark A, and mark B is judged where the one mark was, in parts 1 to 3.
+- **A report made again names the commit of the harness that made it** (`OSP_REPORT_COMMIT`, which `osp-standing table` requires). The node isn't changed, nor any bound, nor what is credited.
+
+The tests check that a run gets the one mark or the two by when its clock started, and by its `meta.json` before that; that mark A counts each kind of failure, and is inconclusive with an incomplete stream or a drop with no reading; that mark B follows only drops a bound made, not those logged below it, and reads met, missed and inconclusive as written; that part 1's small world reports both marks, and "not reached" for a bound no table reached; that the same world's files, marked as a run of the one mark, give the one mark with the two under it for information; and that a report made again differs from the run's own only by the line naming its harness.
+
 **Part 11's last measure, built** (`osp-standing derive --seed <n> --dir <empty directory>`): the time to derive standing for a community of 1,000 members from records alone, run apart from the worlds on the machine the time is wanted for. The report names that machine's architecture and cores, and says the part asks for the ODROID M1S. Choices this made, each for the maintainer to confirm or change:
 
 - **The chain is generated, not lived.** A founding record and 120 days of membership vouchers are signed with keys of the generator's own, by the rules an honest node follows: 20 founding members, as part 1 has; the other 980 joining evenly over the first 60 days; a member's first vouchers 3 days after joining, from 8 members who hold standing then, drawn at random; each renewed every 20 days; each naming its issuer's basis as a node's own does. No work is served and no node decides to vouch. 8 is the most a basis names: a member with more issuers would add vouchers, and no voucher's basis would name more.
@@ -534,6 +543,7 @@ The harness is built now. The run starts once the 4.6 findings that affect legit
 - The tables above for each part and seed, in `report.md` and summarized in a results section here.
 - Every missed mark, explained from the recorded events, with its exception named. Integrity failures and participation failures apart.
 - The harness command and commit, so the run can be repeated.
+- **A report made again names its harness.** `osp-standing table` makes a run's report again from its files, and needs the commit it was built from in `OSP_REPORT_COMMIT`. The report then says, under the run's description: "Made again from the run's files by `osp-standing table`, with the harness built from (that commit). The node ran as the run's own binary ran it; the marks and tables are this harness's reading of the files the run wrote." Reports are made again on copies: a run's own `report.md` stays as its binary wrote it.
 - **One seed says so.** The harness is given the commit in `OSP_COMMIT`, and for a world that starts on one seed the seeds held back in `OSP_SEEDS_HELD_BACK` ("601, 701"). The report then opens, under its title: "One seed. This world ran on seed 501 alone. Seeds 601, 701 are held back: not cancelled, and not counted as run." A run that wasn't given either can be given them when its report is made again from its files (`osp-standing table`); the commit is then marked as given afterwards, not by the run.
 - **Carried in from stage 4.6** (the maintainer, 2026-12-17). In its last run at 1,000 subscribers, a busy community over 6 days, 13 of the 997 subscribers besides the founding members held a valid voucher at the end, and one was a member ([the report](p12-hosting.md#4-valid-vouchers)). The results section sets it beside part 1's time to earn. Who may get a voucher doesn't change.
 - **Carried in from stage 4.6's trial with 32 MiB files** (the maintainer, 2026-12-18). A small community, 50 subscribers over 5 days, where every node serves nearly every other: all 45 subscribers besides the 6 founding members were recognized members by the end, in both runs, half of them within 71 hours of joining with upload capped and 77 without ([the report](p12-hosting.md#the-trial-with-32-mib-files-2026-12-18)). The results section sets it beside the run at 1,000's and part 1's time to earn: the two ends of how dense working relationships get. Who may become a member doesn't change.
@@ -672,7 +682,7 @@ That node now counts two of Mallory's vouchers in one period, the lowest and the
 
 **What the network did.** The same as in the trial. Every newcomer earned membership (12 of 12; median 4.4 days in the quiet community and 3.4 in the busy one, at most 7.6, against a mark of 30). All 210 recognitions came within 24 hours. 30,124 days were credited from natural work, every one allowed by the judge, none wrongly. Founding members carried on (28 of 28), members stayed members (40 of 40), no issuer vouched twice within 20 days, no record of the other eight kinds was made, and no round held up another's turn. The two runs aren't the same record for record, and aren't meant to be: the posts are the same, but when a node asks and who answers first depends on real time (3,558 vouchers signed against 3,568; 30,124 days credited against 30,257).
 
-**Displaced and declined: 0, inconclusive.** 921 items of work were turned away, every one of them past an endpoint-day's 8 author sets, as in the trial (942). This time each node logged its table at the moment of the drop: all 921 were at the bound, none below it. The judge followed each to its day: 921 credited after all, none lost, none unknown. Under the mark as it stands that reads "inconclusive", which is what [the proposal below](#proposed-the-mark-on-displaced-and-declined-work-as-two-marks) is about. Under the two proposed marks it would read: no limit turned work away below its bound, and no allowed credit was lost. The proposal isn't in force, and the trial's own result (942, missed) stays as recorded.
+**Displaced and declined: 0, inconclusive.** 921 items of work were turned away, every one of them past an endpoint-day's 8 author sets, as in the trial (942). This time each node logged its table at the moment of the drop: all 921 were at the bound, none below it. The judge followed each to its day: 921 credited after all, none lost, none unknown. Under the mark as it stands that reads "inconclusive", which is what [the proposal below](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks) is about (adopted since, for runs started from 2026-12-21: this run keeps the mark it ran under). Under the two proposed marks it would read: no limit turned work away below its bound, and no allowed credit was lost. The proposal isn't in force, and the trial's own result (942, missed) stays as recorded.
 
 **What it cost, before and after.**
 
@@ -750,21 +760,21 @@ The first eight are the maintainer's instruction of 2026-12-19: reported-only wo
 
 No reduction is proposed for part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8, part 9 or part 10. Parts 2, 7, 8, 9 and 10 have rule-level marks shown above, and each also has a mark only traffic can meet (who earns standing, what real fetching credits, how records spread), which is what seeds are for.
 
-### Proposed: the mark on displaced and declined work, as two marks
+### Adopted: the mark on displaced and declined work, as two marks
 
-**Status: proposed on 2026-12-19, for the maintainer's review. Not in force.** The maintainer asked for criteria that separate a limit being enforced from legitimate credit actually being lost. They would apply to runs started after they're accepted. **The size trial's result doesn't change:** 942, missed, under the criteria it ran on.
+**Status: proposed on 2026-12-19; adopted by the maintainer on 2026-12-20, prospectively.** The maintainer asked for criteria that separate a limit being enforced from legitimate credit actually being lost. These two replace the one mark for runs started from 2026-12-21. Every run started before keeps the result of the mark it ran under, read again below for information only: **the size trial's result doesn't change,** 942, missed, under the criteria it ran on.
 
-**Why the present mark can't say much.** It is 0 "while every table is below its bound", and since 2026-12-19 a drop logged at its bound is set apart as inconclusive. But one bound is reached by design whenever a newcomer joins: a node keeps at most 8 author sets for one endpoint's UTC day, and a newcomer catching up takes work from more than 8 authors in a day. So in every world of this plan with a newcomer, on every seed, the mark would read "inconclusive". That tells the reader neither of the two things worth knowing: whether the limits did only what they're for, and whether anyone lost credit they had earned.
+**Why the one mark couldn't say much.** It is 0 "while every table is below its bound", and since 2026-12-19 a drop logged at its bound is set apart as inconclusive. But one bound is reached by design whenever a newcomer joins: a node keeps at most 8 author sets for one endpoint's UTC day, and a newcomer catching up takes work from more than 8 authors in a day. So in every world of this plan with a newcomer, on every seed, the mark would read "inconclusive". That tells the reader neither of the two things worth knowing: whether the limits did only what they're for, and whether anyone lost credit they had earned.
 
 **Mark A: a limit turns work away only at its bound** (integrity). Mark: 0. It counts:
 
 - a drop made by a bound (an assignment declined, an item not kept past 8 sets, a waiting endpoint-day pushed out, a row dropped at 1,000 subjects) while the node's log shows that table **below** its bound at that moment;
 - any reading of a table **above** its bound, at a drop, on the hour or at a day's end;
-- author sets kept as "anyone" and sources past 4 a row, exactly as now. No table's bound explains them, and this proposal doesn't move them.
+- author sets kept as "anyone" and sources past 4 a row, as under the one mark. No table's bound explains them.
 
-A drop logged at its bound doesn't count against mark A. It is the limit doing what it's for. For each table the report says whether its bound was reached, on how many nodes and from which day. For a table whose bound was never reached the report says "not reached", never "held": nothing was tested there.
+A drop logged at its bound doesn't count against mark A. It is the limit doing what it's for. Mark A is **missed** on any count; **inconclusive** if a node's event stream is incomplete, or if a drop has no reading of its table (a log from before 2026-12-19); and **met** otherwise. For each table the report says whether its bound was reached, on how many nodes and from which day, and in how many hourly readings and at how many drops. For a table whose bound was never reached the report says "not reached", never "held": nothing was tested there.
 
-**Mark B: no allowed credit is lost to a limit** (participation). Mark: 0 lost. Every drop logged at its bound is followed to its day by the judge, which reads the logs apart from the node ([built in #567](#the-harness)):
+**Mark B: no allowed credit is lost to a limit** (participation). Mark: 0 lost. Every drop a bound made is followed to its day by the judge, which reads the logs apart from the node ([built in #567](#the-harness)), except a drop logged below its bound, which is mark A's:
 
 | The drop's day, in the judge's reading | Counts as |
 | --- | --- |
@@ -773,13 +783,26 @@ A drop logged at its bound doesn't count against mark A. It is the limit doing w
 | Allowed and never credited, or removed by the bound | **Lost.** Listed: worker, receiver, UTC day, table, what was dropped |
 | Unknown | Listed with why |
 
-Mark B is **met** if at least one drop happened and none is lost or unknown, **missed** if any is lost, and **inconclusive** if any is unknown and none is lost, or if no bound was reached at all (nothing to judge). Beside each lost day the report would say whether the worker still reached 3 qualifying days with that receiver in the window, and whether the worker was a member at the window's end: what the loss cost in the end. That reading isn't built yet.
+Mark B is **met** if at least one drop was followed and none is lost or unknown, **missed** if any is lost, and **inconclusive** if any is unknown and none is lost, or if no bound turned work away at all (nothing to judge). Beside each lost day the report says what the loss cost in the end: the worker's qualifying days with that receiver in the 30 days from it, whether that is still the 3 a voucher needs, and whether the signed records made the worker a member when those 30 days ended, or when the run did if it ended first.
 
-**What stays as it is:** the node, every bound, what is credited, and the reported figures (how close each table came to its bound, the drops by kind and community).
+**Where they're judged:** in parts 1 to 3, as the one mark was. Elsewhere the section is read as a comparison, as before.
 
-**How the trial would read under these, for information only.** Its logs have no reading of the table at each drop, so mark A couldn't be settled from them: inconclusive for the 942. Mark B: all 942 followed, 942 credited after all, 0 lost. Neither replaces its recorded result.
+**The two questions the proposal left open, built as proposed** (each for the maintainer to change): "anyone" sets and sources past 4 stay under mark A, counting against it as they did against the one mark; and mark B is judged in every world of parts 1 to 3, not only in a world built to overfill a table.
 
-**For the maintainer to decide:** whether to adopt the two marks; whether "anyone" sets and sources past 4 should stay under a mark of 0 or become reported figures (unchanged here); and whether mark B should be 0 in every world, or reported only in a world built to overfill a table.
+**What stays as it is:** the node, every bound, what is credited, and the reported figures (how close each table came to its bound, the drops by kind and community, and each drop's day).
+
+**Which runs they judge.** A run's clock starts at the UTC midnight after it starts (`t0` in its `meta.json`). A run whose clock starts from 2026-12-22 00:00 UTC, so one started from 2026-12-21, is judged by the two marks; one whose clock starts before, by the one mark. A harness built since also writes it into `meta.json` (`"displaced_marks": "two"`), and that is read before the date. A run judged by the one mark, made again from its files, keeps the one mark as its result, and under it the report gives the two marks' reading of the same files, marked for information.
+
+**The series pinned to 599a3e0.** The maintainer pinned the series to 599a3e0 on 2026-12-20, and that binary has only the one mark. A run of the series started from 2026-12-21 writes its own report with the one mark, and is judged by the two in its report made again from its files with main's harness, which says so in its first lines ([what's reported](#whats-reported)). Only the reading differs: the node and the world are 599a3e0's. The four runs below, made again on copies of their files, differ from 599a3e0's own reading of those files in two places only: the line naming the harness, and the two marks for information.
+
+**How the runs before read, for information only.** Each keeps its recorded result. The other worlds run so far read the section as a comparison, not judged, so there is nothing to read again.
+
+| Run | Its result, the one mark | Mark A, for information | Mark B, for information |
+| --- | --- | --- | --- |
+| The size trial: part 1, seed 501, on 0b77d7c | 942, missed | Inconclusive: none of the 942 drops has a reading of its table, from logs before the nodes recorded one | 0 lost of 942 followed, met: all 942 credited after all |
+| Part 1, seed 501, on 599a3e0 | 0, inconclusive: 921 drops at their bound | 0, met | 0 lost of 921 followed, met |
+| Part 3, way 4, seed 501, on 599a3e0 | 0, inconclusive: 625 drops at their bound | 0, met | 0 lost of 625 followed, met |
+| Part 3, way 6, seed 501, on 599a3e0 | 0, inconclusive: 484 drops at their bound | 0, met | 0 lost of 484 followed, met |
 
 ### Scaling concerns outstanding before the public alpha
 

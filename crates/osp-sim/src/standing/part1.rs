@@ -161,6 +161,8 @@ use osp_proto::{
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
+pub use super::part5_marks::DisplacedMarks;
+
 use super::{
     CopyMeta, DayLine, Happened, Housemate, Kept, Lines, NodeInfo, Room, RoundLine, RunDay,
     ScheduleLine, VOUCHER_TABLES, check_stream, cost, earned, is_member, judge, part1_marks,
@@ -1282,6 +1284,11 @@ pub struct Meta {
     /// by saying it is one seed.
     #[serde(default)]
     pub held_back: Option<String>,
+    /// The criteria its displaced and declined work is judged by, as the
+    /// harness that ran it wrote them. A run from before harnesses wrote
+    /// them is judged by when it started (`DisplacedMarks::of`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub displaced_marks: Option<DisplacedMarks>,
     pub wall_secs: u64,
 }
 
@@ -4947,6 +4954,7 @@ pub async fn run(s: &Settings) -> Result<String> {
         t0_ms: t0,
         commit: std::env::var("OSP_COMMIT").ok(),
         held_back: std::env::var("OSP_SEEDS_HELD_BACK").ok(),
+        displaced_marks: Some(DisplacedMarks::Two),
         wall_secs: started.elapsed().as_secs(),
     };
     std::fs::write(
@@ -4965,7 +4973,7 @@ pub fn table(dir: &Path) -> Result<String> {
 /// The part's report, with part 6's comparison read from the run under
 /// `beside`: the same seed, with every profile binding its endpoint.
 pub fn table_beside(dir: &Path, beside: Option<&Path>) -> Result<String> {
-    let text = report(dir, beside, &[])?;
+    let text = report(dir, beside, &[], None)?;
     std::fs::write(dir.join("report.md"), &text)?;
     Ok(text)
 }
@@ -4973,7 +4981,23 @@ pub fn table_beside(dir: &Path, beside: Option<&Path>) -> Result<String> {
 /// Part 3's report, with the runs of its other ways on the same seed under
 /// `ways` set beside this one's.
 pub fn table_ways(dir: &Path, ways: &[PathBuf]) -> Result<String> {
-    let text = report(dir, None, ways)?;
+    let text = report(dir, None, ways, None)?;
+    std::fs::write(dir.join("report.md"), &text)?;
+    Ok(text)
+}
+
+/// The part's report made again from a run's files by a harness that may
+/// not be the run's own (`osp-standing table`), with `beside` and `ways` as
+/// above: it says so under its first lines, naming `harness`, the commit
+/// the harness was built from, so that a report's marks are never read as
+/// the run's own binary's when they aren't.
+pub fn table_again(
+    dir: &Path,
+    beside: Option<&Path>,
+    ways: &[PathBuf],
+    harness: &str,
+) -> Result<String> {
+    let text = report(dir, beside, ways, Some(harness))?;
     std::fs::write(dir.join("report.md"), &text)?;
     Ok(text)
 }
@@ -5013,7 +5037,12 @@ fn read_run(dir: &Path) -> Result<Run> {
     })
 }
 
-fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String> {
+fn report(
+    dir: &Path,
+    beside: Option<&Path>,
+    ways: &[PathBuf],
+    again: Option<&str>,
+) -> Result<String> {
     let beside = beside.map(read_run).transpose()?;
     let ways = ways
         .iter()
@@ -5257,6 +5286,12 @@ fn report(dir: &Path, beside: Option<&Path>, ways: &[PathBuf]) -> Result<String>
         commit,
         meta.wall_secs
     );
+    if let Some(harness) = again {
+        let _ = writeln!(
+            out,
+            "**Made again** from the run's files by `osp-standing table`, with the harness built from {harness}. The node ran as the run's own binary ran it; the marks and tables are this harness's reading of the files the run wrote.\n"
+        );
+    }
     let _ = writeln!(
         out,
         "**Judged by the harness:** the crediting (whether each credited day is allowed, and which allowed days were missed), and standing (when it was earned by the signed records, when each node recognized it, and whether any node recognized standing the rules don't give), with the part's marks built on them. The measures of parts 5 and 11 that these files hold are under \"Cost\".\n"
