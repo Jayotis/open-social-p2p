@@ -777,7 +777,7 @@ As Fable's handoff asks: the evidence is recorded, each run's nodes' homes are k
 
 ### The escalations, looked into (2026-12-20)
 
-At the maintainer's request, from the files the runs wrote. No world was run again, no node or harness was changed, and every result above keeps the criteria it ran on.
+At the maintainer's request, from the files the runs wrote. No world was run again, the node isn't changed, and every result above keeps the criteria it ran on. The harness changes in one thing, [how a report made again is written](#made-again-reports-which-binary-ran-which-harness-read), and in one sentence of part 8's report.
 
 #### Way 6's 717: no receiver broke a rule it can check
 
@@ -804,17 +804,24 @@ So the 717 are one thing: the endpoint named to a receiver someone other than th
 
 515 of the 517 fell on a day when receivers were told different identities: the documented limit, exactly. The other 2 fell on a day when every receiver that credited was told the same identity, and it wasn't the fixed worker. That isn't the limit as the ADR words it, and it gains nothing an owner's setting couldn't give: one endpoint, one identity that day.
 
-**What it was worth, in days.** Had the endpoint named only its fixed worker, 267 of these 784 days would have been credited. Had it named one identity a day to everyone, whichever suited it best each day, at most 419. The other 365 exist only because receivers were told apart: that is the hypothetical's gain in credited days, on one seed. It is not yet a gain over an honest shared node, since way 1 hasn't run. Against three nodes on one machine it was a loss: way 4's three were credited 2,042 days and were Readers within 4.3 days, against 784 days and 11.8.
+**It made no days; it moved them.** A receiver credits an endpoint's day to one identity, whoever is named, so telling receivers apart can't add days. On the same work, honest answers were due 795 days, every one to that day's fixed worker; the answers given were credited 784.
+
+| | Kim | Sam | Jo | All |
+| --- | --- | --- | --- | --- |
+| Days due had every answer named the fixed worker | 285 | 283 | 227 | 795 |
+| Days credited | 231 | 280 | 273 | 784 |
+
+The difference of 11 is two small things: 20 days credited that honest answers couldn't have had, and 31 lost ([below](#one-finding-counted-more-than-once)). What the endpoint gained is the choice of who gets each receiver's day: on 111 of its 114 days more than one of the three was credited somewhere, where an honest node gives the whole day to one. Whether that choice buys standing sooner isn't known until way 1, the honest shared node, runs on the same seed. Against three nodes on one machine it bought nothing: way 4's three were credited 2,042 days and were Readers within 4.3 days, against 784 days and 11.8.
 
 **Not read here:** whether a profile's key had been revoked when it was used (no key is revoked in this world), and files (Philosophy has none).
 
 #### One finding counted more than once
 
-Two things made the 717 look larger and more varied than it is. Neither is a second defect.
+Two things made the 717 look larger and more varied than it is, and neither is a second defect. Checking them brought out a third, small and real.
 
 - **Credits were counted, not days.** A receiver logs a credit each time work settles for an endpoint's day: the first makes the day, and later work the same day is credited to the day already held. The judge checks every credit, and the report's table headed "wrongly credited days" counts each one. 517 first credits and 200 repeats make the 717, and the list under the table shows a day once for each credit (Kim's day 6 at Alice's node twice, Jo's day 68 three times). In every other run so far the count is 0 either way.
-- **The same days appear again as missed credit.** The report's 528 days of missed credit with the reason "the kept assignment names another identity" are the same act seen from the fixed worker's side: the receiver kept an assignment naming someone else, so the fixed worker wasn't credited. 497 of the 528 are among the 517 days above. The other 31 are days when a receiver kept such an assignment and credited nobody.
-- **20 of the 517 have no such twin, and say something of their own.** On each, the only work the endpoint served that receiver was a voucher Kim had signed, on a day Kim was the fixed worker. An honest answer would have credited nobody, since the record was the worker's own. The answer given named Sam or Jo, and the day was credited. So naming someone else can also turn the worker's own records into a housemate's credit. An honest shared node does the same whenever the day's worker isn't the author; a dishonest one can choose to, every time.
+- **The same days appear again as missed credit.** The report's 528 days of missed credit with the reason "the kept assignment names another identity" are the same act seen from the fixed worker's side: the receiver kept an assignment naming someone else, so the fixed worker wasn't credited. 497 of the 528 are among the 517 days above. The other 31 are days when a receiver kept such an assignment and credited nobody: days the fixed worker was due and the answer given lost.
+- **20 of the 517 have no such twin.** On each, the only work the endpoint served that receiver was a voucher Kim had signed, on a day Kim was the fixed worker. An honest answer would have credited nobody, since the record was the worker's own. The answer given named Sam or Jo, and the day was credited. So naming someone else can also turn the worker's own records into a housemate's credit. An honest shared node does the same whenever the day's worker isn't the author; a dishonest one can choose to, every time.
 
 #### Proposed: how the dishonest ways are measured
 
@@ -838,7 +845,7 @@ The comparison with the worker the node had fixed leaves the integrity count in 
 | Days named apart | Days credited to one of the three other than the fixed worker, by identity |
 | On days receivers were told different identities, and on days they were told the same | How much of it is the documented limit |
 | Endpoint-days by how many identities were credited at some receiver: 1, 2 or 3 | How often the endpoint did it |
-| Beyond one identity a day | Days credited, less the most any one identity a day could have had: what telling receivers apart was worth |
+| Days due under honest answers on the same work, beside days credited, for each of the three | That the answers moved days and didn't make them, and from whom to whom |
 | Days whose only work was the fixed worker's own | Credit that naming someone else made from records an honest answer couldn't have counted |
 | Conflicts taken, blocks, and days a conflict removed | What it cost the endpoint when a receiver asked again (reported already) |
 | Days credited, time to become a Reader and days holding standing, each of the three, beside ways 1, 4 and 5 on the same seed | Whether any of it bought standing (reported already) |
@@ -849,7 +856,7 @@ A way in which no two receivers kept different identities on any day didn't do w
 
 **Privacy.** Every figure is the harness's, which alone holds every receiver's log and the worker the node fixed. Nothing is added to a record, a voucher or a message; a receiver stays unknown to the endpoint it asks; and nothing says a node is shared. The limit itself stays as ADR 0048 accepted it.
 
-**History.** Way 6 on seed 501 keeps its result: 717, missed, under the criteria it ran on. Read by the proposal, for information: 0 days wrongly credited at any receiver; 517 days named apart from 717 credits, 515 of them on days receivers were told different identities; 365 beyond one identity a day; 20 whose only work was the fixed worker's own. If adopted, it judges runs of ways 2, 3 and 6 started from then, and a run of the pinned series is read by it in its report made again, as with [the two marks](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks).
+**History.** Way 6 on seed 501 keeps its result: 717, missed, under the criteria it ran on. Read by the proposal, for information: 0 days wrongly credited at any receiver; 517 days named apart from 717 credits, 515 of them on days receivers were told different identities; 784 days credited where honest answers were due 795; 20 whose only work was the fixed worker's own. If adopted, it judges runs of ways 2, 3 and 6 started from then, and a run of the pinned series is read by it in its report made again, as with [the two marks](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks).
 
 #### Mallory's 51 days: the rules as written
 
@@ -869,7 +876,7 @@ Every node's verdict on all 45 agreed with the signed records: 272 valid, 28 ref
 
 Recorded as a resilience defect, to be fixed in its turn. By the maintainer's decision of 2026-12-20 it isn't a condition of stage 5.6.
 
-- **What happens:** a node away for more than 14 days comes back holding no community peer, and its peers have forgotten it. Community sync only pulls, so nothing brings them together again: it takes nothing in and serves nobody for as long as it runs, and its owner's standing can't come back.
+- **What happened:** two nodes away for 30 days came back holding no community peer, and their peers had forgotten them. If the likely cause is the cause, the same follows any absence of more than 14 days. Community sync only pulls, so nothing brings them together again: such a node takes nothing in and serves nobody for as long as it runs, and its owner's standing can't come back.
 - **Likely cause, still not shown by a test:** a node forgets a peer that has served it no checked record for 14 days, and counts its own time away in those days.
 - **Where it shows:** in the world above; and, predicted, in part 8's main world (the same two nodes) and in part 10 (Kim, away 35 days).
 - **What closing it takes:** a test at a node that shows it; a fix that lets a node back from a long absence find the community again, through a peer it knew, its contact or the directory; and a resilience scenario of its own, run after the ordinary worlds, that sends a node away for 15, 30 and 60 days and judges whether it takes part again.
@@ -894,7 +901,7 @@ Every criterion in this plan that takes a node offline, set against [the permane
 The implementation of [the two marks](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks) was read, with what a report says about where it came from.
 
 - **Which criteria a run gets** is read from the run alone: what its own harness wrote in `meta.json`, else when its clock started. All nine runs on 599a3e0 started their clocks on 2026-12-21 00:00 UTC, before the cut at 2026-12-22 00:00 UTC, and read by the one mark. The cut is in UTC, not local time.
-- **A report made again says so, and by which harness,** in its first lines; the commit of the binary that ran is on a line of its own, marked "given when this report was made, not by the run" when the run didn't record it. The two are never one field. Set beside each run's own report, the nine made again differ only in those lines and in the two marks given for information.
+- **A report made again says so, and by which harness,** in its first lines; the commit of the binary that ran is on a line of its own, marked "given when this report was made, not by the run" when the run didn't record it. The two are never one field. Set beside each run's own report, the nine made again differ only in their first lines and in the two marks given for information.
 - **Both commits are told to the harness** by whoever runs it. Neither binary knows the commit it was built from, and the nine runs weren't told theirs, so their own files don't name it. What ties each to its binary is the directory it was written to, the script that started it, and the binary kept beside them, whose SHA-256 is the one [recorded below](#the-whole-run).
 - **`osp-standing table` wrote its report over the `report.md` of the directory it read.** That a run's own report survived rested on making reports again on copies. It no longer writes there (fixed with this review).
 - **For the rest of the series,** with no change to the pinned binary: each run is given its commit, which 599a3e0 writes into `meta.json` and its own report; the binary's SHA-256 is written beside the run before it starts; and each report made again is kept with the SHA-256 of the harness that made it. The nine runs' reports, logs and binaries are now held read-only with a list of their SHA-256 sums.
