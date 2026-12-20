@@ -1311,6 +1311,15 @@ fn one_seed(seed: u64, held: &str) -> String {
     )
 }
 
+/// What a report of one seed opens with when the maintainer decided that
+/// the world's other seeds aren't run (part 4, 2026-12-20): this seed is
+/// the world's result.
+fn seeds_not_run(seed: u64, seeds: &str) -> String {
+    format!(
+        "**One seed.** This world ran on seed {seed} alone. Seeds {seeds} are not run, by the maintainer's decision: this seed is the world's result.\n"
+    )
+}
+
 /// `report` with `line` as a paragraph of its own under the title.
 fn after_title(mut report: String, line: &str) -> String {
     let at = report.find('\n').map_or(report.len(), |i| i + 1);
@@ -5266,12 +5275,16 @@ fn report(
     } else {
         let _ = writeln!(out, "# Part 1: a quiet community and a busy one\n");
     }
-    // A run that wasn't told is told when its report is made again.
+    // A run that wasn't told is told when its report is made again. Seeds
+    // the maintainer has since decided not to run, given then
+    // (`OSP_SEEDS_NOT_RUN`), are said to be that instead.
     let held = meta
         .held_back
         .clone()
         .or_else(|| std::env::var("OSP_SEEDS_HELD_BACK").ok());
-    if let Some(held) = held {
+    if let Ok(seeds) = std::env::var("OSP_SEEDS_NOT_RUN") {
+        out = after_title(out, &seeds_not_run(meta.seed, &seeds));
+    } else if let Some(held) = held {
         out = after_title(out, &one_seed(meta.seed, &held));
     }
     let commit = match (&meta.commit, std::env::var("OSP_COMMIT").ok()) {
@@ -6081,6 +6094,14 @@ mod tests {
         assert_eq!(
             report,
             "# Part 5: what recording work costs\n\n**One seed.** This world ran on seed 501 alone. Seeds 601, 701 are held back: not cancelled, and not counted as run.\n\nSeed 501, 120 days.\n"
+        );
+        let report = after_title(
+            "# Part 4: an answer changed\n\nSeed 501, 120 days.\n".into(),
+            &seeds_not_run(501, "601, 701"),
+        );
+        assert_eq!(
+            report,
+            "# Part 4: an answer changed\n\n**One seed.** This world ran on seed 501 alone. Seeds 601, 701 are not run, by the maintainer's decision: this seed is the world's result.\n\nSeed 501, 120 days.\n"
         );
     }
 
