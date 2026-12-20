@@ -4396,9 +4396,12 @@ mod tests {
         assert_eq!(tally.failure, Some(DownloadFailure::Oversized));
         assert_eq!(tally.attempts.0[Outcome::Stopped as usize], 1);
 
-        // Out of time: the next node isn't asked.
+        // Out of time: the next node isn't asked, though it could send it.
+        // The first is one that can't be reached, so nothing depends on
+        // which comes first, the end of its time or an answer: a node that
+        // could send 1 KB sometimes had, within the timer's millisecond.
         let (late, unseen) = f.provider(&[9; KB as usize], None).await;
-        let providers = in_turn(vec![late.id(), late.id()]);
+        let providers = in_turn(vec![SecretKey::generate().public(), late.id()]);
         let mut tally = Tally::default();
         let err = store
             .fetch(
