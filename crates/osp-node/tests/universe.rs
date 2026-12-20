@@ -341,7 +341,18 @@ async fn the_universe_shows_steps_and_public_lines_and_nothing_else() {
     );
     let texts: Vec<&str> = posts.iter().map(|p| p.content.as_str()).collect();
     assert!(texts.contains(&"A birch stool") && texts.contains(&"Jimmy's own"));
-    let when: Vec<&str> = posts.iter().map(|p| p.published.as_str()).collect();
+    // By each item's own time: a reshare's is when it was reshared, not
+    // when the post it carries was written. Jimmy's reshare and his own
+    // post can be signed in the same millisecond, and then either may come
+    // first; read by the carried post's time, the reshare coming first
+    // looked like an older post above a newer one.
+    let when: Vec<&str> = posts
+        .iter()
+        .map(|p| match &p.reshared_by {
+            Some(by) => by.published.as_str(),
+            None => p.published.as_str(),
+        })
+        .collect();
     assert!(
         when.windows(2).all(|w| w[0] >= w[1]),
         "newest first: {when:?}"
