@@ -590,12 +590,14 @@ Jimmy's node then held the last 60 days' vouchers for good, none of them proved,
 
 **The fix** (#572): each pull from a peer starts by asking it, by ID, for up to 100 of the vouchers this community's walks wait for and the node lacks, starting at a different place in their order each time, so that vouchers nobody holds don't keep the others from their turn. One that comes wakes the vouchers waiting for it, as before. Who is a member doesn't change: the same vouchers, checked by the same walk.
 
-**After it, part 11 at 1,000 members** (a 12-core desktop, the fix's commit, seed 501; the part asks for the SBC, where it has run since 2026-12-20, on 599a3e0, which has both fixes): the newcomer recognized all 1,000 members the keeper does after 135 rounds, which is 6.8 hours at a round every 3 minutes, in 175 s of its node's time, the longest round 12.8 s. It ended holding 28,599 vouchers, every one found valid, with no wait row left, in a database of 220 MB. The keeper holds 37,544. The first 70 rounds fetched the old vouchers, 100 a round; the rest walked them, 256 a round.
+**After it, part 11 at 1,000 members** (a 12-core desktop, the fix's commit, seed 501; the part asks for the SBC, where it ran on 2026-12-20, on 599a3e0, which has both fixes: below): the newcomer recognized all 1,000 members the keeper does after 135 rounds, which is 6.8 hours at a round every 3 minutes, in 175 s of its node's time, the longest round 12.8 s. It ended holding 28,599 vouchers, every one found valid, with no wait row left, in a database of 220 MB. The keeper holds 37,544. The first 70 rounds fetched the old vouchers, 100 a round; the rest walked them, 256 a round.
+
+**On the SBC, on 599a3e0 (2026-12-20):** the machine the part asks for, 4 cores, arm64, seed 501. The newcomer recognized every member the keeper does after **134 rounds**, 6.7 hours at a round every 3 minutes, in 845 s of its node's time, holding 28,602 vouchers, as on the desktop. The keeper took the 38,600 vouchers in in 482 s (12.5 ms each), walked them in 354 s and derived standing in 18 s (146 ms a day), and recognized all 1,000 members, the generator's count member for member. The whole run took 42 minutes, 38 minutes of CPU, and at most 126 MiB of memory. The run on 9033997, without the fix, had recognized nobody after nearly 16 hours. Two things it shows that one run can't explain: the longest round took 122 s (below), and taking a voucher in cost the keeper 12.5 ms, against 9.5 in the first run on d490d33.
 
 **Still open:**
 
 - A waiting voucher has a wait row for every missing voucher its proof reaches, not only those it names itself. That is what made 5.0 million rows while nothing could be fetched. With the fix the missing ones come within rounds; how large the table gets on the way at 1,000 members wasn't measured.
-- One round of 12.8 s on a desktop is over a minute on an SBC. Which round, and why, isn't traced yet.
+- One round of 12.8 s on a desktop is over a minute on an SBC. *Measured since:* 122 s on the SBC, under the 3 minutes between rounds. The report gives every seventh round, at 2.7 to 5.7 s, and the newcomer held 24,110 vouchers by round 7, so the long round was probably an early one taking in most of them. Which round, and why, isn't traced.
 
 ### One voucher a period: two orders of arrival that broke it, found by generated vouchers, and fixed
 
@@ -888,7 +890,7 @@ Each run keeps its report, its logs and every node's database. A run whose marks
 
 - **The series is pinned to 599a3e0,** and no newer build is put in its place. On the desktop that is the build whose SHA-256 is `457987361653fb590a46db4aeea16970f01d057263bfc886a0e07220642c0edf`. Part 11 runs on the SBC, which can't run it, from an arm64 build of the same commit (`d581490763e5ce7379108cc95858fc536c1151531885d687788d584cf17bb717`). So part 1's run on 599a3e0 counts as its seed 501.
 - **Displaced and declined work is judged by two marks, prospectively** ([adopted](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks)). Every result before keeps its own criteria.
-- **Part 11's run on the SBC on 9033997 was stopped,** its evidence kept, and it runs again on 599a3e0 ([the results](#a-newcomer-to-an-old-community-found-by-a-generated-history-and-fixed)).
+- **Part 11's run on the SBC on 9033997 was stopped,** its evidence kept, and it ran again on 599a3e0: every member recognized after 134 rounds ([the results](#a-newcomer-to-an-old-community-found-by-a-generated-history-and-fixed)).
 - **No further seeds, no full series and no rented machines** until the maintainer has read these results.
 
 #### The estimate from the nine runs (2026-12-20)
