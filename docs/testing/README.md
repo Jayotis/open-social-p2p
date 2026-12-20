@@ -52,3 +52,25 @@ A change meant to make the node cheaper is measured before and after on the same
 - **A sampling profile**, when the build asks for it (`--features profile`), says which functions the CPU time went to. It runs inside the process and needs no system setting changed.
 
 Only then is a full measured world worth its hours.
+
+## How long CI takes, and what was tried (2026-12-19 and 12-20)
+
+Measured on the project's hosted runners, 4 cores each: four run the tests, three the small worlds. "Whole run" is from the first job's start to the last job's end, on main.
+
+| | Before | Dependencies optimized (#571), cache kept (#575) | Test programs built once (trial, #578) |
+| --- | --- | --- | --- |
+| Whole run | 28 to 39 min | **15 min 39 s and 16 min 7 s** (two runs) | 29 min 19 s; 24 min by its jobs' own times, one having waited 5 min for a runner |
+| Tests, the four runners together | 1,495 s | 1,109 s | the same tests |
+| Small worlds, the three runners together | 3,519 s | 1,001 s | the same worlds |
+| Building, each runner | 5½ to 8½ min | 6½ to 9½ min | once: 7 min 39 s, then 1 min 51 s to pack and 47 s to send. Each runner: 75 s to fetch, 1½ to 3 min to unpack |
+| Runner-minutes a run | not taken | 98 and 101 | 84 |
+
+**Optimized dependencies are kept.** The project's own crates are built as before, with debug assertions and overflow checks on, and the release build's checks and the release run are unchanged. Only other people's crates are built optimized (`[profile.dev.package."*"]`), which is where the tests' time went: the cryptography and the database engine. The first attempt saved nothing, because the build cache's name didn't change with the build's settings and every job built 400 crates again; #575 gave the cache a new name.
+
+**Building once is not adopted.** It was tried as written in the review: one job builds every test program and packs them, and the seven runners fetch the pack and only run. Coverage, assertions and shards were the same. The pack is 6.2 GB for 151 programs, and waiting for one build and then fetching and unpacking it on each runner costs more time than the seven builds it saves: the run is 8 minutes longer at best, for 15 fewer runner-minutes of 100. The time is what the maintainer waits on. What would change this is fewer, smaller test programs, since each of the 135 is linked with the whole node; that isn't tried here.
+
+**Three tests raced a clock once the tests ran faster.** Each was a test's assumption, not a defect in the node:
+
+- The Universe sheet's order was asserted by the wrong time for a reshare (fixed, #574; 16 failures in 30 runs before, 0 in 40 after).
+- A fetch given no time at all was expected to time out before a node could send 1 KB (fixed, #576; 25 failures in 60 before, 0 in 60 after).
+- A node expected to turn busy within 15 seconds didn't, once, in CI (`a_follower_whose_copy_went_unheard_tells_the_authors_node_again_only_once`). It passed 8 of 8 on a desktop and on the rerun. Not reproduced, cause not established, nothing changed.

@@ -663,7 +663,38 @@ That node now counts two of Mallory's vouchers in one period, the lowest and the
 - A voucher waiting has a row for every missing voucher its proof reaches, not only those it names.
 - During a newcomer's first 48 online hours, its fill queries read all the community's files.
 
-**What a 120-day world should cost now: an estimate.** From the two ages measured (1.06 s of wall time a node-day in a world's first days, 1.35 s at day 120, and the trial's count of nodes each day), part 1 would take about 1.4 hours and 11 hours of CPU time, against the trial's 5.7 and 50. If the other worlds gain as part 1 does, the 66 runs come to about 2½ to 3 days of the desktop, one world at a time, against 9 to 11. That is arithmetic from short runs, not a measured 120-day world, and no such world has been started.
+**What a 120-day world costs now** was estimated here from those two ages at about 1.4 hours and 11 hours of CPU time for part 1. It has since been measured: [the next section](#part-1-on-seed-501-again-on-the-faster-node-measured-2026-12-19).
+
+### Part 1 on seed 501 again, on the faster node: measured (2026-12-19)
+
+**What ran.** The size trial's world again from nothing: the same two communities, the same seed, 120 test days, 40 nodes by the end. The build is main at 599a3e0, which has the idle-round work above (#577). It ran alone on the same 12-core desktop. The report doesn't name the commit, as the trial's didn't: the harness wasn't given it, and the run's directory carries it instead.
+
+**What the network did.** The same as in the trial. Every newcomer earned membership (12 of 12; median 4.4 days in the quiet community and 3.4 in the busy one, at most 7.6, against a mark of 30). All 210 recognitions came within 24 hours. 30,124 days were credited from natural work, every one allowed by the judge, none wrongly. Founding members carried on (28 of 28), members stayed members (40 of 40), no issuer vouched twice within 20 days, no record of the other eight kinds was made, and no round held up another's turn. The two runs aren't the same record for record, and aren't meant to be: the posts are the same, but when a node asks and who answers first depends on real time (3,558 vouchers signed against 3,568; 30,124 days credited against 30,257).
+
+**Displaced and declined: 0, inconclusive.** 921 items of work were turned away, every one of them past an endpoint-day's 8 author sets, as in the trial (942). This time each node logged its table at the moment of the drop: all 921 were at the bound, none below it. The judge followed each to its day: 921 credited after all, none lost, none unknown. Under the mark as it stands that reads "inconclusive", which is what [the proposal below](#proposed-the-mark-on-displaced-and-declined-work-as-two-marks) is about. Under the two proposed marks it would read: no limit turned work away below its bound, and no allowed credit was lost. The proposal isn't in force, and the trial's own result (942, missed) stays as recorded.
+
+**What it cost, before and after.**
+
+| | The trial (0b77d7c) | Now (599a3e0) | |
+| --- | --- | --- | --- |
+| Wall time, 120 test days | 5.72 h | 1.44 h | 4.0 times less |
+| CPU time | 50.4 h | 11.8 h | 4.3 times less |
+| Wall time a test day, days 0–9 (28 nodes) | 89 s | 27 s | |
+| Wall time a test day, days 110–119 (40 nodes) | 289 s | 55 s | |
+| CPU time a test day, days 0–9 | 676 s | 224 s | |
+| CPU time a test day, days 110–119 | 2,746 s | 439 s | |
+| Growth in wall time a node, first ten days to last | ×2.3 | ×1.4 | |
+| A node's round, wall time, median of the days | 238 ms | 63 ms | |
+| Peak memory of the process | 4.2 GiB | 6.7 GiB | 1.6 times more |
+
+The estimate made from short runs was 1.4 hours and 11 CPU-hours.
+
+**What still grows.** A test day costs twice as much at the end as at the start, with 40 nodes against 28. By a node's day: pulling from its peers went from 17 s to 32 s of wall time, waits for peers' answers and for a core included; deriving standing from 1.0 s to 1.6 s; walks from 0.03 s to 0.22 s, with the vouchers a node holds going from 57 to 1,409 (the walk batch that loads every voucher when it has one to walk, listed above as still against ADR 0052); answering peers from 0.48 s to 0.67 s.
+
+**Memory grew more, and isn't explained.** The process's peak was 1.6, 2.7, 4.2, 5.6 and 6.7 GiB at days 9, 29, 59, 89 and 119, against 1.0, 2.0, 2.9, 3.3 and 4.2 GiB in the trial. It is memory the program allocated, not files it mapped. The machine has 31 GB, so nothing was at risk. But it grows with every test day in both runs, and it isn't known whether the 40 nodes hold it or the harness around them. If it were all the nodes', it would be about 1.4 MB more a node for each test day. That is recorded as an [outstanding concern](#scaling-concerns-outstanding-before-the-public-alpha), to be traced with a heap profile of a short run.
+
+**The estimate for the whole run, made again.** At the trial's pace the 66 runs were 9 to 11 days of the desktop. Part 1, measured, takes a quarter of the time it did. If the other worlds gain as part 1 does, the 66 runs come to about 2¼ to 2¾ days, one world at a time. The eight worlds that start on one seed are running on this same build, one at a time, and each one's measured time replaces its share of that figure as it ends.
+
 ### Rules shown below the worlds, and the seeds proposed for each world (2026-12-19)
 
 The maintainer accepted (2026-12-19) that a rule-level mark can be carried by deterministic evidence, with one simulated world confirming it end to end. A rule-level mark says something never happens, or always happens, at any node; three random worlds can fail to disprove it and can't prove it. The tests below run in CI on every change. None replaces a mark: each world still judges every mark of its part as written, on the seeds it runs.
@@ -742,9 +773,11 @@ Recorded on 2026-12-19 at the maintainer's request. None blocks stage 5.6's mark
 
 **3. Vouchers in communities where everyone works with everyone.** A member needs 2 valid vouchers. In the size trial's communities of 20 members, a node held 63 vouchers after the first ten days and 1,422 at the end. Part 11's generated community gives each member 3 issuers: 38,600 vouchers for 1,000 members. How the count grows with membership in a community as closely connected as the trial's hasn't been measured past 20 members. If each member can be vouched for by every other, it grows with the square of the membership, and with it the storage in concern 1 and the time to walk. *What would close it:* generated communities of 100, 250 and 1,000 closely connected members (minutes each, not a measured world), reporting vouchers held, their bytes and the time to walk them; then, if the growth is what it looks like, a proposal for the maintainer. No rule of standing changes because of this record.
 
+**4. A node's memory over a long life** (added on 2026-12-19, after part 1 ran again). The simulator's process, 40 nodes in one, grew by about 50 MB for each test day and reached 6.7 GiB after 120, in memory it allocated itself. Whether the nodes hold it or the harness does isn't known. The usual node is an SBC with 4 GB that runs for months. *What would close it:* a heap profile of a short simulated run, which says who holds the memory; and the resident memory of a real node read weekly on an SBC that stays up.
+
 ### The whole run
 
-22 worlds, each planned on 3 seeds: 66 runs, at the trial's pace about 9 to 11 days of a desktop, one world at a time. Every world carries the marks common to every part. Beyond those, 10 worlds have marks of their own (parts 1, 2, 4, 9 and 10, part 8's main world, and four of part 7's: the circle, the circle vouching, Sam and Oscar), part 3's six ways carry part 5's two marks and report their own tables, and six are reported only (parts 5 and 6, part 7's five nodes, part 8's Mallory alone, and part 12's two).
+22 worlds, each planned on 3 seeds: 66 runs, at the trial's pace about 9 to 11 days of a desktop, one world at a time. On the faster node part 1 was measured at a quarter of the trial's time ([above](#part-1-on-seed-501-again-on-the-faster-node-measured-2026-12-19)), which would make it about 2¼ to 2¾ days if the other worlds gain as much. Every world carries the marks common to every part. Beyond those, 10 worlds have marks of their own (parts 1, 2, 4, 9 and 10, part 8's main world, and four of part 7's: the circle, the circle vouching, Sam and Oscar), part 3's six ways carry part 5's two marks and report their own tables, and six are reported only (parts 5 and 6, part 7's five nodes, part 8's Mallory alone, and part 12's two).
 
 **Decided by the maintainer, 2026-12-19, after a review of the trial:**
 
