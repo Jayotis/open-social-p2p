@@ -37,8 +37,8 @@ A mark is a result decided in advance: what a run must show to pass.
 
 ## Where each tier lives
 
-- Tier 1: `crates/osp-proto` (`standing.rs` and the record types), tests beside the code.
-- Tier 2: `crates/osp-node/tests` and the tests inside `crates/osp-node/src`; generated histories come from `osp-sim`'s generator (`standing::derive`), which part 11 of stage 5.6 also uses, and the scale test built on it is `crates/osp-sim/tests/scale_rounds.rs`.
+- Tier 1: `crates/osp-proto` (`standing.rs` and the record types), tests beside the code. The first property tests (2026-12-19) are there: over 2,000 sets of vouchers made at random, the walk gives every voucher what the rule written plainly gives it, in any steps and order; with no founding member nothing is ever valid; a period admits its lowest ID in any order.
+- Tier 2: `crates/osp-node/tests` and the tests inside `crates/osp-node/src`; generated histories come from `osp-sim`'s generator (`standing::derive`), which part 11 of stage 5.6 also uses, and the scale test built on it is `crates/osp-sim/tests/scale_rounds.rs`. The node's own generated tests (2026-12-19) feed random sets of vouchers to two nodes in different orders (part 9's rule), feed part 7's circle to one node for 120 days, and hold each rewritten query to the one it replaced. The first of these found two defects in voucher intake on the day it was written ([the record](p12-standing.md#one-voucher-a-period-two-orders-of-arrival-that-broke-it-found-by-generated-vouchers-and-fixed)).
 - Tier 3: `crates/osp-sim/tests`, the `standing*` programs among them, which CI runs on runners of their own.
 - Tier 4: the `osp-standing` and `osp-hosting` commands, run by hand from a named commit. Their plans and results are the `p12-*.md` files here.
 
@@ -46,8 +46,9 @@ A mark is a result decided in advance: what a run must show to pass.
 
 A change meant to make the node cheaper is measured before and after on the same work, not estimated:
 
-- **`osp-standing bench`** carries a saved measured world on for a few test days, on copies of its nodes' databases, and reports the CPU and wall time a test day and each phase of a round. A world aged 120 days is measured in about 5 minutes.
-- **Statement counts.** With `--statements` it also counts what every database statement cost, in steps of SQLite's engine, which is the same number on any machine for the same rows.
+- **`osp-standing bench`** carries a saved measured world on for a few test days, on copies of its nodes' databases, and reports the CPU and wall time a test day and each phase of a round. A world aged 120 days is measured in a minute or two.
+- **Statement counts.** With `--statements` it also counts what every database statement cost, in steps of SQLite's engine, which is the same number on any machine for the same rows, and how often each was planned again.
+- **What to compare between two builds.** What each node holds and whom it recognizes at the end. Not what happened in a day: a faster build does the same things at slightly different moments, and some of a node's decisions turn on the moment ([an example](p12-standing.md#idle-rounds-before-and-after-2026-12-19)).
 - **A sampling profile**, when the build asks for it (`--features profile`), says which functions the CPU time went to. It runs inside the process and needs no system setting changed.
 
 Only then is a full measured world worth its hours.

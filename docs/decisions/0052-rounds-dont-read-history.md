@@ -62,11 +62,11 @@ Measured on the size trial's world at 120 days, carried on for one more day, bef
 
 What was built:
 
-- **Kept totals** (rule 3): the count and bytes of each community's records, by kind of use, in `community_record_totals`, kept by triggers on the records and on the list of live records. Checked against the plain sums when a database opens, and in test builds when it closes.
+- **Kept totals** (rule 3): the bytes of each community's records, in all and for each part the budget treats apart (essential, waiting, deleted), in `community_record_totals`, kept by triggers on the tables they are sums of. Checked against the plain sums when a database opens, and in test builds when it closes.
 - **Sets found by what changed** (rule 3): old vouchers to let go are swept by date from where the last sweep stopped, and a voucher is looked at again when a record that named it goes (a queue the triggers fill).
 - **Queries that start from what is new** (rules 1 and 2): files to fetch, files to recover and authors to ask start from the records of the last 48 hours; former subscriptions start from the list of them; forgetting settled voucher rows goes by an index on their date.
 - **Statements kept prepared, plans from their text** (rule 6).
-- **The scale test** (`crates/osp-sim/tests/scale_rounds.rs`): 20 members' generated history of 60 days against one of 240, a second node caught up from the first, 100 idle rounds counted at each. 4,969 steps a round on the short history, 4,991 on the long one. Its list of statements allowed to grow is empty.
+- **The scale test** (`crates/osp-sim/tests/scale_rounds.rs`): 20 members' generated history of 60 days against one of 240, a second node caught up from the first, 10 idle rounds counted at each once both are settled. At the node that holds the history: 5,012 steps a round on the short one, 5,019 on the long one. At the one that caught up: 5,140 and 5,170. Its list of statements allowed to grow is empty.
 
 Still against the rule, each to be fixed with its own test and measurement:
 
