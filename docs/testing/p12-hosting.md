@@ -2405,3 +2405,63 @@ Credit is unchanged: a node records work only for a record or a file it asked fo
 - **In the cleanup's validation:** fewer pairs of nodes worked together on 3 UTC days after the cleanup ([Membership comes later](#membership-comes-later)). Telling the same listening peers day after day might add such pairs. Only a run can show whether it does.
 
 No code, mark or pinned binary changes with this.
+
+### Newcomer-assisted distribution: step 1, before and after (2026-12-21)
+
+The maintainer had step 1 of [newcomer-assisted distribution](../43-p12-community-distribution-as-built.md#proposed-newcomer-assisted-distribution-2026-12-20-not-decided) built apart from stage 5.6's series and compared before and after. With step 1, when Bob's node comes to hold a new post's file, it first tells the peers that have shown they count it as their peer, and keeps 2 of its 8 places at random. It is in draft PR #590, not merged. The comparison was to determine whether dropped announcements cause the author's upload problem, by [a reading fixed before it ran](../43-p12-community-distribution-as-built.md#proposed-newcomer-assisted-distribution-2026-12-20-not-decided).
+
+**In short:**
+- **The question isn't answered.** Step 1 barely cut the announcements dropped: from 70% to 65% of those received at 250 subscribers, and from 34% to 30% at 100. By the reading fixed beforehand, a fall that small doesn't show whether dropped announcements cause Alice's part.
+- **Alice's part eased a little at 250,** from 84 to 79 copies in a post's first hour. At 100 it went from 30 to 27, within what earlier runs of this world differed by.
+- **Why step 1 did so little:** what it learns goes stale. A node at 250 replaces its whole list of peers about twice a day, while step 1 trusts a sign for two days.
+- **Nothing measured got clearly worse.**
+
+**How it ran.** Two builds of the simulator: main at 2fe4746 (before), and the same with step 1 at 32c90ad (after). The world is the cleanup's validation's: seed 7, 5 days, files of 4 MiB, every node's upload capped at 20 Mbit/s, everyone joining on day 0, nobody away. At each size both builds ran at once, on 4 cores each: 250 subscribers from 23:43 CST on 2026-12-20, then 100, ending at 08:24. Every process exited normally, and the kernel logged no crash. It is one run a side.
+
+| | 250: before | 250: after | 100: before | 100: after |
+| --- | --- | --- | --- | --- |
+| **Announcements** | | | | |
+| Dropped, whole run, of those received | 223,354 (69.5%) | 206,364 (64.8%) | 45,581 (34.5%) | 40,165 (30.4%) |
+| Dropped on days 2 / 3 / 4 | 72% / 72% / 72% | 69% / 69% / 70% | 34% / 34% / 34% | 31% / 32% / 34% |
+| **Alice's upload** | | | | |
+| Copies in a post's first hour, posts from day 2 (mean) | 83.6 | 78.7 | 29.9 | 27.3 |
+| Her share of file bytes sent, days 2 / 3 / 4 | 19.0% / 18.7% / 18.7% | 18.2% / 17.7% / 17.9% | 18.1% / 17.5% / 16.9% | 16.4% / 16.4% / 15.7% |
+| **Spread** | | | | |
+| Alice's posts from day 2: minutes to half / to 95% (median) | 12 / 36 | 12 / 33 | 9 / 12 | 9 / 12 |
+| New posts' files at 95% within 6 hours, from day 3 | 69 of 69 | 69 of 69 | 69 of 69 | 69 of 69 |
+| **Upload among subscribers who aren't authors, day 4** | | | | |
+| Gini (0: all equal) | 0.48 | 0.43 | 0.32 | 0.28 |
+| Sent by the busiest tenth | 25.6% | 23.1% | 17.5% | 16.1% |
+| **Newcomers** | | | | |
+| With 3 peers within a day | 250 of 250 | 250 of 250 | 100 of 100 | 100 of 100 |
+| Hours to get them: median / most | 2 / 6 | 2 / 19 | 2 / 17 | 2 / 5 |
+| Members at the end, besides the founding members | 127 of 245 | 118 of 245 | 72 of 95 | 79 of 95 |
+| **Cost, day 4, a subscriber** | | | | |
+| Failed asks / sources asked | 52 / 92 | 49 / 89 | 22 / 61 | 23 / 62 |
+| Community connections | 1,978 | 1,969 | 1,958 | 1,967 |
+
+**How the figures read:**
+- **The fall in drops is real, but small, and mostly early.** Three runs of this world at 250 before step 1 dropped 223,354 to 224,102, so a fall of 17,000 isn't chance. By days 2 to 4 it was 2 to 4 points.
+- **Upload was shared a little more evenly** among subscribers, on each of days 2 to 4 at both sizes.
+- **Membership moved both ways:** 9 fewer members at 250, 7 more at 100. So did the slowest newcomer's wait, and the bytes of records sent on days 2 to 4: 3,132 to 2,758 MiB at 250, 1,264 to 1,822 at 100. None of them shows an effect.
+
+#### Why the signs go stale
+
+Bob's node takes three things as a sign that Kim's node counts it as a peer: an announcement from her, an introduction from her, or her answer to its ask for referrals. Each is true when it's given. Step 1 then trusts it for two days.
+
+- **Many places given by a sign were wasted.** On day 2 at 250, holders gave 41,257 places to peers with a sign, but nodes took only 22,717 announcement messages from anyone. A message rarely names more than one file, so close to half of those places, or more, went to nodes that no longer counted the teller.
+- **Lists of peers turn over fast.** Kim's node keeps at most 64 reachable peers a community, and past that lets go of the one whose checked answer is oldest. In a run of 5 days nothing else removes one, since the other limit is 14 days without an answer.
+
+| Day 4 | 250: before | 250: after | 100: before | 100: after |
+| --- | --- | --- | --- | --- |
+| Peers on a node's list at the day's end (mean) | 48 | 49 | 56 | 58 |
+| Peers let go from it that day (mean) | 122 | 98 | 57 | 78 |
+
+Peers let go are worked out from the peers newly tried and found to serve, less the growth of the lists. The reports count both.
+
+**What isn't established:**
+- **Whether dropped announcements cause Alice's part.** A test would need a change that cuts the drops far more than this one did.
+- **Why lists turn over this fast,** and whether that serves anyone. Referrals and introductions keep bringing nodes to try, and each one that serves takes a place.
+- **Why 1,000 subscribers dropped fewer than 250** ([above](#announcements-dropped-more-as-the-community-grows)). These runs don't bear on it.
+
+**For the maintainer to decide:** whether #590 is kept as a draft or closed, and whether the turnover of peers is looked into. Proposed: #590 isn't merged and step 1 isn't tuned, and the turnover is looked at first, after the desktop's upgrade. No mark changes with this, and nothing on main.

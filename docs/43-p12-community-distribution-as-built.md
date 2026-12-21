@@ -452,6 +452,8 @@ Recorded at the maintainer's request, beside the founder's mark and newcomers sh
   - If the drops barely fall, the comparison doesn't answer the question, and that is what's reported.
 - **The marks are unchanged.** Each comparison is one run a side, so a difference of a few files or minutes is within what two runs differ by.
 
+**The result (2026-12-21): the question isn't answered** ([the comparison](testing/p12-hosting.md#newcomer-assisted-distribution-step-1-before-and-after-2026-12-21)). Step 1 barely cut the announcements dropped, from 70% to 65% at 250 subscribers and from 34% to 30% at 100. Alice's first-hour copies a post went from 84 to 79 and from 30 to 27. Its signs go stale: at 250 a node replaces its whole list of peers about twice a day, while a sign is trusted for two days. #590 stays a draft, not merged, and what follows is the maintainer's to decide.
+
 ### Consolidation decisions
 
 Stage 4.6 closes with a smaller implementation, not another investigation. The maintainer's decisions of 2026-12-16 on what goes, with those of 2026-12-17 and 18 on the conditional rows. Nothing was removed before the remaining results were reviewed and stage 4.6 was accepted, on 2026-12-18.

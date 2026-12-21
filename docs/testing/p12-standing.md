@@ -1,6 +1,6 @@
 # P12 5.6: community standing, measured
 
-**Status:** marks accepted by the maintainer on 2026-12-06, with amendments, all made below: earning, recognizing and propagating standing are measured apart; retention counts from a member's first standing and leaves withdrawals out; uncredited work is judged on the two nodes' overlapping time online, with every reason told apart; worker questions are judged on measured scheduling, with a copied-world comparison; the shared-node parts test the protocol and its safeguards, not a multi-identity node; the caught conflict goes through the real verification path; the harness checks every credited day for itself; settled, pending and converging views are told apart; sponsorship pressure reports what ordinary activity loses; and the size trial runs the full 120 days. Part 3 was revised the same day: two realistic dishonest strategies, and an oracle-assisted hypothetical reported apart, since receivers ask from anonymous viewing keys. Nothing has run. The harness is built now; the run waits for the 4.6 findings that affect access to work to be fixed ([When it runs](#when-it-runs)).
+**Status:** marks accepted by the maintainer on 2026-12-06, with amendments, all made below: earning, recognizing and propagating standing are measured apart; retention counts from a member's first standing and leaves withdrawals out; uncredited work is judged on the two nodes' overlapping time online, with every reason told apart; worker questions are judged on measured scheduling, with a copied-world comparison; the shared-node parts test the protocol and its safeguards, not a multi-identity node; the caught conflict goes through the real verification path; the harness checks every credited day for itself; settled, pending and converging views are told apart; sponsorship pressure reports what ordinary activity loses; and the size trial runs the full 120 days. Part 3 was revised the same day: two realistic dishonest strategies, and an oracle-assisted hypothetical reported apart, since receivers ask from anonymous viewing keys. Seed 501 has since run in every world, on 599a3e0, from 2026-12-19 to 2026-12-21. The series is paused for the desktop's CPU upgrade, with seeds 601 and 701 not started ([the maintainer's decisions of 2026-12-21](#the-maintainers-decisions-and-the-series-paused-2026-12-21)).
 
 This is the measured run of [ADR 0048 §5.6](../decisions/0048-community-standing-and-sponsorship.md#56-the-measured-run), stage 5 of the [P12 build plan](../42-p12-build-plan.md). Stage 5's results underpin membership, voting eligibility, governance and sponsorship, so the run has to show two things: that dishonest participants can't make standing, and that honest ones have a fair chance to earn it. Its marks are written here before it runs, against the nine aims in [What stage 5 must establish](../decisions/0048-community-standing-and-sponsorship.md#what-stage-5-must-establish), as stage 4's were. They aren't tuned once it runs. A missed mark is reported as missed and explained, and any exception is named.
 
@@ -1118,7 +1118,7 @@ By the maintainer's decision of 2026-12-20: seed 501 in every world still to run
 | --- | --- | --- | --- |
 | 1, 2026-12-20, 09:36 to 18:45 CST | Part 4; part 7's circle, circle vouching, Sam, and Oscar read beside the five nodes; part 9; part 8 as written, read beside Mallory alone; part 10 | 8 | 9 h 9 min, measured ([the results](#batch-1-results-2026-12-20)); 9½ to 10½ hours estimated |
 | 2, 2026-12-20, 18:58 to 23:37 CST (2026-12-21, 00:58 to 05:37 UTC) | Part 2; part 3's ways 1, 2, 3 and 5 | 5 | 4 h 39 min, measured ([the results](#batch-2-results-2026-12-20)); about 4½ hours estimated |
-| Then | Seeds 601 and 701 of part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8 as written, part 9 and part 10 | 26 | About 29 hours from seed 501's times, in batches sized from the first two |
+| Then | Seeds 601 and 701 of part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8 as written, part 9 and part 10 | 26 | About 29 hours from seed 501's times, in batches sized from the first two. **Not started:** paused for the desktop's CPU upgrade, and Sam's world's and part 10's 4 not run ([2026-12-21](#the-maintainers-decisions-and-the-series-paused-2026-12-21)) |
 
 **Why batch 1 holds these eight.** None of them is judged on displaced and declined work, which is judged only in parts 1 to 3. Parts 2 and 3 make up batch 2, which starts after 2026-12-21 00:00 UTC. Runs started from then are judged by the two marks adopted on 2026-12-20, and ways 2 and 3 by the [criteria adopted](#adopted-how-the-dishonest-ways-are-measured) the same day; the harness that reads them is built and checked on way 6's files first. Started before that time, the same worlds would be read by the one mark, which reads "inconclusive" by design wherever a newcomer joins.
 
@@ -1135,6 +1135,8 @@ Part 4's run ended on 2026-12-20 at 10:20 CST, after 44 minutes. Its own report,
 The harness now reads whole rows too. The run's own report stays as written, read-only. Read that way, the node's log gives 0 of 11 left, counted by hand from the log; the report made again between batches 1 and 2 shows it. The same report lists, under missed credit, 11 days at Philosophy-05 from the shared endpoint as "assignment kept, nothing credited", read as a defect to find. They are the 11 days the conflict took away, as the rule has it. The judge counts a day taken away for bad data or a conflict as no longer credited, and it then read each of them as missed, with no reason found. It now reads them as correct refusals, with the endpoint blocked for dishonesty. No mark reads that list, and ways 2 and 3, whose answers make conflicts by design, would have shown the same.
 
 Reported to the maintainer on 2026-12-20; whether part 4's mark is recorded as met on the corrected reading or kept as missed with an exception is the maintainer's decision.
+
+**The maintainer's decision (2026-12-21): the corrected reading is accepted.** Part 4's "earlier days" mark is recorded as met: 0 of 11 left, as the report made again with the harness from 2fe4746 reads the node's log. The run's own report keeps "missed: 3 of 14 left", read-only, as history. Part 4 stays on seed 501 alone.
 
 #### Batch 1: results (2026-12-20)
 
@@ -1227,6 +1229,38 @@ The harness counts the 4 as lost because mark B follows each drop to the worker 
 - Met, on a reading that follows a drop on a day named apart to the identity the receiver's kept assignment names. The adopted criteria already judge that identity's credit. This needs a reporting change in how the harness reads mark B, made only if the maintainer chooses it, then checked in CI, and the report made again.
 - Missed, kept as it reads, with this day as its exception.
 
+**The maintainer's decision (2026-12-21):** correct the attribution in the harness, keep the original missed result, and report the corrected result apart. Built in #594: on a day named apart, mark B now follows a drop to the identity the receiver's kept assignment names ([how the harness builds it](#how-the-harness-builds-it)). Where the judge allows that identity's credit for the day, the drop cost nothing. Wherever the two readings differ, the report gives mark B as first written beside the corrected one.
+
+**The original result stays as it was.** Both of these keep the 4 drops as not credited, read-only:
+- the run's own report, by the one mark: "the kept assignment names another identity";
+- the report made again with the harness from 2fe4746: mark B missed, 4 lost of 478.
+
+**The corrected result:** mark B met. All 478 drops were followed to a credited day, and none was lost. The report was made again from the run's files with the harness from f1069e8 (its SHA-256 `db6f6a7e12927fe59f2880fc313a2d4e5b3214a2e525f80b896de966ed623926`, kept beside the reports). In that report, "mark B as first written" still reads 4 lost of 478, missed, and the 4 drops are the only ones the two readings differ on. Batch 2's other four reports were made again with it too, and only the line naming the harness's commit changed.
+
 **The estimate, made again from seed 501's times.** Batch 2 took 4 h 39 min against about 4½ hours estimated: part 2 1.79 hours, ways 1 to 3 0.69 each, and way 5 0.78. Every world still to run now has a time measured on seed 501. Seeds 601 and 701 of the worlds that keep them, 26 runs, come to about 29 hours. The step 1 comparison of [newcomer-assisted distribution](../43-p12-community-distribution-as-built.md#proposed-newcomer-assisted-distribution-2026-12-20-not-decided) started after batch 2, at 23:43 CST, and takes about 9½ hours. So the desktop is busy about 38½ hours more.
 
 **Disk.** Batch 2 took 6.3 GB, 2.5 of it the nodes' homes, and 98 GB stayed free.
+
+### The maintainer's decisions, and the series paused (2026-12-21)
+
+The maintainer decided the three questions batches 1 and 2 left open, and paused the series for the desktop's CPU upgrade.
+
+- **Part 4: the corrected reading is accepted.** Part 4's "earlier days" mark is recorded as met: 0 of 11 days left at Philosophy-05 after the conflict ([above](#part-4-the-three-days-left)). The run's own report keeps "missed: 3 of 14 left", as history.
+- **Way 3: the attribution corrected in the harness, and the original result kept.** On a day named apart, mark B now follows a drop to the identity the receiver's kept assignment names. The corrected result is reported apart from the original ([above](#part-3-way-3-mark-b-and-a-day-named-apart)).
+- **Sam's world and part 10: seeds 601 and 701 aren't run.** In the maintainer's words, running identical scenarios already expected to read inconclusive is to be reconsidered: more seeds won't necessarily resolve a flawed test setup. Each mark that read inconclusive on seed 501 stays inconclusive. Below is what each setup lacks, for whoever takes them up. Nothing changes without the maintainer's decision.
+  - **Sam's world.** Her node doesn't serve the founding record that every honest node serves at a peer's first try. So the members' nodes drop her after 3 tries, and whether two of them keep her by day 30 is a matter of timing ([batch 1](#batch-1-results-2026-12-20)).
+  - **Part 10's lapse and return.** Under the rules as written, members renew a leaver's vouchers from her last 30 days of work, so her standing lapses at every node only 53 days after she leaves. Kim was away 35 days. Her node, back from away, also never asked anyone for anything again: the known defect in [the resilience record](resilience.md).
+- **Seeds 601 and 701 aren't started.** Testing resumes after the desktop's CPU upgrade.
+
+**Where the series stands.** Seed 501 has run in every world. 22 runs are named as not run: the 16 held back on 2026-12-20, part 4's seeds 601 and 701, and now Sam's world's and part 10's.
+
+| Still to run, after the upgrade | Runs |
+| --- | --- |
+| Seeds 601 and 701 of part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's circle, circle vouching and Oscar read beside the five nodes, part 8 as written, and part 9 | 22 |
+
+**After the upgrade:**
+- **The binary stays the same:** `osp-standing-599a3e0`, with the same SHA-256. Each run is made, and its report made again, as before ([the batches](#the-remaining-runs-in-batches-from-2026-12-20)).
+- **New times.** Seed 501's times were measured on the old CPU. The first batch after the upgrade gives new ones, and the estimate for the rest is made again from them. On seed 501's times, the 22 runs come to about 24½ hours.
+- **The marks don't change.** They judge what the nodes did. The new CPU changes the times reported, and no rule, bound or mark.
+
+**The results, archived.** Before the upgrade, every run's results were copied to a separate drive: 71 archives, 25 GB, holding all of this series' runs, the step 1 comparison's and the earlier ones still on the desktop. Each archive was tested once written, and its entries counted against the source's; none failed. Their SHA-256 sums are kept with them. Left out are the nodes' media files, which the simulator generates and no mark or judge reads. The originals stay where they were.
