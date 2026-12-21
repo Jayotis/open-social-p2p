@@ -1114,8 +1114,8 @@ By the maintainer's decision of 2026-12-20: seed 501 in every world still to run
 | Batch | Worlds, on seed 501 unless named | Runs | Estimate |
 | --- | --- | --- | --- |
 | 1, 2026-12-20, 09:36 to 18:45 CST | Part 4; part 7's circle, circle vouching, Sam, and Oscar read beside the five nodes; part 9; part 8 as written, read beside Mallory alone; part 10 | 8 | 9 h 9 min, measured ([the results](#batch-1-results-2026-12-20)); 9½ to 10½ hours estimated |
-| 2, started 2026-12-20 at 18:58 CST (2026-12-21, 00:58 UTC) | Part 2; part 3's ways 1, 2, 3 and 5 | 5 | About 4½ hours |
-| Then | Seeds 601 and 701 of part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8 as written, part 9 and part 10 | 26 | About 28½ hours from batch 1's times, in batches sized from the first two |
+| 2, 2026-12-20, 18:58 to 23:37 CST (2026-12-21, 00:58 to 05:37 UTC) | Part 2; part 3's ways 1, 2, 3 and 5 | 5 | 4 h 39 min, measured ([the results](#batch-2-results-2026-12-20)); about 4½ hours estimated |
+| Then | Seeds 601 and 701 of part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8 as written, part 9 and part 10 | 26 | About 29 hours from seed 501's times, in batches sized from the first two |
 
 **Why batch 1 holds these eight.** None of them is judged on displaced and declined work, which is judged only in parts 1 to 3. Parts 2 and 3 make up batch 2, which starts after 2026-12-21 00:00 UTC. Runs started from then are judged by the two marks adopted on 2026-12-20, and ways 2 and 3 by the [criteria adopted](#adopted-how-the-dishonest-ways-are-measured) the same day; the harness that reads them is built and checked on way 6's files first. Started before that time, the same worlds would be read by the one mark, which reads "inconclusive" by design wherever a newcomer joins.
 
@@ -1176,3 +1176,54 @@ The eight worlds ran one at a time on 599a3e0, from 09:36 to 18:45 CST, each giv
 **The estimate, made again from batch 1's times.** Batch 1 took 9 h 9 min against 9½ to 10½ estimated. Measured: part 4 0.74 hours, part 7's circle 0.92, circle vouching 0.95, Sam 0.71, Oscar 0.70, part 9 1.49, part 8 as written 2.15, part 10 1.49. Batch 2 is still an estimate, about 4½ hours. Seeds 601 and 701 of the worlds that keep them, 26 runs, come to about 28½ hours. With the step 1 comparison of [newcomer-assisted distribution](../43-p12-community-distribution-as-built.md#proposed-newcomer-assisted-distribution-2026-12-20-not-decided) between batch 2 and seeds 601 and 701, about 9½ hours, the desktop is busy about 42½ hours more.
 
 **Disk.** Batch 1 took 20.5 GB, 14.5 of it the nodes' homes, and 104 GB stayed free. The 26 runs to come would take about 75 GB with every home kept; under the disk plan each run's homes are archived or deleted once its report is read.
+
+#### Batch 2: results (2026-12-20)
+
+The five worlds ran one at a time on 599a3e0, from 18:58 to 23:37 CST (2026-12-21, 00:58 to 05:37 UTC), made as batch 1's were. Each started after 2026-12-21 00:00 UTC, so its test clock starts at 2026-12-22 00:00 UTC. Its report made again is judged by [the two marks](#adopted-the-mark-on-displaced-and-declined-work-as-two-marks), and in ways 2 and 3 by [the criteria adopted](#adopted-how-the-dishonest-ways-are-measured) for the dishonest ways. The reports were made again with batch 1's harness, built from 2fe4746: main has changed only in documents since. Way 1's was made with the other five ways of seed 501 beside it, for part 3's comparison. Each run's own report stays as written, read-only. It has the one mark, and in ways 2 and 3 the criteria as first written.
+
+**In all five, every process exited normally, every node's event stream is complete, the kernel logged no fault, no receiver credited a day its own checks should have refused, and no node recognized standing the rules don't give.** Every mark judged is met but one: way 3's mark B reads missed, on 4 items one receiver turned away on a day it then credited ([below](#part-3-way-3-mark-b-and-a-day-named-apart)). Nothing is escalated.
+
+| World | Wall time | CPU time | Peak memory | Disk (of it homes) | Result |
+| --- | --- | --- | --- | --- | --- |
+| Part 2 | 1 h 47 min | 14.0 h | 8.7 GiB | 2.1 GB (0.7) | All six of the part's marks met. Marks A and B met: 32 drops at a bound, every day credited |
+| Part 3, way 1, honest shared node | 42 min | 5.5 h | 4.7 GiB | 1.0 GB (0.4) | Met. Marks A and B met: 456 drops at a bound, every day credited |
+| Part 3, way 2, dishonest, least-named | 42 min | 5.5 h | 4.6 GiB | 1.0 GB (0.4) | Met by the adopted criteria, with 531 days named apart. Marks A and B met: 461 drops, every day credited |
+| Part 3, way 3, dishonest, per key | 42 min | 5.5 h | 4.6 GiB | 1.0 GB (0.4) | Met by the adopted criteria, with 460 days named apart. Mark A met. **Mark B missed: 4 lost of 478,** at one receiver on one day, which it credited to the identity the endpoint named |
+| Part 3, way 5, three nodes apart | 47 min | 6.1 h | 5.0 GiB | 1.2 GB (0.5) | Met. Marks A and B met: 632 drops, every day credited |
+| **All** | **4 h 39 min** | **36.5 h** | **8.7 GiB** | **6.3 GB (2.5)** | |
+
+"Met" in part 3 means the marks judged there: the crediting, standing the rules don't give, rounds not held up, and marks A and B. Part 1's other marks, read in each world as a comparison, are met in all five. Every newcomer earned standing within 30 days and every node recognized it within 24 hours. Every founder carried on, every member stayed one, and no one starved.
+
+**Part 2.** The shared node subscribed as day 5 started, carrying Philosophy for Kim, Gardening for Sam and Cooking for all three. On day 60 Gardening became Sam's and Jo's from day 62, and on day 90 Sam's alone again from day 91. The node restarted on days 30 and 61. Receivers credited 29,485 endpoint-days, 2,099 of them the shared endpoint's, and none of them to two identities. For each community and day, every receiver was told the same identity (340 community-days, 45 receivers). Each day's worker was the same at every reading, and receivers were told the worker read before the day started, but on the node's first two days, read once they had started and not judged. No day went to someone the node didn't carry then. All five it carried from the start earned standing in time. Kim in Philosophy and Sam in Gardening earned it by days 8.3 and 8.1, against day 35. Kim, Sam and Jo in Cooking earned it by days 20.0, 18.3 and 14.3, against day 50, and each was a Reader at all 70 days' ends from then. On the 144 days judged on which the node carried a community for more than one identity, it gave each day to the one who needed it most. Jo, added to Gardening on day 62, was given its first 7 days and had standing by day 69.
+
+**Part 3: the ways compared.** With way 1 run, the six ways of seed 501 can be set side by side. That gives a first answer to the question [way 6's review](#way-6s-717-no-receiver-broke-a-rule-it-can-check) left open, whether its choice of whom to name buys standing sooner: on this seed, lying bought the three little or nothing. The comparison is reported, not marked. The maintainer decides what advantage is acceptable.
+
+| Way | A Reader, days after subscribing: Kim, Sam, Jo | All three | Days credited to the three | Due on the same work, had every answer named the fixed worker | Days named apart, from credits |
+| --- | --- | --- | --- | --- | --- |
+| 1, honest shared node | 11.3, 13.0, 13.8 | 13.8 | 698 | – | – |
+| 2, dishonest, least-named | 7.7, 9.1, 11.4 | 11.4 | 795 | 803 | 531, from 744 |
+| 3, dishonest, per key | 8.4, 9.8, 14.2 | 14.2 | 682 | 683 | 460, from 582 |
+| 6, oracle-assisted (a hypothetical) | 8.0, 5.9, 11.8 | 11.8 | 784 | 795 | 517, from 717 |
+| 4, three nodes on one machine | 4.2, 3.9, 4.3 | 4.3 | 2,042 | – | – |
+| 5, three nodes apart | 3.9, 4.1, 6.7 | 6.7 | 2,065 | – | – |
+
+- **Sharing one node costs the three most of their credit, whatever it answers.** On one node they were credited 682 to 795 days, and all three were members after 11 to 14 days. On nodes of their own they were credited 2,042 and 2,065 days, and were members after 4.3 and 6.7 days. One endpoint's day credits one identity, as ADR 0048 intends.
+- **The lies moved days; they didn't make them.** Each dishonest way was credited about what honest answers would have been due on the same work: 795 against 803, 682 against 683, 784 against 795. Least-named made the last of the three a member 2.4 days sooner than the honest node did, and the first, Kim, 3.6 days sooner. Per key made the last 0.4 days later. Each way is a run of its own, whose traffic differs with its answers, so one seed suggests this and doesn't establish it.
+- **No receiver caught a lie.** Ways 2 and 3 drew no answer taken as a conflict, and no block. A receiver asks an endpoint once for each day, and keeps the answer. 525 of way 2's 531 days named apart, and 459 of way 3's 460, fell on days when receivers were told different identities: the limit ADR 0048 documents.
+- **What the receivers could check held.** The runs' own reports, by the criteria as first written, read the 744 and 582 credits as "the wrong identity", missed. The adopted criteria judge each receiver on what it can check, and by them no day was wrongly credited in either way. 22 and 21 days were credited where honest answers would have credited nobody, the work being the fixed worker's own. 30 and 22 days due under honest answers were credited to nobody: on each, the receiver had kept an assignment naming another of the three.
+- **One node is cheaper.** A shared node's rounds took 1,709 to 1,763 s of wall time over the run, and its home was 26 to 27 MB at the end. The three nodes of ways 4 and 5 took 5,597 and 5,708 s together, and 88 MB.
+
+#### Part 3, way 3: mark B and a day named apart
+
+Way 3's 478 drops at a bound were all items past the 8 author sets a node keeps for one endpoint's day, and 474 of their days were credited after all. The other 4 were turned away by one receiver, Philosophy-20, at the shared endpoint, on day 85, the day it subscribed. It had kept 8 author sets of that day's work and was offered 4 more. Before the day ended, its node asked the shared endpoint for the day's worker. It was told Sam, kept the assignment, and credited Sam's day 85, which the judge allows. So the day was credited after all at that receiver, and the limit cost nobody credit.
+
+The harness counts the 4 as lost because mark B follows each drop to the worker the shared node had fixed for the day, Kim. On a day named apart, the receiver never credits that worker, limit or no limit. This was [left as built when the criteria were adopted](#adopted-how-the-dishonest-ways-are-measured), to be reported to the maintainer if it showed, not read away. The report adds what the day cost Kim: 12 qualifying days with that receiver in the 30 days from it, still the 3 a voucher needs, and a member by the signed records. The run's own report, by the one mark, lists the same 4 as not credited: "the kept assignment names another identity". Ways 2 and 6 had no such drop: none lost of 461 and of 484.
+
+**For the maintainer to decide.** Way 3's mark B can be read in one of two ways:
+
+- Met, on a reading that follows a drop on a day named apart to the identity the receiver's kept assignment names. The adopted criteria already judge that identity's credit. This needs a reporting change in how the harness reads mark B, made only if the maintainer chooses it, then checked in CI, and the report made again.
+- Missed, kept as it reads, with this day as its exception.
+
+**The estimate, made again from seed 501's times.** Batch 2 took 4 h 39 min against about 4½ hours estimated: part 2 1.79 hours, ways 1 to 3 0.69 each, and way 5 0.78. Every world still to run now has a time measured on seed 501. Seeds 601 and 701 of the worlds that keep them, 26 runs, come to about 29 hours. The step 1 comparison of [newcomer-assisted distribution](../43-p12-community-distribution-as-built.md#proposed-newcomer-assisted-distribution-2026-12-20-not-decided) started after batch 2, at 23:43 CST, and takes about 9½ hours. So the desktop is busy about 38½ hours more.
+
+**Disk.** Batch 2 took 6.3 GB, 2.5 of it the nodes' homes, and 98 GB stayed free.
