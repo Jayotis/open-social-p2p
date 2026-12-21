@@ -2461,7 +2461,103 @@ Peers let go are worked out from the peers newly tried and found to serve, less 
 
 **What isn't established:**
 - **Whether dropped announcements cause Alice's part.** A test would need a change that cuts the drops far more than this one did.
-- **Why lists turn over this fast,** and whether that serves anyone. Referrals and introductions keep bringing nodes to try, and each one that serves takes a place.
+- **Why lists turn over this fast,** and whether that serves anyone: looked into next, [below](#peer-turnover-what-the-saved-results-say-2026-12-21).
 - **Why 1,000 subscribers dropped fewer than 250** ([above](#announcements-dropped-more-as-the-community-grows)). These runs don't bear on it.
 
-**For the maintainer to decide:** whether #590 is kept as a draft or closed, and whether the turnover of peers is looked into. Proposed: #590 isn't merged and step 1 isn't tuned, and the turnover is looked at first, after the desktop's upgrade. No mark changes with this, and nothing on main.
+**The maintainer's decision (2026-12-21):** #590 stays open as a draft, not merged. The turnover of peers is investigated from the results already saved, before the announcements are changed any further. No further distribution simulation is started, and stage 5.6's binary stays as it is. No mark changes with this, and nothing on main.
+
+### Peer turnover: what the saved results say (2026-12-21)
+
+The maintainer asked why nodes replace their peers so fast, and whether keeping proven, reliable peers beside random discovery would improve three things: distribution, newcomers' participation, and the author's upload. This is read from the code and from runs already saved. No new run was made, and nothing was changed.
+
+**In short:**
+- **A full list pushes out peers that work.** Whoever has gone longest without delivering something new goes first, however reliably it answers. A full list lasts about 7 to 9 hours at 250 subscribers.
+- **The larger harm is to newcomers.** At 250, about four nodes in ten end up on almost nobody's list, and nothing brings them back. In the eight runs at 100 and 250 that recorded membership, 3 of 505 such nodes became members, and 787 of the 895 others.
+- **Keeping proven peers would help, but not alone.** By itself it could shut the unlisted nodes out for good. It needs a way back in beside it.
+- **It would ease Alice's upload, not solve it.** The best estimate at 250 is a fall from about 20% of files to 12 to 15%, still over the mark's 10%.
+
+**What was read:** the saved counts of 24 runs at 50, 100 and 250 subscribers (seeds 7, 11, 13 and 108) and the last run at 1,000 (seed 101), over each run's last two days unless a row says otherwise.
+
+#### Why lists turn over
+
+Kim's node keeps at most 64 reachable peers a community. Four rules, each sensible alone, add up:
+
+1. **It keeps trying new nodes when its list is full.** One of each round's 3 places goes to a node it has only heard of. Only the limit of 256 tries a day slows this, and at 250 some nodes reach it.
+2. **Any node that answers is let in.** It only has to send the community's founding record, which Kim's node already holds.
+3. **A peer that answers with nothing new isn't renewed.** Bob's place is renewed when he sends a record Kim's node lacked, or by one check a day. If he answers every time but Kim is up to date, he still grows older. A stranger let in by rule 2 counts as the newest.
+4. **The record of who did useful work isn't looked at.** Kim's node keeps that record, for its working partners, but not when it chooses whom to let go.
+
+So a full list works as a queue. And it hardly discovers anyone: a full list at 250 takes in up to about 160 to 225 names a day, from a community of 249 others, so nearly all are nodes it had and let go.
+
+| | 50 | 100 | 250 | 1,000 |
+| --- | --- | --- | --- | --- |
+| Peers on a list (mean) | 47 to 50 | 56 to 59 | 46 to 50 | 49 |
+| Peers taken in, a node a day (mean) | 0 to 2 | 51 to 79 | 94 to 122 | 64 |
+| Asks for referrals answered empty | 0 to 10% | 35 to 38% | 64 to 66% | 67% |
+| Announcements dropped | 0 to 6% | 33 to 35% | 70 to 73% | 67% |
+
+The last two rows are the same fact seen from both sides. Bob refers others only to a node on his list, and takes announcements only from one. At 50 the list never fills, nobody is pushed out, and nearly everyone counts everyone.
+
+#### Newcomers: let in, pushed out, and no way back
+
+The harness reads how many subscribers have each node on their list at a run's end.
+
+| | 50 | 100 | 250 | 1,000 |
+| --- | --- | --- | --- | --- |
+| Nodes on 5 lists or fewer | 0 to 4% | 14 to 21% | 23 to 48% | 35% |
+| Members, of the nodes on 5 lists or fewer | – | 2 of 70 | 1 of 435 | – |
+| Members, of the rest | – | 303 of 330 | 484 of 565 | – |
+
+- **They got in at first.** Each had about 3 introductions taken, and 95 to 100% had an ask for referrals answered in their first day, which only a node that counts them does.
+- **Then the queue pushed them out.** They had joined later than the others: at 250, about 15 hours into the first day on average, against 9.
+- **Nothing brings them back.** A node introduces itself only until it has 4 peers of its own, whoever counts it. In six of the eight capped runs at 250, at most 2 introductions were taken after the second day. Nobody refers a node that is on nobody's list.
+- **They can hardly work.** Others fetch from their own peers, so an unlisted node is rarely asked for a file. In the four runs at 250 that recorded membership, these nodes were 44% of the subscribers who aren't authors, and sent 16% of those subscribers' files on the last day. Without that work there is no credit, and so no voucher.
+- **The mark on newcomers' peers doesn't see it.** It asks whether a newcomer has 3 peers within a day, and they all did. It doesn't ask whether anyone has the newcomer.
+- **A hint that a way back helps.** The capped run of seed 11 had the fewest unlisted nodes at 250, 23% against 37 to 48%. It is also the one where many nodes fell short of peers and introduced themselves again, 284 times on its last two days. It is one run, and why they fell short isn't traced.
+
+#### Alice's upload
+
+| | 50 | 100 | 250 | 1,000 |
+| --- | --- | --- | --- | --- |
+| Subscribers fetching a post from her in its first hour, capped | 24 to 26% | 19 to 30% | 32 to 35% | 9% |
+| The same, uncapped | 49 to 50% | 39 to 43% | 47 to 48% | – |
+| Files from her, of those fetched by nodes with under 30 peers | – | 42 to 53% | 36 to 45% | 18% |
+| Files from her, of those fetched by nodes with 30 or more | 17% (capped), 29% (uncapped) | 7 to 23% | 12 to 21% | 16% |
+
+- **Dropped announcements don't look like the main cause.** At 50 subscribers next to none are dropped, and a quarter of the subscribers still fetch each post from her in its first hour, or half when nothing caps uploads. At 250, where seven in ten are dropped, it is a third, or just under half. This bears on the question step 1 left open: drops may add to her part, but much of it is there without them. The sizes aren't a clean comparison, though: her node announces a post to up to 64 peers, so at 50 it tells everyone itself.
+- **Badly connected nodes lean on her.** At 250, about half of her copies go to nodes with under 30 peers. If every node fetched as the well-connected ones do, her part would fall from 18 to 21% of files to 12 to 15% with uploads capped.
+- **That is a best case.** It compares nodes that differ in other ways too. At 50, where every node is well connected, her part is 17%. At 1,000 the two groups hardly differ, so little would be gained there.
+
+#### Would keeping proven peers help?
+
+This part is a judgement from the rules and the counts above. Nothing here was measured with such a rule.
+
+| | Keeping proven peers alone | With a way back in |
+| --- | --- | --- |
+| **Distribution** | More announcements heard, since pairs that count each other last. Posts already reach 95% in about half an hour, so little speed to gain | The same |
+| **Newcomers** | Likely worse: fewer places open to a node that isn't proven yet | Likely much better: they are listed again, and stay long enough to work |
+| **Standing** | More pairs that work together on 3 days, which a voucher needs. At 250, 25 to 30% of crediting pairs get that far; at 100, 39 to 41% | The same, for more nodes |
+| **Alice's upload** | Little: the nodes that lean on her stay unlisted | Some: 12 to 15% at 250, at best |
+
+**Harm and attacker effort.** Today Mallory, with many nodes that serve real records, can fill Kim's list within a day, as reliable peers give way to each new name. It takes many nodes, each doing a little honest serving. She can't forge a record, but she can delay what Kim hears. Kept peers make that slower. What they add is that a node which served well keeps its place until it stops answering.
+
+#### Proposed, for the maintainer to decide
+
+Two changes, together, and no change to announcements:
+
+1. **Keep peers that work, and rotate the rest.**
+   - A completed answer renews a peer's place, new records or not.
+   - Most of the 64 places are kept for peers that have delivered something the node lacked. A smaller part, say 16, stays open for discovery, and only those rotate.
+   - A kept peer goes when it stops answering or sends bad data, and a few kept places still change hands each day, so a long-standing community doesn't close to newcomers.
+2. **A way back in.** A node whose asks for referrals all come back empty for a day introduces itself again, within today's limits. The message exists already, and so does the sign: an empty answer. This is close to step 2 of [newcomer-assisted distribution](../43-p12-community-distribution-as-built.md#proposed-newcomer-assisted-distribution-2026-12-20-not-decided), which was deferred until step 1 was understood.
+
+**Why together.** With only the second, a node let back in would be pushed out again within hours. With only the first, the unlisted nodes would stay out.
+
+**How it would be checked,** once authorized: node tests of each rule first, which need no simulation, then one comparison at 100 and 250. What it must show is fewer nodes on 5 lists or fewer, with no mark worse. The numbers above, 16 and a few a day, are starting points and not findings.
+
+#### What this doesn't establish
+
+- **That being unlisted is what stops membership.** The rules say how one leads to the other, and the gap is wide, but no run separates them.
+- **How lists look at other times.** Who is on whose list was saved only at each run's end.
+- **How it goes in other communities.** In the runs at 100 and 250 everyone joins on the first day, and nobody is away.
+- **Anything about stage 5.6.** Its worlds' communities have about 20 nodes, so their lists never fill and this doesn't arise. Its results stand, but they don't show how membership goes in a larger community.
