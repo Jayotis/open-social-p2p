@@ -1980,6 +1980,17 @@ mod tests {
         kim: Vec<StandingEvent>,
         fixed: FixedWorker,
     ) -> Judged {
+        let (nodes, h, logs) = shared(author, worker, kim);
+        let world = World::new(&nodes, &h, &logs);
+        judge_as(&world, &logs, fixed)
+    }
+
+    /// That world, as its nodes, what happened and the logs.
+    fn shared(
+        author: &str,
+        worker: Option<u8>,
+        kim: Vec<StandingEvent>,
+    ) -> (Vec<NodeInfo>, Vec<Happened>, Vec<Vec<Logged>>) {
         let mut nodes = nodes();
         nodes[1].household = [("Bob", 2), ("Sam", 6)]
             .into_iter()
@@ -2006,9 +2017,7 @@ mod tests {
                 at_ms: (DAY + 1) * DAY_MS,
             });
         }
-        let logs = logs_of(kim);
-        let world = World::new(&nodes, &h, &logs);
-        judge_as(&world, &logs, fixed)
+        (nodes, h, logs_of(kim))
     }
 
     /// Served, asked, lacked and checked; Bob's endpoint names `named`,
@@ -2066,6 +2075,64 @@ mod tests {
         let j = judged_shared("Alice", Some(6), named(6), FixedWorker::Measured);
         assert!(j.wrong.is_empty() && j.named_apart.is_empty());
         assert_eq!(j.allowed.len(), 1);
+    }
+
+    /// Work Kim's node turned away on a day named apart is followed to the
+    /// identity its kept assignment names (the attribution corrected on
+    /// 2026-12-21). Bob's endpoint named Sam, where the node had fixed Bob,
+    /// and Kim credited Sam for the day: by the criteria for part 3's
+    /// dishonest ways the judge allows it, so the drop cost nobody a day.
+    /// As first written, followed to Bob, it reads as lost, and that
+    /// reading is kept to report beside the corrected one. Where the judge
+    /// doesn't allow the credit, as first written for every world, the two
+    /// readings are the same.
+    #[test]
+    fn a_drop_on_a_day_named_apart_is_followed_to_the_identity_named() {
+        use crate::standing::part5_marks::{DropKind, Dropped, Fate};
+        let dropped = Dropped {
+            node: 2,
+            community: community(),
+            kind: DropKind::SetsFull,
+            endpoint: Some(bob().to_string()),
+            day: DAY,
+            subject: None,
+            limit: None,
+        };
+        let readings = |worker: Option<u8>, fixed: FixedWorker| {
+            let (nodes, h, logs) = shared("Alice", worker, named(6));
+            let world = World::new(&nodes, &h, &logs);
+            let j = judge_as(&world, &logs, fixed);
+            (
+                Fate::of(&dropped, &world, &j),
+                Fate::as_first_written(&dropped, &world, &j),
+            )
+        };
+        let lost = Fate::Lost(Reason::AnotherWorker.text());
+
+        assert_eq!(
+            readings(Some(2), FixedWorker::Measured),
+            (Fate::Credited, lost.clone())
+        );
+        // A worker the harness never read: followed to the identity named
+        // all the same; as first written, the judge can't say.
+        assert_eq!(
+            readings(None, FixedWorker::Measured),
+            (
+                Fate::Credited,
+                Fate::Unknown("the day's worker isn't known".into())
+            )
+        );
+        // The credit to Sam is the wrong identity as first written: Bob's
+        // day is lost by either reading.
+        assert_eq!(
+            readings(Some(2), FixedWorker::InIntegrity),
+            (lost.clone(), lost)
+        );
+        // Named as the node had fixed: credited by either.
+        assert_eq!(
+            readings(Some(6), FixedWorker::Measured),
+            (Fate::Credited, Fate::Credited)
+        );
     }
 
     /// A day named apart is still judged on the rules a receiver can check

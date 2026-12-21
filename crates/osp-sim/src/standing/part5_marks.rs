@@ -625,8 +625,26 @@ pub enum Fate {
 }
 
 impl Fate {
-    /// Of `d`, at the node that turned it away.
+    /// Of `d`, at the node that turned it away: followed to the identity
+    /// whose day the work could have earned there. That is the worker the
+    /// endpoint's node had fixed for the day, but on a day named apart, the
+    /// identity the receiver's kept, checked assignment names: the
+    /// receiver credits that identity, and the judge allows it by the
+    /// criteria for part 3's dishonest ways. The maintainer corrected the
+    /// attribution on 2026-12-21.
     pub fn of(d: &Dropped, world: &judge::World, judged: &judge::Judged) -> Self {
+        Self::followed(d, world, judged, true)
+    }
+
+    /// Of `d`, as first written: followed to the worker the endpoint's node
+    /// had fixed, even on a day named apart, where a day credited to the
+    /// identity named reads as lost. Kept, to report beside the corrected
+    /// reading where the two differ.
+    pub fn as_first_written(d: &Dropped, world: &judge::World, judged: &judge::Judged) -> Self {
+        Self::followed(d, world, judged, false)
+    }
+
+    fn followed(d: &Dropped, world: &judge::World, judged: &judge::Judged, as_named: bool) -> Self {
         let c = d.community.to_string();
         let allowed = |subject: &str| {
             judged
@@ -653,11 +671,23 @@ impl Fate {
         let Some(server) = world.node_of(&endpoint) else {
             return Fate::Unknown("the world maps its endpoint to no node".into());
         };
-        let Some(worker) = world.worker(server, &c, d.day) else {
-            return Fate::Unknown("the day's worker isn't known".into());
-        };
-        if allowed(&worker.to_string()) {
+        let worker = world.worker(server, &c, d.day);
+        if worker.as_ref().is_some_and(|w| allowed(&w.to_string())) {
             return Fate::Credited;
+        }
+        // A day named apart: the identity named was credited for it, and
+        // the judge allows that credit. Where it doesn't, as first written
+        // for every world, the day is followed to the worker as before.
+        if as_named
+            && judged
+                .kept
+                .get(&(d.node, c.clone(), endpoint.to_string(), d.day))
+                .is_some_and(|named| allowed(named.as_str()))
+        {
+            return Fate::Credited;
+        }
+        if worker.is_none() {
+            return Fate::Unknown("the day's worker isn't known".into());
         }
         match judged.missed.iter().find(|m| {
             m.receiver == d.node && m.community == c && m.server == Some(server) && m.day == d.day
@@ -1454,9 +1484,13 @@ fn mark_b(out: &mut String, x: &Inputs, cs: &[Community], all: &[Dropped], judge
     );
     let mut by: Vec<MarkB> = vec![MarkB::default(); cs.len()];
     let mut total = MarkB::default();
+    // As first written, each drop followed to the worker its node had
+    // fixed, to report beside the corrected reading where they differ.
+    let mut first = MarkB::default();
     let mut items: Vec<String> = Vec::new();
     for d in all.iter().filter(|d| MarkB::follows(d)) {
         let fate = Fate::of(d, x.world, x.judged);
+        first.add(&Fate::as_first_written(d, x.world, x.judged));
         if let Some(i) = cs.iter().position(|c| c.id == Some(d.community)) {
             by[i].add(&fate);
         }
@@ -1506,6 +1540,16 @@ fn mark_b(out: &mut String, x: &Inputs, cs: &[Community], all: &[Dropped], judge
         "not judged here".into()
     };
     let _ = writeln!(out, "\nMark B, 0 lost: {}, {state}.\n", total.lost);
+    if judged && first != total {
+        let _ = writeln!(
+            out,
+            "**Mark B as first written,** each drop followed to the worker its node had fixed, even on a day named apart, where the receiver credits the identity its kept assignment names: {} lost of {} followed, {}. The maintainer corrected the attribution on 2026-12-21. On a day named apart, a drop is followed to the identity named, whose day the work could have earned at that receiver. The result above is the corrected one; {} drops read differently.\n",
+            first.lost,
+            first.followed,
+            first.state(),
+            first.credited.abs_diff(total.credited)
+        );
+    }
 }
 
 /// What a day lost to a limit cost its worker in the end: their qualifying
