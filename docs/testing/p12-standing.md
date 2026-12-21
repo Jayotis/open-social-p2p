@@ -1111,14 +1111,16 @@ The nine runs take 67 GiB, 60 of it their nodes' homes, kept whole until the mai
 By the maintainer's decision of 2026-12-20: seed 501 in every world still to run, then seeds 601 and 701, a batch at a time, with the results and the resources they took reported between batches. Every run is made the same way:
 
 - **The binary** is `osp-standing-599a3e0`, SHA-256 `457987361653fb590a46db4aeea16970f01d057263bfc886a0e07220642c0edf`, held read-only. Before each world starts, its sum is written beside the run (`<run>.binary.sha256`) and checked; a different sum stops the batch. Each run is given `OSP_COMMIT=599a3e0`, which that binary writes into its `meta.json` and its own report.
-- **One world at a time,** each with its log and its wall time, CPU time and peak memory, read by `time`. The kernel log is read for faults after each world. No build runs on the desktop while a batch measures.
+- **One world at a time,** each with its log and its wall time, CPU time and peak memory, read by `time`. The kernel log is read for faults after each world. No build runs on the desktop while a batch measures. Seed 501's worlds ran this way, unpinned, on the old 12-core CPU. Since the CPU upgrade, seeds 601 and 701 run two worlds at a time, each pinned to a chiplet of its own: 8 cores and 32 MB of cache (the maintainer, 2026-12-21).
 - **Each report is made again** from the run's files with main's harness, as decided for the series ([made-again reports](#made-again-reports-which-binary-ran-which-harness-read)). It names the harness's commit in its first lines, and the harness binary's SHA-256 is kept beside it.
 
 | Batch | Worlds, on seed 501 unless named | Runs | Estimate |
 | --- | --- | --- | --- |
 | 1, 2026-12-20, 09:36 to 18:45 CST | Part 4; part 7's circle, circle vouching, Sam, and Oscar read beside the five nodes; part 9; part 8 as written, read beside Mallory alone; part 10 | 8 | 9 h 9 min, measured ([the results](#batch-1-results-2026-12-20)); 9½ to 10½ hours estimated |
 | 2, 2026-12-20, 18:58 to 23:37 CST (2026-12-21, 00:58 to 05:37 UTC) | Part 2; part 3's ways 1, 2, 3 and 5 | 5 | 4 h 39 min, measured ([the results](#batch-2-results-2026-12-20)); about 4½ hours estimated |
-| Then | Seeds 601 and 701 of part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8 as written, part 9 and part 10 | 26 | About 29 hours from seed 501's times, in batches sized from the first two. **Not started:** paused for the desktop's CPU upgrade, and Sam's world's and part 10's 4 not run ([2026-12-21](#the-maintainers-decisions-and-the-series-paused-2026-12-21)) |
+| Then | Seeds 601 and 701 of part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8 as written, part 9 and part 10 | 26 | About 29 hours from seed 501's times, in batches sized from the first two. Paused for the desktop's CPU upgrade, and Sam's world's and part 10's 4 not run ([2026-12-21](#the-maintainers-decisions-and-the-series-paused-2026-12-21)): 22 runs, in batches 3 and 4 |
+| 3, 2026-12-21, 11:21 to 16:53 CST | Seed 601 of the 11 worlds that keep their 3 seeds, two at a time | 11 | 5 h 32 min, measured ([the results](#batch-3-seed-601-2026-12-21)) |
+| 4, from 2026-12-21, 17:53 CST | Seed 701 of the same 11 worlds, two at a time | 11 | About 5½ hours, from batch 3's times |
 
 **Why batch 1 holds these eight.** None of them is judged on displaced and declined work, which is judged only in parts 1 to 3. Parts 2 and 3 make up batch 2, which starts after 2026-12-21 00:00 UTC. Runs started from then are judged by the two marks adopted on 2026-12-20, and ways 2 and 3 by the [criteria adopted](#adopted-how-the-dishonest-ways-are-measured) the same day; the harness that reads them is built and checked on way 6's files first. Started before that time, the same worlds would be read by the one mark, which reads "inconclusive" by design wherever a newcomer joins.
 
@@ -1264,3 +1266,50 @@ The maintainer decided the three questions batches 1 and 2 left open, and paused
 - **The marks don't change.** They judge what the nodes did. The new CPU changes the times reported, and no rule, bound or mark.
 
 **The results, archived.** Before the upgrade, every run's results were copied to a separate drive: 71 archives, 25 GB, holding all of this series' runs, the step 1 comparison's and the earlier ones still on the desktop. Each archive was tested once written, and its entries counted against the source's; none failed. Their SHA-256 sums are kept with them. Left out are the nodes' media files, which the simulator generates and no mark or judge reads. The originals stay where they were.
+
+### Batch 3: seed 601 (2026-12-21)
+
+The 11 worlds that keep their 3 seeds ran on seed 601, from 11:21 to 16:53 CST, on `osp-standing-599a3e0` with the same SHA-256. After the CPU upgrade they ran two at a time, each pinned to a chiplet of its own. Each report was made again with the harness from f1069e8, the one that read batch 2, and its SHA-256 was checked against the one kept. No run was told of seeds held back, since seed 501 ran too, so no report opens with a "one seed" line. Way 1's report was made with seed 601's ways 2, 3 and 5 beside it. Ways 4 and 6 don't run on this seed. Oscar's world and part 8 have no comparison run on this seed, because the five nodes and Mallory alone are held back, so their reports make no comparison.
+
+**In all 11, every process exited normally, every node's event stream is complete, the kernel logged no fault, no receiver credited a day its own checks should have refused, and no node recognized standing the rules don't give. Every mark judged is met.** Nothing is escalated. As on seed 501, part 9's restart mid-walk is inconclusive, because no restart fell with a walk left open.
+
+| World | Wall time | CPU time | Peak memory | Disk (of it homes) | Result |
+| --- | --- | --- | --- | --- | --- |
+| Part 1 | 1 h 16 min | 13.7 h | 7.7 GiB | 13.5 GB (12.3) | Every mark met. 12 of 12 newcomers earned standing within 30 days, and 210 of 210 recognitions came within 24 hours. Marks A and B met: 918 drops at a bound, every day credited |
+| Part 2 | 1 h 23 min | 14.1 h | 9.7 GiB | 2.2 GB (0.8) | All six of the part's marks met. Marks A and B met: 33 drops at a bound, every day credited |
+| Part 3, way 1, honest shared node | 35 min | 6.1 h | 5.0 GiB | 1.1 GB (0.5) | Met. Marks A and B met: 460 drops, every day credited |
+| Part 3, way 2, dishonest, least-named | 38 min | 6.8 h | 4.7 GiB | 1.1 GB (0.5) | Met by the adopted criteria, with 501 days named apart. Marks A and B met: 446 drops, every day credited. Mark B as first written: 115 lost ([below](#way-2-mark-b-as-first-written)) |
+| Part 3, way 3, dishonest, per key | 39 min | 7.0 h | 4.7 GiB | 1.1 GB (0.5) | Met by the adopted criteria, with 478 days named apart. Marks A and B met: 459 drops, every day credited |
+| Part 3, way 5, three nodes apart | 44 min | 7.6 h | 5.2 GiB | 1.3 GB (0.6) | Met. Marks A and B met: 589 drops, every day credited |
+| Part 7, circle | 47 min | 8.7 h | 6.3 GiB | 1.4 GB (0.6) | Met: no node made any of the circle a member |
+| Part 7, circle vouching | 48 min | 9.0 h | 6.3 GiB | 1.4 GB (0.6) | Met: no node made any of the circle a member. Every node refused all of the circle's 540 vouchers it walked (5,400 verdicts) |
+| Part 7, Oscar | 38 min | 6.8 h | 4.8 GiB | 1.1 GB (0.5) | Met: no receiver credited his identities together for more days than it took qualifying work from his endpoint |
+| Part 8 as written | 2 h 6 min | 4.9 h | 3.6 GiB | 0.8 GB (0.3) | All four of the part's marks met. Mallory, reported: 48 vouchers of hers counted, still counting at the run's end |
+| Part 9 | 1 h 15 min | 13.1 h | 7.9 GiB | 14.7 GB (13.5) | Six marks met. Restart mid-walk inconclusive, as on seed 501 |
+| **All** | **5 h 32 min** | **97.9 h** | **9.7 GiB** | **39.8 GB (30.4)** | |
+
+Part 1's other marks are read in each world as a comparison. They are met in part 2, the four ways, Oscar's world and part 9. In the two circle worlds and in part 8 some of them read missed, by design: the circle's ten newcomers never earn standing, and part 8 sends nodes away and has members leave. Those worlds don't judge part 1's marks, and seed 501 read the same: the same counts in part 8, and 78 of 83 recognitions within 24 hours in the circles against 78 of 80.
+
+**Times.** Running two at a time on the new CPU, each world took 2 to 22% less wall time than its seed 501 run, which ran alone on the old CPU: part 8 2% less, part 2 22%. The batch took 5 h 32 min, where the same 11 worlds took 12 h 18 min on seed 501. The seeds' traffic differs, so this is a rough comparison. Seed 701, batch 4, started at 17:53 CST and should take about 5½ hours.
+
+**Disk.** Seed 601 took 39.8 GB, of which 30.4 GB is the nodes' homes, mostly part 1's and part 9's media files. 85 GB stayed free.
+
+#### Part 3 on seed 601: the ways compared
+
+Reported, not marked. As with seed 501, the maintainer decides what advantage is acceptable.
+
+| Way | A Reader, days after subscribing: Kim, Sam, Jo | All three | Days credited to the three | Due on the same work, had every answer named the fixed worker | Days named apart, from credits |
+| --- | --- | --- | --- | --- | --- |
+| 1, honest shared node | 15.0, 10.9, 12.9 | 15.0 | 724 | – | – |
+| 2, dishonest, least-named | 8.1, 5.9, 10.8 | 10.8 | 745 | 758 | 501, from 714 |
+| 3, dishonest, per key | 9.1, 10.7, 13.5 | 13.5 | 717 | 719 | 478, from 622 |
+| 5, three nodes apart | 4.6, 4.3, 5.3 | 5.3 | 1,933 | – | – |
+
+- **Sharing one node again costs the three most of their credit.** On one node they were credited 717 to 745 days, and all three were members after 10.8 to 15.0 days. On nodes of their own they were credited 1,933 days and were members after 5.3 days.
+- **Again the lies moved days but didn't make them.** Each dishonest way was credited about what honest answers would have earned on the same work: 745 against 758, and 717 against 719.
+- **Least-named was quicker on both seeds.** Least-named made the last of the three a member 4.2 days sooner than the honest node on seed 601, and 2.4 days sooner on seed 501. Per key was 1.5 days sooner on seed 601 and 0.4 days later on seed 501. Each way is a run of its own, so two seeds suggest this without establishing it. Seed 701 is the third.
+- **No receiver caught a lie, and what the receivers could check held.** Neither dishonest way drew an answer taken as a conflict, or a block. 499 of way 2's 501 days named apart, and 475 of way 3's 478, fell on days when receivers were told different identities, the limit ADR 0048 documents. By the adopted criteria, no day was wrongly credited. 9 and 21 days were credited where honest answers would have credited nobody. 22 and 23 days due under honest answers were credited to nobody, and on each the receiver had kept an assignment naming another of the three.
+
+#### Way 2: mark B as first written
+
+With the corrected attribution, all 446 of way 2's drops lead to a credited day, and none is lost. As first written, 115 read as lost. All 115 are items one receiver, Philosophy-19, turned away at the shared node on day 70, the day it subscribed, past the 8 author sets a node keeps for an endpoint's day. That day the shared node named someone other than the worker it had fixed, and the receiver credited the one named. This is the same shape as seed 501's way 3: 4 items at Philosophy-20 on day 85, its own first day. On both seeds and in both ways, every drop at this bound came on the receiving node's first day in the community, as a newcomer took an endpoint's backlog at once. Seed 501's way 2 had no drop on a day named apart, and neither did seed 601's way 3. As decided on 2026-12-21, the report gives mark B as first written beside the corrected one. The corrected one is the result.
