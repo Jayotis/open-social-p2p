@@ -2555,6 +2555,8 @@ Two changes, together, and no change to announcements:
 
 **How it would be checked,** once authorized: node tests of each rule first, which need no simulation, then one comparison at 100 and 250. What it must show is fewer nodes on 5 lists or fewer, with no mark worse. The numbers above, 16 and a few a day, are starting points and not findings.
 
+**The maintainer's decision (2026-12-21):** prepare both together, as a proposed amendment. It is [in ADR 0047](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in), with the validation that would tell the two apart. **Approved as a design the same day,** with three clarifications. It isn't in force: stage 5.6's remaining validation comes first, the comparison needs the maintainer's separate authorization, and no code merges before measured results support it.
+
 #### What this doesn't establish
 
 - **That being unlisted is what stops membership.** The rules say how one leads to the other, and the gap is wide, but no run separates them.

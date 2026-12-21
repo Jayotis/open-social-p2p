@@ -1,6 +1,6 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, and decided the same day:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing. The maintainer answered its five choices and clarified how it's built and judged [there](#the-maintainers-answers-2026-12-13-second). **Amended 2026-12-15, as the maintainer decided:** [the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept), from the comparison at 100 subscribers. **Amended 2026-12-16, and accepted the same day:** [a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in), from the scaling series at 250 subscribers, with the corrections of the maintainer's review. Entry through popular contacts goes to stage 9's descriptors, the administrators' nodes ([there](#decided-a-popular-door-goes-to-stage-9)). **Amended 2026-12-17, and accepted the same day with five changes:** [holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened), from the questions on the last run at 1,000 subscribers. It merges with the cleanup, in the consolidation sequence. **Amended 2026-12-17, as the maintainer approved:** [a file imported to post is its owner's from the import](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import), a correction of a defect the fault runs showed. **Amended 2026-12-17, as the maintainer approved:** [a subscription the node paused for room resumes once room returns](#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns), a correction of a defect the fault runs showed. **Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18,** with six named exceptions and a list of what is still owed; every missed, deferred and inconclusive mark stays as written ([the acceptance](../testing/p12-hosting.md#stage-46-accepted-2026-12-18)). The cleanup followed it. **How stage 4 works today, in one place:** [Doc 43](../43-p12-community-distribution-as-built.md). Which parts of this record still hold is listed [next](#how-to-read-this-record).
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, and decided the same day:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing. The maintainer answered its five choices and clarified how it's built and judged [there](#the-maintainers-answers-2026-12-13-second). **Amended 2026-12-15, as the maintainer decided:** [the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept), from the comparison at 100 subscribers. **Amended 2026-12-16, and accepted the same day:** [a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in), from the scaling series at 250 subscribers, with the corrections of the maintainer's review. Entry through popular contacts goes to stage 9's descriptors, the administrators' nodes ([there](#decided-a-popular-door-goes-to-stage-9)). **Amended 2026-12-17, and accepted the same day with five changes:** [holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened), from the questions on the last run at 1,000 subscribers. It merges with the cleanup, in the consolidation sequence. **Amended 2026-12-17, as the maintainer approved:** [a file imported to post is its owner's from the import](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import), a correction of a defect the fault runs showed. **Amended 2026-12-17, as the maintainer approved:** [a subscription the node paused for room resumes once room returns](#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns), a correction of a defect the fault runs showed. **Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18,** with six named exceptions and a list of what is still owed; every missed, deferred and inconclusive mark stays as written ([the acceptance](../testing/p12-hosting.md#stage-46-accepted-2026-12-18)). The cleanup followed it. **Amended 2026-12-21, approved as a design and not in force:** [peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in). **How stage 4 works today, in one place:** [Doc 43](../43-p12-community-distribution-as-built.md). Which parts of this record still hold is listed [next](#how-to-read-this-record).
 
 ## How to read this record
 
@@ -17,6 +17,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
+| [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Nothing of it is built. It takes effect only if its measured comparison supports it, and its numbers are starting values until then |
 | [2026-12-18: a file is picked only when its fetch would have a source](#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source) | What picks a round's files judges a new post's sources as its fetch does: only peers known to hold it and its authors' nodes count. No new wait | In force since the cleanup of 2026-12-18 |
 | [2026-12-17: holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened) | Before a file the owner opened goes to its authors' nodes, a few established peers are asked whether they hold it, from the viewing endpoint for opened files | In force since the cleanup of 2026-12-18, with the five changes the maintainer asked for |
 | [2026-12-17: a file imported to post](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import) | A file its owner imports to post is hers from the import. One never posted is let go after a day. | In force |
@@ -49,6 +50,276 @@ The table says what holds today of each part. *In force* means the code on main 
 | [4.5 One budget](#45-one-budget) | One budget, level shares, records within it, the disk floor | In force, as amended 2026-12-11, 2026-12-12 and 2026-12-17. Letting go "the scarcest last" is superseded: the least recently used go first |
 | [4.6 The measured run](#46-the-measured-run) | The run and its marks | Marks amended 2026-12-10. Not yet accepted |
 | [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Not built. Its wording on releases and "files under the target" is superseded. Its requirements are [Doc 44](../44-p12-4-7-app-requirements.md)'s, accepted 2026-12-16 |
+
+## Amendment (2026-12-21): peers that work are kept, and an overlooked node gets back in
+
+**Status: approved as a design by the maintainer on 2026-12-21, and not in force.** They approved its five choices with three clarifications, made in this version ([below](#the-maintainers-approval-2026-12-21)). What a node does today is still [4.2](#42-community-peers-and-partners).
+
+- **Every number here is an experimental starting value,** not a permanent requirement of the protocol, until its validation is complete.
+- **The code stays apart, in PRs that aren't merged,** until measured results support it.
+- **Stage 5.6's remaining validation comes first.** The comparison of this amendment needs the maintainer's separate authorization, after the processor upgrade.
+- Draft PR #590 stays unmerged, and stage 5.6's binary stays as it is.
+
+It comes from [the investigation of peer turnover](../testing/p12-hosting.md#peer-turnover-what-the-saved-results-say-2026-12-21).
+
+### Why
+
+- **A full list of peers works as a queue.** Kim's node keeps 64 reachable peers a community. One timestamp decides who goes: the last time a peer sent a record that passed the checks. Bob, who answers every time but has nothing new, grows old on it. A stranger who repeats the founding record goes in as the newest. At 250 subscribers a full list lasts about 7 to 9 hours.
+- **Nodes fall off everyone's list and stay off.** At 250, 23 to 48% of the subscribers end on 5 lists or fewer. A node introduces itself only until it has 4 peers of its own, whoever counts it back. In the eight runs that recorded membership, 3 of 505 such nodes became members, against 787 of the 895 others.
+- **Each change needs the other.** A node let back into today's queue is out again within hours. Kept places without a way back in would leave out for good whoever is out already.
+
+### Part 1: kept places and open places
+
+**1. Three facts about a peer, kept apart.** Today one timestamp stands for all three.
+
+| Fact | What Kim's node notes | What it decides |
+| --- | --- | --- |
+| **Reliability** | Of its attempts to pull from Bob, how many he answered to the end. "Nothing new" is a full answer. A busy answer counts neither for nor against him | Whether he may stay |
+| **Usefulness** | The days on which he sent something it had asked for, lacked and checked: a record or a file. The day counts, not the amount | Whether he may have a kept place |
+| **Quality** | How fast and how steadily he answers (item 5) | One thing only: who goes first when a kept place changes hands |
+
+What makes a peer reachable doesn't change: one checked record, renewed by the daily check of the founding record, for 14 days.
+
+**2. Two kinds of place.** Once a list is full, at most 48 of its 64 places are kept, and at least 16 are open. Only a peer that has proved itself (item 3) gets a kept place, so whoever merely came first doesn't. A kept place nobody has earned yet is used as an open one. A list that isn't full takes every peer that serves a checked record, as today, and lets none go. So in a community of up to 65 subscribers, part 1 changes nothing.
+
+**3. An open place lasts a day.** Whoever gets one keeps it for 24 hours unless it stops answering, so it has time to be pulled from, named to others and asked for files. At least 8 a day go first to nodes that introduced themselves, and the rest to referrals. While no open place is free, Kim's node tries nobody new, and that place of its round goes to a peer it has.
+
+At the day's end, if someone waits for the place:
+- Bob moves to a kept place if one is free and he has proved himself: he answered at least 3 pulls and at least 3 in 4 of those tried, and sent at least one thing Kim lacked. If several qualify, one is drawn at random, not the one that sent most.
+- Otherwise he makes room. Nothing is held against him, and he may come back.
+- If nobody in the list sent anything new that day, answering is enough. A quiet community doesn't lose its peers for being quiet.
+
+**4. Kept places change hands too.** Without this, the first 48 peers would hold them for good.
+- A peer that sent bad data goes at once, as now.
+- A peer that hasn't answered for 3 days gives its place to one that qualifies.
+- Besides those, 2 kept places a day change hands, if an open peer qualifies. Only peers kept for at least 4 days can be drawn, so a pair has time to work together on the 3 days a voucher needs.
+- Of the two, one goes at random. The other is the first of these that applies: a peer that sent nothing new in 7 days while others did, one that leaves transfers unfinished, or one drawn as in item 5, where being slow counts against a peer without singling it out.
+
+**5. Quality, seen from here only.**
+- **What's measured,** on connections and transfers the node makes anyway, with no probes:
+  - **successful transfers:** those completed, of those begun;
+  - **latency:** how long he takes to connect, and to send the first byte;
+  - **jitter:** how much those times vary;
+  - **throughput:** bytes a second, on transfers of at least 1 MiB.
+- **A floor, not a ranking.** Two findings, each from at least 20 measurements on 2 days or more, busy answers left out:
+  - **unfinished:** Bob completes fewer than half of his transfers;
+  - **slow:** he is 4 times worse than the middle of Kim's own list on latency, jitter or throughput. Compared within her list, a Kim who is far from everyone doesn't find everyone slow.
+
+  Above the floor, a faster peer gets nothing more.
+- **Being slow only tips a draw.** For the day's second change, two kept peers are drawn at random. If one is slow and the other isn't, the slow one goes. Otherwise either goes, at random.
+  - **Why not take a slow peer first?** Where a fifth of the nodes are slow, the day's 2 new kept peers bring 0.4 slow ones, and taking them first would send away up to 1. Within a few weeks Kim's kept places would hold almost none, however reliable they are. A run of 8 days wouldn't have shown it.
+  - **With the draw,** a slow peer leaves about half again as often as another. By the same arithmetic slow nodes keep about three quarters of an even share of all 64 places, whether they are common or rare.
+- **It decides at most one departure a day.** It never excludes a node, never lowers standing, never picks a file's source and never touches an open place. A slow home connection isn't a fault.
+- **No geography.** The node keeps no address, relay, network, country or region with these figures, and derives none. Media endpoints are relay-only, so a delay is that of the path through a relay and not a distance. A floor also gives no advantage to nearby peers, which a ranking by latency would, and that would draw communities together by region.
+- **It never leaves the node.** Most of it is in [ADR 0011](0011-measuring-peers.md)'s private record already, which today changes nothing. This would be that record's first use, and ADR 0011 would say so. Only the variation is new.
+
+### Part 2: an overlooked node introduces itself again
+
+**6. Who counts me?** Kim's node can tell for many of its peers, without a new message. Not for all, so each peer is in one of three states. The latest clear sign decides, and it holds for 3 days.
+
+| State | What puts Bob in it |
+| --- | --- |
+| **Counts her** | His node does something it does only with peers on its own list. It named someone when she asked for referrals, asked her for referrals, announced a file to her, asked her about a new post's file, or introduced itself to her |
+| **Doesn't count her, confirmed** | He took her introduction or put it off, which he does only for a node that isn't on his list. Or he gave two empty answers in a row to her asks for referrals, at least 4 hours apart, and hasn't introduced himself to her in the last 3 days |
+| **Uncertain** | Everything else |
+
+**What stays uncertain, and why:**
+- **One empty answer.** Bob may have met her an hour ago and not have tried her yet.
+- **Empty answers from a Bob who introduced himself to her lately.** A node with only Kim on its list has nobody else to name, so it answers empty though it does count her. In a small community that is ordinary. Such a node introduces itself and asks for referrals, which is how she knows.
+- **"Known",** in answer to her introduction. He says it of a node on his list and of one he has only heard of.
+- **A failed or busy ask, or none yet.**
+- **Silence.** That Bob announced, asked or sent nothing is never a sign. In a quiet community there is nothing to announce.
+- **A sign older than 3 days.** With nothing new, two nodes ask each other for referrals only about once a day, at the daily check. With a limit of 24 hours, a quiet community's signs would lapse just before they are renewed.
+
+**7. Short of nodes that count it, not only without any.** Uncertain peers are left out on both sides: they are never counted as against her.
+- **Judged only on enough clear signs:** from at least half of her peers and never fewer than 3. Clear signs from 8 are always enough.
+- **Short** while fewer than 8 count her, and also fewer than a quarter of those with a clear sign, rounded up and at least 2.
+
+| Kim's peers | Clear signs needed | Example |
+| --- | --- | --- |
+| **Up to 3,** a community of 2 to 4 | – | Part 2 does nothing. Today's rule applies: under 4 usable peers, a node introduces itself |
+| **4 to 15,** a small community | 3 to 8 | Of 6 peers, 5 confirmed not to count her and 1 that does: short. Of 6 peers, 1 that does and 5 uncertain: not judged |
+| **16 to 64** | 8 | 1 of 20 counts her: short. 21 of 64 count her: not short |
+
+So partial isolation is seen too. In the saved runs at 250, on their first day, 32 to 46% of a well-connected node's asks were answered with referrals, and 6 to 9% of an overlooked one's: 1 or 2 of its 20 peers. A quiet community takes two or three days to tell. That is slow, and little is missed meanwhile.
+
+**8. Bounded tries, with growing waits.** While short:
+- It introduces itself to up to 4 peers confirmed not to count it, at random, not those of the last time if it has others. The first time, the contact it joined through is one of them, unless he is known to count it. An uncertain peer gets no introduction for being uncertain, only the ordinary asks for referrals.
+- It waits 1 hour, then 2, 4, 8, and then 12 hours each time, each wait varied by a fifth either way. It doesn't give up: a node is always on, and an introduction every few hours costs little.
+- It sends at most 12 a community a UTC day and 64 on the node. Today's limits for one peer stay: an hour apart, 7 a day, and none for a day after one was taken or known.
+- It stops once it is no longer short. The waits start from 1 hour again only after a whole day without being short.
+
+Today's rule stays beside it: with fewer than 4 usable peers of its own, a node introduces itself as it does now.
+
+**What it can't see:** a group of nodes that all count each other and that nobody outside counts. Each would find itself well counted. In the two runs of step 1's comparison at 250, everyone was in one group at every day's end, so it hasn't been observed. Open places and stage 9's doors are what would join such a group to the rest.
+
+**9. What Bob does with one.** He takes at most 8 introductions a community a day, as now. The last 4 are only for nodes that had no place on his list in the last 7 days. So a few nodes that keep coming back can't use up the way in. He remembers whom he let go for those 7 days, at most 256 a community. An introduction is still only a lead: Kim's node must serve his a checked record to get an open place.
+
+### Part 3: what it must not do
+
+**10. Newcomers aren't shut out for good.** Four things together:
+- the open places, at least 16, each held for a day;
+- the 2 kept places that change hands each day, drawn at random among those that qualify;
+- **referrals:** of the 8 peers Bob names each day, up to 4 come from his open places, so new names travel and not only well-known ones;
+- part 2.
+
+**11. No place earns membership.** Credit stays what [ADR 0048](0048-community-standing-and-sponsorship.md#51-community-work) says: something asked for, lacked and checked. None of these is credited work, or writes to that record:
+- sending or taking an introduction or a referral;
+- serving a record the other node already holds, the founding record included;
+- answering "nothing new";
+- being given a place, keeping it or renewing it;
+- any quality figure.
+
+The other way round, standing gives no place. Kim's node doesn't look at whether Bob is a member. A place gives a chance to be asked, and chances matter, so the validation measures how credit spreads.
+
+**12. Work doesn't gather on established nodes.**
+- One useful day counts the same whether Bob sent one record or fifty files, so sending most earns no place.
+- Quality never picks a source. Among holders known equally well, a file's source stays random.
+- Announcements stay as they are: 8 peers at random of the 64, so about 2 of them hold open places.
+- One pull in three still goes to one of at most 4 working partners, as today. Upload limits, busy answers and the authors' nodes being asked last don't change either.
+- If the validation shows more of the upload on fewer nodes, the amendment has failed that mark. Nothing is tuned to pass it.
+
+### Harm and attacker effort
+
+| What Mallory tries | Today | With this amendment |
+| --- | --- | --- |
+| **Fill Kim's list** with her own nodes, to delay what Kim hears. She can't forge a record | Possible within a day, with enough nodes that serve real records, since every stranger displaces a peer | Only places that no proven peer holds: 16 once Kim's list has settled. For more, her nodes must be useful, and win a draw for 2 places a day |
+| **Get to a newcomer first,** with many nodes, while its list is empty | Possible, and undone within hours by the turnover | Slower to undo, if her nodes also send new records and so earn kept places. Open places, the daily changes and the contact Kim joined through still bring others |
+| **Hold kept places and send nothing new** | Doesn't arise | After 7 days without anything new while others sent some, her nodes are the first to go, one a day |
+| **Use up the introductions,** so newcomers can't get in | 8 endpoints can take a node's 8 every day | About 32 endpoints, as the last 4 a day are for nodes not seen in 7 days. Still cheap: it slows her and doesn't stop her. Stage 9's administrators' doors are the stronger answer |
+| **Pretend to count Kim,** so that she doesn't introduce herself | Nobody introduces itself again anyway | Possible, if a quarter of the peers Kim has clear signs from are Mallory's, or 8 of them. It gains her a Kim that fewer nodes ask, and nothing false. Others may still come to list Kim through referrals |
+| **Look good and then stop** | A new stranger every few hours anyway | She keeps her place for 3 days after her last answer. Kim has up to 63 others |
+
+**What others learn:** nothing new. No message changes. More introductions tell a few more nodes, by media endpoint, that Kim's node carries the community, which a subscriber accepts by taking part.
+
+### What doesn't change
+
+- The wire: no new message, field or answer.
+- The bounds: 64 peers a community and 4,096 on the node, 32 potential, 8 introductions taken a day, 8 referrals, 256 tries. Past the node's 4,096, an open place goes first.
+- What a node announces, fetches, serves and credits.
+- One-way service. Bob needn't count Kim to serve her, and is never asked to.
+- Communities of up to 65 subscribers, but for part 2 if a node there is overlooked. With up to 4 subscribers, nothing at all.
+
+### Not chosen
+
+- **Ranking peers by a score** of speed and work. It would favour whoever is nearest or has the best line, and gather work on them.
+- **Longer lists.** With 256 places, turnover would vanish at 250 and return in a larger community. It also names more of the community's endpoints to each node. It may still be worth measuring by itself one day.
+- **Letting a random peer go,** instead of the oldest. It stops punishing quiet peers but keeps the turnover, and with it the overlooked nodes.
+- **Telling a peer that it was let go,** or asking "do you count me?". A new message for what an empty answer says already.
+- **Step 1 of newcomer-assisted distribution** (#590). It relies on knowing who listens, which today goes stale in hours. If lists hold still, it can be looked at again on its own merits.
+
+### Validation
+
+**Not authorized yet.** It comes after stage 5.6's remaining validation and the processor upgrade, and needs the maintainer's separate authorization.
+
+**First, node tests,** which need no simulation:
+- A peer that answers "nothing new" 100 times keeps its place, and a stranger repeating the founding record doesn't take it.
+- An open place lasts its day. A qualifying peer moves to a kept one, by a draw and not by bytes sent.
+- Kept places change hands: 2 a day, none under 4 days, and bad data at once.
+- In a quiet community nobody is let go for having nothing new.
+- 100 strangers with valid founding records never take the place of a peer that has proved itself.
+- A slow peer above the floor is treated as a fast one. One below it loses only a draw, and is never excluded.
+- **Slow nodes over months:** the list's rules alone, for 60 days, with 250 names that all answer and are all useful. With a fifth of them slow, and again with one in twenty, slow nodes hold at least 70% of an even share of the places. This tests a rule, with no nodes and no network.
+- **Who counts her:** each state from each sign. One empty answer, "known", a failed ask, a busy one and silence leave a peer uncertain. A Bob whose only peer is Kim is never confirmed as not counting her.
+- **Small communities,** of 2, 3, 5 and 10 nodes that all list each other: nobody is ever short. Take one node off the others' lists in the 5 and the 10, and it finds out and gets back in.
+- **A quiet community,** 10 nodes and nothing posted for 14 days: nobody is ever short, and no introduction is sent that isn't sent today.
+- A node that 1 of 20 peers counts introduces itself. One that 21 of 64 count doesn't. The waits grow, stay within the day's 12, and start over only after a day without being short.
+- 8 returning nodes can't take a day's last 4 introductions.
+- 40 days of introductions, referrals, repeated records and kept places credit no day.
+- The quality figures hold no address, relay or region, and no message or backup carries them.
+
+**Then one comparison of four variants,** so that each part's effect can be told apart:
+
+| Run | Kept places (part 1, with item 10's referrals) | Introducing again (part 2) |
+| --- | --- | --- |
+| **A,** today | – | – |
+| **B,** retention alone | Yes | – |
+| **C,** reintroduction alone | – | Yes |
+| **D,** both | Yes | Yes |
+
+- **The world:** 250 subscribers for 8 days, the cleanup's validation's otherwise: seed 7, uploads capped at 20 Mbit/s, files of 4 MiB. Two additions:
+  - 25 of the subscribers join on day 3, when the lists are long full. Joining an established community is what newcomers do, and the saved runs don't show it.
+  - 50 of the nodes have a slower line, 5 Mbit/s with 150 ms more delay. None is an author or a late joiner, and they are the same 50 in every variant. They stay online throughout like the rest, so all 50 are reliable, and none is left out of a count afterwards. With equal lines, quality would have nothing to tell apart.
+- **Two steps.** First the four variants at 250, on seed 7. The simplest one that meets every mark and the requirement for slow nodes is chosen, by the order under [how it's read](#how-its-read). Then the chosen variant, with A beside it, at 100 subscribers and on a second seed at 250. The second seed matters, since the share of overlooked nodes varied from 23 to 48% between saved runs. If no variant qualifies, there is no second step, and the results go to the maintainer.
+- **What must be added to the harness:** who is on whose list at each day's end (today only at the run's end), how long each peer stays and in which kind of place, the late joiners, the slower lines and those nodes' figures apart, each peer's state (item 6) beside the real lists, and a check of every credited day, as stage 5.6's harness makes.
+- **How long:** 4 runs in each step, about 33 hours in all by the old desktop's times with two at once. The first pair after the upgrade gives a better figure.
+- **Not shown by it:** 1,000 subscribers, which is for a milestone run; communities whose nodes are often away; small and quiet communities, which the node tests cover; and kept places changing hands over weeks, as 8 days show only a few days of it.
+
+**What's measured, and the marks,** fixed before anything runs. B, C and D are each judged by the same ones, and A runs beside them. The third column is what the two saved runs of today's rules in this world showed at 250. They lasted 5 days, without the two additions.
+
+| | Mark at 250 | The two saved runs |
+| --- | --- | --- |
+| **Peer-list stability** | At most 20 peers taken in from outside, a node a day, over the last two days | 117 and 122 |
+| **Newcomer inclusion** | At most 10% of the subscribers on 5 lists or fewer at the end | 41 and 42% |
+| | At least 22 of the 25 late joiners on more than 5 lists 48 hours after joining | Not measured |
+| | Every newcomer with 3 peers within a day, as now | Met |
+| **Membership** | Members at hour 120, of those who joined on day 0: at least 15 points above A | 48 and 52% |
+| | No day credited without work asked for, lacked and checked | Not checked day by day |
+| **Author's upload** | Alice's share of file bytes no higher than A's. The founder's mark, 10%, is reported as it reads | 18 to 19% |
+| **Distribution speed** | Minutes for a post to reach 95%, median and 90th percentile: at most 6 more than A | 36 and 36 |
+| **Overhead** | Connections and failed asks, a subscriber a day: at most 5% over A | 1,930 to 1,980, and 52 to 53 |
+| **Concentration** | Upload sent by the busiest tenth, authors apart: at most 2 points above A | 23 to 26% |
+
+#### Slower, reliable nodes: a requirement for acceptance
+
+Set on 2026-12-21, before anything is built or run, as the maintainer asked. **A variant that misses it isn't chosen, however well it does elsewhere.** It protects the 50 nodes on slow lines from ending up materially worse off, in membership or in taking part.
+
+Three figures, each a share of the 50:
+
+| | What it says |
+| --- | --- |
+| **Membership** | Members at hour 120 |
+| **Being included** | On more than 5 lists at the end |
+| **Taking part** | Credited with work on at least 3 days |
+
+For each of the three, both must hold:
+1. **Not worse than today:** no lower than the same 50 nodes in A.
+2. **Not left behind:** the rest of the nodes, authors and late joiners apart, lead them by at most 10 points more than they do in A. That is 5 of the 50 nodes.
+
+- **It must have been tested.** If fewer than half of the 50 were ever found slow by a peer, the requirement is inconclusive for B and D, which use quality, and an inconclusive one doesn't count as met. That the slow line does fall below the floor is checked on a few nodes before the comparison starts, and the line made slower then if it doesn't.
+- **Beyond 8 days** the comparison can't show it. The 60-day node test above is part of the requirement.
+- **On the second seed** both hold as at 250. **At 100** there are 20 slow nodes, so one is 5 points: a figure up to 2 nodes below A's isn't read as worse, and the second rule's gap is reported and not judged.
+
+**Reported beside the marks, not marked:**
+- announcements dropped, and asks for referrals answered empty;
+- pairs of nodes that count each other, and pairs that work together on 3 days;
+- how credit spreads: the share of 3-day pairs held by the busiest tenth;
+- when the late joiners become members, and how many places the slow nodes hold, kept and open, against an even share;
+- how many of the files come from open places and from kept ones;
+- introductions sent, taken and turned away;
+- how often Kim's node was wrong about who counts her, against the real lists, and how many of her peers were uncertain.
+
+#### How it's read
+
+- **The parts' effects.** Retention's is B less A. Reintroduction's is C less A. What they do only together is D less A, less both of those.
+- **The simplest that qualifies is chosen,** in this order: C, which adds the fewest rules, then B, then D. If C or B alone meets every mark and the requirement for slow nodes, the other part isn't merged. The order is fixed now, so that nobody chooses by the results.
+- **What's expected,** so it can be wrong: B steadies the lists and leaves overlooked nodes out, perhaps more of them. C brings nodes in that are pushed out again within hours, for more introductions. Only D meets the marks for newcomers and membership.
+- **Chance.** Six saved runs of seed 7 at 250, on today's build and close relatives of it, differ by up to 7 points in overlooked nodes. The four that recorded members differ by 4. A difference within that isn't read as an effect.
+- **In the second step,** the chosen variant is judged on the second seed by the same marks. At 100 it must be no worse than A on any row. If it misses, that is reported, and what follows is the maintainer's to decide. The next variant isn't tried automatically.
+- **A missed mark is reported as missed.** No number here is tuned to pass on the same seeds.
+
+### The maintainer's approval (2026-12-21)
+
+The maintainer approved the five choices as they were proposed: **the sizes** (48 kept and 16 open, a day in an open place, 2 kept places a day changing hands), **quality as a floor** deciding at most one departure a day, **when a node counts as overlooked,** **the last 4 of the day's 8 introductions** for nodes not seen in 7 days, and **the comparison.** Three clarifications came with it:
+
+| What they asked for | Where |
+| --- | --- |
+| A requirement, set beforehand, that protects slower but otherwise reliable nodes from materially worse membership and participation | [Slower, reliable nodes](#slower-reliable-nodes-a-requirement-for-acceptance), and the 60-day node test |
+| Confirmed one-way relationships told apart from uncertain ones, and a detection that works in small and quiet communities | Items 6 to 8, and the node tests for both |
+| The simplest variant that succeeds in the first comparison goes on to 100 subscribers and the second seed, not D by default | The two steps, and [how it's read](#how-its-read) |
+
+**Changed while making them,** after checking the draft against the code:
+- **Three signs were misread.** "Known" doesn't show that Bob counts Kim, an empty answer doesn't always show that he doesn't, and a limit of 24 hours was too short for a quiet community.
+- **Being slow only tips a draw.** The draft let a slow peer go first, once a day, which would have failed the first clarification within weeks (item 5). It is still at most one departure a day.
+- **The order C, B, D** says beforehand which variant is the simplest.
+
+### Order of work
+
+1. Stage 5.6's remaining validation, after the processor upgrade.
+2. Part 1 and its node tests, in one PR. Part 2 and its node tests, in another. Each behind a setting for tests only, so the four variants are one binary. **Neither merges before measured results support it.**
+3. The harness's additions.
+4. The comparison, on the maintainer's separate authorization.
+5. The results, the maintainer's decision, and only then a merge of what qualified. The settings go with it, and [Doc 43](../43-p12-community-distribution-as-built.md) and 4.2 change that day, not before.
 
 ## Amendment (2026-12-18): a file is picked only when its fetch would have a source
 
