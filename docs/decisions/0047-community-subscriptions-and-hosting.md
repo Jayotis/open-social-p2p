@@ -148,7 +148,7 @@ Beside reliability, usefulness and quality, Kim's node notes a fourth fact about
 A node that has unsubscribed, one that is paused, by its owner or by the node for room, and one that never subscribed all answer alike: the answer ends, and the founding record isn't in it. A node with an active subscription always serves its founding record. So Kim's node can't tell why Bob isn't carrying, and isn't meant to: his node says nothing about its owner's choices that it doesn't say today.
 
 **2. What follows at once.** From the first sign, Bob is *not carrying*. Until he serves the founding record again:
-- he is picked for no pull, asked for no referral and no file, told no announcement, and sent no introduction;
+- he is picked for no pull, asked for no referral and no file, told no announcement, and sent no introduction. One exception: an author's node is still asked for the files of her own posts, last as always ([as built](#as-built-where-items-1-to-7-left-room), 1);
 - he is named in no referral;
 - under the amendment of 2026-12-21 he holds no kept place, and is the first to make room when a peer waits for a place.
 
@@ -247,6 +247,19 @@ So there are two defects. One is new with items 1 to 7: nothing tells a peer tha
 - **Rule d stays, and that amendment needs it.** Without it, a reintroduction to a peer that has the node noted as not carrying is answered "known" and changes nothing.
 - **Rules a and b stay.** They are about the node's own list, which no way back replaces.
 - **With rule a, an ordinary pause never needs an anchor.** Anchors stay for a node whose peers are really gone.
+
+#### As built, where items 1 to 7 left room
+
+Six readings made while building part 2 ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)), each checked against the rest of this record on 2026-12-22. They are part of the rule now, so the text and the code agree.
+
+| | The reading | What it rests on |
+| --- | --- | --- |
+| **1** | **An author's node is still asked for the files of her own posts** while it isn't carrying the community, last as always. Item 2's "asked for no file" is about Bob as a peer of the community | An author's node serves her posts' files as her own, whether or not it carries the community, and may hold the only copy. It is asked last ([the amendment of 2026-12-13](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner)), and an active author's originals mustn't be lost. The maintainer found the exception justified (2026-12-22) |
+| **2** | **If the owner adds Bob as a contact while he is noted,** he is asked at the next round, and his three rechecks start over | The owner's contact is tried first ([a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in)). Starting over means her act never makes him leave sooner. The 14 days still bound it. It differs from rule d on purpose: there the peer speaks for itself, and its count is kept |
+| **3** | **Rechecks go after the leads due,** in a round's third place, and aren't among the node's 256 tries a day | Item 3 puts a recheck "in a round's place for a lead". Leads first, so a recheck never delays a newcomer. The 256 bound tries of nodes that have served nothing. A recheck has its own bounds: 3 attempts a peer a UTC day, among at most 64 peers, in the one place a round has for a lead |
+| **4** | **"A day" and "that day" are the UTC day** | As for every count by the day in [4.2](#42-community-peers-and-partners): tries, referrals and introductions |
+| **5** | **"First to make room" holds for today's full list,** not only under the amendment of 2026-12-21 | Today a full list lets go the peer longest without a checked record. A peer that isn't carrying the community goes before any that is |
+| **6** | **Two things are unchanged for a peer not carrying.** Its endpoint can still be asked whose work a record was. And it can still be among the nodes a public withdrawal is pushed to | The first keeps credit as ADR 0048 has it: the question is about work done before, and isn't a pull. The second costs little: a withdrawal goes to up to 16 nodes until 3 hold it, with bounded retries. Preferring peers that carry the community would save a few asks, and is left as a small change for later |
 
 ### Part 3: subscribing through several contacts
 
