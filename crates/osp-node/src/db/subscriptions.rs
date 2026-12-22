@@ -176,8 +176,11 @@ impl Db {
     /// Makes the subscription to `community` active: a new one, for a
     /// community whose founding record is already here, or one checking.
     /// True if it became active now, so its declaration is to be signed.
-    /// One that was paused for room and lost its founding record is back
-    /// from its pause now (`back_from_pause`).
+    /// One that was paused for room and lost its founding record has been
+    /// back from its pause since its check began (`back_from_pause`), and
+    /// is back for its peers from now: each is asked for the founding
+    /// record first, and the day it introduces itself in begins. Only such
+    /// a one is checking with a resume noted.
     pub(crate) fn activate_subscription(&self, community: &CommunityId, now: i64) -> Result<bool> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -190,7 +193,11 @@ impl Db {
             params![c, now],
         )?;
         if changed > 0 {
-            back_from_pause(&tx, &c, false, now)?;
+            tx.execute(
+                "UPDATE community_subscriptions SET resumed_ms = ?2
+                 WHERE community = ?1 AND resumed_ms IS NOT NULL",
+                params![c, now],
+            )?;
         }
         tx.commit()?;
         Ok(changed > 0)
@@ -207,9 +214,11 @@ impl Db {
 
     /// Moves the subscription from `from` to `to` at `now`. False if
     /// there's none in `from`. One that leaves Active is paused from `now`;
-    /// one that becomes Active again is back from its pause
-    /// (`back_from_pause`). Through Checking, for a founding record that
-    /// went with a pause for room, the pause lasts until it's active.
+    /// one that leaves Paused is back from its pause (`back_from_pause`),
+    /// whether it's active at once or checked first, for a founding record
+    /// that went with a pause for room: from the check on the node asks
+    /// its peers again, so their quiet days count again. A check that never
+    /// ends mustn't keep peers that never answer.
     pub(crate) fn move_subscription(
         &self,
         community: &CommunityId,
@@ -230,15 +239,16 @@ impl Db {
                 params![c, now],
             )?;
         }
-        if moved && to == SubscriptionState::Active {
-            back_from_pause(&tx, &c, from == SubscriptionState::Paused, now)?;
+        if moved && from == SubscriptionState::Paused {
+            back_from_pause(&tx, &c, now)?;
         }
         tx.commit()?;
         Ok(moved)
     }
 
-    /// When the subscription to `community` last became active again after
-    /// a pause, the owner's or the node's for room, if it ever did.
+    /// When the subscription to `community` last came back from a pause,
+    /// the owner's or the node's for room, if it ever did: when it became
+    /// active again, or while it's still checked, when the check began.
     pub(crate) fn resumed_ms(&self, community: &CommunityId) -> Result<Option<i64>> {
         Ok(self
             .conn()
@@ -358,31 +368,22 @@ impl Db {
     }
 }
 
-/// `community`'s subscription is active again at `now`, after a pause if it
-/// has a pause time or `paused` says so (ADR 0047, amended 2026-12-22, part
-/// 2, item 8). Nothing otherwise: a new subscription was never away.
+/// `community`'s subscription leaves its pause at `now` (ADR 0047, amended
+/// 2026-12-22, part 2, item 8).
 ///
 /// While it was paused its node asked nobody, so no peer could serve it a
 /// checked record. The days of the pause don't count against its peers:
 /// each one's last checked record is moved on by the pause's length, so the
-/// 14 days it stays reachable run only while the subscription is active.
-/// None is moved up to the resume itself, so each is asked for the founding
-/// record first (`needs_check`): the node learns who still carries the
-/// community, and whoever does hears that this node carries it again.
-pub(super) fn back_from_pause(
-    tx: &rusqlite::Transaction,
-    community: &str,
-    paused: bool,
-    now: i64,
-) -> Result<()> {
+/// 14 days it stays reachable run only while the node asks. None is moved
+/// up to the resume itself, so each is asked for the founding record first
+/// (`needs_check`): the node learns who still carries the community, and
+/// whoever does hears that this node carries it again.
+pub(super) fn back_from_pause(tx: &rusqlite::Transaction, community: &str, now: i64) -> Result<()> {
     let since: Option<i64> = tx.query_row(
         "SELECT paused_ms FROM community_subscriptions WHERE community = ?1",
         params![community],
         |r| r.get(0),
     )?;
-    if since.is_none() && !paused {
-        return Ok(());
-    }
     // One paused before pause times were kept: its peers went on ageing.
     let away = since.map_or(0, |at| (now - at).max(0));
     tx.execute(

@@ -2346,10 +2346,11 @@ mod tests {
         assert_eq!(db.forget_quiet_peers(back + 14 * DAY_MS - 2).unwrap(), 0);
         assert_eq!(db.forget_quiet_peers(back + 14 * DAY_MS - 1).unwrap(), 1);
 
-        // A pause for room that takes the founding record ends when the
-        // record is back, through a check: its days don't count either, and
-        // a second pass over a paused subscription doesn't start it again.
-        // Erin served at `back`, and has a day left when it begins.
+        // A pause for room that takes the founding record ends when its
+        // check begins: the node asks its peers again from then. Its days
+        // don't count either, and a second pass over a paused subscription
+        // doesn't start it again. Erin served at `back`, and has a day left
+        // when it begins.
         let room = back + 13 * DAY_MS;
         db.pause_for_room(&gardeners, false, 1, room).unwrap();
         db.pause_for_room(&gardeners, false, 1, room + 5 * DAY_MS)
@@ -2360,16 +2361,56 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(db.forget_quiet_peers(again).unwrap(), 0);
-        assert_eq!(db.resumed_ms(&gardeners).unwrap(), Some(back));
-        assert!(db.activate_subscription(&gardeners, again + 1).unwrap());
-        assert_eq!(db.resumed_ms(&gardeners).unwrap(), Some(again + 1));
-        assert_eq!(db.reachable_peers(&gardeners).unwrap(), [erin]);
-        assert_eq!(
-            db.forget_quiet_peers(again + DAY_MS).unwrap(),
-            0,
-            "the pause lasted until it was active"
+        assert_eq!(db.resumed_ms(&gardeners).unwrap(), Some(again));
+        // An hour on the record has come. It's back for its peers from
+        // then: the day it introduces itself in begins, and Erin is asked
+        // for the founding record first.
+        assert!(
+            db.activate_subscription(&gardeners, again + HOUR_MS)
+                .unwrap()
         );
-        assert_eq!(db.forget_quiet_peers(again + 1 + DAY_MS).unwrap(), 1);
+        assert_eq!(db.resumed_ms(&gardeners).unwrap(), Some(again + HOUR_MS));
+        assert_eq!(db.reachable_peers(&gardeners).unwrap(), [erin]);
+        assert!(db.needs_check(&gardeners, &erin, again + HOUR_MS).unwrap());
+        // Her day ran from the check's start, not from the record's coming.
+        assert_eq!(db.forget_quiet_peers(again + DAY_MS - 1).unwrap(), 0);
+        assert_eq!(db.forget_quiet_peers(again + DAY_MS).unwrap(), 1);
+    }
+
+    /// A check of the founding record after a pause for room may never end:
+    /// no peer serves it. The pause doesn't go on with it. From the check's
+    /// start the node asks its peers again, so one that stays quiet is let
+    /// go after the days it had left, and the check stops asking it.
+    #[test]
+    fn a_check_that_never_ends_lets_its_quiet_peers_go() {
+        use osp_proto::rpc::SubscriptionState::{Checking, Paused};
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let (bob, carol) = (node(1), node(2));
+        for (p, served) in [(bob, T0), (carol, T0 + 10 * DAY_MS)] {
+            db.add_contact(&gardeners, &p, T0).unwrap();
+            db.note_served(&gardeners, &p, served).unwrap();
+        }
+        // Paused for room on day 12: Bob has 2 days left, Carol 12.
+        let room = T0 + 12 * DAY_MS;
+        db.pause_for_room(&gardeners, false, 1, room).unwrap();
+        // 40 days on its check begins, and nobody ever answers it.
+        let check = room + 40 * DAY_MS;
+        assert_eq!(db.forget_quiet_peers(check).unwrap(), 0);
+        assert!(
+            db.move_subscription(&gardeners, Paused, Checking, check)
+                .unwrap()
+        );
+        assert_eq!(db.forget_quiet_peers(check + 2 * DAY_MS - 1).unwrap(), 0);
+        assert_eq!(db.forget_quiet_peers(check + 2 * DAY_MS).unwrap(), 1);
+        assert_eq!(db.reachable_peers(&gardeners).unwrap(), [carol]);
+        assert_eq!(db.forget_quiet_peers(check + 12 * DAY_MS - 1).unwrap(), 0);
+        assert_eq!(db.forget_quiet_peers(check + 12 * DAY_MS).unwrap(), 1);
+        assert_eq!(
+            db.subscription_peers(Checking).unwrap(),
+            [],
+            "the check has nobody left to ask"
+        );
     }
 
     /// A new subscription was never away: nothing is noted as a resume,
