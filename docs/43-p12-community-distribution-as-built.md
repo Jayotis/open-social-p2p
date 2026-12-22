@@ -352,6 +352,30 @@ As of 2026-12-18. None of it changes what's described above. Three kinds, kept a
 - **Newcomers short of peers.** After the correction of 2026-12-16, every newcomer found its peers in the two runs at 250, and 994 of 1,000 did in the run at 1,000. 5 of the 6 short had an introduction taken. A node test shows one way that happens by the rules: the contact's first try fails ([Peers](#peers)). No defect was found, so by the maintainer's decision of 2026-12-17 it's an outstanding limitation. The run's own cause isn't established. A proposal that bears on it, not decided: [newcomer-assisted distribution](#proposed-newcomer-assisted-distribution-2026-12-20-not-decided).
 - **Decided on the run at 1,000** ([the maintainer, 2026-12-17](testing/p12-hosting.md#the-maintainers-decisions-2026-12-17)). The 2 late posts are a named exception, storage turnover, with no change to what's kept or let go. The first vouchers, 13 of 997, go into stage 5.6 and stage 6's review of participation, and with them the trial with 32 MiB files' membership results (the maintainer, 2026-12-18): who may become a member doesn't change. The correction for the founder's mark merged with the cleanup; its effect is read in the cleanup's validation, above.
 
+### A node held to an isolated contact (a peer discovery defect, 2026-12-22)
+
+**Recorded by the maintainer's decision of 2026-12-22 as an ordinary defect of peer discovery.** It is kept apart from [the 30-day absence defect](testing/resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part), which stays in the resilience record. It isn't fixed yet, and no design is chosen.
+
+**What it is.** A node that is online throughout can't recover when every node it knows is cut off from the rest. It learns new names in two ways: from its peers' referrals, and from peers that take its introduction and then try it. A peer with no peers of its own refers nobody. Today's rule sends introductions only to nodes it already knows, so it has nobody new to introduce itself to. Other nodes may go on pulling from it, but they pull from throwaway viewing endpoints ([Which endpoint does what](#which-endpoint-does-what)), so it can't tell who they are. Once its only contact is cut off, it stays as it is: it takes in only what that contact has and can't earn standing. It goes on serving whoever pulls from it.
+
+**Where it showed: three times in stage 5.6, by two routes.** Every node was online throughout, except the two cut off in part 8.
+
+- **A member coming back through a cut-off node** ([part 8, seed 701](testing/p12-standing.md#part-8-on-seed-701-members-back-through-a-cut-off-node)). The world picks a returning member's contact at random. Both members who came back drew one of the two nodes cut off by 30 days away: Philosophy-01 on day 75, through Philosophy-08, and Philosophy-02 on day 100, through Philosophy-09. To the run's end, each member's node pulled only from its contact. Philosophy-01's own node showed Philosophy-01 lapsed for 45 days while 14 other nodes showed a member. 15 nodes, its contact among them, pulled from it 687 times, and every record they asked for came. On seeds 501 and 601 the contacts were nodes in ordinary use, and the same return worked.
+- **A newcomer whose contact never serves it** ([part 7's circle worlds](testing/p12-standing.md#batch-1-results-2026-12-20), every seed). The world picks a newcomer's contact at random from every node subscribed. Every ordinary newcomer that drew a circle node, which serves only the circle, never earned standing: 3 on seed 501, 3 on seed 601 and 2 on seed 701, the same in both circle worlds of a seed. Each asked its contact, got nothing, and knew no other node.
+- **Harm and effort.** A newcomer or returning member who meets the community through one broken, cut-off or hostile node stays outside it for as long as it runs. They see their own standing lapse, and can't do the work that earns it. Keeping someone out this way takes one node that is their contact and serves them nothing. Mallory can't forge anything this way. She can only shut the person out, and only if she is the one contact they have.
+
+**Related findings.**
+- [A newcomer whose first try failed](testing/p12-hosting.md#a-newcomer-whose-first-try-failed-2026-12-17): an outstanding limitation ([Peers](#peers)), with about 36 hours to its first referrals.
+- [The six newcomers short of peers at 1,000](testing/p12-hosting.md#stage-46-accepted-2026-12-18): stage 4.6's third exception. Two of them were still nobody's peer 76 hours on, and the cause isn't established.
+- [Peer turnover](testing/p12-hosting.md#newcomers-let-in-pushed-out-and-no-way-back): at 250 subscribers, nodes on almost nobody's list, of which 3 of 505 became members.
+
+**The peer-retention amendment** ([ADR 0047, 2026-12-21](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in)) is approved as a design and isn't in force. It wouldn't close this case as it stands:
+- Its way back in introduces a node again to the peers it knows, its contact first. A node whose only known peer is cut off still has nobody new to reach.
+- Its open places fill from introductions and referrals, which such a node never receives.
+- It names a cut-off group as what it can't see.
+
+The fix is to be designed with that amendment, and is handed to review with it, including what viewing endpoints may and mustn't reveal. Nothing is built yet. The [community doors of stage 9](#settled-for-later-stages) are a later way in.
+
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
 Recorded at the maintainer's request, beside the founder's mark and newcomers short of peers (above).
