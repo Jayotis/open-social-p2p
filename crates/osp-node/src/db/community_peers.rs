@@ -2199,6 +2199,23 @@ mod tests {
             db.add_introduction(&gardeners, &bob, at + HOUR_MS).unwrap(),
             Referral::Excluded
         );
+        // So that UTC day brought 4 requests at most: three rechecks, and
+        // one try as a lead. The next has one: he's taken once more, as a
+        // lead within the day's 8, and dropped at his answer.
+        let tomorrow = (day_of(sign) + 1) * DAY_MS;
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, tomorrow).unwrap(),
+            Referral::Taken
+        );
+        assert_eq!(
+            db.note_not_carrying(&gardeners, &bob, tomorrow).unwrap(),
+            Some(Sign::Lead)
+        );
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, tomorrow + HOUR_MS)
+                .unwrap(),
+            Referral::Excluded
+        );
     }
 
     /// However often Bob introduces himself, he's asked 3 times in a UTC
