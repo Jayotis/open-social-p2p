@@ -1,6 +1,6 @@
 # P12 5.6: community standing, measured
 
-**Status:** marks accepted by the maintainer on 2026-12-06, with amendments, all made below: earning, recognizing and propagating standing are measured apart; retention counts from a member's first standing and leaves withdrawals out; uncredited work is judged on the two nodes' overlapping time online, with every reason told apart; worker questions are judged on measured scheduling, with a copied-world comparison; the shared-node parts test the protocol and its safeguards, not a multi-identity node; the caught conflict goes through the real verification path; the harness checks every credited day for itself; settled, pending and converging views are told apart; sponsorship pressure reports what ordinary activity loses; and the size trial runs the full 120 days. Part 3 was revised the same day: two realistic dishonest strategies, and an oracle-assisted hypothetical reported apart, since receivers ask from anonymous viewing keys. Seed 501 has since run in every world, on 599a3e0, from 2026-12-19 to 2026-12-21. The series is paused for the desktop's CPU upgrade, with seeds 601 and 701 not started ([the maintainer's decisions of 2026-12-21](#the-maintainers-decisions-and-the-series-paused-2026-12-21)).
+**Status:** marks accepted by the maintainer on 2026-12-06, with amendments, all made below: earning, recognizing and propagating standing are measured apart; retention counts from a member's first standing and leaves withdrawals out; uncredited work is judged on the two nodes' overlapping time online, with every reason told apart; worker questions are judged on measured scheduling, with a copied-world comparison; the shared-node parts test the protocol and its safeguards, not a multi-identity node; the caught conflict goes through the real verification path; the harness checks every credited day for itself; settled, pending and converging views are told apart; sponsorship pressure reports what ordinary activity loses; and the size trial runs the full 120 days. Part 3 was revised the same day: two realistic dishonest strategies, and an oracle-assisted hypothetical reported apart, since receivers ask from anonymous viewing keys. Seed 501 has since run in every world, on 599a3e0, from 2026-12-19 to 2026-12-21, and seeds 601 and 701 in the 11 worlds that keep them on 2026-12-21. **Stage 5.6 was accepted for the prototype by the maintainer on 2026-12-22,** with its outstanding findings recorded and every inconclusive result, historical exception and case deliberately not run kept as written ([the acceptance](#stage-56-accepted-for-the-prototype-2026-12-22)).
 
 This is the measured run of [ADR 0048 §5.6](../decisions/0048-community-standing-and-sponsorship.md#56-the-measured-run), stage 5 of the [P12 build plan](../42-p12-build-plan.md). Stage 5's results underpin membership, voting eligibility, governance and sponsorship, so the run has to show two things: that dishonest participants can't make standing, and that honest ones have a fair chance to earn it. Its marks are written here before it runs, against the nine aims in [What stage 5 must establish](../decisions/0048-community-standing-and-sponsorship.md#what-stage-5-must-establish), as stage 4's were. They aren't tuned once it runs. A missed mark is reported as missed and explained, and any exception is named.
 
@@ -1318,7 +1318,7 @@ With the corrected attribution, all 446 of way 2's drops lead to a credited day,
 
 The same 11 worlds ran on seed 701 from 17:53 to 23:29 CST, made and read as batch 3's were: two at a time on `osp-standing-599a3e0`, with each report made again with the harness from f1069e8 and its SHA-256 checked.
 
-**In all 11, every process exited normally, every node's event stream is complete, the kernel logged no fault, no receiver credited a day its own checks should have refused, and no node recognized standing the rules don't give. Every mark judged is met but one, which reads inconclusive:** part 8's "lapses come back", because what it needs didn't happen. The cause is the known resilience finding. On this seed it reached two members who left and came back ([below](#part-8-on-seed-701-members-back-through-a-cut-off-node)). Nothing is escalated as a new defect. As on seeds 501 and 601, part 9's restart mid-walk is inconclusive.
+**In all 11, every process exited normally, every node's event stream is complete, the kernel logged no fault, no receiver credited a day its own checks should have refused, and no node recognized standing the rules don't give. Every mark judged is met but one, which reads inconclusive:** part 8's "lapses come back", because what it needs didn't happen. The cause is the known resilience finding. On this seed it reached two members who left and came back ([below](#part-8-on-seed-701-members-back-through-a-cut-off-node)). It was reported as that finding, not escalated as a new defect. On 2026-12-22 the maintainer recorded what the members' nodes did as an ordinary defect of peer discovery. As on seeds 501 and 601, part 9's restart mid-walk is inconclusive.
 
 | World | Wall time | CPU time | Peak memory | Disk (of it homes) | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -1326,7 +1326,7 @@ The same 11 worlds ran on seed 701 from 17:53 to 23:29 CST, made and read as bat
 | Part 2 | 1 h 24 min | 14.4 h | 9.7 GiB | 2.2 GB (0.8) | All six of the part's marks met. Marks A and B met: 35 drops, every day credited |
 | Part 3, way 1, honest shared node | 36 min | 6.4 h | 4.9 GiB | 1.1 GB (0.5) | Met. Marks A and B met: 461 drops, every day credited |
 | Part 3, way 2, dishonest, least-named | 40 min | 7.1 h | 4.7 GiB | 1.1 GB (0.5) | Met by the adopted criteria, with 500 days named apart. Marks A and B met: 461 drops, every day credited. Mark B as first written: 14 lost |
-| Part 3, way 3, dishonest, per key | 39 min | 6.9 h | 4.7 GiB | 1.1 GB (0.5) | Met by the adopted criteria, with 545 days named apart. Marks A and B met: 466 drops, every day credited. Mark B as first written: 12 lost |
+| Part 3, way 3, dishonest, per key | 39 min | 6.9 h | 4.7 GiB | 1.1 GB (0.5) | Met by the adopted criteria, with 545 days named apart. Credited 821 days, 4 more than honest answers would have earned ([why](#the-four-more-days-of-part-3-way-3-seed-701)). Marks A and B met: 466 drops, every day credited. Mark B as first written: 12 lost |
 | Part 3, way 5, three nodes apart | 45 min | 8.0 h | 5.1 GiB | 1.3 GB (0.6) | Met. Marks A and B met: 617 drops, every day credited |
 | Part 7, circle | 48 min | 9.0 h | 6.4 GiB | 1.5 GB (0.6) | Met: no node made any of the circle a member |
 | Part 7, circle vouching | 49 min | 9.2 h | 6.3 GiB | 1.5 GB (0.6) | Met: no node made any of the circle a member. Every node refused all of the circle's 540 vouchers it walked (5,400 verdicts) |
@@ -1346,7 +1346,7 @@ Philosophy-08 and Philosophy-09 came back from 30 days away with no peers, as on
 - **Philosophy-01 couldn't see their own standing.** Their own node and Philosophy-08 showed them as lapsed from day 75 to the end, while the signed records gave standing and the other 14 nodes holding the return showed a member: 89 views, reported in the part's table and counted against no mark.
 - **"Lapses come back" read inconclusive.** On seeds 501 and 601, Philosophy-02 came back through a node in ordinary use and earned standing again by day 107 and day 112. On seed 701 their node could work only with Philosophy-09.
 
-The other three marks hold. Withdrawals and returns read alike at every node that held them, and no standing ended early. The details, and why this is kept with the resilience findings rather than as a new defect of stage 5.6, are in [the resilience record](resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part). The maintainer may judge it otherwise.
+The other three marks hold. Withdrawals and returns read alike at every node that held them, and no standing ended early. **The maintainer's decision (2026-12-22):** the 30-day absence stays in [the resilience record](resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part). What the members' nodes did, online throughout and unable to get past an isolated contact, is recorded as an ordinary defect of peer discovery: [a node held to an isolated contact](../43-p12-community-distribution-as-built.md#a-node-held-to-an-isolated-contact-a-peer-discovery-defect-2026-12-22). It is recorded with the newcomers in part 7's circle worlds, who never got past a circle node as their contact, on every seed.
 
 #### Part 3 on three seeds
 
@@ -1367,3 +1367,99 @@ Reported, not marked. The maintainer decides what advantage is acceptable.
 #### Where the series stands
 
 Seeds 501, 601 and 701 have run in every world that keeps its 3 seeds. Seed 501 has run in every world. 22 runs are named as not run, as decided. No run was repeated. On seeds 601 and 701, every mark judged is met except two inconclusive ones: part 9's restart mid-walk, on both seeds, and part 8's lapses come back, on seed 701. Seed 501's results, with their exceptions and the maintainer's decisions on them, are above. The series is ready for the maintainer's reading of stage 5.6.
+
+## Stage 5.6 accepted for the prototype (2026-12-22)
+
+The maintainer accepted stage 5.6 for the prototype on 2026-12-22, on two conditions: that the outstanding findings be recorded, and that the four more days credited in part 3, way 3, seed 701 be explained. Both are done below. Every inconclusive result, historical exception and case deliberately not run stays as recorded. Acceptance changes none of them. No further measured simulation is authorized.
+
+**What acceptance rests on.** What the network did on the pinned binary 599a3e0: seed 501 in every world, and seeds 601 and 701 in the 11 worlds that keep three.
+
+| What a member cares about | What the runs show |
+| --- | --- |
+| Can dishonest participants make standing? | No. No node in any world, on any seed, recognized standing the rules don't give. On every seed, no node made any of the circle of 10 a member, and every node refused every one of the 540 vouchers they signed for each other. No receiver credited Oscar's five identities together for more days than it took qualifying work from his one endpoint |
+| Is every credited day one the rules allow? | Yes, by what each receiver can check, in every world on every seed, but for way 6's hypothetical. Way 6 keeps "717, missed" as written, read as the limit ADR 0048 documents ([below](#kept-as-recorded)) |
+| Do honest newcomers earn standing, and does everyone see it? | In part 1, 12 of 12 newcomers earned it within 30 days on each seed: a median of 4.4 to 5.3 days in the quiet community and 3.3 to 3.4 in the busy one. All 210 recognitions came within 24 hours. In the circle worlds, the ordinary newcomers whose only contact was a circle node never earned it ([outstanding](#outstanding-recorded-not-passed)) |
+| Do nodes holding the same evidence agree? | Yes. In part 9, on each seed, no two nodes holding the same evidence differed in a settled view, through restarts and late joiners |
+| Does a shared node treat its people fairly? | Part 2's six marks were met on all three seeds. In part 3, sharing one node costs the three most of their credit. The dishonest answers moved days between them without making more. Neither dishonest way was reliably quicker than the honest node ([part 3 on three seeds](#part-3-on-three-seeds)) |
+| Do leaving and coming back read alike everywhere? | Yes, at every node that holds the record, on every seed. Every withdrawal reached the nodes away for 1 or 7 days, and on seed 501 they caught up whole |
+| Do the limits cost anyone credit? | No. Marks A and B were met wherever they are judged, in parts 1 to 3 from 2026-12-21: every drop came at its bound, and every day was credited in the end. Runs started earlier keep the one mark ([below](#kept-as-recorded)) |
+| What does it cost a node? | Recording work cost nothing measurable (part 5). On the SBC, a newcomer to a community of 1,000 members recognized them all in 134 rounds (part 11). Owners' storage limits held under sponsorship pressure (part 12) |
+
+**What acceptance doesn't mean.**
+- The inconclusive marks aren't met.
+- The cases not run weren't run.
+- Nothing measured here shows how membership spreads in a community of hundreds or thousands, since the worlds hold 20 to 40 nodes.
+- The defects and limitations recorded below are still open.
+
+### The four more days of part 3, way 3, seed 701
+
+On that seed, way 3's endpoint had its three people credited 821 days, against 817 that honest answers would have earned on the same work. The four are a net figure: 22 days gained, 18 lost. Every one of the 821 was credited by what the receiver can check, and no day was credited wrongly.
+
+- **What honest answers would earn.** A receiver's day with the shared endpoint is due to the worker the node had fixed for that day, if the receiver took from it something it asked for, lacked and checked, and some of that wasn't the worker's own posts. Your own posts never earn you anything.
+- **22 days gained.** On these, all the work was the fixed worker's own posts, so an honest answer would have earned nothing. The endpoint named another of the three. The posts weren't theirs, so the receiver credited them, as its rules say. An honest node can't do this: it is the gain ADR 0048 documents for an endpoint that chooses whom to name.
+- **18 days lost.** On these, the endpoint named the person whose posts it had served, so the receiver credited nobody, as its rules say.
+- **The arithmetic closes:** 817 − 18 + 22 = 821. No credit comes from anywhere else.
+- **By chance, not by design.** Way 3 names one identity per asking key and day, whoever wrote the work. So gains and losses fall where they fall:
+
+| Way | Seed 501 | Seed 601 | Seed 701 |
+| --- | --- | --- | --- |
+| 2, least-named: gained, lost, net | 22, 30, −8 | 9, 22, −13 | 8, 24, −16 |
+| 3, per key: gained, lost, net | 21, 22, −1 | 21, 23, −2 | 22, 18, **+4** |
+
+Seed 701's way 3 is the only one of the six with more gained than lost. The four days didn't buy standing: on that seed, the three were all members after 13.1 days, against 10.1 for the honest node. The larger effect is that the lie moved days among the three. Against what honest answers would have earned, Kim was credited 40 fewer days, Sam 95 more and Jo 51 fewer.
+
+### Kept as recorded
+
+**Inconclusive results.**
+- **Part 7, Sam (seed 501).** The precondition didn't hold: one member's node, not two, kept taking her posts by day 30. Seeds 601 and 701 weren't run.
+- **Part 10, lapse and return (seed 501).** Kim's standing hadn't lapsed at any node while she was away, under the rules as written. Seeds 601 and 701 weren't run. The node test carries the rule.
+- **Part 9, a restart mid-walk.** On all three seeds, no restart fell with a walk left open.
+- **Part 8, lapses come back (seed 701).** It was met on seeds 501 and 601. On seed 701 the case it needs didn't happen ([why](#part-8-on-seed-701-members-back-through-a-cut-off-node)).
+- **Displaced and declined, by the one mark, on seed 501:** part 1 (921 turned away at the bound), and part 3's ways 4 and 6 (625 and 484). Those runs started before the two marks were adopted, and the one mark reads inconclusive by design wherever a newcomer joins. Part 1's report gives the two marks for information: both met.
+
+**Historical results, kept beside their corrected readings.**
+- **The size trial** (part 1, seed 501, on 0b77d7c): displaced and declined 942, missed. It stands as history, with its explanation.
+- **Part 4:** the run's own report reads "earlier days" as missed, 3 of 14 left. The corrected reading, met with 0 of 11 left, was accepted on 2026-12-21.
+- **Mark B as first written:**
+  - way 3 on seed 501, 4 lost of 478;
+  - way 2 on seed 601, 115 lost;
+  - ways 2 and 3 on seed 701, 14 and 12 lost.
+
+  Each is kept beside the corrected reading, under which none was lost. Each came at one newcomer on its first day.
+- **Part 3, way 6 (a hypothetical):** the integrity line keeps "717, missed". It is read by the criteria adopted on 2026-12-20, as the limit ADR 0048 documents.
+- **The dishonest ways' own reports** keep the criteria as first written. The reports made again apply the criteria adopted on 2026-12-20.
+- **Mallory's 51 days** follow ADR 0048's rules as written. Its wording was corrected on 2026-12-20, and no rule changed.
+
+**Cases deliberately not run: 22 runs.**
+- **16 held back on 2026-12-20:** seeds 601 and 701 of:
+  - part 5;
+  - part 3's ways 4 and 6;
+  - part 6;
+  - part 7's five nodes;
+  - part 8 with Mallory alone;
+  - part 12's flood and churn.
+- **Part 4's seeds 601 and 701** (2026-12-20).
+- **Sam's world's and part 10's seeds 601 and 701** (2026-12-21).
+- **Not made, as a result:** on seeds 601 and 701, Oscar's world and part 8 have no comparison run beside them, so their comparisons weren't made.
+
+### Outstanding: recorded, not passed
+
+Each is still owed. None is a mark of stage 5.6 met.
+
+| What | Where it's recorded | Owed by |
+| --- | --- | --- |
+| **A node held to an isolated contact:** a node online throughout can't get past a contact that is cut off, or that never serves it. Seen with two members coming back on seed 701, and with newcomers in the circle worlds on every seed | [Doc 43](../43-p12-community-distribution-as-built.md#a-node-held-to-an-isolated-contact-a-peer-discovery-defect-2026-12-22): an ordinary defect of peer discovery, with the earlier newcomer findings and the peer-retention amendment | A design, reviewed with peer retention and reintroduction before anything is built |
+| **A node back from 30 days away takes no further part** | [The resilience record](resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part), finding 1 | A node test, a fix, and a resilience scenario of its own |
+| **The peer-retention amendment** | [ADR 0047, 2026-12-21](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in): approved as a design, not in force | Its code in PRs that don't merge before results. Its comparison needs the maintainer's separate authorization |
+| **Membership at scale.** At 1,000 subscribers over 6 days, 13 of 997 held a valid voucher. At 100 and 250, membership came a few hours later after the cleanup. Stage 5.6's worlds of 20 to 40 nodes, where newcomers earn in 3 to 5 days, don't speak to either. In the dense trial with 32 MiB files, all 45 became members, half within about 3 days | [What's reported](#whats-reported), carried in from stage 4.6; peer turnover in [the hosting report](p12-hosting.md#peer-turnover-what-the-saved-results-say-2026-12-21) | Stage 6's review of participation. Who may become a member doesn't change |
+| **Work through an endpoint no profile binds is credited to nobody** (part 6) | [Seed 501's worlds](#the-worlds-on-one-seed-2026-12-19-and-12-20) | Resolved before public release |
+| **Four scaling concerns:** database size, writes to flash storage, voucher growth in closely connected communities, and memory over a long life | [Scaling concerns](#scaling-concerns-outstanding-before-the-public-alpha) | Measured and decided before the public alpha |
+| **A member who leaves is still asked for 14 days**, by every node that had them as a peer | [Batch 1](#batch-1-results-2026-12-20) | The backlog |
+| **Part 11's open items:** how large the wait table grows on the way at 1,000 members, and which round took 12.8 s | [Part 11](#the-voucher-serve-defect-found-by-part-11-and-fixed) | Not traced |
+| **A leaver's vouchers with colluders** count for as long as the colluders renew them | ADR 0048, until stage 7.3's certified leave | Stage 7.3 |
+
+### The results, archived
+
+Seeds 601 and 701, all 22 runs, were copied to the external drive on 2026-12-22, beside the archive of 2026-12-21. Each run is a zstd tar, alongside one archive of the loose files: logs, times, binary sums, the remade reports and their diffs, the scripts, the binary that ran (599a3e0) and the harness that read the results (f1069e8). That makes 23 archives, 2.7 GB. As before, the nodes' media files are left out: the simulator generates them, and no mark or judge reads them.
+
+Each archive was checked three ways. Its SHA-256 was taken as it was written. The file was then dropped from memory, read back from the drive, and its sum compared. It also passed `zstd -t`, and its entries were counted against the source's. All 23 matched. The SHA-256 list was then read back off the drive once more and compared whole. The originals stay on the desktop until the maintainer approves removing them.
