@@ -1,6 +1,6 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, and decided the same day:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing. The maintainer answered its five choices and clarified how it's built and judged [there](#the-maintainers-answers-2026-12-13-second). **Amended 2026-12-15, as the maintainer decided:** [the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept), from the comparison at 100 subscribers. **Amended 2026-12-16, and accepted the same day:** [a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in), from the scaling series at 250 subscribers, with the corrections of the maintainer's review. Entry through popular contacts goes to stage 9's descriptors, the administrators' nodes ([there](#decided-a-popular-door-goes-to-stage-9)). **Amended 2026-12-17, and accepted the same day with five changes:** [holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened), from the questions on the last run at 1,000 subscribers. It merges with the cleanup, in the consolidation sequence. **Amended 2026-12-17, as the maintainer approved:** [a file imported to post is its owner's from the import](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import), a correction of a defect the fault runs showed. **Amended 2026-12-17, as the maintainer approved:** [a subscription the node paused for room resumes once room returns](#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns), a correction of a defect the fault runs showed. **Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18,** with six named exceptions and a list of what is still owed; every missed, deferred and inconclusive mark stays as written ([the acceptance](../testing/p12-hosting.md#stage-46-accepted-2026-12-18)). The cleanup followed it. **Amended 2026-12-21, approved as a design and not in force:** [peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in). **How stage 4 works today, in one place:** [Doc 43](../43-p12-community-distribution-as-built.md). Which parts of this record still hold is listed [next](#how-to-read-this-record).
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, and decided the same day:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing. The maintainer answered its five choices and clarified how it's built and judged [there](#the-maintainers-answers-2026-12-13-second). **Amended 2026-12-15, as the maintainer decided:** [the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept), from the comparison at 100 subscribers. **Amended 2026-12-16, and accepted the same day:** [a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in), from the scaling series at 250 subscribers, with the corrections of the maintainer's review. Entry through popular contacts goes to stage 9's descriptors, the administrators' nodes ([there](#decided-a-popular-door-goes-to-stage-9)). **Amended 2026-12-17, and accepted the same day with five changes:** [holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened), from the questions on the last run at 1,000 subscribers. It merges with the cleanup, in the consolidation sequence. **Amended 2026-12-17, as the maintainer approved:** [a file imported to post is its owner's from the import](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import), a correction of a defect the fault runs showed. **Amended 2026-12-17, as the maintainer approved:** [a subscription the node paused for room resumes once room returns](#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns), a correction of a defect the fault runs showed. **Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18,** with six named exceptions and a list of what is still owed; every missed, deferred and inconclusive mark stays as written ([the acceptance](../testing/p12-hosting.md#stage-46-accepted-2026-12-18)). The cleanup followed it. **Amended 2026-12-21, approved as a design and not in force:** [peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in). **Amended 2026-12-22, proposed and not in force:** [a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask). It revises the amendment of 2026-12-21 in six places, and its direction was approved by the maintainer the same day. **How stage 4 works today, in one place:** [Doc 43](../43-p12-community-distribution-as-built.md). Which parts of this record still hold is listed [next](#how-to-read-this-record).
 
 ## How to read this record
 
@@ -17,6 +17,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
+| [2026-12-22: a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) | Six corrections to the amendment of 2026-12-21. A peer that answers without the founding record is left alone and dropped after three more checks. A subscription is checked through several contacts. The owner's contacts last, and a node short of leads tries them and its partners of before. The owner is told when nothing can be done | **Proposed 2026-12-22, not in force.** Nothing of it is built. Its direction is approved; its text is for review |
 | [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Nothing of it is built. It takes effect only if its measured comparison supports it, and its numbers are starting values until then |
 | [2026-12-18: a file is picked only when its fetch would have a source](#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source) | What picks a round's files judges a new post's sources as its fetch does: only peers known to hold it and its authors' nodes count. No new wait | In force since the cleanup of 2026-12-18 |
 | [2026-12-17: holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened) | Before a file the owner opened goes to its authors' nodes, a few established peers are asked whether they hold it, from the viewing endpoint for opened files | In force since the cleanup of 2026-12-18, with the five changes the maintainer asked for |
@@ -51,6 +52,372 @@ The table says what holds today of each part. *In force* means the code on main 
 | [4.6 The measured run](#46-the-measured-run) | The run and its marks | Marks amended 2026-12-10. Not yet accepted |
 | [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Not built. Its wording on releases and "files under the target" is superseded. Its requirements are [Doc 44](../44-p12-4-7-app-requirements.md)'s, accepted 2026-12-16 |
 
+## Amendment (2026-12-22): a peer that has left, contacts that last, and a way out for a node with nobody to ask
+
+**Status: proposed, for the maintainer's review. Not in force, and nothing of it is built.** The maintainer approved its direction on 2026-12-22, with the decisions recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
+
+- **It revises [the amendment of 2026-12-21](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) in six places** ([part 1](#part-1-corrections-to-the-amendment-of-2026-12-21): corrections A to E, as the maintainer approved, and F, added while writing). That amendment's text stays below as it was approved. Where the two differ, this one holds.
+- **It adds a state for a peer that answers but no longer carries the community** ([part 2](#part-2-a-peer-that-no-longer-carries-the-community)).
+- **It gives a node leads that don't come from its peers** ([parts 3 to 5](#part-3-subscribing-through-several-contacts)), for the defect recorded on 2026-12-22 as [a node held to an isolated contact](../43-p12-community-distribution-as-built.md#a-node-held-to-an-isolated-contact-a-peer-discovery-defect-2026-12-22).
+
+Every number here is a starting value. The code stays in PRs that aren't merged until measured results support it, with the exception the maintainer allowed for part 2 ([order of work](#order-of-work-2026-12-22)). What a node does today is still [4.2](#42-community-peers-and-partners).
+
+It comes from a review of peer discovery made on the code as it stands and on results already saved. Nothing was built or run for it. How a new post's files leave their author's node is a different question with a different cause. It has a second amendment of the same day, proposed in a PR of its own.
+
+### Why (2026-12-22)
+
+**1. A member who leaves is asked, and named to others, for 14 more days.** Kim's node keeps Bob as a peer for 14 days after his last checked record. If Bob unsubscribes, his node still answers: it says, in effect, "nothing for you". Kim's node doesn't count that as unanswered, so it picks him as often as any peer, and names him when others ask for referrals. This was [noted on 2026-12-20](../testing/p12-standing.md#batch-1-results-2026-12-20) and left for the backlog. Counted again from the saved runs of stage 5.6's part 8, for the two members who left and later came back: on each of three seeds, 12 nodes went on asking each of them, 13,800 to 18,700 requests a leaver in 14 days. That is about 1,000 to 2,400 from each node, every one for the founding record, and none answered with it. On every seed, a node that joined ten days after they left was still given both as leads, and tried each 3 times.
+
+**2. "A node held to an isolated contact" is three cases, and they need different answers.**
+
+| Case | What happened | What the node is left with | Where it was seen |
+| --- | --- | --- | --- |
+| **It never subscribed** | The check of the founding record ended without it: the one contact answered that it doesn't have the community, or nobody answered for 10 minutes | Nothing. No subscription and no peer | The 8 newcomers of stage 5.6's circle worlds whose contact was a circle node: 3, 3 and 2 on the three seeds |
+| **It subscribed through an isolated contact** | The contact carries the community and serves it, but has no peers of its own to name | An active subscription with one peer, for good | The two members back through a cut-off node, stage 5.6 part 8, seed 701 |
+| **It was isolated later** | A node that was working loses every peer | An active subscription with no peer, and nobody to try | [Resilience finding 1](../testing/resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part): the nodes back from 30 days away |
+
+**The circle worlds' newcomers were the first case, not the second.** The record of 2026-12-22 put them with the nodes held to an isolated contact. Read again from the saved runs: each asked its contact once for the founding record, and the contact, which serves only the circle, answered without it. The node dropped the subscription at once and returned an error. It held nothing of the community, asked nobody again, and nobody asked it. The harness logged the error and recorded the node as joined ([the reading](../testing/p12-standing.md#the-circle-worlds-newcomers-read-again-2026-12-22)). Their contacts weren't cut off: each had 14 or 15 peers. So a rule for an active subscription that is short of peers can do nothing for them. They need part 3.
+
+**3. The amendment of 2026-12-21 relies on three things the code doesn't hold, and misses two cases found since.** They are corrections A to E of part 1.
+
+### What the code does today
+
+Read on main at 12c7620. [Doc 43](../43-p12-community-distribution-as-built.md) describes how stage 4 works, and is corrected with this amendment where the code says otherwise.
+
+| Fact | Where |
+| --- | --- |
+| A subscribe request names one node. The subscription being checked is dropped as soon as a contact answers without the founding record, whatever other contacts added meanwhile might say. If no contact answers, it is dropped after 10 minutes. No message tells the owner which of these happened | `subscribe_community`, `check_founding`, `expire_checking` |
+| A former subscriber keeps the community's founding record, for at most 100 former subscriptions and within the budget. Subscribing again is then active at once, with no check and no contact needed | `subscribe_community` |
+| Unsubscribing deletes every peer of the community, reachable and potential, with its exclusions and cursors | `forget_peers` |
+| The record of working partners (ADR 0023) isn't deleted by unsubscribing: up to 16 nodes a community, fading by half every 14 days. A row whose last work is 90 days old is deleted the next time the node credits any partner, and not before. The record is read only to pick a round's partner among peers already on the list; nothing uses it to find a node | `db/partners.rs`, `pull_places` |
+| The owner's contact isn't kept anywhere lasting. Its row is marked as a contact, and it is tried first. But the row is deleted after 3 failed tries, by a full list once it has served, and after 14 quiet days | `add_contact`, `note_try_failed`, `drop_oldest_reachable`, `forget_quiet_peers` |
+| The app shows *Add a contact* on a subscription, among its advanced actions, and at the top only while the community is catching up and nobody answers. An active subscription that is caught up has no notice for "no peer answers" | `subscriptions_screen.dart`, `show_subscription` |
+| A node with an active subscription always serves its founding record. One that is paused, has unsubscribed or never subscribed answers a request for it with an empty answer, the same in each case | `answer_community_unmeasured` |
+| A peer that answers the daily check of the founding record without it is treated as one with nothing new: nothing is noted, and it is picked again as often as any peer | `pull_community_once`, `pull_places` |
+| A lead that answers without serving a checked record has used one of its 3 tries, and after the third is shut out for 30 days | `pull_places`, `note_try_failed` |
+| Referrals name any reachable peer | `referrals_for` |
+| What a node remembers of its introductions is in memory only, and a restart loses it | `introductions.rs` |
+| A viewing endpoint accepts no incoming connection: it is made with no handler for any protocol | `viewing_endpoint` |
+
+### Part 1: corrections to the amendment of 2026-12-21
+
+| | In that amendment | The trouble | The correction |
+| --- | --- | --- | --- |
+| **A** | Item 1: reliability is how many pulls Bob answered to the end, and "nothing new" is a full answer | A node that has left answers every time, to the end, with nothing new. It would count as fully reliable, hold a kept place for up to 14 days, and be asked as often as today | **Answers count only from a peer that carries the community** ([part 2](#part-2-a-peer-that-no-longer-carries-the-community)). A peer not carrying holds no kept place, and its answers count neither for nor against it |
+| **B** | Item 8: a node's first reintroduction includes "the contact it joined through" | The node keeps no lasting note of its contact | **The owner's contacts are kept in a list of their own** ([part 4](#part-4-leads-that-dont-come-from-peers)). The first reintroduction includes one of them, if any isn't known to count the node |
+| **C** | Item 3: "While no open place is free, Kim's node tries nobody new" | Today a full list at 250 subscribers takes in about 120 new peers a day, which keeps emptying the 32 places for leads. With about 16 tries a day those places would stay full of referrals, and an introduction that finds them full is turned away. Newcomers and the way back in of part 2 would both meet a full table | **An introduction that finds the 32 places full takes the place of the newest waiting referral,** within the day's 8, as the owner's contact already does. Read from the code and from that amendment's own numbers; no test shows it yet, so its node test comes first |
+| **D** | Item 8, "what it can't see": a group that all count each other | It has now been seen at its smallest, a pair, and open places don't help a node that receives no leads | **Parts 3 to 5 of this amendment.** A check against larger closed groups is kept for the alpha ([below](#what-must-be-settled-and-when)) |
+| **E** | Items 6 to 8: signs of who counts a node, held for 3 days | The node's memory of introductions is lost at a restart. A node restarted often would never have enough signs to be judged | **Each peer's state and its date are kept in the database,** with the day's count of introductions |
+| **F** | Item 6: Bob "put off" Kim's introduction, "which he does only for a node that isn't on his list" | A Bob who is paused or has unsubscribed puts off every introduction too. Kim's node would read a peer that left as one that doesn't count it, and introduce itself to it again | **A peer not carrying is left out of the judgement on both sides,** and a "put off" it gave in the day before its first sign is struck out. Added while writing this; see [the decisions](#the-maintainers-decisions-2026-12-22) |
+
+**What stays exactly as approved on 2026-12-21:**
+- the requirement protecting slower, reliable nodes, and its 60-day node test;
+- what keeps newcomers in: the open places, the 2 kept places a day that change hands by a draw, the referrals drawn from open places, and the way back in;
+- every bound on discovery: 64 peers and 32 leads a community, 8 referrals, 8 introductions taken a day, 256 tries;
+- the comparison of four variants, its world, its marks and how it is read.
+
+**One thing to settle about that comparison.** If part 2 of this amendment merges first, as the maintainer allowed, variant A is main with part 2 in it. Its column of saved runs was made on today's code, and is then a looser guide. Listed with [what was added](#the-maintainers-decisions-2026-12-22).
+
+### Part 2: a peer that no longer carries the community
+
+Beside reliability, usefulness and quality, Kim's node notes a fourth fact about Bob: whether his node still carries the community.
+
+**1. The sign.** Once Bob's last checked record is a day old, Kim's node asks him first for the founding record, as it does today. What comes back is one of five things, and only one of them is the sign:
+
+| What Kim's node sees | What it means | What it does |
+| --- | --- | --- |
+| No connection, a timeout, or an answer cut off before its end | Bob is out of reach | As today: he isn't picked again for an hour. Never the sign |
+| A busy answer | Bob is busy | As today: the endpoint's busy wait. Never the sign, and nothing is held against him |
+| **The answer ends, and the founding record isn't in it** | **Bob doesn't carry the community now** | **The sign** |
+| The founding record, and it passes its checks | Bob carries the community | He is renewed for 14 days, as today |
+| A founding record that fails its checks | Bad data | As today |
+
+A node that has unsubscribed, one that is paused, by its owner or by the node for room, and one that never subscribed all answer alike: the answer ends, and the founding record isn't in it. A node with an active subscription always serves its founding record. So Kim's node can't tell why Bob isn't carrying, and isn't meant to: his node says nothing about its owner's choices that it doesn't say today.
+
+**2. What follows at once.** From the first sign, Bob is *not carrying*. Until he serves the founding record again:
+- he is picked for no pull, asked for no referral and no file, told no announcement, and sent no introduction;
+- he is named in no referral;
+- under the amendment of 2026-12-21 he holds no kept place, and is the first to make room when a peer waits for a place.
+
+**3. He is checked again three times, and when a check counts is exact.**
+- **A recheck is one request for the founding record,** made in a round's place for a lead.
+- **It counts only if it brings the sign:** the answer ends without the founding record.
+- **The first recheck is due 1 day after the first sign. The second is due 2 days after the first one counted. The third is due 4 days after the second one counted.** So Bob leaves the list no sooner than 7 days after the first sign, on four answers without the record.
+- **A recheck that meets a busy answer, a timeout or no connection doesn't count,** and doesn't move the next one's date. It is tried again after the busy wait, or an hour later, at most 3 attempts a day.
+- **If a recheck brings the founding record,** Bob is an ordinary peer again from that moment. The count returns to zero, nothing is held against him, and what Kim's node knew of his work is as it was. A node whose owner paused for a weekend comes back this way.
+- **After the third recheck that counts,** Bob leaves the list of peers. He isn't shut out: a referral or an introduction can bring him back as a lead at any time.
+- **The 14 days still bound it.** A peer not carrying that then stops answering leaves the list 14 days after its last checked record, as today.
+
+**4. A lead that answers without the founding record** is dropped at once, and isn't taken as a lead again that day. It isn't shut out for 30 days, as a busy lead isn't today: it may be a node that left and will come back. Today such a lead uses its 3 tries, a day apart, and is then shut out.
+
+**5. What it costs, today and after.** In the saved runs a node asked a peer that had left about 1,000 to 2,400 times in 14 days. With this, it is at most a day of ordinary pulls until the daily check falls due, then the check that brings the sign, and 3 more requests in a week.
+
+**6. Not used: a member's public withdrawal.** Only recognized members sign one. Dropping a peer because of a standing record would tie discovery to standing, and the founding check covers every subscriber alike.
+
+### Part 3: subscribing through several contacts
+
+Today a subscribe request names one node, and one answer of "I don't have that community" ends it.
+
+- **A subscribe request names up to 8 contacts.** The app's community code carries one today. Until it carries more, the owner adds others while the check runs, with the existing *Add a contact*, which the subscribe sheet then offers.
+- **Every contact is asked,** each round, until one serves a founding record that passes its checks. The subscription is then active, as today.
+- **One contact's answer never ends the check while another hasn't given a definite answer.** A contact that answers without the record, or with one that fails its checks, is set aside for this check and the others go on. So a broken or hostile contact can't cancel a subscription that an honest one would complete.
+- **The check ends without a subscription** only when every contact has given a definite no, or after the 10 minutes that hold today. Nothing is left on the node. Today one row is: a note that the owner is rejoining, which stays until a later subscription to that community reads a membership list. It goes with this change.
+- **The owner is told what each contact did:** didn't answer; answered, and doesn't carry this community; sent a founding record that failed its checks. No room in the community budget is said apart. Today no message says which.
+- **A former subscriber** whose node still holds the founding record is active at once, as today, with or without a contact.
+
+**The 10 minutes and the 2 hours of part 4 don't overlap.** The 10 minutes belong to a subscription that doesn't exist yet: a person is waiting at the subscribe sheet, the node holds nothing of the community, and nothing but the contacts given can be tried. The 2 hours belong to an active subscription that has too few peers, when nobody is waiting and referrals may still be on their way. A node is never in both.
+
+### Part 4: leads that don't come from peers
+
+Every lead Kim's node gets today comes from one of its peers: a referral, or a peer that took its introduction. A node whose peers know nobody gets none. So the node keeps a few *anchors*: nodes it may try that no peer named.
+
+**1. Three kinds, tried in this order.**
+
+| Kind | Where it comes from | Bounds | Exists |
+| --- | --- | --- | --- |
+| **The owner's contacts** | The nodes named at subscribing, and any added since | 8 a community. Kept until the owner removes one or unsubscribes. Not deleted by failed tries, by a full list or by 14 quiet days, and never shut out for 30 days | The action exists. The lasting list is new |
+| **The community's doors** | The administrators' endpoints its descriptor names ([decided 2026-12-16](#decided-a-popular-door-goes-to-stage-9)) | Replaced when a newer descriptor is checked | Stage 9 |
+| **Peers it worked with** | The record of working partners that ADR 0023 keeps already | 16 a community, fading by half every 14 days. Only a row whose last work is under 90 days old is used. Nothing new is stored | Now |
+
+**2. An anchor is only ever tried.** It holds no place in the list of peers and no priority in it. It is never named in a referral and never sent to anyone. Being an anchor earns nothing: no place, no credit, no standing.
+
+**3. When a node turns to them: it is short of leads.** Both must hold:
+- it has fewer than 4 usable peers, which is today's test for a node that introduces itself. A peer not carrying isn't usable;
+- no lead is still waiting for its first try.
+
+With **no usable peer at all,** it is short at once. With **1 to 3,** it is short once that has lasted 2 hours. A newcomer in an ordinary first hour isn't: its contact's referrals arrive within the hour when things work.
+
+**4. What it does then.** Nothing new on the wire:
+- It takes up to 2 anchors that aren't already its peers as leads, and tries them as it tries any lead: a pull of the founding record, from a viewing endpoint.
+- One that serves is a peer. Kim's node then introduces itself to it and asks it for referrals, as today's rule has any node with fewer than 4 peers do.
+- If it is still short, it tries again after 2 hours, then 4, 8, 12, and then every 24, each wait varied by a fifth. At most 6 anchors a community a UTC day, inside the node's 256 tries. It doesn't give up.
+- It stops once it isn't short. The waits start from 2 hours again only after a whole day without being short.
+- A partner that fails 3 tries, a day apart, isn't tried as an anchor again for 30 days, as any lead. The owner's contacts are always tried in their turn.
+
+**5. The three cases, with this.**
+
+| Case | Today | With this amendment |
+| --- | --- | --- |
+| **It never subscribed** (the one contact refuses) | The owner gets a message that doesn't say why | The owner is told what the contact answered. With a second contact, the subscription completes. With none, nothing can: there is no community on the node to recover |
+| **It subscribed through an isolated contact** | It pulls from that one node for good, and its owner is told nothing | Short of leads after 2 hours. It tries its other contacts, then doors once they exist, then the partners it worked with before, if it has any. If none serves, the owner is told ([part 5](#part-5-what-the-owner-is-told)) |
+| **It was isolated later** | It asks nobody, for good | Short at once. The same tries |
+
+**A member back after 15 days, through a cut-off node** (seed 701): the founding record is still on the node, so the subscription is active at once. The contact serves it and names nobody. Two hours on, the node is short, and tries 2 of up to 16 partners from before it left, whose record has faded by about half but is kept. Each that serves becomes a peer and gets its introduction. This is worked out from the rules, and is estimated until a test shows it.
+
+**6. The limit, said plainly.** A person whose only way into a community is one node that won't help has no other way in until they are given one. No rule on their own node can change that. What the node owes its owner is to say so, soon and in words that lead to the fix.
+
+### Part 5: what the owner is told
+
+The subscription's status, which the app already shows, gains what the node knows about reaching the community. These are new conditions of a subscription, shown as its other conditions are, each with its remedy.
+
+| The node | Shown with the community | Action offered |
+| --- | --- | --- |
+| The check ended without a subscription | What each contact answered ([part 3](#part-3-subscribing-through-several-contacts)) | Try again with another contact |
+| Active, with no usable peer, and no anchor that serves | "Not connected. No node this community is reached through is answering." | Add a contact |
+| Active, with 1 to 3 usable peers, short of leads, and no anchor that serves | "Reached through 1 node only, which knows no others." (or 2, or 3) | Add a contact |
+| Active, short of leads, with anchors still to try | Nothing yet | – |
+
+- **When.** The notice appears when the first tries of part 4 have left the node short, or when it had no anchor to try. That is within minutes for a node with no peer, and soon after the 2 hours for one with a few. It goes when the node is no longer short.
+- **Add a contact** is the existing action. A contact added while the node is short is tried in the next round.
+- **It names no person and no place.** It says how many nodes, not which.
+
+### What is kept, and what unsubscribing deletes
+
+Unsubscribing means what it means today: the node stops, and forgets the community's peers.
+
+| | Kept while subscribed | When the owner unsubscribes |
+| --- | --- | --- |
+| **Reachable and potential peers,** exclusions, cursors | As today: 14 days after a peer's last checked record; 3 tries for a lead | Deleted, as today |
+| **The owner's contacts** (new list) | Until the owner removes one. 8 a community | Deleted |
+| **Not carrying:** a date and a count beside a peer | While the peer is on the list | Deleted with the peer |
+| **Who counts this node** (2026-12-21, correction E): a state and a date beside a peer | 3 days a sign, as approved | Deleted with the peer |
+| **The record of working partners** (ADR 0023) | 16 a community, fading by half every 14 days | **Kept, as today,** and it fades on the same terms. This amendment is its first use to find a node |
+| **The founding record,** the owner's own declaration and withdrawal | As today | Kept, as today, for at most 100 former subscriptions |
+
+- **So a node that subscribes again starts with:** the founding record, the contacts given now, and the partners of the last 90 days. Nothing else.
+- **A contact given before unsubscribing isn't remembered.** The owner gives one again, or none.
+- **When a partner row is deleted, exactly.** Today: when its last work is 90 days old and the node next credits work to any partner, of any community or author. A node that does no further work with anyone keeps its old rows. **Proposed with this amendment:** the node clears rows past 90 days once a day whether or not it credits anything, so the 90 days are a bound. Until then, an anchor is taken only from a row under 90 days old.
+- **The partner record after unsubscribing** was decided in stage 4.1 and isn't changed otherwise. A person with the device could read from it which nodes this one worked with in a community it has left. That is so today.
+
+### Viewing endpoints
+
+The rule stays whole, and this amendment adds a sentence to it: **a node keeps, counts and acts on nothing about who pulls from it.**
+
+- Pulls and tries of anchors go from viewing endpoints, as every pull does. The node asked learns that someone pulled, not who.
+- **No node introduces itself to another because that node pulled from it, or looked behind.** That would tell the node pulled from whose node had just pulled, which is what a viewing endpoint is for. It would also give Mallory a cheap way to list subscribers: look behind, and wait for the introductions.
+- Nothing here measures or keeps where a node is. No address, relay, network, country or region is noted, and no information about a person is added.
+
+### Harm and attacker effort (2026-12-22)
+
+| What Mallory tries | Effort | What she gets | With this amendment |
+| --- | --- | --- | --- |
+| **Be someone's only contact and answer that she doesn't have the community** | One node, and being the node that person chose | That person can't subscribe. She forges nothing | The owner is told at once what the contact answered. A second contact completes it |
+| **Be one of several contacts, and answer no or send a bad founding record** | The same | Today, she cancels the subscription. | Nothing: the other contacts go on |
+| **Be the only contact, serve real records, and name nobody** | One node serving real records | That person sees the community late, through her alone | Short of leads in 2 hours. Any other contact, partner or door ends it. With none, the owner is told |
+| **Be the only contact, serve real records, and name only her own nodes** | At least 4 nodes serving real records, and being the chosen contact | One person sees the community through her: posts and deletes delayed or withheld. Nothing false passes the checks | Not seen as short, today or with this. Several contacts or doors at subscribing make it unlikely. The check against a closed group, for the alpha, is what would catch it |
+| **Answer without the founding record, to look as if she had left** | None | She drops herself from that node's list | – |
+| **Make Bob look as if he had left, to Kim** | Control of a relay on their path | Nothing. A relay can drop traffic, but can't read or write inside the connection, and a cut or missing answer is "out of reach", never the sign | – |
+| **Get into the partner record, to be tried when a node comes back** | Serving real, checked work to that node, among its 16 most useful | A try, and a place as an ordinary peer if she serves again | She is one of 16, and the owner's contacts and the doors are tried first |
+| **Crowd the introductions** | About 32 endpoints, as the amendment of 2026-12-21 reckons | Newcomers wait a day | Unchanged |
+
+**What others learn:** nothing new. No message, field or answer is added. A node that serves many subscribers can still list a good part of them by media endpoint, which is P15's.
+
+### What doesn't change (2026-12-22)
+
+- The wire.
+- What unsubscribing and pausing do.
+- The bounds on peers, leads, referrals, introductions and tries.
+- What is credited as work. Trying an anchor, being one, a recheck and the founding record itself credit nothing.
+- One-way service: Bob needn't count Kim to serve her.
+- Discovery and standing stay apart. No rule here reads whether a node is a member, and membership gives no anchor.
+- A node with 4 usable peers never touches an anchor, however quiet the community.
+
+### Not chosen (2026-12-22)
+
+- **Authors of posts the node holds, as anchors.** Deferred by the maintainer (2026-12-22). It would have been the one way out, before stage 9, for a newcomer whose single contact is isolated, at the cost of more asks of authors' nodes.
+- **A separate list of peers the node once knew.** The partner record is that list already, bounded and fading. If its 16 prove too few when a node comes back, a longer list can be looked at then.
+- **Treating nodes that pull from Kim as peers she may try,** or having the puller act. See [viewing endpoints](#viewing-endpoints).
+- **A kept place for a contact or a door.** That would be a permanent privileged peer. Anchors are tried, never favoured.
+- **The certified roster's endpoints as anchors** (stage 7). Members would recover better than others by their standing.
+- **The directory, or any index, as the way back.** The descriptor's doors are the published way in.
+- **Asking a peer "do you still carry this?"** A new message for what the founding check says.
+
+### What follows elsewhere
+
+- **Prolonged absence stays resilience testing** ([ADR 0006](0006-desktop-first-always-on-node.md#amendment-2026-12-20-continuous-operation-is-a-permanent-assumption)). A node back from 30 days away is "isolated later", and part 4 gives it its contacts and its partners to try. Whether that closes [finding 1](../testing/resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part) is for that finding's own test and scenario. The aim is to close it before the public alpha. It doesn't hold up any stage.
+- **Membership is measured by the work that earns it:** a node is a member when two different members' nodes have each issued it a voucher for qualifying work, as [ADR 0048](0048-community-standing-and-sponsorship.md) says and the harness judges for itself. No mark counts places held. Any estimate of how kept places spread membership is exploratory until a run measures it.
+- **Stage 6** can be built now. Its measured run at 100 subscribers or more should follow the comparison of 2026-12-21, since replying with text and placing a reply both rest on membership.
+- **Stage 7.2 has a prerequisite,** recorded in [the build plan](../42-p12-build-plan.md#stage-7--governance-history-and-certification-docs-32-33-adr-0050): a recognized member must be able to take part in governance without having published anything. Today a node serves a person's profile, which names their node's endpoint, only if that person has a live post in the community.
+- **Later simulated worlds** give a newcomer several contacts, and keep worlds with a single honest contact and a single hostile one. Their harness records a subscription that failed as failed, and doesn't judge that node as one of the community. A simulated node set to withhold the founding record would read as not carrying under part 2, so each hostile world says which behaviour it models. The pinned series of stage 5.6 is untouched.
+
+### What must be settled, and when
+
+The maintainer approved this division on 2026-12-22. The **prototype** is P12 built through its stages on simulated nodes and in the lab, with nobody outside. The **public alpha** is the first use by people outside. The **public release** is the open one.
+
+| Before | What |
+| --- | --- |
+| **The prototype** | Not carrying. Subscribing through several contacts. Lasting contacts, short of leads, partners as anchors, and the owner told |
+| | The amendment of 2026-12-21 as corrected, decided by its comparison |
+| | A decision on the wait before the author's node, the second amendment of this day, from its measurements |
+| | Stage 7.2: a member who never posted can be reached |
+| | Doors as anchors, with stage 9 |
+| **The public alpha** | A check against a closed group, and against a contact that shows a false community |
+| | Resilience finding 1, as an aim and not a gate |
+| | Membership at larger sizes, measured with the chosen rules in force |
+| | Whether locally measured quality should do more than the floor of 2026-12-21: decided on measurements from real nodes. Direct connections keep [ADR 0018](0018-earned-direct-connections.md)'s own eligibility and consent, whatever is decided |
+| | A subscribe link that carries several contacts |
+| **The public release** | Sybil resistance in discovery (P15) |
+| | Doors that depend on no single operator |
+| | Kept places over months, on real data |
+
+### Order of work (2026-12-22)
+
+No code is authorized yet. When it is:
+
+| | What | Merges |
+| --- | --- | --- |
+| **1** | **Not carrying** (part 2), with its node tests | On its node tests, by the maintainer's decision of 2026-12-22, once they show every case listed below |
+| **2** | **Subscribing through several contacts** (part 3) and its messages | For the maintainer to say. It is a correction that changes no distribution, shown whole by node tests |
+| **3** | **Lasting contacts, short of leads, partners as anchors, and the owner's notice** (parts 4 and 5) | Not before the small world below has run |
+| **4** | **The amendment of 2026-12-21, parts 1 and 2,** with corrections A, B, C, E and F, as its own order of work says. Correction B reads the contacts that step 3 keeps | Not before its comparison |
+| **5** | The harness's additions, and the runs, each on the maintainer's separate authorization | – |
+| **6** | Doors as anchors | With stage 9 |
+
+### Tests at a node (2026-12-22)
+
+On the simulated network or on the rule alone, with the test clock. They are written with each part.
+
+**Not carrying**
+- **A peer that unsubscribes:** the first daily check brings the sign. It is then asked exactly 3 more times, 1, 3 and 7 days after the sign, and leaves the list on the third. Before: asked at every pull for 14 days.
+- **A temporary pause:** a peer whose owner pauses for 2 days and resumes is an ordinary peer again at its next recheck, with its record of work as it was and the count at zero. The same for a subscription the node paused for room.
+- **Out of reach is not the sign:** a peer that doesn't answer for 3 days is never not carrying, and is treated as today.
+- **Busy is not the sign:** a recheck answered busy doesn't count and doesn't move the next recheck's date. The same for a timeout and for an answer cut off before its end.
+- **Three attempts a day at most** on rechecks that don't count.
+- **Recovery at any recheck,** the third included, restores the peer at once.
+- **A peer not carrying that stops answering** leaves the list 14 days after its last checked record.
+- From the first sign it is named in no referral, told no announcement, asked for no file and sent no introduction.
+- A lead that answers without the founding record is dropped and not shut out.
+- A founding record that fails its checks is handled as bad data, not as the sign.
+- A restart keeps the state, the count and the dates.
+
+**Subscribing through several contacts**
+- Two contacts, the first answering without the community: the subscription completes through the second.
+- Two contacts, the first sending a founding record that fails: the same.
+- Every contact answers no: the check ends at once, nothing is left, and the owner's message names each answer.
+- No contact answers: the check ends at 10 minutes, as today.
+- A contact added during the check is asked in the next round.
+- A former subscriber is active at once with no contact, and is short of leads in its first round.
+
+**Anchors and short of leads**
+- An active node whose one contact serves and names nobody is short after 2 hours, and not before. With a second contact it has 3 peers other than the first within a day. With none, the owner's notice says it is reached through 1 node.
+- A member who unsubscribes and comes back 15 days later through a node with no peers reaches a node from its partner record, and has 3 peers other than its contact within a day.
+- A node whose clock moves 30 days on is short in its first round and tries a contact or a partner. The scenario that judges its return is the resilience record's.
+- A newcomer in an ordinary first hour is never short, and tries no anchor.
+- A node with 4 usable peers tries no anchor in 14 quiet days.
+- The waits grow 2, 4, 8, 12 and 24 hours, and start over only after a day without being short. At most 2 anchors a time and 6 a day.
+- A contact survives 3 failed tries, a full list and 14 quiet days. It appears in no referral and no message.
+- Unsubscribing deletes the contacts and leaves the partner record as it does today.
+- Trying an anchor credits no day, and being one gives no place.
+- A pair of nodes that know only each other, one of them holding one other contact: both have 3 other peers within two days.
+- The notice appears and goes as part 5 says, and names no node.
+
+**The corrections to 2026-12-21,** beside that amendment's own tests
+- A peer not carrying never holds a kept place (A).
+- A node's first reintroduction includes a contact that isn't known to count it (B).
+- With the 32 places for leads full of referrals, an introduction takes the newest one's place; a ninth that day is turned away (C).
+- A restart keeps each peer's state of "who counts me" and its date (E).
+- A peer that unsubscribed and put off an introduction the day before is never read as not counting the node (F).
+
+### Validation, and what it would cost
+
+**None is authorized.** This is what would be asked for, smallest first.
+
+| | What | Size | Shows |
+| --- | --- | --- | --- |
+| **1** | The node tests above | CI only | Every rule of parts 2 to 5, and the corrections |
+| **2** | **One small world, before and after:** 30 nodes for 10 days. In it: a newcomer whose one contact refuses; one whose contact serves and knows nobody; a pair that know only each other; a member who leaves and returns through a node with no peers; three members who leave on day 3. Each of the first four once with a second contact and once without | 2 runs, of minutes each: stage 5.6's worlds of 20 to 40 nodes ran 120 days in 1 to 2 hours | For each case: whether it subscribed, the time to its first peer other than its contact and to its first credited day, and that the owner is told where nothing can be done. For the leavers: asks of each, a node a day |
+| **3** | **The comparison of 2026-12-21,** as approved: four variants at 250, then the chosen one at 100 and on a second seed | As approved: 8 runs, about 33 hours by the old desktop's times | Its own marks |
+
+**Acceptance.** Parts 3 to 5 are accepted for merging when:
+- every node test passes;
+- in the small world, every case that has a second contact, a partner or a door has 3 peers other than its first contact within 24 hours. The run of today's rules beside it says which of them already do: a second contact added to an active subscription is tried first today, and the others aren't expected to recover;
+- every case with no other way in shows the owner's notice within 3 hours, and today shows none;
+- no node with 4 usable peers tried an anchor;
+- after a node's first sign from a leaver, it asks that leaver for the founding record at most 3 more times, attempts that didn't count apart;
+- no day is credited for a try, a recheck or a founding record.
+
+**Combining the work, without weakening it.**
+- **One small world carries the isolated contacts and the leavers.** They don't touch each other: a leaver's rule acts on peers that left, and the anchors on nodes that are short.
+- **The harness's additions are built once:** who is on whose list each day, each peer's state, and a count of asks by peer serve this world, the comparison of 2026-12-21 and the second amendment of this day, on the author's node.
+- **One binary carries every setting,** on a branch that is never merged, so the comparison of 2026-12-21 and the one on the author's node run from the same build.
+- **Not combined:** the leavers and the isolated contacts aren't added to the comparison's world at 250. Its third column is read against saved runs, and its marks were fixed for that world.
+- **Not asked for:** a run at 1,000, any rerun of the pinned stage 5.6 series, or a run to tune a number.
+
+### The maintainer's decisions (2026-12-22)
+
+The maintainer read the review and approved its direction, with these decisions:
+
+| Decision | Where |
+| --- | --- |
+| The amendment of 2026-12-21 is revised with corrections A to E, keeping its safeguards for slower reliable nodes, newcomers' participation, bounded discovery and the comparison of four variants | [Part 1](#part-1-corrections-to-the-amendment-of-2026-12-21) |
+| Not carrying is approved, subject to node tests that tell apart a temporary pause, the founding record's explicit absence, a busy answer, a timeout and recovery, and to an exact rule for when the three rechecks count. It may merge on node tests alone | [Part 2](#part-2-a-peer-that-no-longer-carries-the-community), item 3, and its tests |
+| Bounded, lasting contacts given by the owner, peers known before, and recovery through the existing partner record when subscribing again are approved. What unsubscribing means is kept, and what is kept and deleted is written down exactly | [Part 4](#part-4-leads-that-dont-come-from-peers), and [what is kept](#what-is-kept-and-what-unsubscribing-deletes) |
+| Authors as anchors are deferred | [Not chosen](#not-chosen-2026-12-22) |
+| A failed subscription, a subscription through an isolated contact and later isolation are told apart. Several contacts are tried before a subscription is given up. The 10-minute check and the 2-hour rule are reconciled | [Why](#why-2026-12-22), [part 3](#part-3-subscribing-through-several-contacts) |
+| Owners get warnings that mean something, and can use the existing Add a contact | [Part 5](#part-5-what-the-owner-is-told) |
+| Viewing endpoints stay private: no anonymous puller is identified, nothing is tracked by place, and no personal information is added | [Viewing endpoints](#viewing-endpoints) |
+| The division into prototype, public alpha and public release, with: prolonged absence as resilience testing and an aim before the alpha, not a gate; stronger preferences by locally measured quality deferred to the alpha's real measurements, with ADR 0018's eligibility and consent kept; the closed-group check kept for the alpha; membership measured by qualifying work from two issuers; stage 7.2's prerequisite recorded; later worlds with several contacts, and single honest and hostile ones kept | [What follows elsewhere](#what-follows-elsewhere), [what must be settled](#what-must-be-settled-and-when) |
+| No implementation, local builds, new simulations or merges are authorized. #590 stays parked, and every earlier result and acceptance stays as recorded | – |
+
+**Narrowed or added while writing it,** for the maintainer to confirm or change:
+- **"Peers known before" is the partner record,** while subscribed and when subscribing again. The review had a second list of up to 32 peers set aside. The partner record already holds up to 16 nodes the node worked with, for 90 days, so nothing new is stored.
+- **A node with no usable peer at all is short at once,** not after 2 hours. Nothing can arrive for it to wait for.
+- **A lead that answers without the founding record is dropped without being shut out** (part 2, item 4).
+- **Correction F,** found when the amendment of 2026-12-21 was checked against the code again.
+- **Whether part 3 may merge on its node tests,** as part 2 may ([order of work](#order-of-work-2026-12-22)).
+- **Old partner rows cleared once a day,** so that 90 days is a bound ([what is kept](#what-is-kept-and-what-unsubscribing-deletes)).
+- **What variant A is** if part 2 merges before the comparison of 2026-12-21 (part 1).
+
 ## Amendment (2026-12-21): peers that work are kept, and an overlooked node gets back in
 
 **Status: approved as a design by the maintainer on 2026-12-21, and not in force.** They approved its five choices with three clarifications, made in this version ([below](#the-maintainers-approval-2026-12-21)). What a node does today is still [4.2](#42-community-peers-and-partners).
@@ -59,6 +426,7 @@ The table says what holds today of each part. *In force* means the code on main 
 - **The code stays apart, in PRs that aren't merged,** until measured results support it.
 - **Stage 5.6's remaining validation comes first.** The comparison of this amendment needs the maintainer's separate authorization, after the processor upgrade.
 - Draft PR #590 stays unmerged, and stage 5.6's binary stays as it is.
+- **Revised in six places** by [the amendment of 2026-12-22](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), corrections A to F, which is proposed and not in force. The text here stays as it was approved.
 
 It comes from [the investigation of peer turnover](../testing/p12-hosting.md#peer-turnover-what-the-saved-results-say-2026-12-21).
 
