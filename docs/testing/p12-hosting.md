@@ -2563,3 +2563,56 @@ Two changes, together, and no change to announcements:
 - **How lists look at other times.** Who is on whose list was saved only at each run's end.
 - **How it goes in other communities.** In the runs at 100 and 250 everyone joins on the first day, and nobody is away.
 - **Anything about stage 5.6.** Its worlds' communities have about 20 nodes, so their lists never fill and this doesn't arise. Its results stand, but they don't show how membership goes in a larger community.
+
+### A new post's first copies: what the saved results say (2026-12-22)
+
+Counted for the review of peer discovery from two saved runs, and counted a second time, independently, before it was written here. Nothing was run. No mark or decision above is changed.
+
+**The runs.** Today's rules in the cleanup's validation's world, as [step 1's comparison](#newcomer-assisted-distribution-step-1-before-and-after-2026-12-21) ran them: seed 7, uploads capped at 20 Mbit/s, files of 4 MiB, 5 days, at 100 and at 250 subscribers.
+
+**The question.** Stage 4.6's acceptance left it open why Alice's part stops falling between 100 and 250 subscribers. [Peer turnover](#alices-upload) found that dropped announcements don't look like the main cause.
+
+**For each post.** The 72 posts of hours 48 to 95, which have a whole day left in the run: 40 of Alice's and 32 of the four other authors'. Each figure is the mean for a post.
+
+| | 100 subscribers | 250 |
+| --- | --- | --- |
+| Copies of one of Alice's posts made in its first half hour, by any node | 99.9 | 209.5 |
+| Of them, sent by Alice's node | 29.9 | 66.4 |
+| Copies of another author's post made in its first half hour | 100.0 | 208.8 |
+| Of them, sent by that author's node | 29.6 | 66.1 |
+| The author's copies from 30 minutes to 3 hours: Alice's posts, the others' | 0, 0 | 16.4, 18.8 |
+| All of Alice's copies of a post, to the run's end | 30.4 | 83.8 |
+| Of them, sent to a node that had another source to ask | 0.9 | 0.6 |
+| All of another author's copies of a post | 33.5 | 95.4 |
+| Of them, sent to a node that had another source to ask | 3.5 | 5.2 |
+| Minutes until half the subscribers held a post: the median post, the 90th percentile | 9, 9 | 12, 12 |
+| Minutes until 95% held it | 12, 12 | 36, 36 |
+
+**Counted by the hour,** over the 72 hours from hour 48, in which 108 posts were made:
+
+| | 100 subscribers | 250 |
+| --- | --- | --- |
+| Pairs of a subscriber and a post where the node asked a peer about the file in the round its record came | 10,289 of 10,800 | 26,839 of 27,000 |
+| Of the questions answered, no | 82% | 93% |
+| Announcements received | 90,713 | 217,675 |
+| Of them, dropped because the sender wasn't on the receiver's list | 30,792 (34%) | 156,742 (72%) |
+| Questions about a file the owner opened: yes, no | 146, 907 | 811, 6,168 |
+| Alice's node's share of file bytes | 17.5% | 18.8% |
+| The busiest tenth of the subscribers who aren't authors: their share of those subscribers' file bytes, each day | 17.5 to 18.4% | 24.5 to 25.6% |
+
+**What it shows.**
+
+1. **Every author's node carries the same share of its own posts,** about three copies in ten of the first half hour, at both sizes. It isn't particular to Alice.
+2. **The share is the same where twice as many announcements are dropped.** A third are dropped at 100 and seven in ten at 250, and the share is 30% and 32%. At 50, where next to none are dropped, a quarter of the subscribers take each post from her in its first hour. That fits what [peer turnover](#alices-upload) found, that drops don't look like the main cause. It doesn't show they add nothing.
+3. **Asking the author last works.** Fewer than 1 of Alice's 84 copies of a post at 250 went to a node that had any other source to ask. For the other authors it is about 5 of 95, most of them a day or more after the post, when owners open older files.
+4. **The question comes too early.** Nearly every node asks one peer about a new file in the round the post's record reaches it. The file is then minutes old, and 82 to 93% of the answers are no. The same round's fetch then goes to the author.
+5. **So the first copies look like a race** between a post's record, which spreads in a round or two, and knowledge of who holds its file, which spreads more slowly. This is read from the counts and from the order of a node's round; no run traced it. It would fit her share being lower with uploads capped, since a cap slows her side.
+
+**What it doesn't show.**
+
+- **Which node sent which copy of a post.** Only the author is told apart from everyone else, so who first distributes a post, and what they pass on, isn't recorded.
+- **How many of the early questions were answered no,** as a count. There is no counter for it, and the percentages are worked out from the questions asked, the files said to be held and the questions unanswered.
+- **The counts by the hour aren't split by post.** Posts are made in the first minutes of an hour and the early question comes in the round a record arrives, so the hours stand in for the posts.
+- **Whether a remedy works.** A proposal that rests on these counts, for review and not in force: [ADR 0047's second amendment of 2026-12-22](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-second-a-wait-before-the-authors-node).
+
+**An older file is a different matter.** At 250, peers asked about a file the owner opened said no 88% of the time: copies turn over, so an old file is often held by few. Keeping old files somewhere other than their author's node is preservation, stage 9b.
