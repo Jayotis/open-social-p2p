@@ -23,6 +23,12 @@
 //! A potential peer that answers without the founding record is dropped at
 //! once, and not taken again that UTC day, but by the owner.
 //!
+//! **Back from a pause** (part 2, item 8). A peer that isn't carrying the
+//! community and introduces itself says it carries it again: its next
+//! recheck is brought forward to that moment, and is the same recheck made
+//! early. While this node's own subscription is paused, its peers don't
+//! age (`db::subscriptions::back_from_pause`).
+//!
 //! Working partners are ADR 0023's record (`db::partners`), with the
 //! community as the swarm. Asking Kim's node for records or referrals never
 //! puts the asker in any of these tables. Only an introduction does, and
@@ -716,34 +722,46 @@ impl Db {
     }
 
     /// Forgets reachable peers that served no checked record for 14 days,
-    /// whether they carry the community or not.
+    /// whether they carry the community or not. Not those of a subscription
+    /// that is paused: its node asks nobody, so none of them could serve
+    /// it, and the days of the pause don't count against them (amended
+    /// 2026-12-22, part 2, item 8; `back_from_pause`).
     pub(crate) fn forget_quiet_peers(&self, now: i64) -> Result<usize> {
         Ok(self.conn().execute(
-            "DELETE FROM community_peers WHERE kind = 'reachable' AND served_ms <= ?1",
+            "DELETE FROM community_peers WHERE kind = 'reachable' AND served_ms <= ?1
+               AND community NOT IN (
+                   SELECT community FROM community_subscriptions WHERE paused_ms IS NOT NULL)",
             params![now - REACHABLE_FOR_MS],
         )?)
     }
 
     /// Whether `peer`'s founding record is to be checked before pulling:
     /// it's potential, or reachable but hasn't served a checked record for
-    /// a day, so a quiet community's peers stay reachable.
+    /// a day, so a quiet community's peers stay reachable, or hasn't served
+    /// one since this node's subscription came back from a pause (amended
+    /// 2026-12-22, part 2, item 8).
     pub(crate) fn needs_check(
         &self,
         community: &CommunityId,
         peer: &EndpointId,
         now: i64,
     ) -> Result<bool> {
-        let row: Option<(String, Option<i64>)> = self
+        let row: Option<(String, Option<i64>, Option<i64>)> = self
             .conn()
             .query_row(
-                "SELECT kind, served_ms FROM community_peers WHERE community = ?1 AND peer = ?2",
+                "SELECT p.kind, p.served_ms, s.resumed_ms FROM community_peers p
+                 LEFT JOIN community_subscriptions s ON s.community = p.community
+                 WHERE p.community = ?1 AND p.peer = ?2",
                 params![community.to_string(), peer.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
         Ok(match row {
-            Some((kind, served)) => {
-                kind == "potential" || served.is_none_or(|s| s <= now - REFRESH_EVERY_MS)
+            Some((kind, served, resumed)) => {
+                kind == "potential"
+                    || served.is_none_or(|s| {
+                        s <= now - REFRESH_EVERY_MS || resumed.is_some_and(|back| s < back)
+                    })
             }
             None => false,
         })
@@ -1383,6 +1401,7 @@ mod tests {
             &gardeners,
             osp_proto::rpc::SubscriptionState::Active,
             osp_proto::rpc::SubscriptionState::Paused,
+            T0,
         )
         .unwrap();
         assert!(
@@ -2211,6 +2230,145 @@ mod tests {
         // The next UTC day has its own 3.
         let tomorrow = (day_of(sign) + 1) * DAY_MS;
         assert_eq!(db.rechecks_due(&gardeners, tomorrow).unwrap(), [bob]);
+    }
+
+    /// An introduction to a node whose own subscription is paused does
+    /// nothing, as before: it isn't carrying the community either.
+    #[test]
+    fn a_paused_node_takes_no_introduction_and_asks_nobody_sooner() {
+        let (_dir, db) = open();
+        let bob = node(1);
+        let (gardeners, sign) = stopped(&db, &bob);
+        let active = osp_proto::rpc::SubscriptionState::Active;
+        let paused = osp_proto::rpc::SubscriptionState::Paused;
+        db.move_subscription(&gardeners, active, paused, sign)
+            .unwrap();
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, sign + HOUR_MS)
+                .unwrap(),
+            Referral::NotSubscribed
+        );
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, sign + DAY_MS)]);
+    }
+
+    /// While Kim's own subscription is paused her node asks nobody, so no
+    /// peer can serve it a checked record: the days of the pause don't
+    /// count against her peers. When it resumes, each one's 14 days go on
+    /// from where they stopped, and each is asked for the founding record
+    /// first, however lately it served. Another community's peers age as
+    /// ever. A restart keeps all of it (ADR 0047, amended 2026-12-22, part
+    /// 2, item 8).
+    #[test]
+    fn the_days_of_a_pause_dont_count_against_a_subscriptions_peers() {
+        use osp_proto::rpc::SubscriptionState::{Active, Checking, Paused};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut db = Db::open(&path).unwrap();
+        let (gardeners, birds) = (subscribed(&db, 1), subscribed(&db, 2));
+        let (bob, carol, erin, frank, dave) = (node(1), node(2), node(3), node(4), node(5));
+        // Before the pause, Bob served 2 days ago, Carol 13, Erin an hour
+        // ago and Frank that very moment. Dave serves Birds.
+        for (c, peer, ago) in [
+            (gardeners, bob, 2 * DAY_MS),
+            (gardeners, carol, 13 * DAY_MS),
+            (gardeners, erin, HOUR_MS),
+            (gardeners, frank, 0),
+            (birds, dave, 2 * DAY_MS),
+        ] {
+            db.add_contact(&c, &peer, T0 - ago).unwrap();
+            db.note_served(&c, &peer, T0 - ago).unwrap();
+        }
+        assert!(!db.needs_check(&gardeners, &erin, T0).unwrap());
+        assert_eq!(db.resumed_ms(&gardeners).unwrap(), None);
+        assert!(
+            db.move_subscription(&gardeners, Active, Paused, T0)
+                .unwrap()
+        );
+
+        // 20 days paused. Birds' Dave goes at his 14 days; Gardeners' stay.
+        let mut forgotten = 0;
+        for day in 1..=20 {
+            if day == 10 {
+                drop(db);
+                db = Db::open(&path).unwrap();
+            }
+            forgotten += db.forget_quiet_peers(T0 + day * DAY_MS).unwrap();
+        }
+        assert_eq!(forgotten, 1);
+        assert!(db.reachable_peers(&birds).unwrap().is_empty());
+        assert_eq!(db.reachable_peers(&gardeners).unwrap().len(), 4);
+
+        let back = T0 + 20 * DAY_MS;
+        assert!(
+            db.move_subscription(&gardeners, Paused, Active, back)
+                .unwrap()
+        );
+        drop(db);
+        db = Db::open(&path).unwrap();
+        assert_eq!(db.resumed_ms(&gardeners).unwrap(), Some(back));
+        // Each is asked for the founding record first: Erin and Frank too,
+        // who served within the day by the subscription's own time.
+        for peer in [bob, carol, erin, frank] {
+            assert!(db.needs_check(&gardeners, &peer, back).unwrap());
+        }
+        // Erin serves it, and is pulled from as any peer for a day.
+        db.note_served(&gardeners, &erin, back).unwrap();
+        assert!(!db.needs_check(&gardeners, &erin, back + HOUR_MS).unwrap());
+        assert!(db.needs_check(&gardeners, &erin, back + DAY_MS).unwrap());
+        // Carol had one day left of her 14, and has it now.
+        assert_eq!(db.forget_quiet_peers(back + DAY_MS - 1).unwrap(), 0);
+        assert_eq!(db.forget_quiet_peers(back + DAY_MS).unwrap(), 1);
+        assert_eq!(
+            db.reachable_peers(&gardeners).unwrap(),
+            [erin, frank, bob],
+            "the order they served in is kept"
+        );
+        // Bob had 12, Frank all 14 but the millisecond that has him checked.
+        assert_eq!(db.forget_quiet_peers(back + 12 * DAY_MS - 1).unwrap(), 0);
+        assert_eq!(db.forget_quiet_peers(back + 12 * DAY_MS).unwrap(), 1);
+        assert_eq!(db.forget_quiet_peers(back + 14 * DAY_MS - 2).unwrap(), 0);
+        assert_eq!(db.forget_quiet_peers(back + 14 * DAY_MS - 1).unwrap(), 1);
+
+        // A pause for room that takes the founding record ends when the
+        // record is back, through a check: its days don't count either, and
+        // a second pass over a paused subscription doesn't start it again.
+        // Erin served at `back`, and has a day left when it begins.
+        let room = back + 13 * DAY_MS;
+        db.pause_for_room(&gardeners, false, 1, room).unwrap();
+        db.pause_for_room(&gardeners, false, 1, room + 5 * DAY_MS)
+            .unwrap();
+        let again = room + 30 * DAY_MS;
+        assert!(
+            db.move_subscription(&gardeners, Paused, Checking, again)
+                .unwrap()
+        );
+        assert_eq!(db.forget_quiet_peers(again).unwrap(), 0);
+        assert_eq!(db.resumed_ms(&gardeners).unwrap(), Some(back));
+        assert!(db.activate_subscription(&gardeners, again + 1).unwrap());
+        assert_eq!(db.resumed_ms(&gardeners).unwrap(), Some(again + 1));
+        assert_eq!(db.reachable_peers(&gardeners).unwrap(), [erin]);
+        assert_eq!(
+            db.forget_quiet_peers(again + DAY_MS).unwrap(),
+            0,
+            "the pause lasted until it was active"
+        );
+        assert_eq!(db.forget_quiet_peers(again + 1 + DAY_MS).unwrap(), 1);
+    }
+
+    /// A new subscription was never away: nothing is noted as a resume,
+    /// through its check or without one.
+    #[test]
+    fn a_new_subscription_is_not_back_from_a_pause() {
+        use osp_proto::rpc::SubscriptionState::Checking;
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let birds = community(2);
+        db.begin_subscription(&birds, T0).unwrap();
+        assert_eq!(db.subscription(&birds).unwrap().unwrap().state, Checking);
+        assert!(db.activate_subscription(&birds, T0 + 1).unwrap());
+        for c in [gardeners, birds] {
+            assert_eq!(db.resumed_ms(&c).unwrap(), None);
+        }
     }
 
     #[test]

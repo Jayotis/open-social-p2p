@@ -349,6 +349,8 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_subscriptions", "room_resumed_ms"),
     ("community_peers", "recheck_ms"),
     ("community_peers", "rechecks"),
+    ("community_subscriptions", "paused_ms"),
+    ("community_subscriptions", "resumed_ms"),
 ];
 
 /// How many migrations those databases had run: main's when the cleanup
@@ -844,4 +846,87 @@ fn peers_from_before_the_not_carrying_note_open_as_carrying() {
         Referral::Excluded,
         "still shut out"
     );
+}
+
+/// The last migration before a subscription's pause was timed (ADR 0047,
+/// amended 2026-12-22, part 2, item 8).
+const BEFORE_PAUSE_TIMES: usize = 97;
+
+/// A database from just before pause times opens with every subscription
+/// and peer as it was. One paused then has no pause time: its peers go on
+/// ageing as they did, and when it resumes they're as old as they are,
+/// each asked for the founding record first. One paused afterwards is
+/// timed, and its peers don't age.
+#[test]
+fn a_subscription_paused_before_pause_times_resumes_as_it_would_have() {
+    use iroh::{EndpointId, SecretKey};
+    use osp_proto::{CommunityId, rpc::SubscriptionState};
+
+    let day = 24 * 60 * 60 * 1000;
+    let now: i64 = 1_800_000_000_000;
+    let (gardeners, birds) = (
+        CommunityId::from_bytes([7; 32]),
+        CommunityId::from_bytes([8; 32]),
+    );
+    let node = |n: u8| -> EndpointId { SecretKey::from_bytes(&[n; 32]).public() };
+    let (bob, carol, dave) = (node(1), node(2), node(3));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let before =
+        {
+            let conn = open_raw(&path);
+            conn.execute_batch(SCHEMA).unwrap();
+            run_migrations(&conn, &MIGRATIONS[..BEFORE_PAUSE_TIMES], migration_step).unwrap();
+            assert_eq!(version(&conn), BEFORE_PAUSE_TIMES as i64);
+            // Gardeners was paused some days ago, and Birds is active. Bob
+            // served Gardeners 10 days ago and Carol 2; Dave serves Birds.
+            for (c, state) in [(gardeners, "paused"), (birds, "active")] {
+                conn.execute(
+                    "INSERT INTO community_subscriptions (community, state, since_ms)
+                 VALUES (?1, ?2, ?3)",
+                    rusqlite::params![c.to_string(), state, now - 100 * day],
+                )
+                .unwrap();
+            }
+            for (c, peer, served) in [
+                (gardeners, bob, 10 * day),
+                (gardeners, carol, 2 * day),
+                (birds, dave, 2 * day),
+            ] {
+                conn.execute(
+                "INSERT INTO community_peers (community, peer, added_ms, kind, source, served_ms)
+                 VALUES (?1, ?2, ?3, 'reachable', 'contact', ?4)",
+                rusqlite::params![c.to_string(), peer.to_string(), now - 50 * day, now - served],
+            )
+            .unwrap();
+            }
+            contents_but(&conn, COLUMNS_ADDED_SINCE)
+        };
+
+    let db = Db::open(&path).unwrap();
+    assert_eq!(db.resumed_ms(&gardeners).unwrap(), None);
+    assert_eq!(db.reachable_peers(&gardeners).unwrap(), [carol, bob]);
+    drop(db);
+    the_rest_is_as_it_was("a node from before pause times", &path, &before);
+
+    // Bob's 14 days end during the pause, as they did before.
+    let db = Db::open(&path).unwrap();
+    assert_eq!(db.forget_quiet_peers(now + 4 * day).unwrap(), 1);
+    assert_eq!(db.reachable_peers(&gardeners).unwrap(), [carol]);
+    let (active, paused) = (SubscriptionState::Active, SubscriptionState::Paused);
+    let back = now + 5 * day;
+    assert!(
+        db.move_subscription(&gardeners, paused, active, back)
+            .unwrap()
+    );
+    assert_eq!(db.resumed_ms(&gardeners).unwrap(), Some(back));
+    assert!(db.needs_check(&gardeners, &carol, back).unwrap());
+    // Carol is 7 days old, not 2: 7 are left.
+    assert_eq!(db.forget_quiet_peers(back + 7 * day - 1).unwrap(), 0);
+    // Birds, paused from here on, is timed: Dave doesn't age.
+    assert!(db.move_subscription(&birds, active, paused, back).unwrap());
+    assert_eq!(db.forget_quiet_peers(back + 7 * day).unwrap(), 1);
+    assert!(db.reachable_peers(&gardeners).unwrap().is_empty());
+    assert_eq!(db.reachable_peers(&birds).unwrap(), [dave]);
+    assert_eq!(db.forget_quiet_peers(back + 100 * day).unwrap(), 0);
 }

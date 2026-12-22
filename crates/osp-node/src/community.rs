@@ -1603,6 +1603,11 @@ impl Core {
     /// 0047 §4.2, amended for run E): while it has fewer than 4 usable
     /// reachable peers, and not to a peer that took it or knew it in the
     /// last day. Every peer counts the same, whoever runs it.
+    ///
+    /// Also for a day after its subscription came back from a pause,
+    /// however many peers it has: those are nodes it pulls from, and say
+    /// nothing of who pulls from it (amended 2026-12-22, part 2, item 8).
+    /// When that was is in the database, so a restart doesn't end it.
     fn introduction_due(&self, community: &CommunityId, peer: &EndpointId) -> Result<bool> {
         let now = now_ms();
         let usable = self.db.reachable_ready(community, now)?.len();
@@ -1610,8 +1615,11 @@ impl Core {
         if let Some(c) = change {
             self.community_diag.introductions_changed(c);
         }
-        let due = if needed {
-            self.introductions.due(community, peer, now)
+        let back = self
+            .introductions
+            .back_since(community, self.db.resumed_ms(community)?, now);
+        let due = if needed || back.is_some() {
+            self.introductions.due(community, peer, now, back)
         } else {
             Due::NotNeeded
         };
@@ -2102,7 +2110,9 @@ impl Core {
     }
 
     /// Stops the community's network work at once, serving included, and
-    /// keeps what it holds.
+    /// keeps what it holds. Its peers are kept as they are until it resumes:
+    /// the days of the pause don't count against them (ADR 0047, amended
+    /// 2026-12-22, part 2, item 8).
     pub(crate) fn pause_subscription(&self, community: &CommunityId) -> Result<()> {
         let _held = self
             .subscribing
@@ -2118,6 +2128,7 @@ impl Core {
                     community,
                     SubscriptionState::Active,
                     SubscriptionState::Paused,
+                    now_ms(),
                 )?;
                 self.db.keep_room_pause(community)
             }
@@ -2128,6 +2139,12 @@ impl Core {
         }
     }
 
+    /// Resumes a subscription the owner or the node paused. Nobody pulls
+    /// from a node that was paused for long: its peers noted that it wasn't
+    /// carrying the community, and let it go after a week. So from here the
+    /// node asks each of its peers for the founding record first, and for a
+    /// day introduces itself to those that serve it (`introduction_due`;
+    /// ADR 0047, amended 2026-12-22, part 2, item 8).
     pub(crate) fn resume_subscription(&self, community: &CommunityId) -> Result<()> {
         let _held = self
             .subscribing
@@ -2145,6 +2162,7 @@ impl Core {
                         community,
                         SubscriptionState::Paused,
                         SubscriptionState::Active,
+                        now_ms(),
                     )?;
                     return Ok(());
                 }
@@ -2165,6 +2183,7 @@ impl Core {
                 community,
                 SubscriptionState::Paused,
                 SubscriptionState::Checking,
+                now_ms(),
             )?;
             return Ok(());
         }
@@ -2172,6 +2191,7 @@ impl Core {
             community,
             SubscriptionState::Paused,
             SubscriptionState::Active,
+            now_ms(),
         )?;
         self.refresh_rooms_now()?;
         let declared = self

@@ -1971,6 +1971,17 @@ const MIGRATIONS: &[&str] = &[
     // peer's tries do.
     "ALTER TABLE community_peers ADD COLUMN recheck_ms INTEGER;
     ALTER TABLE community_peers ADD COLUMN rechecks INTEGER;",
+    // ADR 0047, amended 2026-12-22, part 2, item 8: a subscriber back from
+    // a pause. `paused_ms` is when the subscription was paused, by its
+    // owner or by the node for room: none while it's active. The days of a
+    // pause don't count against its peers, so they're moved on by its
+    // length when it ends. `resumed_ms` is when it last became active again
+    // after a pause: from then each peer is asked for the founding record
+    // first, and for a day the node introduces itself. A subscription
+    // already paused when this runs has no pause time: its peers went on
+    // ageing, and resume as old as they are.
+    "ALTER TABLE community_subscriptions ADD COLUMN paused_ms INTEGER;
+    ALTER TABLE community_subscriptions ADD COLUMN resumed_ms INTEGER;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
