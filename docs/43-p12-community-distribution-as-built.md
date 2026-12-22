@@ -50,6 +50,7 @@ As amended on 2026-12-10, and tested by the measured run:
 | **Round** | One pass over a node's subscribed communities, every 3 minutes: pull, ask, fetch, announce. |
 | **Potential peer** | A node Kim's node has a lead to (a contact, a referral, an introduction) and hasn't yet had a checked record from. |
 | **Reachable peer** | A node that served Kim's node at least one checked record of the community in the last 14 days. The only peers it pulls from, fetches from, takes announcements from and refers others to. |
+| **Not carrying** | Said of a reachable peer that answered without the community's founding record when asked for it. Kim's node leaves it alone but for three rechecks ([below](#a-peer-that-no-longer-carries-the-community)). |
 | **Partner** | A reachable peer with a record of checked work for Kim's node ([ADR 0023](decisions/0023-followers-keep-working-together.md)). A record of work, nothing more. |
 | **New post's file** | A file named by a post published in the last 7 days. Every subscriber's node fetches these on its own. |
 | **Holder** | A node that holds a file whole and checked, for that community. |
@@ -88,7 +89,7 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 **A round's three places.** Each round, a community is pulled from up to three nodes: one partner, one reachable peer not worked with, and one potential peer due a try. A place with nobody of its kind goes to a reachable peer. A busy or absent node gives its place to the next, up to 3 candidates a place.
 
-**Referrals.** Bob answers `peers` with up to 8 of his reachable peers, the same 8 all day, and only to a node that is a reachable peer of his own. Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node.
+**Referrals.** Bob answers `peers` with up to 8 of his reachable peers that carry the community, the same 8 all day, and only to a node that is a reachable peer of his own. Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node.
 
 **Introductions.** So two newcomers with one contact in common can find each other, Kim's node sends `introduce` from its community media endpoint. Bob takes her as a potential peer only, at most 8 introductions a community a UTC day from everyone together. Kim's node introduces itself only while it has fewer than 4 usable reachable peers, at most 7 times to one peer a UTC day, an hour apart, and not again for 24 hours to a peer that took her.
 
@@ -99,6 +100,46 @@ Kim's node keeps three kinds of relationship, each established by something diff
 **Busy peers.** A node with all 32 of its places for strangers taken, or serving all the community requests it takes at once, answers busy. Kim's node then asks that endpoint nothing for 3 minutes, doubled after each further busy answer up to 30 minutes, for every community and protocol alike. Busy changes no evidence: no copy is doubted, no try counts toward an exclusion, and nothing is held against the peer.
 
 **What others can learn.** A node that serves real records to many subscribers collects 8 referrals a day from each, and over time can list a good part of a community's subscribers by media endpoint. The bounds slow it; they don't prevent it. Stage 4 adds no reputation system for it: Sybil resistance in community discovery is reviewed in P15.
+
+### A peer that no longer carries the community
+
+Added 2026-12-22. Before it, a member who unsubscribed while their node stayed on was still pulled from for 14 days: in stage 5.6's worlds, 14,558 to 17,097 asks for each one who left, all answered with nothing ([the count](testing/p12-standing.md#batch-1-results-2026-12-20)).
+
+Once Bob's last checked record is a day old, Kim's node asks him first for the community's founding record. Of the five things that can come back, only one says that he doesn't carry the community now:
+
+| What comes back | What Kim's node makes of it |
+| --- | --- |
+| No connection, no answer in time, or an answer cut off before its end | He's out of reach: not picked again for an hour |
+| Busy | He's busy: the endpoint's busy wait, and nothing held against him |
+| **An answer that ends, without the founding record in it** | **He is *not carrying* the community, from that moment** |
+| The founding record, and it passes its checks | He carries it: reachable for 14 days more |
+| A founding record that fails its checks | Bad data: it isn't kept, and the pull goes on |
+
+A node that left the community, one that is paused, by its owner or for room, and one that never subscribed all answer that same way. So Kim's node can't tell why he isn't carrying it.
+
+**While Bob isn't carrying it,** he's picked for no pull, asked for no referral, file or profile, told no announcement, sent no introduction, and named in no referral. He stays on the list, and when it's full he's the first to make room. What Kim's node knows of his work stays as it was.
+
+**He's asked again three times,** each time for the founding record alone:
+
+- **When:** 1 day after that first answer, then 2 days after the first recheck that counts, then 4 days after the second.
+- **What counts:** only the same answer, one that ends without the record. The third that counts takes him off the list, at least 7 days after the first answer. He isn't shut out: a referral or an introduction can bring him back.
+- **What doesn't:** no answer, a busy one, one cut off, and bad data. None of them moves the date. He's asked again an hour later, or after the busy wait, at most 3 times a UTC day.
+- **If the record comes and passes its checks,** he's an ordinary peer again from that moment, and the count is back at zero. No work is credited for it: Kim's node had that record already.
+- **Which place:** a round's third, after the potential peers due a try. Rechecks aren't among the node's 256 tries a day.
+- **The 14 days still hold.** A peer not carrying the community that then stops answering goes 14 days after its last checked record.
+- **If Kim adds him as a contact meanwhile,** he's asked at the next round, and his three rechecks start over.
+
+**A potential peer that answers without the founding record** is dropped at once and isn't taken as one again that UTC day, unless Kim adds it herself. It isn't shut out for 30 days.
+
+**An author's node is still asked for her own posts' files** while it isn't carrying the community, last as always. It goes on serving them ([Holds and serving](#holds-and-serving)), and may have the only copy.
+
+**A member who comes back from a pause waits to be noticed** (a limitation, measured 2026-12-22 and not decided). Bob's node pulls from others at once, as before. But a peer that noted him as not carrying the community pulls from him again only at its next recheck, and nothing he sends brings that forward. So what he publishes waits for the first of those. After a pause of about 8 days he's on nobody's list. His own node still has its peers, and with 4 usable ones it doesn't introduce itself, so nobody pulls from him at all. The way back in for such a node, in [ADR 0047's amendment of 2026-12-21](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in), isn't built. How long the first note he published on his return took to reach another node, in one small world of seven nodes that all knew each other:
+
+| His pause | Before this change | With it |
+| --- | --- | --- |
+| 1, 2, 3, 4, 5 and 7 days | Within an hour | 5, 2, 9, 81, 57 and 10 hours |
+| 9 and 12 days | Within an hour | Not in the 12 days watched |
+| 15 days | 10 hours | Not in the 12 days watched |
 
 ## Records
 
@@ -149,7 +190,7 @@ For a new post's file no peer is asked at random: if no source is known, the fil
 
 **A file is picked only when its fetch would have a source.** What picks a round's 2 files judges each file's sources as its fetch would offer them. For a new post's file that's the peers known to hold it and its authors' nodes, less an author's node waiting out a failed ask for the file or waited for as busy. A file with none is passed over without asking anyone or starting a wait, and its place goes to the next wanted file. It's picked again once a holder announces it, a question finds one, or its author's node may be asked again. Corrected 2026-12-18 ([ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source)): before, a peer nothing was known of counted as a source for such a file, so it took a place in every round and was fetched from nobody.
 
-**Holders announce.** When a node comes to hold a new post's file, whole and checked, it tells up to 8 of its reachable peers once, leaving out those it knows hold it. An author's node tells up to 64 when she posts. Nothing else makes a node announce, and no announcement is passed on. Only new posts' files are announced: every subscriber's node fetches those on its own, so holding one says nothing of what its owner opened.
+**Holders announce.** When a node comes to hold a new post's file, whole and checked, it tells up to 8 of its reachable peers once, leaving out those it knows hold it and those not carrying the community. An author's node tells up to 64 when she posts. Nothing else makes a node announce, and no announcement is passed on. Only new posts' files are announced: every subscriber's node fetches those on its own, so holding one says nothing of what its owner opened.
 
 Taking an announcement:
 
@@ -161,7 +202,7 @@ Taking an announcement:
 | Hasn't seen the post | Keeps the announcement up to an hour and pulls the sender's records in its next round |
 | Doesn't want the file | Drops it |
 
-**Recovery.** A node can miss every announcement of a file. When a wanted new post's file has no known source but its authors' nodes, the node asks one of the peers it just pulled which of up to 8 such files it holds. The first time, it asks in the round the record came, before that round's fetches, so a peer that says yes is asked for the file at once and the author's node isn't. After that first question, a file is due again only 30 minutes after its record came. A peer is asked about a file at most 3 times, 2 hours apart. A peer that lacks the file notes the question for 2 hours, and if it comes to hold the file meanwhile, tells the asker first among its 8. A note never makes it fetch anything.
+**Recovery.** A node can miss every announcement of a file. When a wanted new post's file has no known source but its authors' nodes and peers not carrying the community, the node asks one of the peers it just pulled which of up to 8 such files it holds. The first time, it asks in the round the record came, before that round's fetches, so a peer that says yes is asked for the file at once and the author's node isn't. After that first question, a file is due again only 30 minutes after its record came. A peer is asked about a file at most 3 times, 2 hours apart. A peer that lacks the file notes the question for 2 hours, and if it comes to hold the file meanwhile, tells the asker first among its 8. A note never makes it fetch anything.
 
 **Files the owner opened.** When the owner opens a file the node lacks and no peer but its authors' nodes is known to hold it, the node asks some of its reachable peers which of up to 8 such files they hold, after the round's pulls and before its fetches.
 - **Only when it may fetch:** the subscription is active and the disk isn't under its floor, checked again before each question.
@@ -272,6 +313,7 @@ The node's own values. Those marked provisional were starting values the runs we
 | Introductions taken | 8 a community a UTC day |
 | Potential peers | 32 a community, 1,024 a node; 3 tries a day apart; 256 tries a day, 8 kept for first tries |
 | Reachable peers | 64 a community, 4,096 a node; 14 days |
+| Rechecks of a peer not carrying the community | 1 day after the first such answer, then 2, then 4; 3 asks a UTC day at most |
 | Referrals | 8 an answer; 7 unsuccessful asks a peer a UTC day; 64 retries a UTC day |
 | Strangers' connections at once | 32 |
 | Community budget | 10 GiB unless set; disk floor 2 GiB |
