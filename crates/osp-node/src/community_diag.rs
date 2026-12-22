@@ -129,6 +129,10 @@ pub struct NotCarrying {
     pub left: u64,
     /// Potential peers dropped for such an answer.
     pub leads: u64,
+    /// Rechecks brought forward by the peer's own introduction: it says it
+    /// carries the community again (part 2, item 8).
+    #[serde(default)]
+    pub forward: u64,
 }
 
 /// One place of a round: the pulls that went to it.
@@ -1248,7 +1252,7 @@ pub(crate) struct Diag {
     /// `FailureCount`'s order.
     part_f: Counters<FAILURE_COUNTS>,
     /// `NotCarrying`'s counts, in its order.
-    not_carrying: [AtomicU64; 6],
+    not_carrying: [AtomicU64; 7],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1299,7 +1303,7 @@ impl ByReferral {
     fn add(&mut self, r: Referral) {
         let n = match r {
             Referral::Taken => &mut self.taken,
-            Referral::Known => &mut self.known,
+            Referral::Known | Referral::Back => &mut self.known,
             Referral::Excluded => &mut self.excluded,
             Referral::TooMany => &mut self.too_many,
             Referral::Full => &mut self.full,
@@ -1318,7 +1322,7 @@ impl ByReferralCounters {
     fn add(&self, r: Referral) {
         let i = match r {
             Referral::Taken => 0,
-            Referral::Known => 1,
+            Referral::Known | Referral::Back => 1,
             Referral::Excluded => 2,
             Referral::TooMany => 3,
             Referral::Full => 4,
@@ -1500,6 +1504,9 @@ pub(crate) enum WorkEvent {
 impl Diag {
     /// An introduction from `from`, and what became of it.
     pub(crate) fn introduction(&self, from: &EndpointId, r: Referral) {
+        if r == Referral::Back {
+            bump(&self.not_carrying[6]);
+        }
         self.introductions.add(r);
         let mut by = lock(&self.introduced_by);
         if by.len() < MAX_INTRODUCERS || by.contains_key(from) {
@@ -2621,6 +2628,7 @@ impl Diag {
                     returned: n[3],
                     left: n[4],
                     leads: n[5],
+                    forward: n[6],
                 }
             },
         }
@@ -2717,7 +2725,7 @@ tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_n
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
 tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, opened_out_of_time, notes_kept, notes_dropped, noted_first } max {});
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
-tally!(NotCarrying { signs, rechecks, counted, returned, left, leads } max {});
+tally!(NotCarrying { signs, rechecks, counted, returned, left, leads, forward } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };

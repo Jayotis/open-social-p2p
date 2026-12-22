@@ -2686,7 +2686,9 @@ struct Exchange {
 fn introduction_outcome(taken: Referral) -> IntroductionOutcome {
     match taken {
         Referral::Taken => IntroductionOutcome::Accepted,
-        Referral::Known => IntroductionOutcome::Known,
+        // One noted as not carrying the community is a peer too, and is
+        // told no more than any: what this node made of it stays here.
+        Referral::Known | Referral::Back => IntroductionOutcome::Known,
         Referral::Excluded | Referral::TooMany | Referral::Full | Referral::NotSubscribed => {
             IntroductionOutcome::Deferred
         }

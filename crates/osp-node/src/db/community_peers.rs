@@ -140,6 +140,9 @@ pub(crate) enum Referral {
     Taken,
     /// Already a peer of either kind.
     Known,
+    /// An introduction from a peer that isn't carrying the community: its
+    /// next recheck is brought forward to now. Answered as `Known`.
+    Back,
     /// Its tries ran out lately, or it answered today without the founding
     /// record.
     Excluded,
@@ -244,6 +247,17 @@ impl Db {
     /// in the day's 8 (amended 2026-12-16): tried first if it hasn't been
     /// tried yet, with its tries as they were, so introducing itself again
     /// never gives it more.
+    ///
+    /// One that is a peer noted as not carrying the community says by it
+    /// that it carries it again (amended 2026-12-22, part 2, item 8): its
+    /// next recheck is brought forward to `now`, and answered `Known` as
+    /// any peer's introduction is (`Referral::Back`). It's that recheck
+    /// made early, not one more: it counts if the answer comes without the
+    /// record again, it's one of the UTC day's 3, and it waits out an hour
+    /// after a failed one.
+    /// So introducing itself over and over has the peer asked 3 times a day
+    /// at most, and off the list after three such answers. It draws on none
+    /// of the day's 8, which are for nodes this one doesn't know.
     pub(crate) fn add_introduction(
         &self,
         community: &CommunityId,
@@ -276,6 +290,18 @@ impl Db {
                 )?;
                 tx.commit()?;
                 Ok(Referral::Taken)
+            }
+            Referral::Known => {
+                let forward = tx.execute(
+                    "UPDATE community_peers SET recheck_ms = ?3
+                     WHERE community = ?1 AND peer = ?2 AND recheck_ms > ?3",
+                    params![c, p, now],
+                )?;
+                if forward == 0 {
+                    return Ok(Referral::Known);
+                }
+                tx.commit()?;
+                Ok(Referral::Back)
             }
             other => Ok(other),
         }
@@ -1846,14 +1872,24 @@ mod tests {
             "Bob is still answered"
         );
         // Known, so neither a referral nor an introduction makes him a lead
-        // while he's on the list.
+        // while he's on the list. Another node's word changes nothing; his
+        // own brings his recheck forward (item 8), and he's still not
+        // picked or named until it finds the record.
         assert_eq!(
             db.add_referral(&gardeners, &bob, &carol, sign).unwrap(),
             Referral::Known
         );
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, sign + DAY_MS)]);
         assert_eq!(
             db.add_introduction(&gardeners, &bob, sign).unwrap(),
-            Referral::Known
+            Referral::Back
+        );
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, sign)]);
+        assert_eq!(db.reachable_ready(&gardeners, sign).unwrap(), [carol]);
+        assert_eq!(
+            db.referrals_for(&gardeners, &carol, sign).unwrap(),
+            [dave],
+            "Bob still isn't named"
         );
         // Another community's list is its own.
         let birds = subscribed(&db, 2);
@@ -2046,6 +2082,135 @@ mod tests {
         let spent = third + MAX_RECHECKS_A_DAY * RETRY_AFTER_MS;
         assert!(db.rechecks_due(&gardeners, spent).unwrap().is_empty());
         assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 2, third)]);
+    }
+
+    /// Bob, noted as not carrying the community, introduces himself: his
+    /// node says it carries it again. His next recheck is due at once. It
+    /// takes none of the day's 8 introductions, and he's picked and named
+    /// by nobody until he has served the record (ADR 0047, amended
+    /// 2026-12-22, part 2, item 8).
+    #[test]
+    fn a_peer_not_carrying_that_introduces_itself_is_asked_at_once() {
+        let (_dir, db) = open();
+        let (bob, kim) = (node(1), node(2));
+        let (gardeners, sign) = stopped(&db, &bob);
+        // He's back 3 hours after the sign, 21 before his recheck.
+        let back = sign + 3 * HOUR_MS;
+        assert!(db.rechecks_due(&gardeners, back).unwrap().is_empty());
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, back).unwrap(),
+            Referral::Back
+        );
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, back)]);
+        assert_eq!(db.rechecks_due(&gardeners, back).unwrap(), [bob]);
+        assert!(db.reachable_ready(&gardeners, back).unwrap().is_empty());
+        assert!(db.carrying_peers(&gardeners).unwrap().is_empty());
+        // Saying it again changes nothing: the recheck is already due.
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, back + 1).unwrap(),
+            Referral::Known
+        );
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, back)]);
+        // The day's 8 are all still there for nodes this one doesn't know.
+        for n in 0..MAX_INTRODUCED_A_DAY as u32 {
+            assert_eq!(
+                db.add_introduction(&gardeners, &node(100 + n), back)
+                    .unwrap(),
+                Referral::Taken,
+                "{n}"
+            );
+        }
+        assert_eq!(
+            db.add_introduction(&gardeners, &kim, back).unwrap(),
+            Referral::TooMany
+        );
+        // The recheck finds the record: an ordinary peer from then.
+        db.note_recheck(&gardeners, &bob, back).unwrap();
+        assert!(db.note_served(&gardeners, &bob, back).unwrap());
+        assert!(db.rechecks(&gardeners).unwrap().is_empty());
+        assert_eq!(db.reachable_ready(&gardeners, back).unwrap(), [bob]);
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, back + 1).unwrap(),
+            Referral::Known
+        );
+        assert!(db.rechecks(&gardeners).unwrap().is_empty());
+    }
+
+    /// A recheck Bob's introduction brought forward is the next one made
+    /// early, not one more. Answered without the record it counts, and the
+    /// one after is due from it. So a node that keeps introducing itself
+    /// without carrying the community is off the list after three, and then
+    /// a lead like any other: dropped at its first such answer, and not
+    /// taken again that day.
+    #[test]
+    fn introducing_itself_without_the_record_only_takes_a_peer_off_sooner() {
+        let (_dir, db) = open();
+        let bob = node(1);
+        let (gardeners, sign) = stopped(&db, &bob);
+        let mut at = sign + HOUR_MS;
+        for (counted, next) in RECHECK_AFTER_MS.iter().enumerate().skip(1) {
+            assert_eq!(
+                db.add_introduction(&gardeners, &bob, at).unwrap(),
+                Referral::Back
+            );
+            assert_eq!(recheck(&db, &gardeners, &bob, at, at), Some(Sign::Counted));
+            assert_eq!(
+                db.rechecks(&gardeners).unwrap(),
+                [(bob, counted as i64, at + next)]
+            );
+            at += HOUR_MS;
+        }
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, at).unwrap(),
+            Referral::Back
+        );
+        assert_eq!(recheck(&db, &gardeners, &bob, at, at), Some(Sign::Left));
+        assert!(db.reachable_peers(&gardeners).unwrap().is_empty());
+        at += HOUR_MS;
+        assert_eq!(day_of(at), day_of(sign), "all in one UTC day");
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, at).unwrap(),
+            Referral::Taken
+        );
+        assert_eq!(
+            db.note_not_carrying(&gardeners, &bob, at).unwrap(),
+            Some(Sign::Lead)
+        );
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, at + HOUR_MS).unwrap(),
+            Referral::Excluded
+        );
+    }
+
+    /// However often Bob introduces himself, he's asked 3 times in a UTC
+    /// day at most, an hour apart after an ask that brought no answer. None
+    /// of those counts, and none moves his date back.
+    #[test]
+    fn introductions_never_bring_more_than_a_days_3_rechecks() {
+        let (_dir, db) = open();
+        let bob = node(1);
+        let (gardeners, sign) = stopped(&db, &bob);
+        let back = sign + HOUR_MS;
+        for attempt in 0..MAX_RECHECKS_A_DAY {
+            let at = back + attempt * RETRY_AFTER_MS;
+            let said = db.add_introduction(&gardeners, &bob, at).unwrap();
+            assert_eq!(said == Referral::Back, attempt == 0, "{attempt}");
+            assert_eq!(db.rechecks_due(&gardeners, at).unwrap(), [bob]);
+            db.note_recheck(&gardeners, &bob, at).unwrap();
+            db.note_unanswered(&gardeners, &bob, at).unwrap();
+            // Not again within the hour, whatever he says.
+            db.add_introduction(&gardeners, &bob, at + 1).unwrap();
+            let within = at + RETRY_AFTER_MS - 1;
+            assert!(db.rechecks_due(&gardeners, within).unwrap().is_empty());
+        }
+        let spent = back + MAX_RECHECKS_A_DAY * RETRY_AFTER_MS;
+        assert_eq!(day_of(spent), day_of(sign));
+        db.add_introduction(&gardeners, &bob, spent).unwrap();
+        assert!(db.rechecks_due(&gardeners, spent).unwrap().is_empty());
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, back)]);
+        // The next UTC day has its own 3.
+        let tomorrow = (day_of(sign) + 1) * DAY_MS;
+        assert_eq!(db.rechecks_due(&gardeners, tomorrow).unwrap(), [bob]);
     }
 
     #[test]
