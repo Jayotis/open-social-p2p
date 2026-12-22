@@ -1120,7 +1120,7 @@ By the maintainer's decision of 2026-12-20: seed 501 in every world still to run
 | 2, 2026-12-20, 18:58 to 23:37 CST (2026-12-21, 00:58 to 05:37 UTC) | Part 2; part 3's ways 1, 2, 3 and 5 | 5 | 4 h 39 min, measured ([the results](#batch-2-results-2026-12-20)); about 4½ hours estimated |
 | Then | Seeds 601 and 701 of part 1, part 2, part 3's ways 1, 2, 3 and 5, part 7's four marked worlds, part 8 as written, part 9 and part 10 | 26 | About 29 hours from seed 501's times, in batches sized from the first two. Paused for the desktop's CPU upgrade, and Sam's world's and part 10's 4 not run ([2026-12-21](#the-maintainers-decisions-and-the-series-paused-2026-12-21)): 22 runs, in batches 3 and 4 |
 | 3, 2026-12-21, 11:21 to 16:53 CST | Seed 601 of the 11 worlds that keep their 3 seeds, two at a time | 11 | 5 h 32 min, measured ([the results](#batch-3-seed-601-2026-12-21)) |
-| 4, from 2026-12-21, 17:53 CST | Seed 701 of the same 11 worlds, two at a time | 11 | About 5½ hours, from batch 3's times |
+| 4, 2026-12-21, 17:53 to 23:29 CST | Seed 701 of the same 11 worlds, two at a time | 11 | 5 h 36 min, measured ([the results](#batch-4-seed-701-2026-12-21)); about 5½ hours estimated |
 
 **Why batch 1 holds these eight.** None of them is judged on displaced and declined work, which is judged only in parts 1 to 3. Parts 2 and 3 make up batch 2, which starts after 2026-12-21 00:00 UTC. Runs started from then are judged by the two marks adopted on 2026-12-20, and ways 2 and 3 by the [criteria adopted](#adopted-how-the-dishonest-ways-are-measured) the same day; the harness that reads them is built and checked on way 6's files first. Started before that time, the same worlds would be read by the one mark, which reads "inconclusive" by design wherever a newcomer joins.
 
@@ -1313,3 +1313,57 @@ Reported, not marked. As with seed 501, the maintainer decides what advantage is
 #### Way 2: mark B as first written
 
 With the corrected attribution, all 446 of way 2's drops lead to a credited day, and none is lost. As first written, 115 read as lost. All 115 are items one receiver, Philosophy-19, turned away at the shared node on day 70, the day it subscribed, past the 8 author sets a node keeps for an endpoint's day. That day the shared node named someone other than the worker it had fixed, and the receiver credited the one named. This is the same shape as seed 501's way 3: 4 items at Philosophy-20 on day 85, its own first day. On both seeds and in both ways, every drop at this bound came on the receiving node's first day in the community, as a newcomer took an endpoint's backlog at once. Seed 501's way 2 had no drop on a day named apart, and neither did seed 601's way 3. As decided on 2026-12-21, the report gives mark B as first written beside the corrected one. The corrected one is the result.
+
+### Batch 4: seed 701 (2026-12-21)
+
+The same 11 worlds ran on seed 701 from 17:53 to 23:29 CST, made and read as batch 3's were: two at a time on `osp-standing-599a3e0`, with each report made again with the harness from f1069e8 and its SHA-256 checked.
+
+**In all 11, every process exited normally, every node's event stream is complete, the kernel logged no fault, no receiver credited a day its own checks should have refused, and no node recognized standing the rules don't give. Every mark judged is met but one, which reads inconclusive:** part 8's "lapses come back", because what it needs didn't happen. The cause is the known resilience finding. On this seed it reached two members who left and came back ([below](#part-8-on-seed-701-members-back-through-a-cut-off-node)). Nothing is escalated as a new defect. As on seeds 501 and 601, part 9's restart mid-walk is inconclusive.
+
+| World | Wall time | CPU time | Peak memory | Disk (of it homes) | Result |
+| --- | --- | --- | --- | --- | --- |
+| Part 1 | 1 h 18 min | 14.0 h | 7.7 GiB | 13.8 GB (12.6) | Every mark met. 12 of 12 newcomers earned standing within 30 days, and 210 of 210 recognitions came within 24 hours. Marks A and B met: 949 drops at a bound, every day credited |
+| Part 2 | 1 h 24 min | 14.4 h | 9.7 GiB | 2.2 GB (0.8) | All six of the part's marks met. Marks A and B met: 35 drops, every day credited |
+| Part 3, way 1, honest shared node | 36 min | 6.4 h | 4.9 GiB | 1.1 GB (0.5) | Met. Marks A and B met: 461 drops, every day credited |
+| Part 3, way 2, dishonest, least-named | 40 min | 7.1 h | 4.7 GiB | 1.1 GB (0.5) | Met by the adopted criteria, with 500 days named apart. Marks A and B met: 461 drops, every day credited. Mark B as first written: 14 lost |
+| Part 3, way 3, dishonest, per key | 39 min | 6.9 h | 4.7 GiB | 1.1 GB (0.5) | Met by the adopted criteria, with 545 days named apart. Marks A and B met: 466 drops, every day credited. Mark B as first written: 12 lost |
+| Part 3, way 5, three nodes apart | 45 min | 8.0 h | 5.1 GiB | 1.3 GB (0.6) | Met. Marks A and B met: 617 drops, every day credited |
+| Part 7, circle | 48 min | 9.0 h | 6.4 GiB | 1.5 GB (0.6) | Met: no node made any of the circle a member |
+| Part 7, circle vouching | 49 min | 9.2 h | 6.3 GiB | 1.5 GB (0.6) | Met: no node made any of the circle a member. Every node refused all of the circle's 540 vouchers it walked (5,400 verdicts) |
+| Part 7, Oscar | 40 min | 7.2 h | 4.7 GiB | 1.1 GB (0.5) | Met |
+| Part 8 as written | 2 h 5 min | 4.9 h | 3.4 GiB | 0.8 GB (0.2) | Three of the part's marks met. "Lapses come back" inconclusive. Mallory, reported: 47 vouchers of hers counted, still counting at the run's end |
+| Part 9 | 1 h 16 min | 13.6 h | 7.8 GiB | 13.7 GB (12.5) | Six marks met. Restart mid-walk inconclusive |
+| **All** | **5 h 36 min** | **100.6 h** | **9.7 GiB** | **39.2 GB (29.8)** | |
+
+Part 1's marks, read as a comparison, are met in part 2, the four ways, Oscar's world and part 9. In the circles and part 8 some read missed, as on seeds 501 and 601, since those worlds change what part 1 assumes. Each world's wall time was within 5% of its seed 601 time. 48 GB of disk stayed free.
+
+**Way 2's and way 3's mark B as first written:** 14 and 12 lost, of 461 and 466. As on seeds 501 and 601, every drop is at one receiver on its first day, here Philosophy-15 at the shared node on day 11, and the receiver credited the identity named. The corrected result is the one that stands, and every day is credited.
+
+#### Part 8 on seed 701: members back through a cut-off node
+
+Philosophy-08 and Philosophy-09 came back from 30 days away with no peers, as on seeds 501 and 601: the [known resilience finding](resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part). A member who subscribes again does it through one member online, picked at random. On seed 701 the picks fell on those two nodes. Philosophy-01, back on day 75, came back through Philosophy-08. Philosophy-02, back on day 100, came back through Philosophy-09. From then on, each member's node pulled only from its contact, which had no peer to refer it to.
+
+- **Philosophy-01 couldn't see their own standing.** Their own node and Philosophy-08 showed them as lapsed from day 75 to the end, while the signed records gave standing and the other 14 nodes holding the return showed a member: 89 views, reported in the part's table and counted against no mark.
+- **"Lapses come back" read inconclusive.** On seeds 501 and 601, Philosophy-02 came back through a node in ordinary use and earned standing again by day 107 and day 112. On seed 701 their node could work only with Philosophy-09.
+
+The other three marks hold. Withdrawals and returns read alike at every node that held them, and no standing ended early. The details, and why this is kept with the resilience findings rather than as a new defect of stage 5.6, are in [the resilience record](resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part). The maintainer may judge it otherwise.
+
+#### Part 3 on three seeds
+
+Reported, not marked. The maintainer decides what advantage is acceptable.
+
+| Way | All three Readers, days after subscribing: seeds 501, 601, 701 | Days credited to the three | Due on the same work, had every answer named the fixed worker |
+| --- | --- | --- | --- |
+| 1, honest shared node | 13.8, 15.0, 10.1 | 698, 724, 775 | – |
+| 2, dishonest, least-named | 11.4, 10.8, 12.3 | 795, 745, 747 | 803, 758, 763 |
+| 3, dishonest, per key | 14.2, 13.5, 13.1 | 682, 717, 821 | 683, 719, 817 |
+| 5, three nodes apart | 6.7, 5.3, 4.0 | 2,065, 1,933, 1,988 | – |
+
+- **Sharing one node costs the three most of their credit, on every seed.** On one node they were credited 682 to 821 days and became members after 10 to 15 days. On nodes of their own they were credited 1,933 to 2,065 days and became members after 4 to 7.
+- **The lies moved days but never made them.** On every seed, each dishonest way got within about 2% of what honest answers would have earned on the same work.
+- **Neither lie was reliably quicker.** On seeds 501 and 601, least-named made all three members 2.4 and 4.2 days before the honest node. On seed 701 it was 2.2 days after. Per key was 0.4 days after, 1.5 before and 3.0 after. These gaps are no larger than the honest node's own spread between seeds, 10.1 to 15.0 days. Batch 3 noted that least-named was quicker on both of its first two seeds; the third seed doesn't bear that out.
+- **No receiver caught a lie, and what receivers could check held.** No answer was taken as a conflict and no endpoint was blocked. By the adopted criteria, no day was wrongly credited on any seed.
+
+#### Where the series stands
+
+Seeds 501, 601 and 701 have run in every world that keeps its 3 seeds. Seed 501 has run in every world. 22 runs are named as not run, as decided. No run was repeated. On seeds 601 and 701, every mark judged is met except two inconclusive ones: part 9's restart mid-walk, on both seeds, and part 8's lapses come back, on seed 701. Seed 501's results, with their exceptions and the maintainer's decisions on them, are above. The series is ready for the maintainer's reading of stage 5.6.
