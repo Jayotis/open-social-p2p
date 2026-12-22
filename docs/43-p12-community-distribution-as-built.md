@@ -138,12 +138,13 @@ A node that left the community, one that is paused, by its owner or for room, an
 
 Added 2026-12-22, with the rule above. A paused node answers as one that has left, so while Bob's subscription is paused his peers note him as not carrying the community, and after about 8 days he is on nobody's list. His own node keeps its peers through the pause. So when he resumes it can have 4 usable peers, or 60, and nobody that pulls from it. What he publishes travels only when another node pulls from his.
 
-**While a subscription is paused, its node drops none of its peers for being quiet.** It asks nobody, so none of them could serve it. When the subscription resumes, each peer's last checked record counts as later by the length of the pause: a peer that was 3 days quiet at the pause is 3 days quiet at the resume. It is the same for the owner's pause and the node's pause for room.
+**While a subscription is paused, its node drops none of its peers for being quiet.** It asks nobody, so none of them could serve it. When the subscription resumes, each peer's last checked record counts as later by the length of the pause: a peer that was 3 days quiet at the pause is 3 days quiet at the resume. It is the same for the owner's pause and the node's pause for room. A subscription whose founding record went with a pause for room is checked again before it is active, and for its peers the pause ends when that check begins: the node asks them again from then, so one that serves nothing goes after the days it had left.
 
 **After a resume, Bob's node:**
 - asks each peer for the founding record first, at its first pull. One that left meanwhile is found as above;
-- **introduces itself, for 24 hours, to each peer that serves it a checked record, whatever the number of its usable peers,** until 4 nodes have taken it as a new lead. The limits for one peer hold: an hour apart, 7 a UTC day, and none for 24 hours once it was taken or known. An acknowledgement from before the resume doesn't hold one back;
-- goes on with the same 24 hours after a restart. The count of 4 is in memory, and starts again.
+- **introduces itself, for 24 hours, to each peer it pulls from, whatever the number of its usable peers,** until 4 nodes have taken it as a new lead. The limits for one peer hold: an hour apart, 7 a UTC day, and none for 24 hours once it was taken or known. An acknowledgement from before the resume doesn't hold one back;
+- **does so after a pull that brought a record and after one that brought nothing new,** once that peer has served the founding record since the resume. A node that is only short of peers introduces itself after a pull that brought a record, and no other. The difference is for a quiet community: there a peer has nothing new for Bob until someone publishes, so an introduction that was put off would not be sent again within the 24 hours. In a node test where every node had taken its 8 of the day when he resumed and nobody else published, his note reached nobody in 72 hours without this, and all four other nodes within 3 hours of the next UTC day with it;
+- goes on with the same 24 hours after a restart. The count of 4 and the note of whom it told are in memory, and start again. Each peer it then pulls from is told once more. One that has it answers "known". Up to 4 more that didn't may take it, each using one of its 8 of the day: with six peers, 4 took him before a restart and the other 2 after. Never more nodes than it has peers, and none twice.
 
 **What Kim's node does with his introduction** depends on what she has of him:
 
@@ -153,7 +154,9 @@ Added 2026-12-22, with the rule above. A paused node answers as one that has lef
 | On her list, noted as not carrying | Makes his next recheck due now. Answers "known" |
 | On her list otherwise | Nothing. Answers "known" |
 
-**A recheck brought forward is the same recheck, made sooner.** It brings the founding record, and he's an ordinary peer again. Or it's answered without the record, and it counts as any recheck does. Or nothing comes, and it's made again an hour later, among the 3 attempts of the UTC day. So however many introductions a node sends, Kim's node asks it at most 3 times a day, and one that introduces itself while it isn't carrying the community is off her list after three such answers.
+**A recheck brought forward is the same recheck, made sooner.** It brings the founding record, and he's an ordinary peer again. Or it's answered without the record, and it counts as any recheck does. Or nothing comes, and it's made again an hour later, among the 3 attempts of the UTC day. So however many introductions a node sends while it is noted, Kim's node rechecks it at most 3 times a UTC day, and one that introduces itself while it isn't carrying the community is off her list after three such answers.
+
+**Off her list, it is a lead, and that is another count.** An introduction she takes then uses one of her 8 of the day, and the try is one of her node's 256. A lead that answers without the founding record is dropped and not taken again that UTC day. So such a node gets one request a UTC day from hers, for as long as her 8 have room for it, and 4 at most on the day it leaves her list: three rechecks and one try.
 
 **The 4 that took him are a limit on what he asks of others, not a sign that anyone pulls from him.** Neither answer shows that. The node tests judge it by delivery: a note Bob publishes after his return is held by every other node.
 
@@ -169,7 +172,8 @@ How long the first note he published on his return took, in one world of seven n
 Before, a pause wore out the paused node's own list: 14 days after their last checked records it had no peer left. That a pause of 15 days still recovered was timing ([ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), part 2, item 8, on #601 until it merges).
 
 **Limits.**
-- An introduction that a node puts off is sent again only after a later pull that node serves. In a community where nothing is published, that may be after the 24 hours.
+- Nothing is sent after the 24 hours. A node that every peer still puts off then is overlooked.
+- **A subscription checked again after a pause for room can hold the node's other communities up.** Every round begins by asking each peer of each subscription being checked for the founding record, one after another, before any active community is pulled, and waits up to 20 seconds for one that doesn't connect and 20 more for one that connects and sends nothing. A new subscription's check ends at 10 minutes. This one ends only when a peer serves the record, and it asks every peer again every round. In a node test with five silent peers and a 1-second wait, each round began 5 seconds late and another community's note arrived after that. A reachable peer goes after 14 quiet days of the check; a lead that never served stays and is asked every round. The loop is as it was before 2026-12-22, and [the proposed amendment's part 3](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) takes it out of the round (on #601 until it merges).
 - A subscription that was already paused when this was installed has no time of its pause. Its peers went on ageing, and it resumes with them as old as they are.
 - A node that is still overlooked after its 24 hours has no further way back: that of [ADR 0047's amendment of 2026-12-21](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) isn't built.
 
@@ -346,7 +350,7 @@ The node's own values. Those marked provisional were starting values the runs we
 | Potential peers | 32 a community, 1,024 a node; 3 tries a day apart; 256 tries a day, 8 kept for first tries |
 | Reachable peers | 64 a community, 4,096 a node; 14 days |
 | Rechecks of a peer not carrying the community | 1 day after the first such answer, then 2, then 4; 3 asks a UTC day at most |
-| Introductions after a resume | For 24 hours, until 4 nodes took it |
+| Introductions after a resume | For 24 hours, until 4 nodes took it; after any pull, with or without a record |
 | Referrals | 8 an answer; 7 unsuccessful asks a peer a UTC day; 64 retries a UTC day |
 | Strangers' connections at once | 32 |
 | Community budget | 10 GiB unless set; disk floor 2 GiB |
