@@ -1525,7 +1525,20 @@ impl Core {
     /// once a day once it answered with one; after an unsuccessful ask,
     /// again at least an hour apart, up to 6 times in a UTC day,
     /// within the node's allowance (`take_referral_turn`).
-    async fn ask_referrals(&self, community: &CommunityId, peer: EndpointId) -> Result<()> {
+    ///
+    /// Not `served`: the pull was answered to its end with nothing new, by
+    /// a peer that has served the founding record since this node's
+    /// subscription came back from a pause. Then only the introduction for
+    /// being back is due, and no referrals are asked (amended 2026-12-22,
+    /// part 2, item 8). In a community where nothing is published no pull
+    /// brings a record for a day, so an introduction a peer put off would
+    /// wait until the day it may be sent in is over.
+    async fn ask_referrals(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        served: bool,
+    ) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
         };
@@ -1534,18 +1547,22 @@ impl Core {
         if self.waiting_for(&peer, BusyPath::Referral) {
             return Ok(());
         }
-        let introduce = self.introduction_due(community, &peer)?;
-        let turn = match self.db.take_referral_turn(community, &peer, now_ms())? {
-            ReferralTurn::Ask { id, retry } => Some((id, retry)),
-            ReferralTurn::NotDue => None,
-            ReferralTurn::Spent => {
-                self.community_diag.ask(Ask::Spent);
-                None
-            }
-            ReferralTurn::NoAllowance => {
-                let new = self.subscribed_lately(community)?;
-                self.community_diag.ask(Ask::NoAllowance { new });
-                None
+        let introduce = self.introduction_due(community, &peer, served)?;
+        let turn = if !served {
+            None
+        } else {
+            match self.db.take_referral_turn(community, &peer, now_ms())? {
+                ReferralTurn::Ask { id, retry } => Some((id, retry)),
+                ReferralTurn::NotDue => None,
+                ReferralTurn::Spent => {
+                    self.community_diag.ask(Ask::Spent);
+                    None
+                }
+                ReferralTurn::NoAllowance => {
+                    let new = self.subscribed_lately(community)?;
+                    self.community_diag.ask(Ask::NoAllowance { new });
+                    None
+                }
             }
         };
         if !introduce && turn.is_none() {
@@ -1608,16 +1625,31 @@ impl Core {
     /// however many peers it has: those are nodes it pulls from, and say
     /// nothing of who pulls from it (amended 2026-12-22, part 2, item 8).
     /// When that was is in the database, so a restart doesn't end it.
-    fn introduction_due(&self, community: &CommunityId, peer: &EndpointId) -> Result<bool> {
+    ///
+    /// After a pull that was answered and brought no record (not `served`),
+    /// only for being back: a node short of peers introduces itself after
+    /// a checked record, as before.
+    fn introduction_due(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        served: bool,
+    ) -> Result<bool> {
         let now = now_ms();
-        let usable = self.db.reachable_ready(community, now)?.len();
-        let (needed, change) = self.introductions.needs_peers(community, usable, now);
-        if let Some(c) = change {
-            self.community_diag.introductions_changed(c);
-        }
         let back = self
             .introductions
             .back_since(community, self.db.resumed_ms(community)?, now);
+        if !served && back.is_none() {
+            return Ok(false);
+        }
+        let needed = served && {
+            let usable = self.db.reachable_ready(community, now)?.len();
+            let (needed, change) = self.introductions.needs_peers(community, usable, now);
+            if let Some(c) = change {
+                self.community_diag.introductions_changed(c);
+            }
+            needed
+        };
         let due = if needed || back.is_some() {
             self.introductions.due(community, peer, now, back)
         } else {
@@ -2566,7 +2598,8 @@ impl Core {
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
         let mut served = false;
         let recheck = self.db.not_carrying(community, &peer)?;
-        if recheck || self.db.needs_check(community, &peer, now_ms())? {
+        let check = recheck || self.db.needs_check(community, &peer, now_ms())?;
+        if check {
             // Set if the pull ends here.
             let ended = match self.founding_over(&conn, community, peer).await {
                 Ok((Some(obj), request)) => {
@@ -2600,13 +2633,17 @@ impl Core {
         let done = pull.run(pulled).await;
         conn.close(0u32.into(), b"done");
         served |= pulled.stored > before;
-        if served {
-            if self.db.note_served(community, &peer, now_ms())? {
-                self.community_diag.returned();
-            }
-            if let Err(e) = self.ask_referrals(community, peer).await {
-                debug!("no referrals from {}: {e:#}", peer.fmt_short());
-            }
+        if served && self.db.note_served(community, &peer, now_ms())? {
+            self.community_diag.returned();
+        }
+        // Answered to its end with nothing new, by a peer whose founding
+        // record needed no check: it carries the community, and has served
+        // that record since this node last resumed (`needs_check`).
+        let quiet = !served && !check && done.is_ok();
+        if (served || quiet)
+            && let Err(e) = self.ask_referrals(community, peer, served).await
+        {
+            debug!("no referrals from {}: {e:#}", peer.fmt_short());
         }
         done.map(|()| match served {
             true => PullAnswer::Served,

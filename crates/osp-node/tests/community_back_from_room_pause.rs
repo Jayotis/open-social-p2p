@@ -13,8 +13,8 @@
 //! "known", as to any peer: what they noted of him isn't told. Each brings
 //! his next recheck forward, to its next round.
 //!
-//! Every node then restarts, his own before it has reached all four. A note published
-//! at his node is the test: after one round of every other node, those he
+//! Every node then restarts, his own before it has reached all four. A
+//! note published at his node is the test: after one round of every other node, those he
 //! introduced himself to hold it, pulled at the recheck, and after a second
 //! round all four do. Without item 8 the first would have asked him a day
 //! later.
@@ -273,16 +273,17 @@ async fn a_post_after_a_pause_for_room_reaches_every_node() {
     }
     assert_eq!(told.len() as u64, sent);
 
-    // His node restarts in the middle of it, and goes on with any peer it
-    // hadn't reached: when the subscription resumed is in its database,
-    // and so is which peers have served it a checked record since. Those
-    // it told aren't told again.
+    // His node restarts in the middle of it, and goes on: when the
+    // subscription resumed is in its database. Whom it told is in memory
+    // and gone, so each peer its next round pulls from is told once more,
+    // one introduction a pull at most. Each answers "known" again, and one
+    // that had his recheck due already changes nothing.
     restart(&mut nodes, BOB, root, &net).await;
     let back = note_at(&nodes[BOB], &jimmy, id, "Bob is back");
     round(&nodes[BOB]).await;
     let again = nodes[BOB].community_diag().intros_sent;
     assert!(
-        again.sent + sent <= 4 && again.known == again.sent,
+        (1..=3).contains(&again.sent) && again.known == again.sent,
         "{again:?}"
     );
     for (i, was) in others.iter().zip(&before) {
