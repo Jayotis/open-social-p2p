@@ -71,7 +71,7 @@ A subscription is a row on Kim's node, made only by her own request. It names th
 | Unsubscribed | no | no | no | released |
 
 - **Checking** ends when the founding record is pulled and passes its checks. If it fails, or no contact answers within 10 minutes, the row goes and nothing is left. Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one.
-- **Pausing** stops all the community's network work at once, serving included, and keeps what's held.
+- **Pausing** stops all the community's network work at once, serving included, and keeps what's held. The node's peers for the community are kept too, and the days of the pause don't count against them ([a member back from a pause](#a-member-back-from-a-pause)).
 - **The node pauses a subscription for room** when the community's essential records alone don't fit its share ([below](#records)), and resumes it once room returns. Only the owner's Resume ends her own Pause. One exception, from the migration that added this: on a node that had a subscription paused for room before it, an owner's Pause given on top of that left no trace, so the node resumes it too ([the limitation](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns)).
 - **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers. It keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
 - **Subscribing is private; leaving recognized membership isn't.** Kim's node signs a participation declaration it shows nobody. If she held recognized membership, unsubscribing also signs a public withdrawal and delivers it until three other nodes hold it ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#leaving-and-rejoining)).
@@ -91,7 +91,7 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 **Referrals.** Bob answers `peers` with up to 8 of his reachable peers that carry the community, the same 8 all day, and only to a node that is a reachable peer of his own. Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node.
 
-**Introductions.** So two newcomers with one contact in common can find each other, Kim's node sends `introduce` from its community media endpoint. Bob takes her as a potential peer only, at most 8 introductions a community a UTC day from everyone together. Kim's node introduces itself only while it has fewer than 4 usable reachable peers, at most 7 times to one peer a UTC day, an hour apart, and not again for 24 hours to a peer that took her.
+**Introductions.** So two newcomers with one contact in common can find each other, Kim's node sends `introduce` from its community media endpoint. Bob takes her as a potential peer only, at most 8 introductions a community a UTC day from everyone together. Kim's node introduces itself only while it has fewer than 4 usable reachable peers, at most 7 times to one peer a UTC day, an hour apart, and not again for 24 hours to a peer that took her. For 24 hours after her subscription resumes from a pause it also does whatever the number of its peers ([a member back from a pause](#a-member-back-from-a-pause)).
 
 **A newcomer's way in** (2026-12-16). Bob tries the nodes that introduced themselves, or that his owner added, before the leads referrals brought, oldest first. Of his 256 tries a day, the last 8 are kept for those first tries. A referral that then introduces itself counts as an introduction. Kim's retries count by the UTC day, the day Bob counts his 8 by, so she can try again as soon as his day turns.
 
@@ -122,24 +122,56 @@ A node that left the community, one that is paused, by its owner or for room, an
 **He's asked again three times,** each time for the founding record alone:
 
 - **When:** 1 day after that first answer, then 2 days after the first recheck that counts, then 4 days after the second.
-- **What counts:** only the same answer, one that ends without the record. The third that counts takes him off the list, at least 7 days after the first answer. He isn't shut out: a referral or an introduction can bring him back.
+- **What counts:** only the same answer, one that ends without the record. The third that counts takes him off the list, at least 7 days after the first answer unless he introduced himself meanwhile. He isn't shut out: a referral or an introduction can bring him back.
 - **What doesn't:** no answer, a busy one, one cut off, and bad data. None of them moves the date. He's asked again an hour later, or after the busy wait, at most 3 times a UTC day.
 - **If the record comes and passes its checks,** he's an ordinary peer again from that moment, and the count is back at zero. No work is credited for it: Kim's node had that record already.
 - **Which place:** a round's third, after the potential peers due a try. Rechecks aren't among the node's 256 tries a day.
 - **The 14 days still hold.** A peer not carrying the community that then stops answering goes 14 days after its last checked record.
 - **If Kim adds him as a contact meanwhile,** he's asked at the next round, and his three rechecks start over.
+- **If he introduces himself meanwhile,** his next recheck is due at once, and is otherwise the same recheck ([below](#a-member-back-from-a-pause)).
 
 **A potential peer that answers without the founding record** is dropped at once and isn't taken as one again that UTC day, unless Kim adds it herself. It isn't shut out for 30 days.
 
 **An author's node is still asked for her own posts' files** while it isn't carrying the community, last as always. It goes on serving them ([Holds and serving](#holds-and-serving)), and may have the only copy.
 
-**A member who comes back from a pause waits to be noticed** (a limitation, measured 2026-12-22 and not decided). Bob's node pulls from others at once, as before. But a peer that noted him as not carrying the community pulls from him again only at its next recheck, and nothing he sends brings that forward. So what he publishes waits for the first of those. After a pause of about 8 days he's on nobody's list. His own node still has its peers, and with 4 usable ones it doesn't introduce itself, so nobody pulls from him at all. The way back in for such a node, in [ADR 0047's amendment of 2026-12-21](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in), isn't built. How long the first note he published on his return took to reach another node, in one small world of seven nodes that all knew each other:
+### A member back from a pause
 
-| His pause | Before this change | With it |
-| --- | --- | --- |
-| 1, 2, 3, 4, 5 and 7 days | Within an hour | 5, 2, 9, 81, 57 and 10 hours |
-| 9 and 12 days | Within an hour | Not in the 12 days watched |
-| 15 days | 10 hours | Not in the 12 days watched |
+Added 2026-12-22, with the rule above. A paused node answers as one that has left, so while Bob's subscription is paused his peers note him as not carrying the community, and after about 8 days he is on nobody's list. His own node keeps its peers through the pause. So when he resumes it can have 4 usable peers, or 60, and nobody that pulls from it. What he publishes travels only when another node pulls from his.
+
+**While a subscription is paused, its node drops none of its peers for being quiet.** It asks nobody, so none of them could serve it. When the subscription resumes, each peer's last checked record counts as later by the length of the pause: a peer that was 3 days quiet at the pause is 3 days quiet at the resume. It is the same for the owner's pause and the node's pause for room.
+
+**After a resume, Bob's node:**
+- asks each peer for the founding record first, at its first pull. One that left meanwhile is found as above;
+- **introduces itself, for 24 hours, to each peer that serves it a checked record, whatever the number of its usable peers,** until 4 nodes have taken it as a new lead. The limits for one peer hold: an hour apart, 7 a UTC day, and none for 24 hours once it was taken or known. An acknowledgement from before the resume doesn't hold one back;
+- goes on with the same 24 hours after a restart. The count of 4 is in memory, and starts again.
+
+**What Kim's node does with his introduction** depends on what she has of him:
+
+| Bob is | Her node |
+| --- | --- |
+| Not on her list | Takes him as a lead, tried first among her leads: one of her 8 a day. Answers "taken" |
+| On her list, noted as not carrying | Makes his next recheck due now. Answers "known" |
+| On her list otherwise | Nothing. Answers "known" |
+
+**A recheck brought forward is the same recheck, made sooner.** It brings the founding record, and he's an ordinary peer again. Or it's answered without the record, and it counts as any recheck does. Or nothing comes, and it's made again an hour later, among the 3 attempts of the UTC day. So however many introductions a node sends, Kim's node asks it at most 3 times a day, and one that introduces itself while it isn't carrying the community is off her list after three such answers.
+
+**The 4 that took him are a limit on what he asks of others, not a sign that anyone pulls from him.** Neither answer shows that. The node tests judge it by delivery: a note Bob publishes after his return is held by every other node.
+
+How long the first note he published on his return took, in one world of seven nodes that all knew each other, with a round an hour:
+
+| His pause | Before 2026-12-22 | With a peer not carrying left alone, and nothing for his return | As built |
+| --- | --- | --- | --- |
+| 1, 2, 3, 4, 5 and 7 days | The first node within an hour | The first node after 5, 2, 9, 81, 57 and 10 hours | 4 days: the first within an hour, all six within 2 |
+| 9 and 12 days | The first node within an hour | None in the 12 days watched | – |
+| 15 days | The first node after 10 hours in one run, 13 in another | None in the 12 days watched | The first within an hour, all six within 2 |
+| 18 days | None in the 12 days watched | – | The first within an hour, all six within 2 |
+
+Before, a pause wore out the paused node's own list: 14 days after their last checked records it had no peer left. That a pause of 15 days still recovered was timing ([ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), part 2, item 8, on #601 until it merges).
+
+**Limits.**
+- An introduction that a node puts off is sent again only after a later pull that node serves. In a community where nothing is published, that may be after the 24 hours.
+- A subscription that was already paused when this was installed has no time of its pause. Its peers went on ageing, and it resumes with them as old as they are.
+- A node that is still overlooked after its 24 hours has no further way back: that of [ADR 0047's amendment of 2026-12-21](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) isn't built.
 
 ## Records
 
@@ -314,6 +346,7 @@ The node's own values. Those marked provisional were starting values the runs we
 | Potential peers | 32 a community, 1,024 a node; 3 tries a day apart; 256 tries a day, 8 kept for first tries |
 | Reachable peers | 64 a community, 4,096 a node; 14 days |
 | Rechecks of a peer not carrying the community | 1 day after the first such answer, then 2, then 4; 3 asks a UTC day at most |
+| Introductions after a resume | For 24 hours, until 4 nodes took it |
 | Referrals | 8 an answer; 7 unsuccessful asks a peer a UTC day; 64 retries a UTC day |
 | Strangers' connections at once | 32 |
 | Community budget | 10 GiB unless set; disk floor 2 GiB |
