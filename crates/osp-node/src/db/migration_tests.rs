@@ -347,6 +347,8 @@ const COLUMNS_DROPPED_BY_CLEANUP: &[(&str, &str)] = &[("community_peers", "unrea
 const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_subscriptions", "room_needed"),
     ("community_subscriptions", "room_resumed_ms"),
+    ("community_peers", "recheck_ms"),
+    ("community_peers", "rechecks"),
 ];
 
 /// How many migrations those databases had run: main's when the cleanup
@@ -728,4 +730,118 @@ fn what_hosting_notifications_left_in_a_database_goes_with_their_tables() {
     };
     drop(Db::open(&path).unwrap());
     the_rest_is_as_it_was("kim, having noted hosting", &path, &before);
+}
+
+/// The last migration before a peer could be noted as not carrying its
+/// community (ADR 0047, amended 2026-12-22, part 2).
+const BEFORE_NOT_CARRYING: usize = 96;
+
+/// A database from just before that note opens with every peer as it was:
+/// the ones reachable carry their community until they answer otherwise,
+/// one waiting out its hour still waits, a lead keeps its tries, and one
+/// shut out stays so. A peer noted afterwards is noted beside the rest.
+#[test]
+fn peers_from_before_the_not_carrying_note_open_as_carrying() {
+    use iroh::{EndpointId, SecretKey};
+    use osp_proto::CommunityId;
+
+    use crate::db::community_peers::{Referral, Sign};
+
+    let hour = 60 * 60 * 1000;
+    let now: i64 = 1_800_000_000_000;
+    let gardeners = CommunityId::from_bytes([7; 32]);
+    let node = |n: u8| -> EndpointId { SecretKey::from_bytes(&[n; 32]).public() };
+    let (bob, carol, dave, erin) = (node(1), node(2), node(3), node(4));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("osp.db");
+    let before = {
+        let conn = open_raw(&path);
+        conn.execute_batch(SCHEMA).unwrap();
+        run_migrations(&conn, &MIGRATIONS[..BEFORE_NOT_CARRYING], migration_step).unwrap();
+        assert_eq!(version(&conn), BEFORE_NOT_CARRYING as i64);
+        let c = gardeners.to_string();
+        conn.execute(
+            "INSERT INTO community_subscriptions (community, state, since_ms)
+             VALUES (?1, 'active', ?2)",
+            rusqlite::params![c, now - 100 * hour],
+        )
+        .unwrap();
+        // Bob served 2 hours ago. Carol didn't answer half an hour ago.
+        // Dave is a lead with one try spent today.
+        for (peer, kind, source, tries, tried, served, failed) in [
+            (bob, "reachable", "contact", 0, None, Some(2 * hour), None),
+            (
+                carol,
+                "reachable",
+                "referral",
+                0,
+                None,
+                Some(30 * hour),
+                Some(hour / 2),
+            ),
+            (dave, "potential", "introduction", 1, Some(hour), None, None),
+        ] {
+            let ago = |t: Option<i64>| t.map(|t| now - t);
+            conn.execute(
+                "INSERT INTO community_peers (community, peer, added_ms, kind, source, tries,
+                     tried_ms, served_ms, failed_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                rusqlite::params![
+                    c,
+                    peer.to_string(),
+                    now - 50 * hour,
+                    kind,
+                    source,
+                    tries,
+                    ago(tried),
+                    ago(served),
+                    ago(failed)
+                ],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO community_excluded (community, peer, until_ms) VALUES (?1, ?2, ?3)",
+            rusqlite::params![c, erin.to_string(), now + 100 * hour],
+        )
+        .unwrap();
+        contents_but(&conn, COLUMNS_ADDED_SINCE)
+    };
+
+    let db = Db::open(&path).unwrap();
+    assert!(db.peers_not_carrying(&gardeners).unwrap().is_empty());
+    assert!(db.rechecks_due(&gardeners, i64::MAX).unwrap().is_empty());
+    assert_eq!(db.reachable_ready(&gardeners, now).unwrap(), [bob]);
+    assert_eq!(
+        db.reachable_ready(&gardeners, now + hour / 2).unwrap(),
+        [bob, carol]
+    );
+    assert_eq!(db.carrying_peers(&gardeners).unwrap(), [bob, carol]);
+    assert_eq!(
+        db.potential_due(&gardeners, now + 23 * hour).unwrap(),
+        [dave]
+    );
+    drop(db);
+    the_rest_is_as_it_was("a node from before the note", &path, &before);
+
+    // The note, on that database.
+    let db = Db::open(&path).unwrap();
+    assert_eq!(
+        db.note_not_carrying(&gardeners, &carol, now).unwrap(),
+        Some(Sign::First)
+    );
+    assert_eq!(
+        db.note_not_carrying(&gardeners, &dave, now).unwrap(),
+        Some(Sign::Lead)
+    );
+    assert_eq!(
+        db.rechecks(&gardeners).unwrap(),
+        [(carol, 0, now + 24 * hour)]
+    );
+    assert_eq!(db.reachable_ready(&gardeners, now + hour).unwrap(), [bob]);
+    assert_eq!(
+        db.add_referral(&gardeners, &erin, &bob, now).unwrap(),
+        Referral::Excluded,
+        "still shut out"
+    );
 }

@@ -252,7 +252,8 @@ impl Core {
     /// Announces `community`'s files due, each once: to up to `FANOUT` of
     /// the reachable peers not known to hold it, `AUTHOR_FANOUT` for the
     /// owner's own posts' files, those whose question about it was noted
-    /// first, the rest at random, one message a peer.
+    /// first, the rest at random, one message a peer. None goes to a peer
+    /// that isn't carrying the community (amended 2026-12-22, part 2).
     pub(crate) async fn announce_round(&self, community: &CommunityId) -> Result<()> {
         let due = self.db.announce_due(community)?;
         if due.is_empty() {
@@ -268,7 +269,7 @@ impl Core {
         };
         let diag = &self.community_diag;
         let now = now_ms();
-        let mut peers = self.db.reachable_peers(community)?;
+        let mut peers = self.db.carrying_peers(community)?;
         peers.retain(|p| *p != binding.endpoint && !self.busy.waiting(p, now));
         let mut plan: HashMap<EndpointId, Vec<BlobHash>> = HashMap::new();
         let mut done = Vec::with_capacity(due.len());
@@ -525,8 +526,9 @@ impl Core {
     /// wanted new posts' files with no peer but their authors' nodes known
     /// to hold them, whose records came 30 minutes ago or more, or that no
     /// peer was asked about yet (amended 2026-12-13, second, part 4):
-    /// brought forward once. The newest first, each with whether it's
-    /// brought forward.
+    /// brought forward once. A peer that isn't carrying the community isn't
+    /// asked for files, so one it once said it holds is due all the same.
+    /// The newest first, each with whether it's brought forward.
     fn recovery_due(&self, community: &CommunityId, now: i64) -> Result<Vec<(BlobHash, bool)>> {
         let candidates = self.db.recovery_candidates(
             community,
@@ -534,6 +536,10 @@ impl Core {
             now - self.new_for_ms(),
             RECOVERY_LOOKAHEAD,
         )?;
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let away = self.db.peers_not_carrying(community)?;
         let mut due = Vec::new();
         for (blob, early) in candidates {
             let evidence = self.db.source_evidence(community, &blob, now)?;
@@ -542,7 +548,7 @@ impl Core {
             let authors_of = self.blob_author_endpoints(community, &blob)?;
             if evidence
                 .iter()
-                .any(|(p, e)| !authors_of.contains(p) && known_holder(e, now))
+                .any(|(p, e)| !authors_of.contains(p) && !away.contains(p) && known_holder(e, now))
             {
                 continue;
             }

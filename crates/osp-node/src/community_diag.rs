@@ -24,7 +24,7 @@ use crate::{
     db::{
         community_distribution::Why,
         community_fill::{Coverage, FillEnd},
-        community_peers::Referral,
+        community_peers::{Referral, Sign},
     },
     introductions::{Answer, Change, Due},
     store::{AttemptCounts, DownloadFailure, Outcome},
@@ -109,6 +109,26 @@ pub struct Tries {
     /// exclusion.
     #[serde(default)]
     pub busy: u64,
+}
+
+/// Peers whose answer, asked for the community's founding record, came
+/// without it: they don't carry the community now (ADR 0047, amended
+/// 2026-12-22, part 2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotCarrying {
+    /// Reachable peers' first such answers, or the first since the owner
+    /// added the peer again.
+    pub signs: u64,
+    /// Rechecks of those peers made, and the ones that counted, answered
+    /// without the record again.
+    pub rechecks: u64,
+    pub counted: u64,
+    /// Peers that served the record again: ordinary peers from then.
+    pub returned: u64,
+    /// Peers that left the list at their third recheck that counted.
+    pub left: u64,
+    /// Potential peers dropped for such an answer.
+    pub leads: u64,
 }
 
 /// One place of a round: the pulls that went to it.
@@ -1123,6 +1143,8 @@ pub struct CommunityDiag {
     pub announcements: Announcements,
     #[serde(default)]
     pub route: FetchRoute,
+    #[serde(default)]
+    pub not_carrying: NotCarrying,
 }
 
 /// Why one try of a potential peer failed.
@@ -1225,6 +1247,8 @@ pub(crate) struct Diag {
     /// `Failures`' counts: its asks by cause and outcome, then in
     /// `FailureCount`'s order.
     part_f: Counters<FAILURE_COUNTS>,
+    /// `NotCarrying`'s counts, in its order.
+    not_carrying: [AtomicU64; 6],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1585,6 +1609,33 @@ impl Diag {
     pub(crate) fn dropped(&self, community: &CommunityId, peer: &EndpointId) {
         bump(&self.busy[18]);
         lock(&self.failures).remove(&(*community, *peer));
+    }
+
+    /// `peer` answered without the founding record, and what that made of
+    /// it. A potential peer's failed tries go with it, as when it's dropped.
+    pub(crate) fn sign(&self, community: &CommunityId, peer: &EndpointId, s: Sign) {
+        match s {
+            Sign::First => bump(&self.not_carrying[0]),
+            Sign::Counted => bump(&self.not_carrying[2]),
+            Sign::Left => {
+                bump(&self.not_carrying[2]);
+                bump(&self.not_carrying[4]);
+            }
+            Sign::Lead => {
+                bump(&self.not_carrying[5]);
+                lock(&self.failures).remove(&(*community, *peer));
+            }
+        }
+    }
+
+    /// A peer that isn't carrying the community is asked again.
+    pub(crate) fn recheck(&self) {
+        bump(&self.not_carrying[1]);
+    }
+
+    /// A peer that wasn't carrying the community served its founding record.
+    pub(crate) fn returned(&self) {
+        bump(&self.not_carrying[3]);
     }
 
     /// A busy answer to what `path` asked, and the wait it began.
@@ -2561,6 +2612,17 @@ impl Diag {
                     endpoints_made: 0,
                 }
             },
+            not_carrying: {
+                let n = load(&self.not_carrying);
+                NotCarrying {
+                    signs: n[0],
+                    rechecks: n[1],
+                    counted: n[2],
+                    returned: n[3],
+                    left: n[4],
+                    leads: n[5],
+                }
+            },
         }
     }
 }
@@ -2655,6 +2717,7 @@ tally!(Profiles { asked, answered, failed, authors_asked, received, taken, not_n
 tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
 tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, opened_out_of_time, notes_kept, notes_dropped, noted_first } max {});
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
+tally!(NotCarrying { signs, rechecks, counted, returned, left, leads } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
@@ -2811,7 +2874,8 @@ tally_of!(CommunityDiag {
     profiles,
     failures,
     announcements,
-    route
+    route,
+    not_carrying
 });
 
 impl CommunityDiag {

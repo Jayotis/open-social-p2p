@@ -8,6 +8,20 @@
 //! - **Reachable:** it served Kim's node a record of the community that
 //!   passed the checking path, in the last 14 days. Only these are referred
 //!   to others, and only to these.
+//! - **Not carrying** (amended 2026-12-22, part 2): a reachable peer whose
+//!   answer, asked for the founding record, ended without it. Its node left
+//!   the community, paused it or never had it: all three answer alike. It
+//!   stays on the list but is no use to Kim's node, so nothing is asked of
+//!   it and nothing told, but for the founding record again: 1 day after
+//!   the first such answer, 2 days after the first recheck that counted and
+//!   4 days after the second. A recheck counts only if it's answered
+//!   without the record too, and the third that does takes the peer off the
+//!   list, with no exclusion. One that brings the record makes it an
+//!   ordinary peer again, as it was. No answer, a busy one, one cut short
+//!   and a record that fails its checks are none of them this sign.
+//!
+//! A potential peer that answers without the founding record is dropped at
+//! once, and not taken again that UTC day, but by the owner.
 //!
 //! Working partners are ADR 0023's record (`db::partners`), with the
 //! community as the swarm. Asking Kim's node for records or referrals never
@@ -28,6 +42,21 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{Db, day_of};
 use crate::db::carriers::DAY_MS;
+
+/// What an answer without the founding record made of the peer that gave
+/// it (`note_not_carrying`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sign {
+    /// A reachable peer's first, or the first since the owner added it
+    /// again: it isn't carrying the community, and its rechecks begin.
+    First,
+    /// A recheck of one that isn't, which counts: the next comes later.
+    Counted,
+    /// The third recheck that counts: it left the list, with no exclusion.
+    Left,
+    /// A potential peer's: dropped, and not taken as one again today.
+    Lead,
+}
 
 /// What became of a potential peer whose last try failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +94,13 @@ pub(crate) const REACHABLE_FOR_MS: i64 = 14 * DAY_MS;
 pub(crate) const MAX_INTRODUCED_A_DAY: i64 = 8;
 /// How long a reachable peer that didn't answer isn't picked again.
 pub(crate) const RETRY_AFTER_MS: i64 = 60 * 60 * 1000;
+/// When a peer that isn't carrying the community is asked for its founding
+/// record again: this long after the first sign, then after each recheck
+/// that counted (ADR 0047, amended 2026-12-22, part 2). So it leaves the
+/// list no sooner than 7 days after the first sign.
+pub(crate) const RECHECK_AFTER_MS: [i64; 3] = [DAY_MS, 2 * DAY_MS, 4 * DAY_MS];
+/// Rechecks of one peer a UTC day, those that don't count among them.
+pub(crate) const MAX_RECHECKS_A_DAY: i64 = 3;
 /// Stands for every introducer together in `community_referred`.
 const INTRODUCTIONS: &str = "introductions";
 /// Peers named in one answer to `peers`.
@@ -104,7 +140,8 @@ pub(crate) enum Referral {
     Taken,
     /// Already a peer of either kind.
     Known,
-    /// Its tries ran out lately.
+    /// Its tries ran out lately, or it answered today without the founding
+    /// record.
     Excluded,
     /// The referrer gave 8 today, or 8 introduced themselves.
     TooMany,
@@ -119,8 +156,10 @@ impl Db {
     /// a potential peer whatever a referral's exclusion says, which it
     /// lifts. If the potential peers are full it takes the place of the
     /// newest referral still waiting. One already a peer is tried afresh if
-    /// potential, and left as it is if reachable. Nothing without a
-    /// subscription.
+    /// potential, and left as it is if reachable; if it isn't carrying the
+    /// community, it's asked again at the next round and its three rechecks
+    /// start over from that answer, so it never leaves the list sooner for
+    /// having been added. Nothing without a subscription.
     pub(crate) fn add_contact(
         &self,
         community: &CommunityId,
@@ -136,6 +175,14 @@ impl Db {
         tx.execute(
             "DELETE FROM community_excluded WHERE community = ?1 AND peer = ?2",
             params![c, p],
+        )?;
+        // The owner reaches a node she chose whatever this one made of it
+        // (§4.2), so it isn't left to wait for its date.
+        tx.execute(
+            "UPDATE community_peers SET recheck_ms = ?3, rechecks = NULL, tries = 0,
+                 tried_ms = NULL, failed_ms = NULL
+             WHERE community = ?1 AND peer = ?2 AND recheck_ms IS NOT NULL",
+            params![c, p, now],
         )?;
         let known = tx.execute(
             "UPDATE community_peers SET source = 'contact', referrer = NULL, tries = 0,
@@ -263,22 +310,174 @@ impl Db {
         self.peers_where("kind = 'potential'", params![community.to_string()])
     }
 
-    /// `community`'s reachable peers, the most recently served first.
+    /// `community`'s reachable peers, the most recently served first: the
+    /// whole list, those not carrying the community now among them.
     pub(crate) fn reachable_peers(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
         self.peers_where("kind = 'reachable'", params![community.to_string()])
     }
 
-    /// `community`'s reachable peers that may be picked at `now`: none that
-    /// didn't answer in the last hour.
+    /// `community`'s reachable peers that carry it, as far as this node
+    /// knows: those it may name to others and tell of what it holds.
+    pub(crate) fn carrying_peers(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
+        self.peers_where(
+            "kind = 'reachable' AND recheck_ms IS NULL",
+            params![community.to_string()],
+        )
+    }
+
+    /// `community`'s reachable peers that aren't carrying it, until they
+    /// serve its founding record again.
+    pub(crate) fn peers_not_carrying(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
+        self.peers_where("recheck_ms IS NOT NULL", params![community.to_string()])
+    }
+
+    /// `community`'s reachable peers that may be picked at `now`: they carry
+    /// it, and none failed to answer in the last hour.
     pub(crate) fn reachable_ready(
         &self,
         community: &CommunityId,
         now: i64,
     ) -> Result<Vec<EndpointId>> {
         self.peers_where(
-            "kind = 'reachable' AND (failed_ms IS NULL OR failed_ms <= ?2)",
+            "kind = 'reachable' AND recheck_ms IS NULL
+               AND (failed_ms IS NULL OR failed_ms <= ?2)",
             params![community.to_string(), now - RETRY_AFTER_MS],
         )
+    }
+
+    /// `community`'s peers that aren't carrying it and are due a recheck at
+    /// `now`: its date has come, none failed to answer in the last hour, and
+    /// the UTC day's 3 aren't spent.
+    pub(crate) fn rechecks_due(
+        &self,
+        community: &CommunityId,
+        now: i64,
+    ) -> Result<Vec<EndpointId>> {
+        self.peers_where(
+            "recheck_ms <= ?2 AND (failed_ms IS NULL OR failed_ms <= ?3)
+               AND (tried_ms IS NULL OR tried_ms < ?4 OR tries < ?5)",
+            params![
+                community.to_string(),
+                now,
+                now - RETRY_AFTER_MS,
+                day_of(now) * DAY_MS,
+                MAX_RECHECKS_A_DAY
+            ],
+        )
+    }
+
+    /// Each of `community`'s peers that aren't carrying it, with how many of
+    /// its rechecks counted and when the next is due. For tests and
+    /// `osp-sim`.
+    pub(crate) fn rechecks(&self, community: &CommunityId) -> Result<Vec<(EndpointId, i64, i64)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT peer, COALESCE(rechecks, 0), recheck_ms FROM community_peers
+             WHERE community = ?1 AND recheck_ms IS NOT NULL ORDER BY recheck_ms, peer",
+        )?;
+        let rows = stmt
+            .query_map(params![community.to_string()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(p, counted, due)| Ok((p.parse()?, counted, due)))
+            .collect()
+    }
+
+    /// Whether `peer` isn't carrying `community`.
+    pub(crate) fn not_carrying(&self, community: &CommunityId, peer: &EndpointId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM community_peers
+                 WHERE community = ?1 AND peer = ?2 AND recheck_ms IS NOT NULL",
+                params![community.to_string(), peer.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Counts a recheck of `peer` in the UTC day's 3, before it's made: a
+    /// restart in the middle of one doesn't give the day another.
+    pub(crate) fn note_recheck(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        now: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_peers
+             SET tries = CASE WHEN tried_ms >= ?4 THEN tries + 1 ELSE 1 END, tried_ms = ?3
+             WHERE community = ?1 AND peer = ?2 AND recheck_ms IS NOT NULL",
+            params![
+                community.to_string(),
+                peer.to_string(),
+                now,
+                day_of(now) * DAY_MS
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// `peer`'s answer, asked for `community`'s founding record, ended
+    /// without it: it doesn't carry the community now (`Sign`; ADR 0047,
+    /// amended 2026-12-22, part 2). What that made of it, or None if it
+    /// isn't a peer. A peer already not carrying is asked only by a recheck
+    /// that's due, so its answer is one that counts. Nothing else about the
+    /// peer changes: what this node knows of its work stays.
+    pub(crate) fn note_not_carrying(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        now: i64,
+    ) -> Result<Option<Sign>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, p) = (community.to_string(), peer.to_string());
+        let row: Option<(String, Option<i64>)> = tx
+            .query_row(
+                "SELECT kind, rechecks FROM community_peers WHERE community = ?1 AND peer = ?2",
+                params![c, p],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((kind, rechecks)) = row else {
+            return Ok(None);
+        };
+        // Rechecks that counted, this one with them: none for a first sign,
+        // when there's no count yet.
+        let counted = rechecks.map_or(0, |n| n + 1);
+        let sign = if kind == "potential" {
+            Sign::Lead
+        } else if counted as usize == RECHECK_AFTER_MS.len() {
+            Sign::Left
+        } else if counted == 0 {
+            Sign::First
+        } else {
+            Sign::Counted
+        };
+        match sign {
+            Sign::First | Sign::Counted => {
+                tx.execute(
+                    "UPDATE community_peers SET recheck_ms = ?3, rechecks = ?4
+                     WHERE community = ?1 AND peer = ?2",
+                    params![c, p, now + RECHECK_AFTER_MS[counted as usize], counted],
+                )?;
+            }
+            Sign::Left | Sign::Lead => {
+                tx.execute(
+                    "DELETE FROM community_peers WHERE community = ?1 AND peer = ?2",
+                    params![c, p],
+                )?;
+            }
+        }
+        if sign == Sign::Lead {
+            exclude(&tx, &c, &p, (day_of(now) + 1) * DAY_MS, now)?;
+        }
+        tx.commit()?;
+        Ok(Some(sign))
     }
 
     /// The reachable peer `peer` didn't answer: it isn't picked for an hour.
@@ -428,40 +627,46 @@ impl Db {
             }
         });
         if out == Some(TriesOut::Excluded) {
-            tx.execute(
-                "INSERT INTO community_excluded (community, peer, until_ms) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (community, peer) DO UPDATE SET until_ms = excluded.until_ms",
-                params![c, p, now + EXCLUDED_FOR_MS],
-            )?;
+            exclude(&tx, &c, &p, now + EXCLUDED_FOR_MS, now)?;
         }
         tx.commit()?;
         Ok(out)
     }
 
     /// `peer` served a record of `community` that passed the checking path:
-    /// it's reachable, as of `now`. A full table lets go of the peer whose
-    /// checked answer is oldest. Nothing if it isn't a peer: only the
-    /// owner's contact or a referral makes one.
+    /// it's reachable, as of `now`, and carries the community, whatever it
+    /// answered before. A full table lets go of a peer that isn't carrying
+    /// the community, or if there's none of the one whose checked answer is
+    /// oldest. Nothing if it isn't a peer: only the owner's contact, a
+    /// referral or an introduction makes one. True if it wasn't carrying the
+    /// community until now.
     pub(crate) fn note_served(
         &self,
         community: &CommunityId,
         peer: &EndpointId,
         now: i64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
-        let was = kind_of(&tx, &c, &p)?;
-        if was.is_none() {
-            return Ok(());
-        }
+        let was: Option<(String, bool)> = tx
+            .query_row(
+                "SELECT kind, recheck_ms IS NOT NULL FROM community_peers
+                 WHERE community = ?1 AND peer = ?2",
+                params![c, p],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((kind, back)) = was else {
+            return Ok(false);
+        };
         tx.execute(
             "UPDATE community_peers SET kind = 'reachable', served_ms = ?3, tries = 0,
-                 tried_ms = NULL, failed_ms = NULL
+                 tried_ms = NULL, failed_ms = NULL, recheck_ms = NULL, rechecks = NULL
              WHERE community = ?1 AND peer = ?2",
             params![c, p, now],
         )?;
-        if was.as_deref() == Some("potential") {
+        if kind == "potential" {
             let here: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM community_peers
                  WHERE community = ?1 AND kind = 'reachable'",
@@ -481,10 +686,11 @@ impl Db {
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(back)
     }
 
-    /// Forgets reachable peers that served no checked record for 14 days.
+    /// Forgets reachable peers that served no checked record for 14 days,
+    /// whether they carry the community or not.
     pub(crate) fn forget_quiet_peers(&self, now: i64) -> Result<usize> {
         Ok(self.conn().execute(
             "DELETE FROM community_peers WHERE kind = 'reachable' AND served_ms <= ?1",
@@ -606,8 +812,9 @@ impl Db {
     }
 
     /// The answer to `peers { community }` from `asker`: up to 8 of this
-    /// node's reachable peers, the same 8 all day to anyone, less the asker
-    /// if it's among them. Nothing unless the subscription is active and
+    /// node's reachable peers that carry the community, the same 8 all day
+    /// to anyone while those stay the same, less the asker if it's among
+    /// them. Nothing unless the subscription is active and
     /// the asker is a reachable peer: a node has to have served this one
     /// checked records before it's told of anyone.
     pub(crate) fn referrals_for(
@@ -631,7 +838,7 @@ impl Db {
         drop(conn);
         let day = day_of(now);
         let mut ranked: Vec<([u8; 32], EndpointId)> = self
-            .reachable_peers(community)?
+            .carrying_peers(community)?
             .into_iter()
             .map(|peer| {
                 let mut h = blake3::Hasher::new();
@@ -802,13 +1009,31 @@ fn drop_newest_referral(tx: &Transaction, community: Option<&str>) -> Result<()>
     Ok(())
 }
 
+/// Makes room on a full list of reachable peers: one that isn't carrying its
+/// community goes first, then the one whose checked answer is oldest.
 fn drop_oldest_reachable(tx: &Transaction, community: Option<&str>) -> Result<()> {
     tx.execute(
         "DELETE FROM community_peers WHERE rowid = (
              SELECT rowid FROM community_peers
              WHERE kind = 'reachable' AND (?1 IS NULL OR community = ?1)
-             ORDER BY served_ms, rowid LIMIT 1)",
+             ORDER BY recheck_ms IS NULL, served_ms, rowid LIMIT 1)",
         params![community],
+    )?;
+    Ok(())
+}
+
+/// Keeps `peer` from being taken as a potential peer of `community` until
+/// `until`, but by the owner. The exclusions that ended by `now` go, so the
+/// table holds no more than those still running.
+fn exclude(tx: &Transaction, community: &str, peer: &str, until: i64, now: i64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM community_excluded WHERE until_ms <= ?1",
+        params![now],
+    )?;
+    tx.execute(
+        "INSERT INTO community_excluded (community, peer, until_ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT (community, peer) DO UPDATE SET until_ms = excluded.until_ms",
+        params![community, peer, until],
     )?;
     Ok(())
 }
@@ -1393,6 +1618,434 @@ mod tests {
                 .unwrap(),
             [bob]
         );
+    }
+
+    /// Bob, reachable in the gardeners from `T0`, answered a day later
+    /// without the founding record: the community, and when that was.
+    fn stopped(db: &Db, bob: &EndpointId) -> (CommunityId, i64) {
+        let gardeners = subscribed(db, 1);
+        db.add_contact(&gardeners, bob, T0).unwrap();
+        assert!(!db.note_served(&gardeners, bob, T0).unwrap());
+        let sign = T0 + DAY_MS;
+        assert!(db.needs_check(&gardeners, bob, sign).unwrap());
+        assert_eq!(
+            db.note_not_carrying(&gardeners, bob, sign).unwrap(),
+            Some(Sign::First)
+        );
+        (gardeners, sign)
+    }
+
+    /// A round's recheck of Bob at `at`, due then and not a millisecond
+    /// before `since`, answered without the record.
+    fn recheck(db: &Db, c: &CommunityId, bob: &EndpointId, since: i64, at: i64) -> Option<Sign> {
+        assert!(
+            db.rechecks_due(c, since - 1).unwrap().is_empty(),
+            "too early"
+        );
+        assert_eq!(db.rechecks_due(c, since).unwrap(), [*bob], "due");
+        db.note_recheck(c, bob, at).unwrap();
+        db.note_not_carrying(c, bob, at).unwrap()
+    }
+
+    /// Bob's node answers without the founding record: he's asked for it 1
+    /// day after that, 2 days after the first recheck that counted and 4
+    /// after the second, each from when the one before was made, and leaves
+    /// the list on the third, 7 days after the first at the soonest. He
+    /// isn't shut out: a referral brings him back at once (ADR 0047, amended
+    /// 2026-12-22, part 2).
+    #[test]
+    fn a_peer_without_the_founding_record_is_asked_again_after_1_2_and_4_days() {
+        let (_dir, db) = open();
+        let bob = node(1);
+        for late in [0, HOUR_MS] {
+            let (gardeners, sign) = stopped(&db, &bob);
+            assert_eq!(
+                db.rechecks(&gardeners).unwrap(),
+                [(bob, 0, sign + DAY_MS)],
+                "no recheck counted yet"
+            );
+            let first = sign + DAY_MS + late;
+            assert_eq!(
+                recheck(&db, &gardeners, &bob, sign + DAY_MS, first),
+                Some(Sign::Counted)
+            );
+            let second = first + 2 * DAY_MS + late;
+            assert_eq!(
+                recheck(&db, &gardeners, &bob, first + 2 * DAY_MS, second),
+                Some(Sign::Counted)
+            );
+            assert_eq!(
+                db.rechecks(&gardeners).unwrap(),
+                [(bob, 2, second + 4 * DAY_MS)]
+            );
+            let third = second + 4 * DAY_MS + late;
+            assert_eq!(
+                recheck(&db, &gardeners, &bob, second + 4 * DAY_MS, third),
+                Some(Sign::Left)
+            );
+            assert_eq!(third, sign + 7 * DAY_MS + 3 * late);
+            assert!(db.reachable_peers(&gardeners).unwrap().is_empty());
+            // No longer a peer, so nothing he answers is noted.
+            assert_eq!(db.note_not_carrying(&gardeners, &bob, third).unwrap(), None);
+            assert_eq!(
+                db.add_referral(&gardeners, &bob, &node(2), third).unwrap(),
+                Referral::Taken,
+                "not shut out"
+            );
+        }
+    }
+
+    /// A recheck that brings no answer doesn't count: Bob's date stays, and
+    /// he's asked again an hour later, at most 3 times a UTC day. One
+    /// answered busy leaves the same marks but the hour: the endpoint's busy
+    /// wait stands in for it.
+    #[test]
+    fn a_recheck_that_doesnt_count_leaves_the_date_and_goes_3_times_a_day() {
+        let (_dir, db) = open();
+        let bob = node(1);
+        for answers_busy in [false, true] {
+            let (gardeners, sign) = stopped(&db, &bob);
+            let due = sign + DAY_MS;
+            let mut at = due;
+            for attempt in 1..=MAX_RECHECKS_A_DAY {
+                assert_eq!(
+                    db.rechecks_due(&gardeners, at).unwrap(),
+                    [bob],
+                    "attempt {attempt}"
+                );
+                db.note_recheck(&gardeners, &bob, at).unwrap();
+                if !answers_busy {
+                    db.note_unanswered(&gardeners, &bob, at).unwrap();
+                    assert!(
+                        db.rechecks_due(&gardeners, at + RETRY_AFTER_MS - 1)
+                            .unwrap()
+                            .is_empty(),
+                        "within the hour"
+                    );
+                }
+                assert_eq!(
+                    db.rechecks(&gardeners).unwrap(),
+                    [(bob, 0, due)],
+                    "neither the count nor the date moved"
+                );
+                at += RETRY_AFTER_MS;
+            }
+            // The day's 3 are spent, to the day's end.
+            let midnight = (day_of(due) + 1) * DAY_MS;
+            assert!(at < midnight);
+            for still in [at, midnight - 1] {
+                assert!(db.rechecks_due(&gardeners, still).unwrap().is_empty());
+            }
+            assert_eq!(db.rechecks_due(&gardeners, midnight).unwrap(), [bob]);
+            // The next day's first, a day late, counts, and the next date
+            // runs from it.
+            db.note_recheck(&gardeners, &bob, midnight).unwrap();
+            assert_eq!(
+                db.note_not_carrying(&gardeners, &bob, midnight).unwrap(),
+                Some(Sign::Counted)
+            );
+            assert_eq!(
+                db.rechecks(&gardeners).unwrap(),
+                [(bob, 1, midnight + 2 * DAY_MS)]
+            );
+            db.end_subscription(&gardeners).unwrap();
+        }
+    }
+
+    /// Whichever recheck brings the record, the third with the others, Bob
+    /// is an ordinary peer from then: picked, named and told again, the
+    /// count at zero, and Kim's record of his work as it was. If he stops
+    /// again, it all begins again.
+    #[test]
+    fn the_record_at_any_recheck_makes_an_ordinary_peer_again() {
+        for counted in 0..RECHECK_AFTER_MS.len() {
+            let (_dir, db) = open();
+            let (bob, carol) = (node(1), node(2));
+            let (gardeners, sign) = stopped(&db, &bob);
+            db.credit_partner(
+                &gardeners,
+                &bob,
+                &bob,
+                crate::db::partners::Way::ServedMe,
+                9_000,
+                T0,
+            )
+            .unwrap();
+            db.add_contact(&gardeners, &carol, T0).unwrap();
+            let mut due = sign + DAY_MS;
+            for _ in 0..counted {
+                assert_eq!(
+                    recheck(&db, &gardeners, &bob, due, due),
+                    Some(Sign::Counted)
+                );
+                due = db.rechecks(&gardeners).unwrap()[0].2;
+            }
+            // Out of reach once, then there.
+            db.note_recheck(&gardeners, &bob, due).unwrap();
+            db.note_unanswered(&gardeners, &bob, due).unwrap();
+            let back = due + RETRY_AFTER_MS;
+            db.note_recheck(&gardeners, &bob, back).unwrap();
+            let worked = db.partners(&gardeners, back).unwrap();
+            assert_eq!(worked.len(), 1, "his work counts all the while");
+            assert!(
+                db.note_served(&gardeners, &bob, back).unwrap(),
+                "he's back, {counted} counted"
+            );
+            assert!(db.rechecks(&gardeners).unwrap().is_empty());
+            assert!(!db.not_carrying(&gardeners, &bob).unwrap());
+            assert_eq!(db.reachable_ready(&gardeners, back).unwrap(), [bob]);
+            assert_eq!(db.carrying_peers(&gardeners).unwrap(), [bob]);
+            assert!(!db.needs_check(&gardeners, &bob, back).unwrap());
+            assert_eq!(db.partners(&gardeners, back).unwrap(), worked);
+            db.note_served(&gardeners, &carol, back).unwrap();
+            assert_eq!(db.referrals_for(&gardeners, &carol, back).unwrap(), [bob]);
+            // Served again, he isn't back again.
+            assert!(!db.note_served(&gardeners, &bob, back + 1).unwrap());
+            // He stops again: a first sign, and the whole wait.
+            let again = back + DAY_MS + 1;
+            assert_eq!(
+                db.note_not_carrying(&gardeners, &bob, again).unwrap(),
+                Some(Sign::First)
+            );
+            assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, again + DAY_MS)]);
+        }
+    }
+
+    /// While Bob isn't carrying the community he's picked for nothing and
+    /// named to nobody, though he's on the list, and what he asks is
+    /// answered as before. A peer that only fails to answer is still named.
+    #[test]
+    fn a_peer_not_carrying_is_neither_picked_nor_named() {
+        let (_dir, db) = open();
+        let (bob, carol, dave) = (node(1), node(2), node(3));
+        let (gardeners, sign) = stopped(&db, &bob);
+        for p in [carol, dave] {
+            db.add_contact(&gardeners, &p, T0).unwrap();
+            db.note_served(&gardeners, &p, sign).unwrap();
+        }
+        db.note_unanswered(&gardeners, &dave, sign).unwrap();
+        assert_eq!(db.reachable_ready(&gardeners, sign).unwrap(), [carol]);
+        assert_eq!(db.peers_not_carrying(&gardeners).unwrap(), [bob]);
+        let sorted = |mut peers: Vec<EndpointId>| {
+            peers.sort();
+            peers
+        };
+        assert_eq!(
+            sorted(db.carrying_peers(&gardeners).unwrap()),
+            sorted(vec![carol, dave])
+        );
+        assert_eq!(db.reachable_peers(&gardeners).unwrap().len(), 3);
+        assert_eq!(
+            db.referrals_for(&gardeners, &carol, sign).unwrap(),
+            [dave],
+            "Bob isn't named"
+        );
+        assert_eq!(
+            sorted(db.referrals_for(&gardeners, &bob, sign).unwrap()),
+            sorted(vec![carol, dave]),
+            "Bob is still answered"
+        );
+        // Known, so neither a referral nor an introduction makes him a lead
+        // while he's on the list.
+        assert_eq!(
+            db.add_referral(&gardeners, &bob, &carol, sign).unwrap(),
+            Referral::Known
+        );
+        assert_eq!(
+            db.add_introduction(&gardeners, &bob, sign).unwrap(),
+            Referral::Known
+        );
+        // Another community's list is its own.
+        let birds = subscribed(&db, 2);
+        db.add_contact(&birds, &bob, T0).unwrap();
+        db.note_served(&birds, &bob, T0).unwrap();
+        assert_eq!(db.reachable_ready(&birds, sign).unwrap(), [bob]);
+    }
+
+    /// A full list lets go of the peer that isn't carrying the community
+    /// before the one whose checked answer is oldest.
+    #[test]
+    fn a_peer_not_carrying_makes_room_first() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        for i in 0..MAX_REACHABLE {
+            let peer = node(100 + i as u32);
+            db.add_contact(&gardeners, &peer, T0).unwrap();
+            db.note_served(&gardeners, &peer, T0 + i).unwrap();
+        }
+        let (oldest, stopped) = (node(100), node(150));
+        let later = T0 + DAY_MS + MAX_REACHABLE;
+        db.note_not_carrying(&gardeners, &stopped, later).unwrap();
+        for (new, gone) in [(node(1), stopped), (node(2), oldest)] {
+            db.add_contact(&gardeners, &new, later).unwrap();
+            db.note_served(&gardeners, &new, later).unwrap();
+            let now = db.reachable_peers(&gardeners).unwrap();
+            assert_eq!(now.len() as i64, MAX_REACHABLE);
+            assert!(now.contains(&new));
+            assert!(!now.contains(&gone));
+        }
+    }
+
+    /// A lead that answers without the founding record is dropped at once,
+    /// whatever tries it had left, and not taken as one again that UTC day,
+    /// but by the owner. It isn't shut out for 30 days.
+    #[test]
+    fn a_lead_without_the_founding_record_is_dropped_and_not_shut_out() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let (bob, carol) = (node(1), node(2));
+        let midnight = (day_of(T0) + 1) * DAY_MS;
+        db.add_referral(&gardeners, &carol, &bob, T0).unwrap();
+        assert!(db.note_try(&gardeners, &carol, T0).unwrap());
+        assert_eq!(
+            db.note_not_carrying(&gardeners, &carol, T0).unwrap(),
+            Some(Sign::Lead)
+        );
+        assert!(db.potential_peers(&gardeners).unwrap().is_empty());
+        for at in [T0, midnight - 1] {
+            assert_eq!(
+                db.add_referral(&gardeners, &carol, &bob, at).unwrap(),
+                Referral::Excluded
+            );
+            assert_eq!(
+                db.add_introduction(&gardeners, &carol, at).unwrap(),
+                Referral::Excluded
+            );
+        }
+        // The owner's is taken all the same.
+        db.add_contact(&gardeners, &carol, T0 + 1).unwrap();
+        assert_eq!(db.potential_first(&gardeners).unwrap(), [carol]);
+        assert_eq!(
+            db.note_not_carrying(&gardeners, &carol, T0 + 2).unwrap(),
+            Some(Sign::Lead)
+        );
+        // The next day, by either way.
+        assert_eq!(
+            db.add_introduction(&gardeners, &carol, midnight).unwrap(),
+            Referral::Taken
+        );
+        assert_eq!(
+            db.note_not_carrying(&gardeners, &carol, midnight).unwrap(),
+            Some(Sign::Lead)
+        );
+        assert_eq!(
+            db.add_referral(&gardeners, &carol, &bob, midnight + DAY_MS)
+                .unwrap(),
+            Referral::Taken
+        );
+        // What ended goes as another is noted, so these never pile up.
+        for i in 0..3 {
+            let lead = node(10 + i);
+            let day = midnight + (1 + i64::from(i)) * DAY_MS;
+            db.add_referral(&gardeners, &lead, &bob, day).unwrap();
+            db.note_not_carrying(&gardeners, &lead, day).unwrap();
+        }
+        let kept: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM community_excluded", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1, "only today's");
+    }
+
+    /// The owner adds Bob as a contact while he isn't carrying the
+    /// community: he's asked at the next round, whatever his date, the
+    /// hour's wait or the day's 3, and his rechecks start over from that
+    /// answer, so he leaves no sooner for it (ADR 0047 §4.2: the owner can
+    /// always add a contact).
+    #[test]
+    fn the_owners_contact_is_asked_again_and_its_rechecks_start_over() {
+        let (_dir, db) = open();
+        let bob = node(1);
+        let (gardeners, sign) = stopped(&db, &bob);
+        let first = sign + DAY_MS;
+        assert_eq!(
+            recheck(&db, &gardeners, &bob, first, first),
+            Some(Sign::Counted)
+        );
+        let second = first + 2 * DAY_MS;
+        for attempt in 0..MAX_RECHECKS_A_DAY {
+            let at = second + attempt * RETRY_AFTER_MS;
+            db.note_recheck(&gardeners, &bob, at).unwrap();
+            db.note_unanswered(&gardeners, &bob, at).unwrap();
+        }
+        let added = second + 2 * RETRY_AFTER_MS + 1;
+        assert!(db.rechecks_due(&gardeners, added).unwrap().is_empty());
+        db.add_contact(&gardeners, &bob, added).unwrap();
+        assert_eq!(db.rechecks_due(&gardeners, added).unwrap(), [bob]);
+        assert!(
+            db.reachable_ready(&gardeners, added).unwrap().is_empty(),
+            "asked for the founding record, not pulled from"
+        );
+        db.note_recheck(&gardeners, &bob, added).unwrap();
+        assert_eq!(
+            db.note_not_carrying(&gardeners, &bob, added).unwrap(),
+            Some(Sign::First)
+        );
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, added + DAY_MS)]);
+        // Added while carrying it, nothing of the sort.
+        db.note_served(&gardeners, &bob, added).unwrap();
+        db.add_contact(&gardeners, &bob, added).unwrap();
+        assert!(db.rechecks(&gardeners).unwrap().is_empty());
+        assert_eq!(db.reachable_ready(&gardeners, added).unwrap(), [bob]);
+    }
+
+    /// The 14 days bound a peer that isn't carrying the community too:
+    /// if it stops answering, it goes 14 days after its last checked record.
+    #[test]
+    fn a_peer_not_carrying_that_stops_answering_goes_after_14_days() {
+        let (_dir, db) = open();
+        let bob = node(1);
+        let (gardeners, sign) = stopped(&db, &bob);
+        let mut day = sign + DAY_MS;
+        while day < T0 + REACHABLE_FOR_MS {
+            assert_eq!(db.forget_quiet_peers(day).unwrap(), 0);
+            db.note_recheck(&gardeners, &bob, day).unwrap();
+            db.note_unanswered(&gardeners, &bob, day).unwrap();
+            day += DAY_MS;
+        }
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 0, sign + DAY_MS)]);
+        assert_eq!(db.forget_quiet_peers(T0 + REACHABLE_FOR_MS - 1).unwrap(), 0);
+        assert_eq!(db.forget_quiet_peers(T0 + REACHABLE_FOR_MS).unwrap(), 1);
+        assert!(db.reachable_peers(&gardeners).unwrap().is_empty());
+    }
+
+    /// What was noted of Bob outlasts a restart: that he isn't carrying the
+    /// community, the rechecks that counted, the next one's date and how
+    /// many of today's asks are left.
+    #[test]
+    fn what_is_noted_of_a_peer_not_carrying_outlasts_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let bob = node(1);
+        let mut db = Db::open(&path).unwrap();
+        let (gardeners, sign) = stopped(&db, &bob);
+        let first = sign + DAY_MS;
+        let second = first + 2 * DAY_MS;
+        for (due, counted) in [(first, 0), (second, 1)] {
+            drop(db);
+            db = Db::open(&path).unwrap();
+            assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, counted, due)]);
+            assert!(db.reachable_ready(&gardeners, due).unwrap().is_empty());
+            assert_eq!(
+                recheck(&db, &gardeners, &bob, due, due),
+                Some(Sign::Counted)
+            );
+        }
+        // Two of a day's 3 before the restart leave one after it.
+        let third = second + 4 * DAY_MS;
+        for attempt in 0..MAX_RECHECKS_A_DAY {
+            drop(db);
+            db = Db::open(&path).unwrap();
+            let at = third + attempt * RETRY_AFTER_MS;
+            assert_eq!(db.rechecks_due(&gardeners, at).unwrap(), [bob]);
+            db.note_recheck(&gardeners, &bob, at).unwrap();
+            db.note_unanswered(&gardeners, &bob, at).unwrap();
+        }
+        drop(db);
+        db = Db::open(&path).unwrap();
+        let spent = third + MAX_RECHECKS_A_DAY * RETRY_AFTER_MS;
+        assert!(db.rechecks_due(&gardeners, spent).unwrap().is_empty());
+        assert_eq!(db.rechecks(&gardeners).unwrap(), [(bob, 2, third)]);
     }
 
     #[test]

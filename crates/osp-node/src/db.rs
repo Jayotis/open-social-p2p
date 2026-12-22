@@ -1962,6 +1962,15 @@ const MIGRATIONS: &[&str] = &[
     // ADR 0052: the walk's clean-up and the files an owner opened, each
     // found by what changed.
     community_walk::IDLE_ROUNDS_STEP,
+    // ADR 0047, amended 2026-12-22, part 2: a reachable peer whose answer
+    // came without the community's founding record isn't carrying the
+    // community. `recheck_ms` is when it's asked for the record again: none
+    // while it carries the community, as every peer from before does until
+    // it answers otherwise. `rechecks` is how many of those asks have
+    // counted. A day's asks go in `tries` and `tried_ms`, as a potential
+    // peer's tries do.
+    "ALTER TABLE community_peers ADD COLUMN recheck_ms INTEGER;
+    ALTER TABLE community_peers ADD COLUMN rechecks INTEGER;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
