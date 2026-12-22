@@ -63,6 +63,8 @@ The table says what holds today of each part. *In force* means the code on main 
 
 It comes from [what the saved results say about a new post's first copies](../testing/p12-hosting.md#a-new-posts-first-copies-what-the-saved-results-say-2026-12-22).
 
+**Revised the same day, after a review of the draft:** how the author's node is asked in the same fetch as a holder that failed, within a fetch's 8 sources, with the author still last and the file's own wait as it is. The run of the 16 alone is kept. Both are listed [at the end](#revised-after-review-2026-12-22-second).
+
 ### Why (2026-12-22, second)
 
 **At 100 and at 250 subscribers, an author's node sends about three in ten of a new post's first copies.**
@@ -97,7 +99,8 @@ Read on main at 12c7620, and described in [Doc 43](../43-p12-community-distribut
 - **The recovery question:** one question a community a round, to one peer just pulled, about up to 8 new files the node knows no holder of. A file is asked about in the round its record arrives, and is due again only 30 minutes later. A peer is asked about a file at most 3 times, 2 hours apart.
 - **A peer that answers no keeps a note for 2 hours,** if the asker is on its list. If it comes to hold the file meanwhile, it tells the asker first among its 8.
 - **A file is fetched as soon as it has a source,** and for a new post with no known holder, the author's node counts as one. So on a "no" the fetch goes to her in that round.
-- **One fetch asks up to 8 sources in turn,** the author's node last. If some source was asked and none sent a checked byte, and none was busy, the file waits 15 minutes before it is tried again, then 30, up to 8 hours. Only checked bytes from a new source end that wait.
+- **One fetch asks up to 8 sources in turn,** the author's node last. The list is made before the fetch starts and cut at 8, so with 8 or more other sources her node isn't in it.
+- **If some source was asked, none sent a checked byte and none was busy,** the file waits 15 minutes before any source is asked for it again, then 30, up to 8 hours. Only checked bytes from a new source end that wait. A fetch that met a busy source starts no such wait.
 
 ### The three changes
 
@@ -112,8 +115,13 @@ For a new post's file that Kim's node wants and doesn't hold, the author's node 
   - **the author's node announced the file to Kim's node,** and Kim's node took the announcement. Those nodes are the first to copy it;
   - **Kim opened the file.** A person is waiting;
   - **Kim's node has fewer than 4 usable peers** other than the file's authors. It has almost nobody to ask.
-- **It ends early** when a node named as a holder is asked for the file and doesn't send it: it says it doesn't hold it, or can't be reached. The author's node is then asked next, in the same fetch, as today. A busy answer doesn't end it.
-- **Once it is over,** everything is as today: the author's node is the last source.
+- **It ends early** when a holder fails: a source other than the author's node is asked for the file and sends no checked byte, without answering busy. It said it doesn't hold the file, or couldn't be reached. A busy answer doesn't end the wait.
+- **Her node is then asked in the same fetch, and a fetch still asks 8 sources at most.** While a file's wait runs, its fetch lists at most 7 other sources and keeps the last place for the author's node. Today the list is the first 8 with her node last, so with 8 others it isn't in the list at all, and a failed holder couldn't be followed by her.
+- **Her node is asked in that place only if both hold:** a holder failed earlier in this same fetch, and every source listed before her was asked without the file coming. So she stays last.
+- **Otherwise the fetch ends without asking her.** If the holders asked were all busy, nothing failed: her wait runs on, and the file's own 15 minutes don't start, as today.
+- **The file's own wait is untouched.** It starts after a fetch where a source was asked, none sent a checked byte and none was busy. In a fetch where a holder failed, that now includes her node's answer: the 15 minutes start only if she sends nothing either and nobody was busy.
+- **Once it is over,** everything is as today: the author's node is the last source, and the list is today's 8.
+- **What this adds to today.** One kind of ask of her node that today's rule doesn't make: in a fetch where a holder failed while 8 or more others were known. Today that file waits 15 minutes before she can be asked. In every other case her node is asked as today, or not yet. It is counted.
 - **Meanwhile the file is fetched the moment a holder is known:** in the same round for a yes to the node's question, and in the next round, within 3 minutes, for an announcement that arrives between rounds. That is today's timing, unchanged.
 
 **2. The question in every round of the wait (setting Q).**
@@ -138,9 +146,10 @@ Her node draws them as it does today, at random among its peers. Nothing else ab
 | --- | --- |
 | **No announcement of hers is taken:** every node she tells drops it, or is away | Nobody is told, so every node waits. The waits end at different times between 6 and 12 minutes. The first few nodes fetch from her as today, tell 8 each, and the later ones find holders. The post starts up to 12 minutes later than today. Nothing is lost, and nothing is retried that isn't today |
 | **The nodes she told take the file and don't pass it on:** off, very slow, or hostile | Questions to them are answered no, or not at all. Each waiting node's wait runs out, and it fetches from her as today. The cost is the wait, once |
-| **A claimed holder can't provide the file** | Kim's node asks it, hears no or nothing, and asks the author's node next in the same fetch: the wait is over for that file. The claimant waits 2 hours for that file, then 4 and 8, as today |
+| **A claimed holder can't provide the file** | Kim's node asks it and hears no or nothing: the wait is over for that file. It goes on to any other holder listed, and then to the author's node, in the place kept for her in the same fetch. The claimant waits 2 hours for that file, then 4 and 8, as today |
+| **Eight claimed holders, and none sends it** | The fetch lists 7 of them and the author's node. The first that fails ends the wait. The 7 are asked in turn, then her node, eighth: 8 asks, and never a ninth. If she sends the file, it is here, and no 15-minute wait starts. The eighth claimant wasn't asked. If she sends nothing either and nobody was busy, the fetch brought nothing: the file waits its 15 minutes, as today, and then the eighth claimant is asked. Today all eight are asked, her node isn't, and the file waits 15 minutes before she can be |
 | **A known holder is busy** | Not a failure. The file waits for that holder's busy wait to end, as today, or for its own wait before the author to end, whichever comes first |
-| **The file's own 15-minute wait** | The two never add up. Waiting before the author asks nobody, so it can't start the 15 minutes: that wait starts only after a fetch that asked a source and got nothing. A failed claim sends the fetch on to the author at once, so the 15 minutes start only if she sends nothing either, exactly as today. A file already in its 15 minutes isn't delayed further |
+| **The file's own 15-minute wait** | The two never add up. Waiting before the author asks nobody, so it can't start the 15 minutes: that wait starts only after a fetch that asked a source, got no checked byte and met nobody busy. A failed holder sends the same fetch on to the author, however many holders are known, so the 15 minutes start only if she sends nothing either. A fetch that met only busy holders starts neither wait and ends neither. A file in its 15 minutes isn't delayed further: only a fetch with a failed holder starts them, and that ended the wait before the author |
 | **A small community** | With up to 17 nodes that all list each other, she tells every peer and nobody waits: nothing changes. A node with fewer than 4 usable peers never waits. Between about 18 and 65 nodes is where it changes most: today she tells everyone, and with F she tells 16. So one run is at 50 subscribers |
 | **A quiet community** | The wait belongs to one file on one node. Nothing builds up between posts |
 | **A file the owner opens** | Never waits. It goes by the rule for opened files of 2026-12-17: a few established peers are asked, and then the authors' nodes, in the same round |
@@ -153,6 +162,7 @@ Her node draws them as it does today, at random among its peers. Nothing else ab
 | --- | --- | --- | --- |
 | **Be among the 16 told, take the file and sit on it** | Nodes on Alice's list, drawn by chance for each post | The post is up to 12 minutes late for some nodes | The waits end and Alice's node serves, as today |
 | **Announce a new file she doesn't hold, to end nodes' waits** | A node on many nodes' lists | Those nodes go to the author as they do today. Alice's upload returns toward today's | Each false claim costs her 2 hours as a source of that file at that node. The harm is the saving undone, not anything worse than today. Counted in the run: waits ended by a failed claim |
+| **The same with 8 nodes on one node's list, to keep the author out of its fetch** | 8 nodes that each served that node checked records | Today: the 8 fill the fetch, her node isn't asked, and the file is 15 minutes late at that node | Her node keeps the eighth place and is asked in the same fetch, however many such nodes there are. Each of the 7 asked is out for 2 hours as a source of that file |
 | **Answer no to every question** | A node on a node's list | Nothing: that node asks another next round | – |
 | **Post and pull the cable** | The standing to post | As today, with a few minutes more exposure (above) | The waits after a failed ask apply as today |
 | **Learn who waits** | – | Nothing new. A waiting node sends nothing to the author. Questions go to peers from the media endpoint, as today | – |
@@ -162,7 +172,8 @@ Her node draws them as it does today, at random among its peers. Nothing else ab
 ### What doesn't change (2026-12-22, second)
 
 - The wire.
-- The author's node is the last source, and is asked whenever nothing else can send the file.
+- The author's node is the last source, and a fetch asks 8 sources at most.
+- The file's own wait: when it starts, how long it lasts and what ends it.
 - Opened files, the first fill, and files of posts older than 7 days.
 - Every wait after a failed ask, and the busy waits.
 - What a holder announces: once, to 8.
@@ -194,7 +205,7 @@ Each is reported for every post, and summed. *New* means the harness doesn't rec
 | **Requests that brought nothing** | For each post: asks answered no, unreachable, busy and timed out, by whether the node asked was a peer or the author | Counted for the whole run, not by post |
 | **Protocol traffic added** | Questions and announcements sent: messages and bytes, a subscriber a day. Connections a subscriber a day | Counts only, and not by sender's kind. Bytes are new |
 | **Concentration** | The share of file bytes sent by the busiest tenth of subscribers, authors apart, and by the busiest single node. The share sent by nodes the author told | The busiest tenth is worked out afterwards by a script. In the harness it is new |
-| **The wait itself** | Waits started, ended by a holder found, ended by a failed claim, and run out. Posts where no announcement of the author's was taken | New |
+| **The wait itself** | Waits started, ended by a holder found, ended by a failed claim, and run out. Posts where no announcement of the author's was taken. Fetches cut to 7 others for the author's place, and those where her node was asked in it | New |
 
 ### The comparison, and its marks
 
@@ -214,7 +225,8 @@ Each is reported for every post, and summed. *New* means the harness doesn't rec
 
 - **What each run says.** The wait alone is run 1 less run 0. The 16 alone is run 4 less run 0. What the question adds to the wait is run 2 less run 1. What the 16 adds to both is run 3 less run 2.
 - **Q alone isn't run.** Without the wait a node has gone to the author before a second question could be asked, so the run would be run 0 again.
-- **Run 4 is expected to make things worse,** since telling fewer nodes sends more of them into the race. It is run so that F is measured by itself, as the maintainer asked. It can't be chosen.
+- **Run 4 is expected to make things worse,** since telling fewer nodes sends more of them into the race. It is run so that F is measured by itself, as the maintainer asked. It can't be chosen. The review of 2026-12-22 kept it in the comparison.
+- **The place kept for the author's node is part of W,** not a setting of its own. It acts only while a file's wait runs and 8 or more other holders are known, and is counted.
 - **Two steps.** First the five at 250. Then the chosen one, with run 0 beside it, at 100, at 50 and on a second seed at 250.
 - **The simplest that meets every mark is chosen,** in the order 1, 2, 3, fixed now. If none does, there is no second step, the results go to the maintainer, and the founder's exception stands as accepted.
 
@@ -245,6 +257,15 @@ With the test clock, on the simulated network.
 - **No announcement taken by anyone:** every node holds the file within 15 minutes of seeing the post, and her node sent the first copies.
 - **Told nodes that don't pass it on:** the others fetch from her when their waits end.
 - **A claimed holder that says no, and one that can't be reached:** the author's node is asked in the same fetch, and no 15-minute wait starts. With the author's node away as well, the 15 minutes start once, as today.
+- **Eight claimed holders that all fail,** with the wait running:
+  - the fetch asks 7 of them and then the author's node: exactly 8 asks, her node last, and the file comes from her;
+  - no 15-minute wait starts, each of the 7 waits 2 hours for that file, and the eighth claimant wasn't asked;
+  - with her node away as well, the fetch brought nothing: the file waits 15 minutes once, and the next fetch asks the eighth claimant;
+  - with W off, the same world asks all 8 claimants and not her, and the file waits 15 minutes. So the test fails without the kept place.
+- **Eight claimed holders that are all busy:** her node isn't asked, her wait runs on, and no 15-minute wait starts.
+- **Nine claimed holders, the first fails and the second sends:** the file comes from the second, and her node isn't asked.
+- **Seven fail and her node is busy:** no 15-minute wait starts, as for any fetch that met a busy source.
+- **Once the wait is over,** a fetch with 8 other sources lists those 8 and not her node, as today.
 - **A busy holder** doesn't end the wait, and the file is fetched from it when its busy wait ends if that comes first.
 - **A file already in its 15-minute wait** is tried when that wait ends, not later.
 - **Small communities:** in 5 and in 17 nodes that all list each other, no node waits with any setting. A node with 3 usable peers doesn't wait.
@@ -294,6 +315,17 @@ By the times of the saved runs in this world, on the old processor with two runs
 | A fetch at once when a legitimate other holder appears | Change 1, and the cases |
 | Measured: who first distributes, what they pass on, the author's bytes a post, delivery percentiles, requests that brought nothing, protocol traffic added, and concentration | [What is measured](#what-is-measured) |
 | The founder's marks kept as written, and the improvement treated as an estimate until measured | The status, and the marks |
+
+### Revised after review (2026-12-22, second)
+
+A review of this draft found one thing to correct before any code, and asked that one run be kept.
+
+| Finding | What the draft said | Now |
+| --- | --- | --- |
+| **The author's node asked "in the same fetch" didn't fit a fetch's 8 sources** | After a failed holder, her node "is then asked next, in the same fetch, as today", and a test said no 15-minute wait starts. But a fetch's list is made before it starts and cut at 8, so with 8 claimed holders her node isn't in it, and the file would wait 15 minutes | While a file's wait runs, the list is 7 others and her node, last. She is asked there only after a holder failed in that fetch. The limit of 8 holds, she stays last, and the file's own wait starts exactly when it does today. Cases and tests for 8 holders that fail, 8 that are busy, and her node away or busy ([change 1](#the-three-changes), [the cases](#the-cases-the-maintainer-asked-about), [the tests](#tests-at-a-node-2026-12-22-second)) |
+| **The run of the 16 alone** | Run 4, listed with a question whether it is worth its hours | Kept, as the review asked |
+
+**Added by this revision, for the maintainer to confirm or change:** the place kept for the author's node changes what a fetch lists while a wait runs, from 8 others to 7 and her. It is part of setting W.
 
 ## Amendment (2026-12-21): peers that work are kept, and an overlooked node gets back in
 
