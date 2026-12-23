@@ -312,7 +312,7 @@ impl Core {
             other => bail!("the founding record wasn't stored: {other:?}"),
         }
         let id = CommunityId::of_founding(founding.id());
-        self.activate_subscription(&id)?;
+        self.activate_subscription(&id, &self.subscribing())?;
         info!(%id, "made a test community");
         Ok(id)
     }
@@ -1984,13 +1984,20 @@ impl Core {
         Ok(new)
     }
 
+    /// Held while a subscription changes: see `Core::subscribing`.
+    pub(crate) fn subscribing(&self) -> Subscribing<'_> {
+        self.subscribing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Makes a new or checking subscription active and signs its
     /// participation record (Doc 36, decision 35), kept on this node only.
-    pub(crate) fn activate_subscription(&self, community: &CommunityId) -> Result<()> {
-        let _held = self
-            .subscribing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(crate) fn activate_subscription(
+        &self,
+        community: &CommunityId,
+        _held: &Subscribing<'_>,
+    ) -> Result<()> {
         if !self.db.activate_subscription(community, now_ms())? {
             return Ok(());
         }
@@ -2047,10 +2054,7 @@ impl Core {
     /// the days of the pause don't count against them (ADR 0047, amended
     /// 2026-12-22, part 2, item 8).
     pub(crate) fn pause_subscription(&self, community: &CommunityId) -> Result<()> {
-        let _held = self
-            .subscribing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _held = self.subscribing();
         match self.subscription_state(community)? {
             // The owner's pause is hers to end: the node doesn't resume
             // it, even one it had paused for room before she did (ADR
@@ -2078,11 +2082,11 @@ impl Core {
     /// node asks each of its peers for the founding record first, and for a
     /// day introduces itself to those that serve it (`introduction_due`;
     /// ADR 0047, amended 2026-12-22, part 2, item 8).
-    pub(crate) fn resume_subscription(&self, community: &CommunityId) -> Result<()> {
-        let _held = self
-            .subscribing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(crate) fn resume_subscription(
+        &self,
+        community: &CommunityId,
+        _held: &Subscribing<'_>,
+    ) -> Result<()> {
         match self.subscription_state(community)? {
             Some(SubscriptionState::Active | SubscriptionState::Checking) => Ok(()),
             Some(SubscriptionState::Paused) => {
@@ -2177,10 +2181,7 @@ impl Core {
             if !room_returned(needed, ceiling) {
                 continue;
             }
-            let _held = self
-                .subscribing
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _held = self.subscribing();
             // The owner may have paused, resumed or left it meanwhile.
             let still = self.db.subscription(&community)?.is_some_and(|s| {
                 s.state == SubscriptionState::Paused && s.room_paused && s.room_needed.is_some()
@@ -2214,10 +2215,7 @@ impl Core {
             return Ok(());
         }
         let freed = {
-            let _held = self
-                .subscribing
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _held = self.subscribing();
             // Leaving recognized membership is public (ADR 0048, "Leaving
             // and rejoining"): in the transaction that ends it, the
             // withdrawal is signed, kept and queued with its delivery list,
@@ -2632,6 +2630,10 @@ async fn founding_records(conn: &Connection, community: &CommunityId) -> Result<
     };
     Ok(records)
 }
+
+/// Core's `subscribing`, held: what changes a subscription, or opens or
+/// ends its check, takes it by reference.
+pub(crate) type Subscribing<'a> = std::sync::MutexGuard<'a, ()>;
 
 /// A founding record passed its checks and found no room in the community
 /// budget. On the error, so a check can tell it from a record that failed.

@@ -675,6 +675,16 @@ pub fn check(node: &Node, community: &CommunityId) -> osp_proto::rpc::CommunityC
         .expect("the node knows of no check")
 }
 
+/// `node`'s owner cancels the check of `community`, as her app does:
+/// the check as it is then, if the node knows of one.
+pub async fn cancel(node: &Node, community: CommunityId) -> Option<osp_proto::rpc::CommunityCheck> {
+    let cancel = ClientRequest::CommunityCancelCheck { community };
+    match node.handle(cancel).await {
+        ClientResponse::CommunityCheck { check } => check,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// What each contact of `check` did, in the order they're asked.
 pub fn did(
     check: &osp_proto::rpc::CommunityCheck,

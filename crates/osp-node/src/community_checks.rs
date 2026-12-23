@@ -30,6 +30,13 @@
 //! contact refusing it waits for the owner to add one. It takes 8 contacts
 //! at most in its life, and 4 such checks run at once.
 //!
+//! **Cancelling is not leaving.** The owner's cancel ends a check and
+//! nothing else. It and the taking of a record that a contact served keep
+//! out of each other's way: the cancel comes first, and nothing of the
+//! record is kept, or the record does, and the subscription is active and
+//! stays. Leaving it is a request of its own, which her app asks her to
+//! confirm.
+//!
 //! **A check after a pause for room** (item 9) is that of a subscription
 //! whose founding record went with the pause. It asks the peers the
 //! subscription kept, has no 10 minutes and no 4 asks, and ends when a
@@ -65,7 +72,7 @@ use tracing::{debug, info};
 
 use crate::{
     busy::is_busy,
-    community::{NoRoomForFounding, network_wait},
+    community::{NoRoomForFounding, Subscribing, network_wait},
     community_diag::{BusyPath, ConnKind},
     db::{community_peers::RETRY_AFTER_MS, now_ms, partners::Way, subscriptions::CHECKING_FOR_MS},
     node::Core,
@@ -189,11 +196,16 @@ impl Open {
         self.ends_ms.is_none()
     }
 
-    fn status(&self, ended: Option<CheckEnd>) -> CommunityCheck {
+    /// As its owner reads it at `now`.
+    fn status(&self, ended: Option<CheckEnd>, now: i64) -> CommunityCheck {
         CommunityCheck {
             community: self.community,
             began_ms: self.began_ms,
             ends_ms: self.ends_ms,
+            left_ms: match ended {
+                Some(_) => None,
+                None => self.ends_ms.map(|ends| (ends - now).max(0)),
+            },
             contacts: self
                 .contacts
                 .iter()
@@ -274,7 +286,7 @@ impl Checks {
     pub(crate) fn status(&self, community: &CommunityId, now: i64) -> Option<CommunityCheck> {
         let state = self.lock();
         if let Some(open) = state.open.iter().find(|o| o.community == *community) {
-            return Some(open.status(None));
+            return Some(open.status(None, now));
         }
         state
             .ended
@@ -290,7 +302,7 @@ impl Checks {
             .open
             .iter()
             .find(|o| o.community == *community)
-            .map(|o| o.status(None))
+            .map(|o| o.status(None, now_ms()))
     }
 
     /// Begins a check, if none is open for `community`: a new
@@ -343,7 +355,7 @@ impl Checks {
         state
             .ended
             .retain(|(_, check)| check.community != *community);
-        state.ended.push_back((now, open.status(Some(how))));
+        state.ended.push_back((now, open.status(Some(how), now)));
         while state.ended.len() > MAX_ENDED
             || state
                 .ended
@@ -401,39 +413,7 @@ impl Core {
             "a subscription is checked through {MAX_CONTACTS} nodes at most"
         );
         self.not_own_media(&given)?;
-        match self.subscription_state(community)? {
-            Some(SubscriptionState::Active) => {}
-            Some(SubscriptionState::Paused) => self.resume_subscription(community)?,
-            was @ (None | Some(SubscriptionState::Checking)) => {
-                let founded = self.db.community_founded(community)?;
-                if was.is_none() && !founded {
-                    ensure!(
-                        !given.is_empty(),
-                        "name a node to reach the community through: \
-                         its founding record isn't on this node"
-                    );
-                    ensure!(self.new_checks()? < MAX_CHECKS, "{TOO_MANY_CHECKS}");
-                }
-                self.room_for_contacts(community, &given)?;
-                // A former subscription's remains: it catches up before it
-                // shows anything (§4.5).
-                self.db.subscribe_again(community)?;
-                // No reactivation until a peer's membership list is read.
-                self.db.begin_rejoining(community)?;
-                if founded {
-                    self.activate_subscription(community)?;
-                } else {
-                    self.db.begin_subscription(community, now_ms())?;
-                    self.open_check(community)?;
-                }
-            }
-        }
-        // The owner's contacts are always taken (§4.2), and kept as its
-        // contacts once it's active.
-        for contact in &given {
-            self.db.add_contact(community, contact, now_ms())?;
-            self.checks.add(community, *contact);
-        }
+        self.begin_subscribing(community, &given)?;
         if self.subscription_state(community)? == Some(SubscriptionState::Checking) {
             self.checks.wake();
             self.first_asks(community, &given).await?;
@@ -445,17 +425,59 @@ impl Core {
                 .and_then(|c| c.ended)
             {
                 Some(CheckEnd::NoRoom) => {
-                    bail!("no room in the community budget to subscribe: not subscribed")
+                    bail!("no room in the community budget to subscribe")
                 }
-                Some(CheckEnd::Cancelled) => bail!("the check was cancelled: not subscribed"),
-                _ => bail!(
-                    "no node served its founding record in 10 minutes, or the one served \
-                     didn't check out: not subscribed"
-                ),
+                Some(CheckEnd::Cancelled) => bail!("the check was cancelled"),
+                Some(CheckEnd::TimedOut) => {
+                    bail!("no node served its founding record in 10 minutes")
+                }
+                // From another of her devices, before this was answered.
+                Some(CheckEnd::Subscribed) | None => bail!("you unsubscribed from it meanwhile"),
             }
         };
         let budget = self.community_budget(now_ms())?;
         self.show_subscription(sub, &budget)
+    }
+
+    /// What a subscribe request changes before anything is asked: the
+    /// subscription active, resumed or being checked, and its contacts
+    /// taken.
+    fn begin_subscribing(&self, community: &CommunityId, given: &[EndpointId]) -> Result<()> {
+        let held = self.subscribing();
+        match self.subscription_state(community)? {
+            Some(SubscriptionState::Active) => {}
+            Some(SubscriptionState::Paused) => self.resume_subscription(community, &held)?,
+            was @ (None | Some(SubscriptionState::Checking)) => {
+                let founded = self.db.community_founded(community)?;
+                if was.is_none() && !founded {
+                    ensure!(
+                        !given.is_empty(),
+                        "name a node to reach the community through: \
+                         its founding record isn't on this node"
+                    );
+                    ensure!(self.new_checks()? < MAX_CHECKS, "{TOO_MANY_CHECKS}");
+                }
+                self.room_for_contacts(community, given)?;
+                // A former subscription's remains: it catches up before it
+                // shows anything (§4.5).
+                self.db.subscribe_again(community)?;
+                // No reactivation until a peer's membership list is read.
+                self.db.begin_rejoining(community)?;
+                if founded {
+                    self.activate_subscription(community, &held)?;
+                } else {
+                    self.db.begin_subscription(community, now_ms())?;
+                    self.open_check(community, &held)?;
+                }
+            }
+        }
+        // The owner's contacts are always taken (§4.2), and kept as its
+        // contacts once it's active.
+        for contact in given {
+            self.db.add_contact(community, contact, now_ms())?;
+            self.checks.add(community, *contact);
+        }
+        Ok(())
     }
 
     /// The owner adds a contact for a community subscribed to (ADR 0047
@@ -466,12 +488,13 @@ impl Core {
         community: &CommunityId,
         endpoint: EndpointId,
     ) -> Result<()> {
+        let held = self.subscribing();
         let state = self.subscription_state(community)?;
         ensure!(state.is_some(), "not subscribed to that community");
         self.not_own_media(&[endpoint])?;
         if state == Some(SubscriptionState::Checking) {
             // After a restart its check may not be open yet.
-            self.open_check(community)?;
+            self.open_check(community, &held)?;
             self.room_for_contacts(community, &[endpoint])?;
         }
         self.db.add_contact(community, &endpoint, now_ms())?;
@@ -484,11 +507,14 @@ impl Core {
     /// The owner cancels the new subscription's check of `community`:
     /// nothing is left. False if there's none, as for a subscription that
     /// is active, paused, or checked after a pause for room: those are
-    /// unsubscribed from.
+    /// unsubscribed from, and this leaves them as they are.
     pub(crate) fn cancel_check(&self, community: &CommunityId) -> Result<bool> {
+        // Not while a record a contact served is being taken: then the
+        // subscription is active before this looks, and stays.
+        let held = self.subscribing();
         // Opened first if a restart left it unopened, so what's remembered
         // of it names its contacts.
-        self.open_check(community)?;
+        self.open_check(community, &held)?;
         if !self.db.drop_checking(community)? {
             return Ok(false);
         }
@@ -529,7 +555,7 @@ impl Core {
             .map(|m| m.endpoint.id());
         ensure!(
             own.is_none_or(|own| !contacts.contains(&own)),
-            "that's this node's own media endpoint"
+            "that's your own node's code"
         );
         Ok(())
     }
@@ -569,8 +595,9 @@ impl Core {
 
     /// Opens the check of `community` in memory if its subscription is
     /// being checked and none is open: on subscribing, and after a restart,
-    /// with its first deadline and the contacts the database kept.
-    fn open_check(&self, community: &CommunityId) -> Result<()> {
+    /// with its first deadline and the contacts the database kept. With
+    /// `subscribing` held, so it doesn't end meanwhile.
+    fn open_check(&self, community: &CommunityId, _held: &Subscribing<'_>) -> Result<()> {
         let Some(sub) = self.db.subscription(community)? else {
             return Ok(());
         };
@@ -598,6 +625,8 @@ impl Core {
     /// one for each being checked, and drops those whose subscription is no
     /// longer.
     fn open_checks(&self) -> Result<()> {
+        // One whose subscription is changing has its end noted first.
+        let held = self.subscribing();
         let checking: BTreeSet<CommunityId> = self
             .db
             .subscriptions()?
@@ -615,7 +644,22 @@ impl Core {
             self.checks.changed();
         }
         for community in &checking {
-            self.open_check(community)?;
+            self.open_check(community, &held)?;
+        }
+        Ok(())
+    }
+
+    /// Ends the new subscriptions' checks whose 10 minutes have passed at
+    /// `now`.
+    fn expire_checks(&self, now: i64) -> Result<()> {
+        let _held = self.subscribing();
+        for community in self.db.expire_checking(now)? {
+            self.checks.end(&community, CheckEnd::TimedOut, now);
+            info!(
+                "no node served the founding record of community {} in 10 minutes: \
+                 not subscribed",
+                community.fmt_short()
+            );
         }
         Ok(())
     }
@@ -665,14 +709,7 @@ impl Core {
             let _one = self.checks.asking.lock().await;
             self.open_checks()?;
             let now = now_ms();
-            for community in self.db.expire_checking(now)? {
-                self.checks.end(&community, CheckEnd::TimedOut, now);
-                info!(
-                    "no node served the founding record of community {} in 10 minutes: \
-                     not subscribed",
-                    community.fmt_short()
-                );
-            }
+            self.expire_checks(now)?;
             let Some(ask) = self.next_ask(now)? else {
                 return Ok(!self.checks.lock().open.is_empty());
             };
@@ -899,15 +936,18 @@ impl Core {
         answer: Answer,
     ) -> Result<ContactAnswer> {
         let now = now_ms();
-        // The owner may have cancelled while it was asked, or the 10
-        // minutes passed: then nothing is made of the answer, and nothing
-        // it sent is kept.
+        // From reading the state to the subscription being active, so the
+        // owner's cancel comes before it all or after it.
+        let held = self.subscribing();
+        // She may have cancelled while it was asked, or the 10 minutes
+        // passed: then nothing is made of the answer, and nothing it sent
+        // is kept.
         let checking = self.subscription_state(community)? == Some(SubscriptionState::Checking);
         let mut end = None;
         let answer = match answer {
             Answer::Record(obj, request) if checking => {
                 match self.store_founding(community, &obj, to, request) {
-                    Ok(new) => match self.activate_subscription(community) {
+                    Ok(new) => match self.activate_subscription(community, &held) {
                         Ok(()) => {
                             self.founding_served(community, to, &obj, new)?;
                             end = Some(CheckEnd::Subscribed);
@@ -960,6 +1000,7 @@ impl Core {
         if let Some(how) = end {
             self.checks.end(community, how, now);
         }
+        drop(held);
         Ok(answer)
     }
 
@@ -976,6 +1017,9 @@ impl Core {
     ) -> Result<ContactAnswer> {
         let now = now_ms();
         let lead = of == AskOf::Lead;
+        // As for a contact: the owner may be leaving meanwhile, and what
+        // she left isn't made active again.
+        let held = self.subscribing();
         let checking = self.subscription_state(community)? == Some(SubscriptionState::Checking);
         let unanswered = |busy: bool| -> Result<()> {
             if busy {
@@ -993,7 +1037,7 @@ impl Core {
                 match self.store_founding(community, &obj, to, request) {
                     Ok(new) => {
                         self.note_not_busy(&to);
-                        match self.activate_subscription(community) {
+                        match self.activate_subscription(community, &held) {
                             Ok(()) => {
                                 self.founding_served(community, to, &obj, new)?;
                                 self.checks.end(community, CheckEnd::Subscribed, now);
@@ -1035,6 +1079,7 @@ impl Core {
                 ContactAnswer::NoAnswer
             }
         };
+        drop(held);
         // It shows as unavailable while none of its peers serves it (§4.5).
         if checking {
             crate::community_copies::mark(

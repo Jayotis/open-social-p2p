@@ -66,7 +66,7 @@ pub enum ClientRequest {
     /// its checks, or checking, for at most 10 minutes, with what each
     /// contact did so far in `check`. A contact that answers without the
     /// record doesn't end the check: another may be added with
-    /// `CommunityContact`, and `CommunityUnsubscribe` cancels it.
+    /// `CommunityContact`, and `CommunityCancelCheck` cancels it.
     /// Subscribing again resumes a paused one and changes nothing else.
     ///
     /// The answer comes once the check has ended or each contact given has
@@ -87,6 +87,16 @@ pub enum ClientRequest {
     CommunityCheck {
         community: crate::community::CommunityId,
     },
+    /// Cancels the check of a new subscription's founding record, and
+    /// nothing is left of it. It never ends a subscription: if a contact
+    /// has served the record meanwhile the subscription is active and
+    /// stays, as does one checked after a pause for room, and
+    /// `CommunityUnsubscribe` is how to leave it. Answered with
+    /// `CommunityCheck` as it is then: `ended` says whether it was
+    /// cancelled, or had ended another way first.
+    CommunityCancelCheck {
+        community: crate::community::CommunityId,
+    },
     /// Stops all of a community's network work, serving included, and keeps
     /// what's held.
     CommunityPause {
@@ -97,7 +107,9 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
     },
     /// Ends a subscription at once and signs its withdrawal. For one still
-    /// being checked it cancels the check, and nothing is left.
+    /// being checked it cancels the check, and nothing is left. To cancel
+    /// a check and never leave a subscription it may just have become:
+    /// `CommunityCancelCheck`.
     CommunityUnsubscribe {
         community: crate::community::CommunityId,
     },
@@ -2006,6 +2018,11 @@ pub struct CommunityCheck {
     /// unsubscribes.
     #[serde(default)]
     pub ends_ms: Option<i64>,
+    /// How much of that is left as the node answers, in milliseconds: for
+    /// a phone, whose clock may not be the node's. None once it has ended,
+    /// and for a check after a pause for room.
+    #[serde(default)]
+    pub left_ms: Option<i64>,
     /// The owner's contacts in the order they're asked, with what each did
     /// as this node saw it. Empty for a check after a pause for room: its
     /// peers aren't the owner's to name, and `asked` counts them.

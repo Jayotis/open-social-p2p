@@ -1154,17 +1154,22 @@ pub const MAX_CODE_NODES: usize = 8;
 
 /// Reads a community's code: its ID, then the codes of up to
 /// [`MAX_CODE_NODES`] nodes to reach it through, each a node's media
-/// endpoint, apart by spaces. A node named twice counts once. A code with
-/// one node, or none, reads as it did before 2026-12-22. Until communities
-/// can be found (stages 6 and 9), that's what a code is.
+/// endpoint, apart by spaces. A node named twice counts once, and the ID
+/// said again names no node: so another code of the same community can
+/// follow it, for the nodes that one names. A code with one node, or none,
+/// reads as it did before 2026-12-22. Until communities can be found
+/// (stages 6 and 9), that's what a code is.
 pub fn parse_code(code: &str) -> Result<(CommunityId, Vec<crate::EndpointId>), String> {
     let mut parts = code.split_whitespace();
-    let community = parts
+    let community: CommunityId = parts
         .next()
         .and_then(|id| id.parse().ok())
         .ok_or_else(|| "that isn't a community's code".to_string())?;
     let mut nodes: Vec<crate::EndpointId> = Vec::new();
     for part in parts {
+        if part.parse().ok() == Some(community) {
+            continue;
+        }
         let node = part
             .parse()
             .map_err(|_| "a node in that code isn't a node's code".to_string())?;
@@ -1203,6 +1208,12 @@ mod code_tests {
             parse_code(&three).unwrap(),
             (id, vec![node(1), node(2), node(3)])
         );
+        // The same community's code after it, pasted where a node's goes:
+        // its nodes are taken, and its ID isn't one, though this one would
+        // read as one.
+        let birds = CommunityId::from_bytes(*node(20).as_bytes());
+        let twice = format!("{birds} {} {birds} {} {}", node(1), node(1), node(2));
+        assert_eq!(parse_code(&twice).unwrap(), (birds, vec![node(1), node(2)]));
         let nodes = |n: u8| -> String {
             (1..=n)
                 .map(|i| node(i).to_string())

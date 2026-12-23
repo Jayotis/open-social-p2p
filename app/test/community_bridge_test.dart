@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:osp_app/communities.dart';
+import 'package:osp_app/communities.dart' hide CommunityCode, CommunityContact;
 import 'package:osp_app/community_bridge.dart';
 import 'package:osp_app/node.dart';
 import 'package:osp_app/screens/community_budget_screen.dart';
@@ -69,6 +69,30 @@ class FakeApp implements OspApp {
     return subs.first;
   }
 
+  /// Reads it as the Rust side does, for the codes the tests use.
+  @override
+  Future<CommunityCode> communityCode({required String code}) async {
+    final [id, ...nodes] = code.split(' ');
+    if (id.length != 64) throw Exception("that isn't a community's code");
+    return CommunityCode(id: id, nodes: nodes);
+  }
+
+  CommunityCheckState? checked;
+
+  @override
+  Future<CommunityCheckState?> communityCheck({required String id}) async {
+    sent.add('check $id');
+    return checked;
+  }
+
+  @override
+  Future<CommunityCheckState?> communityCancelCheck({
+    required String id,
+  }) async {
+    sent.add('cancel $id');
+    return checked;
+  }
+
   @override
   Future<void> communityPause({required String id}) async =>
       sent.add('pause $id');
@@ -117,6 +141,7 @@ CommunitySub _sub({
   List<CommunityConditionKind> conditions = const [],
   bool recognizedMember = false,
   int? limitMb,
+  CommunityCheckState? check,
 }) => CommunitySub(
   id: id,
   name: name,
@@ -130,6 +155,7 @@ CommunitySub _sub({
   limitMb: limitMb,
   conditions: conditions,
   recognizedMember: recognizedMember,
+  check: check,
 );
 
 void main() {
@@ -207,6 +233,80 @@ void main() {
     expect(b.diskFreeBytes, 40 * _gb);
   });
 
+  test("a check comes over whole, with each contact's own answer", () async {
+    const answers = {
+      CommunityContactAnswer.notAsked: ContactAnswer.notAsked,
+      CommunityContactAnswer.noAnswer: ContactAnswer.noAnswer,
+      CommunityContactAnswer.busy: ContactAnswer.busy,
+      CommunityContactAnswer.notServing: ContactAnswer.notServing,
+      CommunityContactAnswer.badRecord: ContactAnswer.badRecord,
+      CommunityContactAnswer.served: ContactAnswer.served,
+    };
+    expect(answers, hasLength(CommunityContactAnswer.values.length));
+    final open = CommunityCheckState(
+      id: _birds,
+      leftMs: 420000,
+      afterPause: false,
+      contacts: [
+        for (final (n, answer) in CommunityContactAnswer.values.indexed)
+          CommunityContact(code: 'node$n', answer: answer, asks: n),
+      ],
+      asked: 5,
+    );
+    app.subs = [
+      _sub(id: _birds, state: CommunityState.checking, check: open),
+      _sub(
+        state: CommunityState.checking,
+        conditions: const [CommunityConditionKind.noNodeToAsk],
+        check: const CommunityCheckState(
+          id: _gardeners,
+          afterPause: true,
+          contacts: [],
+          asked: 3,
+        ),
+      ),
+    ];
+    final bridge = BridgeCommunityNode(node);
+    final [birds, gardeners] = await bridge.subscriptions();
+    expect(birds.isNew, isTrue);
+    expect(birds.check!.left, const Duration(minutes: 7));
+    expect(birds.check!.asked, 5);
+    expect(birds.check!.ended, isNull);
+    for (final (n, contact) in birds.check!.contacts.indexed) {
+      expect(contact.code, 'node$n');
+      expect(contact.answer, answers[CommunityContactAnswer.values[n]]);
+      expect(contact.asks, n);
+    }
+    // One after a pause for room isn't new, so it's never cancelled.
+    expect(gardeners.isNew, isFalse);
+    expect(gardeners.check!.left, isNull);
+    expect(gardeners.check!.asked, 3);
+    expect(gardeners.noNodeToAsk, isTrue);
+
+    const ends = {
+      CommunityCheckEnd.subscribed: CheckEnd.subscribed,
+      CommunityCheckEnd.timedOut: CheckEnd.timedOut,
+      CommunityCheckEnd.cancelled: CheckEnd.cancelled,
+      CommunityCheckEnd.noRoom: CheckEnd.noRoom,
+    };
+    expect(ends, hasLength(CommunityCheckEnd.values.length));
+    for (final MapEntry(key: from, value: to) in ends.entries) {
+      app.checked = CommunityCheckState(
+        id: _birds,
+        afterPause: false,
+        contacts: const [],
+        asked: 1,
+        ended: from,
+      );
+      expect((await bridge.check(_birds))!.ended, to);
+      expect((await bridge.cancelCheck(_birds))!.ended, to);
+    }
+    app.checked = null;
+    expect(await bridge.check(_birds), isNull);
+    // Cancelling is a request of its own, never the one that leaves.
+    expect(app.sent.toSet(), {'check $_birds', 'cancel $_birds'});
+  });
+
   test('each change goes to the node as she asked it', () async {
     app.subs = [_sub()];
     final bridge = BridgeCommunityNode(node);
@@ -279,9 +379,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(SubscribeSheet), findsOne);
     expect(
-      tester.widget<SubscribeSheet>(find.byType(SubscribeSheet)).code,
+      tester.widget<SubscribeSheet>(find.byType(SubscribeSheet)).code.text,
       _gardeners,
     );
+    expect(app.sent, isEmpty);
+  });
+
+  testWidgets('a mistyped code is told of before the sheet', (tester) async {
+    await show(tester, SubscriptionsScreen(communities: node.communities));
+    await tester.tap(find.byTooltip('Subscribe with a code'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'gardeners');
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining("that isn't a community's code"), findsOne);
+    expect(find.byType(SubscribeSheet), findsNothing);
     expect(app.sent, isEmpty);
   });
 }

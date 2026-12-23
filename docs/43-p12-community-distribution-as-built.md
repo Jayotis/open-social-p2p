@@ -2,7 +2,7 @@
 
 **Status:** The authoritative description of stage 4 as built, accepted as that by the maintainer on 2026-12-16. A description, not a decision. It says how stage 4 of the [P12 build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) works in the code on main after the cleanup of 2026-12-18 (f7e1663), in one place. The decisions behind it, in the order they were made, are in [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md); the runs that tested it are in [the hosting results](testing/p12-hosting.md). Neither is changed by this document. Where they say something different about what the code does today, this document is meant to be right, and is corrected when the code changes.
 
-Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18, with six named exceptions: [what's still open](#what-is-still-open) lists them and what is still owed. Stage 4.7, the app, isn't built: its requirements are in [Doc 44](44-p12-4-7-app-requirements.md).
+Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18, with six named exceptions: [what's still open](#what-is-still-open) lists them and what is still owed. Stage 4.7, the app, is built and still to be checked on devices: its requirements are in [Doc 44](44-p12-4-7-app-requirements.md) (corrected 2026-12-22).
 
 ## In short
 
@@ -79,7 +79,7 @@ A subscription is a row on Kim's node, made only by her own request. It names th
 
 ### How a subscription is checked
 
-Built on 2026-12-22 from [ADR 0047's amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#part-3-subscribing-through-several-contacts), part 3, at the node. The app's subscribe sheet isn't changed yet.
+Built on 2026-12-22 from [ADR 0047's amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#part-3-subscribing-through-several-contacts), part 3: at the node, on the command line and in the app.
 
 Kim pastes a community's code, which names up to 8 nodes. Her node has nothing of the community, so it asks those nodes for the founding record. Until one serves it, the subscription is being checked.
 
@@ -96,11 +96,13 @@ Kim pastes a community's code, which names up to 8 nodes. Her node has nothing o
 - The contacts are asked in the order given. A node named twice counts once, and the node's own code is refused.
 - One that answered without the record, or with one that fails its checks, isn't asked again.
 - One that was busy or didn't answer is asked again no sooner than 3 minutes after its last ask ended, and 4 times at most.
-- It ends by a record served, by its 10 minutes, or by the owner, who cancels it by unsubscribing. With every contact refusing it waits for the owner to add one.
+- It ends by a record served, by its 10 minutes, or by the owner's cancel. With every contact refusing it waits for the owner to add one.
 - A contact added meanwhile is asked next. A check takes 8 contacts in its life, and adding one doesn't extend its 10 minutes.
 - At most 4 such checks at once. A fifth subscribe request is refused, with a message to try again in a few minutes.
 - The subscribe request answers once the subscription is active, the check has ended, or each contact given has been asked once, and after 20 seconds whatever became of it. The check goes on by itself.
 - A former subscriber's node holds the founding record: it's active at once, nobody is asked, and the contacts given are kept as its contacts.
+
+**Cancelling is not leaving.** Kim taps *Cancel*. Alice's node may have served the record a moment before, and then Kim is subscribed. So a cancel is a request of its own, and it ends a check that's still open and nothing else. If the record came first, the subscription is active and stays, and the answer says so. To leave she unsubscribes, which the app asks her to confirm. The two can't cross either. The node takes a served record and a cancel one after the other, under one lock. If the cancel comes first, nothing of the record is kept. If the record does, the cancel changes nothing.
 
 **A check after a pause for room.** A subscription whose founding record went with a pause for room is checked again when it resumes, with the peers it kept.
 - It has no 10 minutes and no 4 asks. It ends when a peer serves the record, or when the owner unsubscribes. It doesn't count among the 4.
@@ -110,25 +112,39 @@ Kim pastes a community's code, which names up to 8 nodes. Her node has nothing o
 - Reachable peers go after 14 quiet days of the check.
 - **When nobody is left to ask,** the subscription stays as it is and its owner is told: "Not receiving this community. Your node has no node to pull it from. The 3 it tried didn't answer, or aren't serving it. Add a contact." (with the number tried). A contact she adds is asked at once.
 
-**What the owner reads.** For each contact: not asked yet; no answer, with the number of asks; busy; it answered, and isn't serving this community; it sent a founding record that failed its checks; it served the record. And how the check ended: subscribed, 10 minutes passed, cancelled, or no room in the community budget. The node holds this in memory while the check runs and for 10 minutes after. Nothing of it is written down, and after a restart a check goes on with its first deadline and asks its contacts afresh.
+**What the owner reads.** The time left. For each contact: not asked yet; no answer, with the number of asks; busy; it answered, and isn't serving this community; it sent a founding record that failed its checks; it served the record. And how the check ended: subscribed, 10 minutes passed, cancelled, or no room in the community budget. The node holds this in memory while the check runs and for 10 minutes after. Nothing of it is written down, and after a restart a check goes on with its first deadline and asks its contacts afresh.
 
 **The owner's API** (`osp-proto`, `rpc.rs`).
 - `CommunitySubscribe` takes `contacts`, a list, beside `contact`. A request of before, with one node or none, reads as it did.
-- `CommunityCheck` answers with the check of a community, open or lately ended.
+- `CommunityCheck` answers with the check of a community, open or lately ended. `left_ms` is the time it has left as the node answers, for a phone whose clock may not be the node's.
+- `CommunityCancelCheck` cancels a new subscription's check. It answers with the check as it is then, so `ended` says whether it was cancelled or had ended first.
 - `CommunitySubscription` carries `check` while it's being checked, and a new condition, `no_node_to_ask`.
-- `CommunityContact` on a subscription being checked adds to the check. `CommunityUnsubscribe` on a new subscription's check cancels it, and signs nothing.
-- `osp_proto::community::parse_code` reads a community's code: its ID, then up to 8 node codes.
-- `osp community subscribe --from` may be given up to 8 times, and `osp community check` shows a check.
+- `CommunityContact` on a subscription being checked adds to the check. `CommunityUnsubscribe` on a new subscription's check still cancels it, and signs nothing: an app from before has no other way.
+- `osp_proto::community::parse_code` reads a community's code: its ID, then up to 8 node codes. The ID said again is skipped, so a second code of the same community, put after the first, adds the nodes it names.
+- `osp community subscribe --from` may be given up to 8 times, `osp community check` shows a check, and `osp community cancel` cancels one. If the check had ended first it says how, and fails.
+
+**In the app** ([Doc 44](44-p12-4-7-app-requirements.md#r1-the-subscribe-sheet)).
+- The subscribe sheet lists the nodes the code names, in the order they'll be asked, just above its button. Kim can take one off, and add others by their codes, up to 8. All it says of what her node will do, what others can learn and what it signs for her is as it was, and still comes first.
+- After *Subscribe* she reads what each node did and the time left, with *Add a contact* and *Cancel*. The community's own page shows the same while the check goes on, in place of *Pause*, *Unsubscribe* and the limit: there's nothing to leave yet.
+- When the check ends without a subscription she reads how, and what each node did. *Subscribe again* starts from the same nodes.
+- A check after a pause for room keeps *Unsubscribe*, with its confirmation, and has no *Cancel*: she's leaving a subscription she had. With nobody left to ask, *Add a contact* stands right under the notice. If she's still on the subscribe sheet, *Ask another node* takes her back to its list of nodes.
+- While a new check is open, the screen Kim sees asks her node every 3 seconds. A screen under another one doesn't, and nothing is asked with the app in the background, where it lets go of the node to save the battery.
+- A node from before all this tells of no check. With one, the app shows Checking with no detail, and no *Cancel*.
 
 **Privacy.** Every ask goes from a viewing endpoint, as before. The node keeps what its own contacts did, in memory, and nothing about any node that asks it.
 
 **Limits.**
-- The app doesn't show a check yet. Its subscribe sheet takes a code with several nodes, and shows the subscription as checking with no detail.
+- A phone that comes back more than 10 minutes after a check ended reads that Kim isn't subscribed, and not why.
+- A community let go for room is shown by the start of its code until a node serves its founding record again: its name went with its records.
+- An ended check leaves nothing on the node, with one rare exception that is older than this: a founding record that found room, when the declaration signed after it didn't, stays as a former subscription's does.
 - A subscribe request that names a contact which refuses used to fail with an error. It now answers with the subscription being checked. A program that read the error as "not subscribed" has to read `check`.
 - "Short of leads", anchors and the notices of the amendment's parts 4 and 5 aren't built. Only the notice for a check with nobody left to ask is.
 - In the simulator's worlds, which pace the pull rounds themselves, the checks are still made by the node's own scheduler.
 
-**Tests** (`crates/osp-node/tests/community_check_*.rs`): the contacts' answers one by one; a twin node beside eight silent contacts; four checks at once; slow contacts; the viewing endpoints; the deadline and a restart; a check after a pause for room.
+**Tests.**
+- At the node (`crates/osp-node/tests/community_check_*.rs`): the contacts' answers one by one, and a second contact that serves when the first is off; a twin node beside eight silent contacts; four checks at once; slow contacts; the viewing endpoints; the deadline and a restart; a check after a pause for room; and a cancel and a served record that meet, 60 times, where never both have their way.
+- On the command line (`crates/osp-cli/tests/community_subscribe.rs`): three `osp` daemons and a relay on one machine. Bob subscribes through Kim's node while Alice's, named first, is off; a cancel after that leaves him subscribed, and one in time leaves nothing.
+- In the app (`app/test/communities_test.dart`, `community_bridge_test.dart`): the sheet, the page and the notices, with a stand-in for the node.
 
 ## Peers
 

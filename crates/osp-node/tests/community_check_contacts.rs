@@ -23,7 +23,9 @@ use iroh::EndpointId;
 use osp_node::simnet::SimNet;
 use osp_proto::{
     clock::now_ms,
-    rpc::{CheckEnd, ClientRequest, ClientResponse, ContactAnswer, SubscriptionState},
+    rpc::{
+        CheckEnd, ClientRequest, ClientResponse, CommunityCheck, ContactAnswer, SubscriptionState,
+    },
 };
 
 #[path = "support/stand_in.rs"]
@@ -120,6 +122,24 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     );
     assert_eq!(bob.community_partners(&bad).unwrap(), [s(1)]);
 
+    // Two contacts, and the first is off: it doesn't answer, the second is
+    // asked once the wait for it is over, and Bob is subscribed through it
+    // in the same request.
+    let off = found(&kim, "First is off", &members).await;
+    tell(&[Founding::PassOn, Founding::PassOn]);
+    assert!(net.set_online(s(0), false));
+    let sub = bob
+        .subscribe_community_through(&off, &[s(0), s(1)])
+        .await
+        .unwrap();
+    assert_eq!(sub.state, SubscriptionState::Active);
+    assert_eq!(
+        did(&check(&bob, &off)),
+        [(s(0), NoAnswer, 1), (s(1), Served, 1)]
+    );
+    assert_eq!(bob.community_partners(&off).unwrap(), [s(1)]);
+    assert!(net.set_online(s(0), true));
+
     // One contact, which refuses within a second. The check stays open,
     // asks nobody further and reports the answer.
     let refused = found(&kim, "One contact refuses", &members).await;
@@ -134,11 +154,16 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     let open = sub.check.expect("a check being read");
     assert_eq!(open.ended, None);
     assert_eq!(open.ends_ms, Some(open.began_ms + 10 * MINUTE));
+    // The time left is the node's own reckoning: a phone's clock may be
+    // minutes off it.
+    let left = |check: &CommunityCheck| check.left_ms.expect("time left") / MINUTE;
+    assert_eq!(left(&open), 9);
     assert_eq!(did(&open), [(s(0), NotServing, 1)]);
     assert!(bob.community_rejoining(&refused).unwrap());
     let asks = contacts[0].founding_asks();
     pass(MINUTE);
     assert!(bob.run_checks().await.unwrap());
+    assert_eq!(left(&check(&bob, &refused)), 8);
     assert_eq!(contacts[0].founding_asks(), asks, "it was asked again");
     // A contact added a minute later is asked at once, and Bob is
     // subscribed through it.
@@ -182,6 +207,7 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     assert!(!bob.run_checks().await.unwrap());
     let ended = check(&bob, &all_no);
     assert_eq!(ended.ended, Some(CheckEnd::TimedOut));
+    assert_eq!(ended.left_ms, None);
     assert_eq!(
         did(&ended),
         [
@@ -268,7 +294,8 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     nothing_left(&bob, &silent);
     assert!(net.set_online(s(0), true));
 
-    // The owner cancels: the check ends at once, and nothing is left.
+    // The owner cancels with the request of an app from before there was
+    // one for it: the check ends at once, and nothing is left.
     let cancelled = found(&kim, "The owner cancels", &members).await;
     tell(&[Founding::Without]);
     let sub = bob

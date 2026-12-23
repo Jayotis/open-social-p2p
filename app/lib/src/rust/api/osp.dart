@@ -6,9 +6,9 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_code`, `community_id`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -85,6 +85,21 @@ abstract class OspApp implements RustOpaqueInterface {
   /// The community budget and what's counted against it (Doc 44, R3).
   Future<CommunityBudgetState> communityBudget();
 
+  /// Cancels the check of a new subscription, and only that: once a node
+  /// served the founding record she's subscribed, and stays so. The
+  /// answer is the check as it is then, whose `ended` says which it was.
+  Future<CommunityCheckState?> communityCancelCheck({required String id});
+
+  /// How the node's check of a community's founding record goes, or how
+  /// its last one ended, which it remembers for 10 minutes. None if it
+  /// knows of no check. An older node refuses the question.
+  Future<CommunityCheckState?> communityCheck({required String id});
+
+  /// Reads a community's code: its ID, then the media endpoints of up to 8
+  /// nodes to reach it through, apart by spaces, one named twice counted
+  /// once. Nothing is sent. It fails with what's wrong with the code.
+  Future<CommunityCode> communityCode({required String code});
+
   Future<void> communityPause({required String id});
 
   Future<void> communityResume({required String id});
@@ -96,9 +111,10 @@ abstract class OspApp implements RustOpaqueInterface {
   /// The owner's cap on one community, in megabytes; none takes it away.
   Future<void> communitySetLimit({required String id, int? mb});
 
-  /// Subscribes from a community's code: its ID, then optionally a node's
-  /// media endpoint to reach it through, apart by a space. The node checks
-  /// the founding record; the answer is the subscription as it begins.
+  /// Subscribes from a community's code, as `community_code` reads it. The
+  /// node asks the nodes it names for the founding record in that order.
+  /// The answer is the subscription as it is once each has been asked, or
+  /// after 20 seconds at most: the check goes on by itself for 10 minutes.
   Future<CommunitySub> communitySubscribe({required String code});
 
   /// The communities the node subscribes to, as it answers for its owner
@@ -779,6 +795,90 @@ class CommunityBudgetState {
 /// Why a subscription shows nothing yet (ADR 0047 §4.5).
 enum CommunityCatchUp { synchronizing, unavailable, outOfDate }
 
+/// How a check ended.
+enum CommunityCheckEnd {
+  subscribed,
+
+  /// Its 10 minutes passed.
+  timedOut,
+  cancelled,
+
+  /// The founding record passed, and found no room in the budget.
+  noRoom,
+}
+
+/// The node's check of a community's founding record.
+class CommunityCheckState {
+  /// The community's ID.
+  final String id;
+
+  /// The time left as the node answered, in milliseconds. None once it
+  /// ended, and for one after a pause for room, which has no end.
+  final PlatformInt64? leftMs;
+
+  /// It's of a subscription she had, whose records went with a pause for
+  /// room: the node asks the nodes it kept, and names none of them.
+  final bool afterPause;
+
+  /// In the order they're asked.
+  final List<CommunityContact> contacts;
+
+  /// How many nodes it has asked.
+  final int asked;
+
+  /// None while it goes on.
+  final CommunityCheckEnd? ended;
+
+  const CommunityCheckState({
+    required this.id,
+    this.leftMs,
+    required this.afterPause,
+    required this.contacts,
+    required this.asked,
+    this.ended,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      leftMs.hashCode ^
+      afterPause.hashCode ^
+      contacts.hashCode ^
+      asked.hashCode ^
+      ended.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityCheckState &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          leftMs == other.leftMs &&
+          afterPause == other.afterPause &&
+          contacts == other.contacts &&
+          asked == other.asked &&
+          ended == other.ended;
+}
+
+/// A community's code, read: whose it is, and the nodes it names.
+class CommunityCode {
+  final String id;
+  final List<String> nodes;
+
+  const CommunityCode({required this.id, required this.nodes});
+
+  @override
+  int get hashCode => id.hashCode ^ nodes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityCode &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          nodes == other.nodes;
+}
+
 /// Something the owner should know about a subscription, as the node names
 /// it; the app writes the words (Doc 44, R2).
 enum CommunityConditionKind {
@@ -790,6 +890,50 @@ enum CommunityConditionKind {
   diskNearlyFull,
   earlierLeavingUnsettled,
   membershipRecordsNotBack,
+  noNodeToAsk,
+}
+
+/// One node a new subscription's check asks.
+class CommunityContact {
+  /// Its code: its media endpoint.
+  final String code;
+  final CommunityContactAnswer answer;
+
+  /// How often it was asked.
+  final int asks;
+
+  const CommunityContact({
+    required this.code,
+    required this.answer,
+    required this.asks,
+  });
+
+  @override
+  int get hashCode => code.hashCode ^ answer.hashCode ^ asks.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityContact &&
+          runtimeType == other.runtimeType &&
+          code == other.code &&
+          answer == other.answer &&
+          asks == other.asks;
+}
+
+/// What a node asked for a community's founding record did so far (ADR
+/// 0047, amended 2026-12-22, part 3).
+enum CommunityContactAnswer {
+  notAsked,
+  noAnswer,
+  busy,
+
+  /// It answered, and isn't serving this community.
+  notServing,
+
+  /// It sent a founding record that failed its checks.
+  badRecord,
+  served,
 }
 
 /// What a subscription's node does for its community (ADR 0047 §4.1).
@@ -820,6 +964,9 @@ class CommunitySub {
   /// Unsubscribing would sign a public withdrawal.
   final bool recognizedMember;
 
+  /// While it's Checking. An older node leaves it out.
+  final CommunityCheckState? check;
+
   const CommunitySub({
     required this.id,
     this.name,
@@ -833,6 +980,7 @@ class CommunitySub {
     this.limitMb,
     required this.conditions,
     required this.recognizedMember,
+    this.check,
   });
 
   @override
@@ -848,7 +996,8 @@ class CommunitySub {
       shareBytes.hashCode ^
       limitMb.hashCode ^
       conditions.hashCode ^
-      recognizedMember.hashCode;
+      recognizedMember.hashCode ^
+      check.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -866,7 +1015,8 @@ class CommunitySub {
           shareBytes == other.shareBytes &&
           limitMb == other.limitMb &&
           conditions == other.conditions &&
-          recognizedMember == other.recognizedMember;
+          recognizedMember == other.recognizedMember &&
+          check == other.check;
 }
 
 class ConnectedPerson {

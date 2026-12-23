@@ -45,7 +45,7 @@ use osp_proto::{
 #[path = "support/stand_in.rs"]
 mod stand_in;
 use stand_in::{
-    Founding, asked_one_at_a_time, asks_for, check, found, note_at, ok, stand_ins, start,
+    Founding, asked_one_at_a_time, asks_for, cancel, check, found, note_at, ok, stand_ins, start,
     subscription,
 };
 
@@ -218,7 +218,12 @@ async fn a_check_after_a_pause_for_room_asks_its_peers_apart_from_the_rounds() {
     assert_eq!(noted, [p(REFUSES)]);
     let open = check(&kim, &gardeners);
     assert_eq!((open.ends_ms, open.ended, open.asked), (None, None, 14));
+    assert_eq!(open.left_ms, None);
     assert!(open.contacts.is_empty());
+    // It isn't a new subscription's, so a cancel leaves it as it is. Her
+    // owner leaves the community by unsubscribing.
+    let still = cancel(&kim, gardeners).await.unwrap();
+    assert_eq!((still.ended, still.asked), (None, 14));
     let sub = subscription(&kim, &gardeners).unwrap();
     assert_eq!(sub.catch_up, Some(CatchUp::Unavailable));
     assert!(!sub.conditions.contains(&SubscriptionCondition::NoNodeToAsk));

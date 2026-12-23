@@ -31,6 +31,7 @@ CommunitySubscription _sub({
   int days = 21,
   List<CommunityCondition> conditions = const [],
   bool member = false,
+  CommunityCheck? check,
 }) => CommunitySubscription(
   id: id,
   name: name,
@@ -44,6 +45,7 @@ CommunitySubscription _sub({
   limitMb: limitMb,
   conditions: conditions,
   recognizedMember: member,
+  check: check,
 );
 
 CommunitySubscription _as(
@@ -64,10 +66,13 @@ CommunitySubscription _as(
   limitMb: noLimit ? null : limitMb ?? s.limitMb,
   conditions: s.conditions,
   recognizedMember: s.recognizedMember,
+  check: (state ?? s.state) == SubscriptionState.checking ? s.check : null,
 );
 
 /// Kim's node, with fixed answers: it keeps what she changes, as the node
-/// does, and can be out of reach, slow to answer, or refusing.
+/// does, and can be out of reach, slow to answer, or refusing. A new
+/// subscription is checked through its contacts, which do what the test
+/// says.
 class FakeNode implements CommunityNode {
   List<CommunitySubscription> subs = [];
   int budgetMb = 10 * 1024;
@@ -90,6 +95,60 @@ class FakeNode implements CommunityNode {
   /// How many times its list was read.
   int lists = 0;
 
+  /// Set, the list as it is now is answered only when this completes, or
+  /// not at all if it completes with an error.
+  Completer<void>? holdList;
+
+  /// It's from before checks were told of: it leaves them out of the list,
+  /// and refuses to be asked about one.
+  bool older = false;
+
+  /// The checks that ended, as it remembers them.
+  final ended = <String, CommunityCheck>{};
+
+  /// The check going on for [id], with what [contacts] did and [left].
+  void checks(
+    String id, {
+    Map<String, (ContactAnswer, int)> did = const {},
+    Duration? left,
+  }) => _set(id, (s) {
+    final was = s.check!;
+    return _sub(
+      id: id,
+      state: SubscriptionState.checking,
+      days: 0,
+      check: CommunityCheck(
+        id: id,
+        left: left ?? was.left,
+        contacts: [
+          for (final c in was.contacts)
+            switch (did[c.code]) {
+              null => c,
+              (final answer, final asks) => CommunityContact(
+                c.code,
+                answer,
+                asks: asks,
+              ),
+            },
+        ],
+      ),
+    );
+  });
+
+  /// The check going on for [id] ends as [how].
+  void ends(String id, CheckEnd how) {
+    final was = subs.firstWhere((s) => s.id == id).check!;
+    ended[id] = CommunityCheck(id: id, contacts: was.contacts, ended: how);
+    if (how == CheckEnd.subscribed) {
+      _set(id, (s) => _as(s, state: SubscriptionState.active));
+    } else {
+      subs = [
+        for (final s in subs)
+          if (s.id != id) s,
+      ];
+    }
+  }
+
   Future<void> _take(String change) async {
     if (offline) throw Exception('the node is out of reach');
     sent.add(change);
@@ -108,7 +167,9 @@ class FakeNode implements CommunityNode {
   Future<List<CommunitySubscription>> subscriptions() async {
     if (offline) throw Exception('the node is out of reach');
     lists++;
-    return List.of(subs);
+    final now = List.of(subs);
+    await holdList?.future;
+    return now;
   }
 
   @override
@@ -123,16 +184,73 @@ class FakeNode implements CommunityNode {
   }
 
   @override
+  Future<CommunityCode> readCode(String text) async {
+    final [id, ...rest] = text.split(RegExp(r'\s+'));
+    if (rest.any((r) => r.startsWith('?'))) {
+      throw Exception("a node in that code isn't a node's code");
+    }
+    if (id.startsWith('?')) throw Exception("that isn't a community's code");
+    final nodes = {
+      for (final r in rest)
+        if (r != id) r,
+    }.toList();
+    if (nodes.length > 8) throw Exception('8 nodes at most');
+    return CommunityCode(id, nodes);
+  }
+
+  /// The check begins at once, and the answer comes when [hold] lets it, as
+  /// the node answers once it has asked each contact.
+  @override
   Future<CommunitySubscription> subscribe(String code) async {
-    await _take('subscribe $code');
+    if (offline) throw Exception('the node is out of reach');
+    sent.add('subscribe $code');
+    if (refuse != null) throw Exception(refuse);
+    final read = await readCode(code);
+    if (subs.any((s) => s.id == read.id)) {
+      await hold?.future;
+      return subs.firstWhere((s) => s.id == read.id);
+    }
+    ended.remove(read.id);
     final s = _sub(
-      id: code,
+      id: read.id,
       name: 'Gardeners',
       state: SubscriptionState.checking,
       days: 0,
+      check: older
+          ? null
+          : CommunityCheck(
+              id: read.id,
+              left: const Duration(minutes: 10),
+              contacts: [
+                for (final node in read.nodes)
+                  CommunityContact(node, ContactAnswer.notAsked),
+              ],
+            ),
     );
     subs = [...subs, s];
-    return s;
+    await hold?.future;
+    if (offline) throw Exception('the connection was lost');
+    for (final s in subs) {
+      if (s.id == read.id) return s;
+    }
+    throw Exception('the check was cancelled');
+  }
+
+  @override
+  Future<CommunityCheck?> check(String id) async {
+    if (offline) throw Exception('the node is out of reach');
+    if (older) throw Exception('update your node');
+    for (final s in subs) {
+      if (s.id == id && s.check != null) return s.check;
+    }
+    return ended[id];
+  }
+
+  @override
+  Future<CommunityCheck?> cancelCheck(String id) async {
+    await _take('cancel $id');
+    if (subs.any((s) => s.id == id && s.isNew)) ends(id, CheckEnd.cancelled);
+    return check(id);
   }
 
   @override
@@ -157,7 +275,27 @@ class FakeNode implements CommunityNode {
   }
 
   @override
-  Future<void> addContact(String id, String code) => _take('contact $id $code');
+  Future<void> addContact(String id, String code) async {
+    await _take('contact $id $code');
+    _set(
+      id,
+      (s) => !s.isNew
+          ? s
+          : _sub(
+              id: id,
+              state: SubscriptionState.checking,
+              days: 0,
+              check: CommunityCheck(
+                id: id,
+                left: s.check!.left,
+                contacts: [
+                  ...s.check!.contacts,
+                  CommunityContact(code, ContactAnswer.notAsked),
+                ],
+              ),
+            ),
+    );
+  }
 
   @override
   Future<void> setLimit(String id, int? megabytes) async {
@@ -199,12 +337,14 @@ void _expectHonestWords(WidgetTester tester) {
 void main() {
   late FakeNode node;
   late bool online;
+  late DateTime clock;
   late Communities communities;
 
   setUp(() {
     node = FakeNode();
     online = true;
-    communities = Communities(node, online: () => online, now: () => _now);
+    clock = _now;
+    communities = Communities(node, online: () => online, now: () => clock);
   });
   tearDown(() => communities.dispose());
 
@@ -217,6 +357,41 @@ void main() {
     await tester.pump();
     await tester.pump();
   }
+
+  /// Lets a dialog or a page come or go. A screen with something under way
+  /// on it never settles by itself.
+  Future<void> turn(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+  }
+
+  /// The next time the screen reads the node by itself.
+  Future<void> nextRead(WidgetTester tester) async {
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    await tester.pump();
+  }
+
+  SubscribeSheet sheet([List<String> nodes = const []]) => SubscribeSheet(
+    communities: communities,
+    code: CommunityCode('gardeners', nodes),
+  );
+
+  Future<void> tap(WidgetTester tester, String text) async {
+    await tester.tap(find.text(text).last);
+    await turn(tester);
+  }
+
+  /// Whether the button named [text] can be tapped.
+  bool canTap(WidgetTester tester, String text) => tester
+      .widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text(text),
+          matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+        ),
+      )
+      .enabled;
 
   group('the subscribe sheet', () {
     // Doc 44, R1: the sentences as the requirements give them.
@@ -249,10 +424,7 @@ void main() {
     testWidgets('says every line, and the button comes after them all', (
       tester,
     ) async {
-      await show(
-        tester,
-        SubscribeSheet(communities: communities, code: 'gardeners'),
-      );
+      await show(tester, sheet());
       for (final line in lines) {
         expect(find.text(line), findsOne, reason: line);
       }
@@ -272,10 +444,7 @@ void main() {
     testWidgets('shows Checking, then that it is subscribed, only as the '
         'node says so', (tester) async {
       node.hold = Completer<void>();
-      await show(
-        tester,
-        SubscribeSheet(communities: communities, code: 'gardeners'),
-      );
+      await show(tester, sheet());
       await tester.tap(find.text('Subscribe'));
       await tester.pump();
       // Sent, and not answered: nothing says it's done.
@@ -302,32 +471,44 @@ void main() {
     testWidgets('says so when the check fails, and that nothing was kept', (
       tester,
     ) async {
-      await show(
-        tester,
-        SubscribeSheet(communities: communities, code: 'gardeners'),
-      );
+      await show(tester, sheet());
       await tester.tap(find.text('Subscribe'));
       await tester.pump();
       await tester.pump();
       expect(find.textContaining('Checking'), findsOne);
-      // Nobody answered within the node's time: it dropped the subscription.
-      node.subs = [];
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pump();
+      // No node sent it within the check's time: it dropped the
+      // subscription.
+      node.ends('gardeners', CheckEnd.timedOut);
+      await nextRead(tester);
       expect(
-        find.textContaining("your node couldn't check this community"),
+        find.textContaining('10 minutes passed, and no node sent this'),
         findsOne,
       );
       expect(find.textContaining('Nothing was kept on your node'), findsOne);
       expect(find.textContaining('Subscribed.'), findsNothing);
     });
 
+    testWidgets('with a node from before checks were told of, it says what '
+        'it did then', (tester) async {
+      node.older = true;
+      await show(tester, sheet(['kims']));
+      await tap(tester, 'Subscribe');
+      expect(find.textContaining('Checking: your node is reading'), findsOne);
+      // It has no request that cancels a check alone, so none is offered.
+      expect(find.text('Cancel'), findsNothing);
+      node.subs = [];
+      await tester.pump(const Duration(seconds: 3));
+      await turn(tester);
+      expect(
+        find.textContaining("your node couldn't check this community"),
+        findsOne,
+      );
+      expect(find.textContaining('Nothing was kept on your node'), findsOne);
+    });
+
     testWidgets('says why when the node refuses', (tester) async {
       node.refuse = 'that code is for no community';
-      await show(
-        tester,
-        SubscribeSheet(communities: communities, code: 'gardeners'),
-      );
+      await show(tester, sheet());
       await tester.tap(find.text('Subscribe'));
       await tester.pump();
       await tester.pump();
@@ -336,13 +517,341 @@ void main() {
       expect(node.subs, isEmpty);
     });
 
+    testWidgets('lists the nodes the code names, and asks those she adds '
+        'after them', (tester) async {
+      await show(tester, sheet(['alices', 'bobs', 'kims']));
+      for (final node in ['alices', 'bobs', 'kims']) {
+        expect(find.text('Node $node'), findsOne);
+      }
+      // After all the sheet says, and before the button.
+      final field = tester.getCenter(find.byType(TextField)).dy;
+      expect(
+        tester.getBottomLeft(find.text(lines.last)).dy,
+        lessThan(tester.getTopLeft(find.text('Node alices')).dy),
+      );
+      expect(field, lessThan(tester.getTopLeft(find.text('Subscribe')).dy));
+
+      Future<void> add(String code) async {
+        await tester.enterText(find.byType(TextField), code);
+        await tester.tap(find.byTooltip('Add this node'));
+        await turn(tester);
+      }
+
+      // One that isn't a node's code is refused where she typed it.
+      await add('?nonsense');
+      expect(find.text("That isn't a node's code."), findsOne);
+      // One named twice counts once.
+      await add('bobs');
+      expect(find.text('Node bobs'), findsOne);
+      await add('erins');
+      // A code still in the field is asked too: it isn't passed over.
+      await tester.enterText(find.byType(TextField), 'franks');
+      await tap(tester, 'Subscribe');
+      expect(node.sent, ['subscribe gardeners alices bobs kims erins franks']);
+    });
+
+    testWidgets('takes 8 nodes at most, and one she takes off makes room', (
+      tester,
+    ) async {
+      final eight = [for (var n = 1; n <= 8; n++) 'node$n'];
+      await show(tester, sheet(eight));
+      expect(find.byType(TextField), findsNothing);
+      expect(find.textContaining('the most one check asks'), findsOne);
+      await tester.tap(find.byTooltip("Don't ask Node node3"));
+      await tester.pump();
+      expect(find.text('Node node3'), findsNothing);
+      // Two at once would be nine.
+      await tester.enterText(find.byType(TextField), 'node9 node10');
+      await tap(tester, 'Subscribe');
+      expect(find.text('One check asks 8 nodes at most.'), findsOne);
+      expect(node.sent, isEmpty);
+      await tester.enterText(find.byType(TextField), 'node9');
+      await tap(tester, 'Subscribe');
+      expect(node.sent, [
+        'subscribe gardeners node1 node2 node4 node5 node6 node7 node8 node9',
+      ]);
+    });
+
+    testWidgets('while it checks, shows what each node did and the time '
+        'left, before the request is answered', (tester) async {
+      node.hold = Completer<void>();
+      await show(tester, sheet(['alices', 'kims']));
+      await tap(tester, 'Subscribe');
+      expect(find.text('Asking your node…'), findsOne);
+      await nextRead(tester);
+      expect(find.text('About 10 minutes left.'), findsOne);
+      expect(find.text('Not asked yet'), findsNWidgets(2));
+
+      node.checks(
+        'gardeners',
+        did: {'alices': (ContactAnswer.noAnswer, 1)},
+        left: const Duration(minutes: 9, seconds: 50),
+      );
+      await nextRead(tester);
+      expect(find.text('No answer (asked once)'), findsOne);
+      expect(find.text('Not asked yet'), findsOne);
+      expect(find.textContaining('a few minutes later'), findsOne);
+      _expectHonestWords(tester);
+
+      // The second sends it, and the request is answered.
+      node.ends('gardeners', CheckEnd.subscribed);
+      node.hold!.complete();
+      await turn(tester);
+      expect(find.text('Subscribed. Your node has started.'), findsOne);
+    });
+
+    testWidgets('when the only node says no at once, she adds another and is '
+        'subscribed through it', (tester) async {
+      await show(tester, sheet(['alices']));
+      await tap(tester, 'Subscribe');
+      node.checks(
+        'gardeners',
+        did: {'alices': (ContactAnswer.notServing, 1)},
+        left: const Duration(minutes: 9, seconds: 58),
+      );
+      await nextRead(tester);
+      expect(
+        find.text("It answered, and isn't serving this community"),
+        findsOne,
+      );
+      expect(find.textContaining('nobody else to ask'), findsOne);
+      expect(find.text('About 10 minutes left.'), findsOne);
+
+      await tap(tester, 'Add a contact');
+      await tester.enterText(find.byType(TextField), 'alices');
+      await tester.pump();
+      await tap(tester, 'Add');
+      expect(find.text('Your node has that one already.'), findsOne);
+      await tester.enterText(find.byType(TextField), 'kims');
+      await tester.pump();
+      await tap(tester, 'Add');
+      expect(node.sent, [
+        'subscribe gardeners alices',
+        'contact gardeners kims',
+      ]);
+      expect(find.text('Node kims'), findsOne);
+      expect(find.textContaining('nobody else to ask'), findsNothing);
+
+      node.ends('gardeners', CheckEnd.subscribed);
+      await nextRead(tester);
+      expect(find.text('Subscribed. Your node has started.'), findsOne);
+    });
+
+    testWidgets('cancelling ends the check, while the request still waits', (
+      tester,
+    ) async {
+      node.hold = Completer<void>();
+      final request = node.hold!;
+      await show(tester, sheet(['alices']));
+      await tap(tester, 'Subscribe');
+      await nextRead(tester);
+      node.hold = null;
+      await tap(tester, 'Cancel');
+      expect(node.sent, ['subscribe gardeners alices', 'cancel gardeners']);
+      // The request it cancelled fails, and that isn't told as a refusal.
+      request.complete();
+      await turn(tester);
+      expect(find.text(endWords(CheckEnd.cancelled)), findsOne);
+      expect(find.textContaining('Not subscribed:'), findsNothing);
+      expect(node.subs, isEmpty);
+    });
+
+    testWidgets('cancelling a moment after a node sent it leaves her '
+        'subscribed, and says so', (tester) async {
+      await show(tester, sheet(['kims']));
+      await tap(tester, 'Subscribe');
+      // The node is subscribed, and her phone hasn't read it yet.
+      node.ends('gardeners', CheckEnd.subscribed);
+      expect(find.text('Cancel'), findsOne);
+      await tap(tester, 'Cancel');
+      expect(find.text(cancelledTooLateWords), findsOne);
+      expect(find.text('Subscribed. Your node has started.'), findsOne);
+      // Nothing ended the subscription: leaving is hers to confirm.
+      expect(node.sent, ['subscribe gardeners kims', 'cancel gardeners']);
+      expect(node.subs.single.state, SubscriptionState.active);
+    });
+
+    testWidgets("a cancel that isn't answered isn't told as done, nor as not "
+        'done', (tester) async {
+      await show(tester, sheet(['kims']));
+      await tap(tester, 'Subscribe');
+      node.offline = true;
+      await tap(tester, 'Cancel');
+      expect(find.textContaining('may not have heard'), findsOne);
+      expect(find.textContaining('Not cancelled'), findsNothing);
+      // Until it answers she can't cancel or add, and is told why.
+      expect(find.textContaining('goes on checking on its own'), findsOne);
+      expect(canTap(tester, 'Cancel'), isFalse);
+      expect(canTap(tester, 'Add a contact'), isFalse);
+      node.offline = false;
+      await nextRead(tester);
+      expect(canTap(tester, 'Cancel'), isTrue);
+      // One it refuses is told so, with the check as it was.
+      node.refuse = 'the node is shutting down';
+      await tap(tester, 'Cancel');
+      expect(find.textContaining('Checking: your node'), findsOne);
+      expect(node.subs, hasLength(1));
+    });
+
+    testWidgets('when it ends she reads what each node did, and can '
+        'subscribe again with them and others', (tester) async {
+      await show(tester, sheet(['alices', 'bobs']));
+      await tap(tester, 'Subscribe');
+      await tap(tester, 'Add a contact');
+      await tester.enterText(find.byType(TextField), 'erins');
+      await tester.pump();
+      await tap(tester, 'Add');
+      node.checks(
+        'gardeners',
+        did: {
+          'alices': (ContactAnswer.noAnswer, 4),
+          'bobs': (ContactAnswer.badRecord, 1),
+          'erins': (ContactAnswer.busy, 2),
+        },
+      );
+      node.ends('gardeners', CheckEnd.timedOut);
+      await nextRead(tester);
+      expect(find.text(endWords(CheckEnd.timedOut)), findsOne);
+      expect(find.text('No answer (asked 4 times)'), findsOne);
+      expect(
+        find.text('It sent a founding record that failed its checks'),
+        findsOne,
+      );
+      expect(find.text('Busy (asked twice)'), findsOne);
+      expect(find.text('Cancel'), findsNothing);
+      _expectHonestWords(tester);
+
+      await tap(tester, 'Subscribe again');
+      // Back before the button, with all the sheet says above it.
+      for (final line in lines) {
+        expect(find.text(line), findsOne, reason: line);
+      }
+      node.sent.clear();
+      await tester.enterText(find.byType(TextField), 'kims');
+      await tap(tester, 'Subscribe');
+      expect(node.sent, ['subscribe gardeners alices bobs erins kims']);
+      expect(find.textContaining('Checking: your node is reading'), findsOne);
+    });
+
+    testWidgets('says when there was no room for it, and when its node no '
+        'longer knows', (tester) async {
+      await show(tester, sheet(['kims']));
+      await tap(tester, 'Subscribe');
+      node.ends('gardeners', CheckEnd.noRoom);
+      await nextRead(tester);
+      expect(find.text(endWords(CheckEnd.noRoom)), findsOne);
+
+      await tap(tester, 'Subscribe again');
+      await tap(tester, 'Subscribe');
+      node.checks('gardeners', did: {'kims': (ContactAnswer.noAnswer, 1)});
+      await nextRead(tester);
+      // Started again meanwhile, it remembers nothing of the check.
+      node.subs = [];
+      await nextRead(tester);
+      expect(find.text(endWords(CheckEnd.unknown)), findsOne);
+      expect(find.text('No answer (asked once)'), findsOne);
+    });
+
+    testWidgets('one she had, paused for room, is checked again and has no '
+        '10 minutes', (tester) async {
+      node.subs = [_sub(state: SubscriptionState.paused)];
+      await show(tester, sheet());
+      node.hold = Completer<void>();
+      final request = node.hold!;
+      await tap(tester, 'Subscribe');
+      await nextRead(tester);
+      // Paused still, so nothing says that the node has started.
+      expect(find.text('Asking your node…'), findsOne);
+      node.subs = [
+        _sub(
+          state: SubscriptionState.checking,
+          check: const CommunityCheck(id: 'gardeners', afterPause: true),
+        ),
+      ];
+      request.complete();
+      await turn(tester);
+      expect(find.text(checkingAgainWords(node.subs.single)), findsOne);
+      expect(find.textContaining('10 minutes'), findsNothing);
+      expect(find.text('Cancel'), findsNothing);
+      node.subs = [_sub()];
+      await nextRead(tester);
+      expect(find.text('Subscribed. Your node has started.'), findsOne);
+    });
+
+    testWidgets('one she had, with nobody left to ask, says so and takes '
+        'another node', (tester) async {
+      node.subs = [_sub(state: SubscriptionState.paused)];
+      await show(tester, sheet(['kims']));
+      node.hold = Completer<void>();
+      await tap(tester, 'Subscribe');
+      final alone = _sub(
+        state: SubscriptionState.checking,
+        catchUp: CatchUp.unavailable,
+        conditions: const [CommunityCondition.noNodeToAsk],
+        check: const CommunityCheck(
+          id: 'gardeners',
+          afterPause: true,
+          asked: 1,
+        ),
+      );
+      node.subs = [alone];
+      node.hold!.complete();
+      await turn(tester);
+      expect(
+        find.text(conditionWords(CommunityCondition.noNodeToAsk, alone)),
+        findsOne,
+      );
+      expect(find.textContaining('is asking the nodes it knows'), findsNothing);
+      await tap(tester, 'Ask another node');
+      expect(find.text('Node kims'), findsOne);
+      await tester.enterText(find.byType(TextField), 'alices');
+      await tap(tester, 'Subscribe');
+      expect(node.sent, [
+        'subscribe gardeners kims',
+        'subscribe gardeners kims alices',
+      ]);
+    });
+
+    testWidgets('an answer lost on its way is settled by what the node has', (
+      tester,
+    ) async {
+      // The node began, and the phone lost it before it answered.
+      node.hold = Completer<void>();
+      await show(tester, sheet(['kims']));
+      await tap(tester, 'Subscribe');
+      node.offline = true;
+      node.hold!.complete();
+      await turn(tester);
+      expect(find.textContaining('It may have begun'), findsOne);
+      expect(find.textContaining('Not subscribed'), findsNothing);
+      node.offline = false;
+      await nextRead(tester);
+      expect(find.textContaining('Checking: your node is reading'), findsOne);
+      expect(find.text('Node kims'), findsOne);
+    });
+
+    testWidgets('a request that never came to the node is told as refused '
+        'once it says so', (tester) async {
+      node.hold = Completer<void>();
+      await show(tester, sheet(['kims']));
+      await tap(tester, 'Subscribe');
+      node.subs = [];
+      node.offline = true;
+      node.hold!.complete();
+      await turn(tester);
+      expect(find.textContaining('It may have begun'), findsOne);
+      node.offline = false;
+      await nextRead(tester);
+      expect(find.textContaining('Not subscribed:'), findsOne);
+      // Her nodes are still in the list, and she can try again.
+      expect(find.text('Node kims'), findsOne);
+      expect(canTap(tester, 'Subscribe'), isTrue);
+    });
+
     testWidgets("can't be tapped while the node is out of reach, and says "
         'why', (tester) async {
       node.offline = true;
-      await show(
-        tester,
-        SubscribeSheet(communities: communities, code: 'gardeners'),
-      );
+      await show(tester, sheet());
       expect(find.textContaining("can't reach your node"), findsOne);
       final button = tester.widget<FilledButton>(
         find.widgetWithText(FilledButton, 'Subscribe'),
@@ -420,6 +929,9 @@ void main() {
         CommunityCondition.diskNearlyFull:
             "Your node's disk is nearly full: community copies were let "
             "go, and nothing is fetched until there's space",
+        CommunityCondition.noNodeToAsk:
+            'Not receiving this community. Your node has no node to pull it '
+            'from.',
       };
       node.subs = [
         _sub(
@@ -437,7 +949,7 @@ void main() {
       }
       // Every condition says something, and what to do about it.
       for (final c in CommunityCondition.values) {
-        expect(conditionWords(c), isNotEmpty);
+        expect(conditionWords(c, _sub()), isNotEmpty);
         expect(conditionRemedy(c), isNotEmpty);
       }
       expect(find.text('Free space on your node.'), findsOne);
@@ -463,6 +975,299 @@ void main() {
       await tester.tap(find.text('Add'));
       await tester.pumpAndSettle();
       expect(node.sent, ['contact gardeners osp1contact']);
+    });
+
+    /// Gardeners, being checked through Alice's and Kim's nodes.
+    CommunitySubscription checking({
+      ContactAnswer alices = ContactAnswer.noAnswer,
+    }) => _sub(
+      state: SubscriptionState.checking,
+      days: 0,
+      check: CommunityCheck(
+        id: 'gardeners',
+        left: const Duration(minutes: 7, seconds: 10),
+        contacts: [
+          CommunityContact('alices', alices, asks: 1),
+          const CommunityContact('kims', ContactAnswer.notAsked),
+        ],
+        asked: 1,
+      ),
+    );
+
+    testWidgets('a new one being checked shows its check, and is cancelled, '
+        'not unsubscribed from', (tester) async {
+      node.subs = [checking()];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      expect(find.text('Checking · About 7 minutes left'), findsOne);
+      await tester.tap(find.text('Gardeners'));
+      await turn(tester);
+      expect(find.text('Node alices'), findsOne);
+      expect(find.text('No answer (asked once)'), findsOne);
+      expect(find.text('Not asked yet'), findsOne);
+      expect(find.text('About 7 minutes left.'), findsOne);
+      // There's nothing to leave, pause or limit yet.
+      for (final word in ['Unsubscribe', 'Pause', 'Resume', 'Advanced']) {
+        expect(find.text(word), findsNothing, reason: word);
+      }
+      _expectHonestWords(tester);
+
+      // The time left is the node's, counted down by the phone's own clock,
+      // whatever the node's says.
+      clock = clock.add(const Duration(minutes: 6, seconds: 20));
+      node.offline = true;
+      await nextRead(tester);
+      expect(find.text('Less than a minute left.'), findsOne);
+      expect(find.textContaining('goes on checking on its own'), findsOne);
+      node.offline = false;
+      await nextRead(tester);
+
+      await tap(tester, 'Cancel');
+      expect(node.sent, ['cancel gardeners']);
+      expect(find.text(endWords(CheckEnd.cancelled)), findsOne);
+    });
+
+    testWidgets('one cancelled too late stays subscribed, and leaving it '
+        'still asks her first', (tester) async {
+      node.subs = [checking()];
+      await communities.refresh();
+      await show(
+        tester,
+        SubscriptionScreen(communities: communities, id: 'gardeners'),
+      );
+      // Kim's node sent it just now, and it made her a member again.
+      node.ends('gardeners', CheckEnd.subscribed);
+      node.subs = [_sub(member: true)];
+      await tap(tester, 'Cancel');
+      expect(node.sent, ['cancel gardeners']);
+      expect(find.text(cancelledTooLateWords), findsOne);
+      expect(find.text('Active'), findsOne);
+      expect(node.subs, hasLength(1));
+
+      await tap(tester, 'Unsubscribe');
+      expect(find.text('Unsubscribe from Gardeners?'), findsOne);
+      expect(find.text(unsubscribeWords), findsOne);
+      expect(find.text(leavingIsPublicWords), findsOne);
+      expect(node.sent, [
+        'cancel gardeners',
+      ], reason: 'nothing before she says');
+      await tester.tap(find.widgetWithText(TextButton, 'Unsubscribe'));
+      await turn(tester);
+      expect(node.sent, ['cancel gardeners', 'unsubscribe gardeners']);
+    });
+
+    testWidgets('a check that ends while she looks says how, and opens the '
+        'sheet again with the same nodes', (tester) async {
+      node.subs = [checking(alices: ContactAnswer.notServing)];
+      await communities.refresh();
+      await show(
+        tester,
+        SubscriptionScreen(communities: communities, id: 'gardeners'),
+      );
+      node.ends('gardeners', CheckEnd.timedOut);
+      await nextRead(tester);
+      expect(find.text(endWords(CheckEnd.timedOut)), findsOne);
+      expect(
+        find.text("It answered, and isn't serving this community"),
+        findsOne,
+      );
+      await tap(tester, 'Subscribe again');
+      expect(find.byType(SubscribeSheet), findsOne);
+      expect(find.text(subscribeSeen), findsOne);
+      expect(find.text('Node alices'), findsOne);
+      expect(find.text('Node kims'), findsOne);
+      expect(node.sent, isEmpty);
+    });
+
+    testWidgets('one checked again after a pause for room is left, not '
+        'cancelled', (tester) async {
+      node.subs = [
+        _sub(
+          state: SubscriptionState.checking,
+          catchUp: CatchUp.unavailable,
+          check: const CommunityCheck(
+            id: 'gardeners',
+            afterPause: true,
+            asked: 3,
+          ),
+        ),
+      ];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      expect(
+        find.textContaining(
+          'Checking · Nobody answered just now; still trying',
+        ),
+        findsOne,
+      );
+      await tester.tap(find.text('Gardeners'));
+      await tester.pumpAndSettle();
+      expect(find.text(checkingAgainWords(node.subs.single)), findsOne);
+      expect(find.text('Cancel'), findsNothing);
+      expect(find.text('Add a contact'), findsOne);
+      // It has no end to wait for, so it isn't read over and over.
+      final lists = node.lists;
+      await tester.pump(const Duration(minutes: 1));
+      expect(node.lists, lists);
+      await tap(tester, 'Unsubscribe');
+      expect(find.text('Unsubscribe from Gardeners?'), findsOne);
+      await tester.tap(find.widgetWithText(TextButton, 'Unsubscribe'));
+      await tester.pumpAndSettle();
+      expect(node.sent, ['unsubscribe gardeners']);
+    });
+
+    testWidgets('with nobody left to ask, it says so with how many it tried, '
+        'and offers a contact right there', (tester) async {
+      CommunitySubscription tried(int asked) => _sub(
+        state: SubscriptionState.checking,
+        catchUp: CatchUp.unavailable,
+        conditions: const [CommunityCondition.noNodeToAsk],
+        check: CommunityCheck(id: 'gardeners', afterPause: true, asked: asked),
+      );
+      const start =
+          'Not receiving this community. Your node has no node to pull it '
+          'from.';
+      String words(int asked) =>
+          conditionWords(CommunityCondition.noNodeToAsk, tried(asked));
+      expect(
+        words(3),
+        "$start The 3 it tried didn't answer, or aren't serving it.",
+      );
+      expect(
+        words(1),
+        "$start The 1 it tried didn't answer, or isn't serving it.",
+      );
+      // Started again since, it counts none.
+      expect(words(0), start);
+
+      node.subs = [tried(3)];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      expect(find.textContaining(words(3)), findsOne);
+      expect(find.textContaining('still trying'), findsNothing);
+      await tester.tap(find.text('Gardeners'));
+      await tester.pumpAndSettle();
+      expect(find.text(words(3)), findsOne);
+      expect(find.textContaining('still trying'), findsNothing);
+      expect(find.textContaining('is asking the nodes it knows'), findsNothing);
+      // Above everything else she can do.
+      expect(
+        tester.getTopLeft(find.text('Add a contact')).dy,
+        lessThan(tester.getTopLeft(find.text('Unsubscribe')).dy),
+      );
+      _expectHonestWords(tester);
+      await tap(tester, 'Add a contact');
+      await tester.enterText(find.byType(TextField), 'kims');
+      await tester.pump();
+      await tap(tester, 'Add');
+      expect(node.sent, ['contact gardeners kims']);
+    });
+
+    test('the words for what a node did, and for the time left', () {
+      String did(ContactAnswer answer, [int asks = 1]) =>
+          contactWords(CommunityContact('kims', answer, asks: asks));
+      expect(did(ContactAnswer.notAsked, 0), 'Not asked yet');
+      expect(did(ContactAnswer.noAnswer), 'No answer (asked once)');
+      expect(did(ContactAnswer.noAnswer, 3), 'No answer (asked 3 times)');
+      expect(did(ContactAnswer.busy, 2), 'Busy (asked twice)');
+      expect(
+        did(ContactAnswer.notServing),
+        "It answered, and isn't serving this community",
+      );
+      expect(
+        did(ContactAnswer.badRecord),
+        'It sent a founding record that failed its checks',
+      );
+      expect(did(ContactAnswer.served), 'It sent the founding record');
+      expect(leftWords(null), isNull);
+      expect(leftWords(const Duration(minutes: 10)), 'About 10 minutes left');
+      expect(leftWords(const Duration(seconds: 80)), 'About a minute left');
+      expect(leftWords(const Duration(seconds: 59)), 'Less than a minute left');
+      expect(leftWords(Duration.zero), 'Less than a minute left');
+      expect(nodeName('0beef5a9e679e6a3'), 'Node 0beef5a9e6');
+      for (final end in CheckEnd.values) {
+        expect(endWords(end), isNotEmpty);
+      }
+    });
+
+    test('of two reads, the later one stands, whichever is answered '
+        'first', () async {
+      node.subs = [checking()];
+      node.holdList = Completer<void>();
+      final slow = node.holdList!;
+      final first = communities.refresh();
+      node.holdList = null;
+      node.subs = [_sub()];
+      await communities.refresh();
+      expect(communities.find('gardeners')!.state, SubscriptionState.active);
+      slow.complete();
+      await first;
+      expect(communities.find('gardeners')!.state, SubscriptionState.active);
+      expect(communities.checking, isFalse);
+    });
+
+    test('a read that fails after a later one was answered marks nothing as '
+        'old', () async {
+      node.subs = [_sub()];
+      node.holdList = Completer<void>();
+      final slow = node.holdList!;
+      final first = communities.refresh();
+      node.holdList = null;
+      expect(await communities.refresh(), isTrue);
+      slow.completeError(Exception('timed out'));
+      expect(await first, isTrue);
+      expect(communities.stale, isFalse);
+      expect(communities.reachable, isTrue);
+    });
+
+    testWidgets('only the screen she sees reads how a check goes, one read '
+        'at a time', (tester) async {
+      node.subs = [checking()];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      await tester.tap(find.text('Gardeners'));
+      await turn(tester);
+      Future<int> readsIn(int times) async {
+        final before = node.lists;
+        for (var i = 0; i < times; i++) {
+          await nextRead(tester);
+        }
+        return node.lists - before;
+      }
+
+      // The list is under the community's page.
+      expect(await readsIn(3), 3);
+      // Nothing is read behind a dialog, and what she comes back to is read
+      // at once.
+      await tap(tester, 'Add a contact');
+      expect(await readsIn(3), 0);
+      var before = node.lists;
+      await tap(tester, 'Cancel');
+      expect(node.lists - before, 1);
+      expect(await readsIn(3), 3);
+
+      // The app lets go of the node in the background, so nothing asks it
+      // there.
+      void app(List<AppLifecycleState> states) =>
+          states.forEach(tester.binding.handleAppLifecycleStateChanged);
+      app(const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]);
+      expect(await readsIn(5), 0);
+      before = node.lists;
+      app(const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]);
+      await tester.pump();
+      await tester.pump();
+      expect(node.lists - before, 1);
+      expect(await readsIn(3), 3);
+
+      // Once the check is over, nobody asks any more.
+      node.ends('gardeners', CheckEnd.subscribed);
+      await nextRead(tester);
+      expect(find.text('Active'), findsOne);
+      expect(await readsIn(5), 0);
     });
 
     testWidgets('pausing says what it does, and shows Paused only once the '

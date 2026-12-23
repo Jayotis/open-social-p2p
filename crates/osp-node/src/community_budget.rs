@@ -284,8 +284,6 @@ impl Gate {
     }
 }
 
-/// What the owner is told of a community whose oldest membership vouchers
-/// went for room (ADR 0048, "Keeping the chain").
 /// What the owner is told of a subscription whose founding record went
 /// with a pause for room when its node has nobody left to ask for it, with
 /// how many it `tried` (ADR 0047, amended 2026-12-22, part 5's words). It
@@ -301,6 +299,8 @@ fn no_node_to_ask(tried: u32) -> String {
     }
 }
 
+/// What the owner is told of a community whose oldest membership vouchers
+/// went for room (ADR 0048, "Keeping the chain").
 const PARTIAL_HISTORY: &str = "keeps only recent membership history: \
      raise the budget to keep all of it";
 

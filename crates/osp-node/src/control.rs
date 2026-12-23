@@ -122,12 +122,18 @@ impl Core {
             ClientRequest::CommunityCheck { community } => ClientResponse::CommunityCheck {
                 check: self.community_check(&community)?,
             },
+            ClientRequest::CommunityCancelCheck { community } => {
+                self.cancel_check(&community)?;
+                ClientResponse::CommunityCheck {
+                    check: self.community_check(&community)?,
+                }
+            }
             ClientRequest::CommunityPause { community } => {
                 self.pause_subscription(&community)?;
                 ClientResponse::Ok
             }
             ClientRequest::CommunityResume { community } => {
-                self.resume_subscription(&community)?;
+                self.resume_subscription(&community, &self.subscribing())?;
                 ClientResponse::Ok
             }
             ClientRequest::CommunityUnsubscribe { community } => {

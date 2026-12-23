@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../communities.dart';
 import '../format.dart';
 import '../theme.dart';
+import '../widgets/community_check.dart';
 import '../widgets/sky_bar.dart';
 import 'community_budget_screen.dart';
 import 'subscribe_sheet.dart';
@@ -43,82 +44,84 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
           ],
         ),
       ),
-      body: ListenableBuilder(
-        listenable: c,
-        builder: (context, _) {
-          final subs = c.subscriptions;
-          return ListView(
-            padding: const EdgeInsets.symmetric(vertical: Space.s),
-            children: [
-              if (c.stale) _LastRead(c),
-              if (subs == null && !c.stale)
-                const Padding(
-                  padding: EdgeInsets.all(Space.m),
-                  child: Text('Asking your node…'),
-                )
-              else if (subs != null && subs.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(Space.m),
-                  child: Text(
-                    "Your node isn't subscribed to any community. It works "
-                    'for a community only after you subscribe to it.',
-                  ),
-                ),
-              for (final s in subs ?? const <CommunitySubscription>[])
-                ListTile(
-                  title: Text(s.name),
-                  subtitle: Text(_summary(s)),
-                  isThreeLine: s.conditions.isNotEmpty,
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          SubscriptionScreen(communities: c, id: s.id),
-                    ),
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
+      body: WhileChecking(communities: c, child: _list(c)),
     );
   }
+
+  Widget _list(Communities c) => ListenableBuilder(
+    listenable: c,
+    builder: (context, _) {
+      final subs = c.subscriptions;
+      return ListView(
+        padding: const EdgeInsets.symmetric(vertical: Space.s),
+        children: [
+          if (c.stale) _LastRead(c),
+          if (subs == null && !c.stale)
+            const Padding(
+              padding: EdgeInsets.all(Space.m),
+              child: Text('Asking your node…'),
+            )
+          else if (subs != null && subs.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(Space.m),
+              child: Text(
+                "Your node isn't subscribed to any community. It works "
+                'for a community only after you subscribe to it.',
+              ),
+            ),
+          for (final s in subs ?? const <CommunitySubscription>[])
+            ListTile(
+              title: Text(s.name),
+              subtitle: Text(_summary(c, s)),
+              isThreeLine: s.conditions.isNotEmpty,
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => SubscriptionScreen(communities: c, id: s.id),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
 
   /// Asks for a community's code, then shows what subscribing means before
   /// anything is sent. Until communities can be found (stages 6 and 9), a
   /// code is how a subscription starts.
   Future<void> _subscribe() async {
-    final code = await showDialog<String>(
+    final code = await showDialog<CommunityCode>(
       context: context,
-      builder: (_) => const _CodeDialog(),
+      builder: (_) => _CodeDialog(widget.communities),
     );
     if (code == null || !mounted) return;
-    final c = widget.communities;
-    await Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-        builder: (context) => SubscribeSheet(
-          communities: c,
-          code: code,
-          openBudget: () => Navigator.push(
-            context,
-            MaterialPageRoute<void>(
-              builder: (_) => CommunityBudgetScreen(communities: c),
-            ),
+    await Navigator.push(context, _sheet(widget.communities, code));
+  }
+
+  /// The state, what it holds, and what she should know, one to a line. A
+  /// new one being checked holds nothing yet.
+  static String _summary(Communities c, CommunitySubscription s) => [
+    stateLine(c, s),
+    if (!s.isNew) heldWords(s),
+    for (final condition in s.conditions) conditionWords(condition, s),
+  ].join('\n');
+}
+
+/// The subscribe sheet for [code].
+Route<void> _sheet(Communities c, CommunityCode code) =>
+    MaterialPageRoute<void>(
+      builder: (context) => SubscribeSheet(
+        communities: c,
+        code: code,
+        openBudget: () => Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => CommunityBudgetScreen(communities: c),
           ),
         ),
       ),
     );
-  }
-
-  /// The state, what it holds, and what she should know, one to a line.
-  static String _summary(CommunitySubscription s) => [
-    [stateWord(s.state), ?catchUpWords(s.catchUp)].join(' · '),
-    heldWords(s),
-    for (final c in s.conditions) conditionWords(c),
-  ].join('\n');
-}
 
 /// One subscription: everything the node says of it, and what she can do.
 class SubscriptionScreen extends StatefulWidget {
@@ -223,13 +226,18 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Future<void> _addContact(CommunitySubscription s) async {
-    final code = await showDialog<String>(
-      context: context,
-      builder: (_) => const _ContactDialog(),
+    final c = widget.communities;
+    final nodes = await askForContact(
+      context,
+      c,
+      s.id,
+      says: s.noNodeToAsk
+          ? 'The code of a node that carries this community. Your node asks '
+                'it at once.'
+          : 'The code of a node that carries this community. Your node asks '
+                'it for the community when nobody else answers.',
     );
-    if (code != null) {
-      await _change(() => widget.communities.addContact(s.id, code));
-    }
+    if (nodes != null) await _change(() => c.addContacts(s.id, nodes));
   }
 
   Future<void> _limit(CommunitySubscription s) async {
@@ -245,27 +253,67 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.communities;
-    return ListenableBuilder(
-      listenable: c,
-      builder: (context, _) {
-        final s = c.find(widget.id);
-        return Scaffold(
-          appBar: SkyBar(AppBar(title: Text(s?.name ?? 'Subscription'))),
-          body: s == null
-              ? const Padding(
-                  padding: EdgeInsets.all(Space.m),
-                  child: Text("Your node isn't subscribed to this community."),
-                )
-              : _body(context, c, s),
-        );
-      },
+    return WhileChecking(
+      communities: c,
+      child: ListenableBuilder(
+        listenable: c,
+        builder: (context, _) {
+          final s = c.find(widget.id);
+          return Scaffold(
+            appBar: SkyBar(AppBar(title: Text(s?.name ?? 'Subscription'))),
+            body: s == null ? _none(c) : _body(context, c, s),
+          );
+        },
+      ),
     );
   }
 
+  /// She isn't subscribed: with what came of the check, if one just ended.
+  Widget _none(Communities c) {
+    final check = c.checkOf(widget.id);
+    return ListView(
+      padding: const EdgeInsets.all(Space.m),
+      children: [
+        if (check == null)
+          const Text("Your node isn't subscribed to this community.")
+        else ...[
+          OverCheck(check),
+          const SizedBox(height: Space.s),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FilledButton(
+              // The sheet again, with all it says and the same nodes.
+              onPressed: () => Navigator.pushReplacement(
+                context,
+                _sheet(
+                  c,
+                  CommunityCode(check.id, [
+                    for (final contact in check.contacts) contact.code,
+                  ]),
+                ),
+              ),
+              child: const Text('Subscribe again'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// A new subscription still being checked: there's nothing to pause,
+  /// limit or leave yet, only a check to add to or cancel.
+  Widget _beingChecked(Communities c, CommunitySubscription s) => ListView(
+    padding: const EdgeInsets.all(Space.m),
+    children: [OpenCheck(communities: c, check: c.checkOf(s.id) ?? s.check!)],
+  );
+
   Widget _body(BuildContext context, Communities c, CommunitySubscription s) {
+    if (s.isNew) return _beingChecked(c, s);
     final theme = Theme.of(context);
     final can = c.reachable && !_waiting;
-    final catchUp = catchUpWords(s.catchUp);
+    // With nobody left to ask, it isn't "still trying": the notice says so.
+    final catchUp = s.noNodeToAsk ? null : catchUpWords(s.catchUp);
+    final upFront = s.noNodeToAsk || s.catchUp == CatchUp.unavailable;
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: Space.s),
       children: [
@@ -277,6 +325,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             children: [
               Text(stateWord(s.state), style: theme.textTheme.titleMedium),
               if (catchUp != null) Text(catchUp),
+              if (s.check?.afterPause ?? false) Text(checkingAgainWords(s)),
               const SizedBox(height: Space.s),
               Text(heldWords(s)),
               Text(recordsWords(s)),
@@ -293,9 +342,11 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         for (final condition in s.conditions)
           ListTile(
             leading: const Icon(Icons.info_outline),
-            title: Text(conditionWords(condition)),
+            title: Text(conditionWords(condition, s)),
             subtitle: Text(conditionRemedy(condition)),
           ),
+        // Right under the notice that asks for it.
+        if (s.noNodeToAsk) _contactTile(s, can),
         const Divider(),
         if (s.state == SubscriptionState.paused)
           ListTile(
@@ -324,7 +375,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           enabled: can,
           onTap: _unsubscribe,
         ),
-        if (s.catchUp == CatchUp.unavailable) _contactTile(s, can),
+        if (upFront && !s.noNodeToAsk) _contactTile(s, can),
         ExpansionTile(
           title: const Text('Advanced'),
           children: [
@@ -341,7 +392,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
               enabled: can,
               onTap: () => _limit(s),
             ),
-            if (s.catchUp != CatchUp.unavailable) _contactTile(s, can),
+            if (!upFront) _contactTile(s, can),
           ],
         ),
       ],
@@ -374,9 +425,12 @@ class _LastRead extends StatelessWidget {
   }
 }
 
-/// A community's code, as someone gave it to her.
+/// A community's code, as someone gave it to her. It's read here, so a
+/// mistyped one is told of before the sheet.
 class _CodeDialog extends StatefulWidget {
-  const _CodeDialog();
+  const _CodeDialog(this.communities);
+
+  final Communities communities;
 
   @override
   State<_CodeDialog> createState() => _CodeDialogState();
@@ -384,6 +438,7 @@ class _CodeDialog extends StatefulWidget {
 
 class _CodeDialogState extends State<_CodeDialog> {
   final _code = TextEditingController();
+  String? _wrong;
 
   @override
   void dispose() {
@@ -398,76 +453,35 @@ class _CodeDialogState extends State<_CodeDialog> {
       content: TextField(
         controller: _code,
         autofocus: true,
-        decoration: const InputDecoration(labelText: "The community's code"),
-        onSubmitted: (v) => _done(context, v),
+        decoration: InputDecoration(
+          labelText: "The community's code",
+          errorText: _wrong,
+          errorMaxLines: 3,
+        ),
+        onChanged: (_) {
+          if (_wrong != null) setState(() => _wrong = null);
+        },
+        onSubmitted: (_) => _done(),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        TextButton(
-          onPressed: () => _done(context, _code.text),
-          child: const Text('Next'),
-        ),
+        TextButton(onPressed: _done, child: const Text('Next')),
       ],
     );
   }
 
-  void _done(BuildContext context, String code) {
-    if (code.trim().isEmpty) return;
-    Navigator.pop(context, code.trim());
-  }
-}
-
-class _ContactDialog extends StatefulWidget {
-  const _ContactDialog();
-
-  @override
-  State<_ContactDialog> createState() => _ContactDialogState();
-}
-
-class _ContactDialogState extends State<_ContactDialog> {
-  final _text = TextEditingController();
-
-  @override
-  void dispose() {
-    _text.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final code = _text.text.trim();
-    return AlertDialog(
-      title: const Text('Add a contact'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'The code of a node that carries this community. Your node asks '
-            'it for the community when nobody else answers.',
-          ),
-          TextField(
-            controller: _text,
-            autofocus: true,
-            decoration: const InputDecoration(hintText: "A node's code"),
-            onChanged: (_) => setState(() {}),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          onPressed: code.isEmpty ? null : () => Navigator.pop(context, code),
-          child: const Text('Add'),
-        ),
-      ],
-    );
+  Future<void> _done() async {
+    final text = _code.text.trim();
+    if (text.isEmpty) return;
+    try {
+      final code = await widget.communities.readCode(text);
+      if (mounted) Navigator.pop(context, code);
+    } catch (e) {
+      if (mounted) setState(() => _wrong = describeError(e));
+    }
   }
 }
 

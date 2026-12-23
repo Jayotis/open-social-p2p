@@ -81,6 +81,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityCatchUp dco_decode_box_autoadd_community_catch_up(dynamic raw);
 
   @protected
+  CommunityCheckEnd dco_decode_box_autoadd_community_check_end(dynamic raw);
+
+  @protected
+  CommunityCheckState dco_decode_box_autoadd_community_check_state(dynamic raw);
+
+  @protected
   GroupChoice dco_decode_box_autoadd_group_choice(dynamic raw);
 
   @protected
@@ -135,7 +141,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityCatchUp dco_decode_community_catch_up(dynamic raw);
 
   @protected
+  CommunityCheckEnd dco_decode_community_check_end(dynamic raw);
+
+  @protected
+  CommunityCheckState dco_decode_community_check_state(dynamic raw);
+
+  @protected
+  CommunityCode dco_decode_community_code(dynamic raw);
+
+  @protected
   CommunityConditionKind dco_decode_community_condition_kind(dynamic raw);
+
+  @protected
+  CommunityContact dco_decode_community_contact(dynamic raw);
+
+  @protected
+  CommunityContactAnswer dco_decode_community_contact_answer(dynamic raw);
 
   @protected
   CommunityState dco_decode_community_state(dynamic raw);
@@ -225,6 +246,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<CommunityConditionKind> dco_decode_list_community_condition_kind(
     dynamic raw,
   );
+
+  @protected
+  List<CommunityContact> dco_decode_list_community_contact(dynamic raw);
 
   @protected
   List<CommunitySub> dco_decode_list_community_sub(dynamic raw);
@@ -324,6 +348,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityCatchUp? dco_decode_opt_box_autoadd_community_catch_up(dynamic raw);
+
+  @protected
+  CommunityCheckEnd? dco_decode_opt_box_autoadd_community_check_end(
+    dynamic raw,
+  );
+
+  @protected
+  CommunityCheckState? dco_decode_opt_box_autoadd_community_check_state(
+    dynamic raw,
+  );
 
   @protected
   GroupChoice? dco_decode_opt_box_autoadd_group_choice(dynamic raw);
@@ -527,6 +561,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityCheckEnd sse_decode_box_autoadd_community_check_end(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityCheckState sse_decode_box_autoadd_community_check_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GroupChoice sse_decode_box_autoadd_group_choice(SseDeserializer deserializer);
 
   @protected
@@ -591,7 +635,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityCatchUp sse_decode_community_catch_up(SseDeserializer deserializer);
 
   @protected
+  CommunityCheckEnd sse_decode_community_check_end(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityCheckState sse_decode_community_check_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityCode sse_decode_community_code(SseDeserializer deserializer);
+
+  @protected
   CommunityConditionKind sse_decode_community_condition_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityContact sse_decode_community_contact(SseDeserializer deserializer);
+
+  @protected
+  CommunityContactAnswer sse_decode_community_contact_answer(
     SseDeserializer deserializer,
   );
 
@@ -689,6 +754,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<CommunityConditionKind> sse_decode_list_community_condition_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CommunityContact> sse_decode_list_community_contact(
     SseDeserializer deserializer,
   );
 
@@ -816,6 +886,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityCatchUp? sse_decode_opt_box_autoadd_community_catch_up(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityCheckEnd? sse_decode_opt_box_autoadd_community_check_end(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityCheckState? sse_decode_opt_box_autoadd_community_check_state(
     SseDeserializer deserializer,
   );
 
@@ -1046,6 +1126,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_community_check_end(
+    CommunityCheckEnd self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_community_check_state(
+    CommunityCheckState self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_group_choice(
     GroupChoice self,
     SseSerializer serializer,
@@ -1136,8 +1228,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_community_check_end(
+    CommunityCheckEnd self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_check_state(
+    CommunityCheckState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_code(CommunityCode self, SseSerializer serializer);
+
+  @protected
   void sse_encode_community_condition_kind(
     CommunityConditionKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_contact(
+    CommunityContact self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_contact_answer(
+    CommunityContactAnswer self,
     SseSerializer serializer,
   );
 
@@ -1255,6 +1374,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_community_condition_kind(
     List<CommunityConditionKind> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_community_contact(
+    List<CommunityContact> self,
     SseSerializer serializer,
   );
 
@@ -1411,6 +1536,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_community_catch_up(
     CommunityCatchUp? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_community_check_end(
+    CommunityCheckEnd? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_community_check_state(
+    CommunityCheckState? self,
     SseSerializer serializer,
   );
 

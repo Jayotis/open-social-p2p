@@ -335,6 +335,7 @@ fn check(ended: Option<CheckEnd>) -> CommunityCheck {
         community: CommunityId::from_bytes([30; 32]),
         began_ms: SINCE_MS as i64,
         ends_ms: Some(SINCE_MS as i64 + 600_000),
+        left_ms: ended.is_none().then_some(420_000),
         contacts: answers
             .into_iter()
             .zip(14u8..)
@@ -386,6 +387,10 @@ fn requests() -> Vec<Sample> {
             },
         ),
         sent("App CommunityCheck", &Q::CommunityCheck { community: c }),
+        sent(
+            "App CommunityCancelCheck",
+            &Q::CommunityCancelCheck { community: c },
+        ),
         sent("App CommunityPause", &Q::CommunityPause { community: c }),
         sent("App CommunityResume", &Q::CommunityResume { community: c }),
         sent(
