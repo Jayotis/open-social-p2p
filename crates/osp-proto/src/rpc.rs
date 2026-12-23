@@ -2024,15 +2024,20 @@ pub struct CommunitySubscription {
     /// only, and sent to no other node.
     #[serde(default)]
     pub contacts: Vec<EndpointId>,
-    /// Set with `NoNodeToPullFrom` or `OneNodeToPullFrom`: what this node
-    /// saw, for the notice's words (part 5).
+    /// Set when the owner is told that her node has no node to pull it
+    /// from, or 1: what it saw, for the notice's words (part 5). It isn't
+    /// one of `conditions`: an app from before it was added can't read a
+    /// list with a condition it doesn't know, and passes over a field.
     #[serde(default)]
     pub short_of_nodes: Option<ShortOfNodes>,
 }
 
 /// What a node with no node to pull a community from, or one, saw (ADR
-/// 0047, amended 2026-12-22, part 5). It says how many nodes, never which,
-/// and nothing of why no other was named to it: that it can't know.
+/// 0047, amended 2026-12-22, part 5). With none it isn't receiving the
+/// community, and the owner can add a contact. With 1 it is, has found no
+/// other for 2 hours or more, and goes on looking. It says how many nodes,
+/// never which, and nothing of why no other was named to it: that it can't
+/// know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShortOfNodes {
     /// Nodes it can pull the community from now: 0 or 1. A node with 2 or
@@ -2042,8 +2047,9 @@ pub struct ShortOfNodes {
     /// counts it: for a phone, whose clock may not be the node's.
     pub for_ms: i64,
     /// Nodes it tried and can't pull from: those on its list that didn't
-    /// answer or aren't serving the community, and the contacts and former
-    /// partners it tried since it ran short.
+    /// answer or aren't serving the community, the contacts and former
+    /// partners it tried since it ran short, and those that answered in the
+    /// last 30 days that they don't carry the community.
     pub tried: u32,
 }
 
@@ -2154,16 +2160,6 @@ pub enum SubscriptionCondition {
     /// one knows is left to ask for it: the owner can add a contact (ADR
     /// 0047, amended 2026-12-22, part 3, item 9).
     NoNodeToAsk,
-    /// Active, with no node to pull it from, and the node's first tries of
-    /// contacts and former partners didn't bring one: it isn't receiving
-    /// the community. The owner can add a contact. `short_of_nodes` has the
-    /// number tried (part 5).
-    NoNodeToPullFrom,
-    /// Active, pulled from 1 node, and the node has found no other for 2
-    /// hours or more, its first tries of contacts and former partners
-    /// made. The owner can add a contact. `short_of_nodes` has the time
-    /// (part 5).
-    OneNodeToPullFrom,
 }
 
 /// The community budget and what's counted against it (Doc 44, R3).

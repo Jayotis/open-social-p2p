@@ -754,13 +754,14 @@ impl Core {
             }
         }
         // Active, and its node found too few nodes to pull it from: what
-        // the node saw, and nothing about any other node (part 5).
+        // the node saw, and nothing about any other node (part 5). In a
+        // field of its own and not a condition, so an app from before can
+        // still read the list (`CommunitySubscription::short_of_nodes`).
         let mut short_of_nodes = None;
         if sub.state == SubscriptionState::Active
-            && let Some((condition, words, seen)) = self.short_of_nodes(&c)?
+            && let Some((words, seen)) = self.short_of_nodes(&c)?
         {
             problems.push(words);
-            conditions.push(condition);
             short_of_nodes = Some(seen);
         }
         Ok(CommunitySubscription {

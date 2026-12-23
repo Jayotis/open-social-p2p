@@ -31,10 +31,7 @@ use std::time::Duration;
 
 use iroh::EndpointId;
 use osp_node::{Node, simnet::SimNet};
-use osp_proto::{
-    CommunityId, SecretKey,
-    rpc::{ClientRequest, SubscriptionCondition},
-};
+use osp_proto::{CommunityId, SecretKey, rpc::ClientRequest};
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
@@ -61,12 +58,6 @@ fn peers(node: &Node, community: &CommunityId) -> Vec<EndpointId> {
 fn told(node: &Node, community: &CommunityId) -> bool {
     let sub = subscription(node, community).expect("subscribed");
     sub.short_of_nodes.is_some()
-        || sub.conditions.iter().any(|c| {
-            matches!(
-                c,
-                SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::OneNodeToPullFrom
-            )
-        })
 }
 
 #[tokio::test(flavor = "multi_thread")]

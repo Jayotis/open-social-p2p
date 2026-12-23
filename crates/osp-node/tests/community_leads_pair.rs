@@ -35,10 +35,7 @@ use std::time::Duration;
 
 use iroh::EndpointId;
 use osp_node::{Node, simnet::SimNet};
-use osp_proto::{
-    CommunityId, SecretKey,
-    rpc::{ClientRequest, SubscriptionCondition},
-};
+use osp_proto::{CommunityId, SecretKey, rpc::ClientRequest};
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
@@ -65,15 +62,11 @@ fn peers(node: &Node, community: &CommunityId) -> Vec<EndpointId> {
     node.community_peers(community).unwrap().0
 }
 
-/// The condition `node`'s owner is shown of how it reaches `community`.
-fn told(node: &Node, community: &CommunityId) -> Option<SubscriptionCondition> {
+/// How many nodes `node`'s owner is told it can pull `community` from: 0
+/// or 1, or none if she's told nothing.
+fn told(node: &Node, community: &CommunityId) -> Option<u32> {
     let sub = subscription(node, community).expect("subscribed");
-    sub.conditions.iter().copied().find(|c| {
-        matches!(
-            c,
-            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::OneNodeToPullFrom
-        )
-    })
+    sub.short_of_nodes.map(|seen| seen.nodes)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -151,10 +144,7 @@ async fn a_pair_that_knows_only_each_other_recovers_through_one_contact() {
         rounds(&pair).await;
     }
     for node in pair {
-        assert_eq!(
-            told(node, &gardeners),
-            Some(SubscriptionCondition::OneNodeToPullFrom)
-        );
+        assert_eq!(told(node, &gardeners), Some(1));
     }
     // The two know only each other. Bob's node is Lee's contact still.
     assert_eq!(peers(&lee, &gardeners), [kims]);

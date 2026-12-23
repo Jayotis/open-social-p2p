@@ -15,7 +15,9 @@
 //! record alone (`Founding`): answer without it, send one that fails, say
 //! it's busy, say nothing, or send its answer a byte at a time. That is
 //! what a contact does to a node subscribing through it (ADR 0047, amended
-//! 2026-12-22, part 3).
+//! 2026-12-22, part 3). Or it can have it end every connection with no
+//! answer (`gone`): what a machine that's off comes to for a node that asks
+//! it, with nothing to wait out.
 //!
 //! A test can have it hold a connection before its handshake, or hold the
 //! answer to a request, until the test lets it go. While one is held Bob's
@@ -26,7 +28,10 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -146,6 +151,7 @@ struct State {
     holds: Mutex<Vec<Hold>>,
     introduced: Mutex<IntroductionOutcome>,
     founding: Mutex<Founding>,
+    gone: AtomicBool,
 }
 
 /// The stand-in peer.
@@ -185,6 +191,7 @@ impl StandIn {
             holds: Mutex::new(Vec::new()),
             introduced: Mutex::new(IntroductionOutcome::Deferred),
             founding: Mutex::new(Founding::PassOn),
+            gone: AtomicBool::new(false),
         });
         let accepting = state.clone();
         let task = tokio::spawn(async move {
@@ -207,6 +214,14 @@ impl StandIn {
     /// What it does from now on when asked for a founding record alone.
     pub fn answer_founding(&self, how: Founding) {
         *lock(&self.state.founding) = how;
+    }
+
+    /// Whether it ends every connection from now on without an answer. An
+    /// ask of it then fails as one of a machine that's off does, and at
+    /// once: a test with nodes that answer beside it needn't shorten what
+    /// every ask is given (`set_network_wait`).
+    pub fn gone(&self, gone: bool) {
+        self.state.gone.store(gone, Ordering::Relaxed);
     }
 
     /// How many requests for a founding record alone have reached it.
@@ -307,6 +322,10 @@ impl State {
         };
         let from = conn.remote_id();
         while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            if self.gone.load(Ordering::Relaxed) {
+                conn.close(0u32.into(), b"gone");
+                return;
+            }
             let Ok(req) = read_frame::<_, CommunityRequest>(&mut recv).await else {
                 break;
             };

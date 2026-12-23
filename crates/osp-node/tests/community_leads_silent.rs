@@ -35,7 +35,7 @@ use iroh::EndpointId;
 use osp_node::{Node, simnet::SimNet};
 use osp_proto::{
     CommunityId, SecretKey,
-    rpc::{ClientRequest, ShortOfNodes, SubscriptionCondition},
+    rpc::{ClientRequest, ShortOfNodes},
 };
 
 #[path = "support/stand_in.rs"]
@@ -63,27 +63,26 @@ fn peers(node: &Node, community: &CommunityId) -> Vec<EndpointId> {
     node.community_peers(community).unwrap().0
 }
 
-/// What `node`'s owner is told of how it reaches `community`: the
-/// condition, its words, and what the node saw.
-fn told(
-    node: &Node,
-    community: &CommunityId,
-) -> Option<(SubscriptionCondition, String, ShortOfNodes)> {
+/// What `node`'s owner is told of how it reaches `community`: the words,
+/// and what the node saw.
+fn told(node: &Node, community: &CommunityId) -> Option<(String, ShortOfNodes)> {
     let sub = subscription(node, community).expect("subscribed");
-    let condition = sub.conditions.iter().copied().find(|c| {
-        matches!(
-            c,
-            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::OneNodeToPullFrom
-        )
-    });
-    assert_eq!(condition.is_some(), sub.short_of_nodes.is_some(), "{sub:?}");
     let words = sub
         .problems
         .iter()
         .find(|p| p.contains("eceiving this community"))
         .cloned();
-    assert_eq!(condition.is_some(), words.is_some(), "{sub:?}");
-    Some((condition?, words?, sub.short_of_nodes?))
+    assert_eq!(words.is_some(), sub.short_of_nodes.is_some(), "{sub:?}");
+    // In its own field, and not a condition: an app from before can't read
+    // a list with a condition it doesn't know.
+    assert!(sub.conditions.is_empty(), "{sub:?}");
+    Some((words?, sub.short_of_nodes?))
+}
+
+/// How many nodes `node`'s owner is told it can pull `community` from: 0
+/// or 1, or none if she's told nothing.
+fn told_nodes(node: &Node, community: &CommunityId) -> Option<u32> {
+    told(node, community).map(|(_, seen)| seen.nodes)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -182,8 +181,7 @@ async fn a_node_whose_peers_all_go_silent_tells_its_owner_at_once() {
         pass(3 * MINUTE);
         rounds(&[&kim]).await;
     }
-    let (condition, words, seen) = told(&kim, &gardeners).unwrap();
-    assert_eq!(condition, SubscriptionCondition::NoNodeToPullFrom);
+    let (words, seen) = told(&kim, &gardeners).unwrap();
     assert_eq!(
         words,
         "Not receiving this community. Your node has no node to pull it from. The 5 it tried \
@@ -212,16 +210,10 @@ async fn a_node_whose_peers_all_go_silent_tells_its_owner_at_once() {
     // one a node to pull from: the notice is there before the round that
     // asks them, and after it.
     pass(HOUR + MINUTE);
-    assert_eq!(
-        told(&kim, &gardeners).map(|t| t.0),
-        Some(SubscriptionCondition::NoNodeToPullFrom)
-    );
+    assert_eq!(told_nodes(&kim, &gardeners), Some(0));
     for _ in 0..3 {
         rounds(&[&kim]).await;
-        assert_eq!(
-            told(&kim, &gardeners).map(|t| t.0),
-            Some(SubscriptionCondition::NoNodeToPullFrom)
-        );
+        assert_eq!(told_nodes(&kim, &gardeners), Some(0));
         pass(3 * MINUTE);
     }
 
@@ -231,15 +223,13 @@ async fn a_node_whose_peers_all_go_silent_tells_its_owner_at_once() {
     // only.
     switch_on(&net, bobs);
     let mut made = 0;
-    while told(&kim, &gardeners).map(|t| t.0) != Some(SubscriptionCondition::OneNodeToPullFrom) {
+    while told_nodes(&kim, &gardeners) != Some(1) {
         made += 1;
         assert!(made <= 30, "Bob's node wasn't asked again in 90 minutes");
         pass(3 * MINUTE);
         rounds(&[&kim]).await;
     }
-    let (condition, words, seen) = told(&kim, &gardeners).unwrap();
-    assert_eq!(condition, SubscriptionCondition::OneNodeToPullFrom);
-    assert_eq!(seen.nodes, 1);
+    let (words, _) = told(&kim, &gardeners).unwrap();
     assert!(
         words.starts_with(
             "Receiving this community from 1 node only. Your node has found no other for "

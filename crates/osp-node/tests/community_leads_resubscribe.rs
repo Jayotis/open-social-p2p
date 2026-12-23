@@ -34,7 +34,7 @@ use iroh::EndpointId;
 use osp_node::{Node, simnet::SimNet};
 use osp_proto::{
     CommunityId, SecretKey,
-    rpc::{ClientRequest, SubscriptionCondition, SubscriptionState},
+    rpc::{ClientRequest, SubscriptionState},
 };
 
 #[path = "support/stand_in.rs"]
@@ -64,14 +64,7 @@ fn peers(node: &Node, community: &CommunityId) -> Vec<EndpointId> {
 /// `community` from.
 fn told(node: &Node, community: &CommunityId) -> bool {
     let sub = subscription(node, community).expect("subscribed");
-    let told = sub.conditions.iter().any(|c| {
-        matches!(
-            c,
-            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::OneNodeToPullFrom
-        )
-    });
-    assert_eq!(told, sub.short_of_nodes.is_some(), "{sub:?}");
-    told
+    sub.short_of_nodes.is_some()
 }
 
 #[tokio::test(flavor = "multi_thread")]

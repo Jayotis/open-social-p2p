@@ -132,16 +132,17 @@ pub(crate) struct Leads {
     pub one_since_ms: Option<i64>,
     /// Turns it has taken since its waits last started over.
     pub turns: i64,
-    /// Nodes it tried and can't pull from now: peers on its list, and the
-    /// anchors it took while short.
+    /// Nodes it tried and can't pull from now: peers on its list, the
+    /// anchors it took while short, and those that answered in the last 30
+    /// days that they don't carry the community.
     pub tried: i64,
     /// A round found it short with nothing to take, since it last had its
     /// peers: its owner may be told (`Leads::told`).
     pub tries_made: bool,
-    /// It knows of another node for the community: a contact, a node on
-    /// its list of peers or tried lately, or one it worked with. A node
-    /// that founded a community nobody has subscribed to yet knows none.
-    pub knows_a_node: bool,
+    /// The last such round knew of another node for the community
+    /// (`knows_a_node`). A node that founded a community nobody has
+    /// subscribed to yet knows none.
+    pub knew_a_node: bool,
 }
 
 impl Leads {
@@ -181,6 +182,21 @@ pub(crate) enum LeadsRound {
     Took(Turn),
 }
 
+/// What a node's rounds have come to since it last had 4 usable peers. Kept
+/// as a number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Tries {
+    /// None found it short with nothing to take.
+    #[default]
+    Going = 0,
+    /// The last that did knew of no other node for the community.
+    NobodyKnown = 1,
+    /// The last that did knew of one, and had tried it: a node that has
+    /// just turned up waits for its try, and until then the node isn't
+    /// short.
+    Made = 2,
+}
+
 /// What's kept of a community's leads between rounds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct State {
@@ -192,9 +208,7 @@ struct State {
     turns: i64,
     /// When its next turn may be taken: none before the first.
     next: Option<i64>,
-    /// A round found it short with nothing to take, since it last had 4
-    /// usable peers.
-    told: bool,
+    tries: Tries,
 }
 
 impl Db {
@@ -275,19 +289,11 @@ impl Db {
                  WHERE community = ?1 AND (kind = 'reachable' OR tries > 0)
                  UNION
                  SELECT peer FROM community_anchors
-                 WHERE community = ?1 AND taken_ms IS NOT NULL)",
-            params![c],
+                 WHERE community = ?1 AND (taken_ms IS NOT NULL OR left_ms > ?2))",
+            params![c, now - LEFT_ALONE_FOR_MS],
             |r| r.get(0),
         )?;
         let active = subscribed(&conn, &c, true)?;
-        let listed: i64 = conn.query_row(
-            "SELECT (SELECT COUNT(*) FROM community_contacts WHERE community = ?1)
-                  + (SELECT COUNT(*) FROM community_peers WHERE community = ?1)",
-            params![c],
-            |r| r.get(0),
-        )?;
-        let knows_a_node = listed + on_list > 0
-            || !partners::worked_with(&conn, &community.swarm_key(), now)?.is_empty();
         Ok(Leads {
             usable,
             short: active && is_short(usable, fresh, few_since_ms, now),
@@ -295,8 +301,8 @@ impl Db {
             one_since_ms,
             turns: state.turns,
             tried: (on_list - usable).max(0),
-            tries_made: active && state.told,
-            knows_a_node,
+            tries_made: active && state.tries != Tries::Going,
+            knew_a_node: state.tries == Tries::Made,
         })
     }
 
@@ -323,7 +329,9 @@ impl Db {
         s.few_since = (usable < ENOUGH_PEERS).then(|| was.few_since.unwrap_or(now));
         s.one_since = (usable <= TOLD_AT_PEERS).then(|| was.one_since.unwrap_or(now));
         // With its 4 peers again, what its tries came to is over.
-        s.told &= s.few_since.is_some();
+        if s.few_since.is_none() {
+            s.tries = Tries::Going;
+        }
         let round = if !is_short(usable, fresh, s.few_since, now) {
             let since = *s.well_since.get_or_insert(now);
             if now - since >= WAITS_START_OVER_AFTER_MS {
@@ -352,12 +360,11 @@ impl Db {
             // Short, and this round takes nothing: the leads it had are
             // tried, and so are the anchors of its last turn. Its owner
             // may be told.
-            if s.next.is_some_and(|at| now < at) {
-                s.told = true;
+            let mut nothing_to_take = true;
+            let round = if s.next.is_some_and(|at| now < at) {
                 LeadsRound::Waiting
             } else if taken_today >= ANCHORS_A_DAY {
                 s.next = Some(today + DAY_MS);
-                s.told = true;
                 LeadsRound::DaySpent
             } else {
                 let most = (ANCHORS_A_DAY - taken_today).min(ANCHORS_A_TURN);
@@ -366,10 +373,17 @@ impl Db {
                 let varied = (wait as f64 * vary.clamp(-WAIT_VARIES_BY, WAIT_VARIES_BY)) as i64;
                 s.turns += 1;
                 s.next = Some(now + wait + varied);
-                // It had none to take: told at once.
-                s.told |= turn.contacts.is_empty() && turn.partners.is_empty();
+                nothing_to_take = turn.contacts.is_empty() && turn.partners.is_empty();
                 LeadsRound::Took(turn)
+            };
+            if nothing_to_take {
+                s.tries = if knows_a_node(&tx, community, now)? {
+                    Tries::Made
+                } else {
+                    Tries::NobodyKnown
+                };
             }
+            round
         };
         if s != was {
             tx.execute(
@@ -387,7 +401,7 @@ impl Db {
                     s.well_since,
                     s.turns,
                     s.next,
-                    s.told
+                    s.tries as i64
                 ],
             )?;
         }
@@ -534,12 +548,31 @@ fn state(conn: &rusqlite::Connection, community: &str) -> Result<State> {
                     well_since: r.get(2)?,
                     turns: r.get(3)?,
                     next: r.get(4)?,
-                    told: r.get(5)?,
+                    tries: match r.get::<_, i64>(5)? {
+                        0 => Tries::Going,
+                        1 => Tries::NobodyKnown,
+                        _ => Tries::Made,
+                    },
                 })
             },
         )
         .optional()?
         .unwrap_or_default())
+}
+
+/// Whether the node knows of another node for `community` at `now`: a
+/// contact, a node on its list of peers or that it took as an anchor
+/// lately, or one it worked with.
+fn knows_a_node(conn: &rusqlite::Connection, community: &CommunityId, now: i64) -> Result<bool> {
+    let listed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM community_contacts WHERE community = ?1)
+             OR EXISTS (SELECT 1 FROM community_peers WHERE community = ?1)
+             OR EXISTS (SELECT 1 FROM community_anchors
+                        WHERE community = ?1 AND taken_ms IS NOT NULL)",
+        params![community.to_string()],
+        |r| r.get(0),
+    )?;
+    Ok(listed || !partners::worked_with(conn, &community.swarm_key(), now)?.is_empty())
 }
 
 /// Whether `peer` may be taken as an anchor of `community` at `now`: it
@@ -1499,17 +1532,60 @@ mod tests {
         let leads = db.leads(&birds, at).unwrap();
         assert!(leads.told(at));
         assert_eq!((leads.usable, leads.tried), (0, 2));
-        assert!(leads.knows_a_node);
+        assert!(leads.knew_a_node);
         // A node with no contact, no peer and nobody it worked with knows
         // of no other node: what its owner is told then depends on whether
         // it founded the community (`Core::short_of_nodes`).
         let frogs = subscribed(&db, 3);
         took(db.leads_round(&frogs, at, 0.0).unwrap());
         let leads = db.leads(&frogs, at).unwrap();
-        assert!(leads.told(at) && !leads.knows_a_node);
-        db.credit_partner(&frogs, &alice, &alice, Way::ServedMe, 1_000, at)
+        assert!(leads.told(at) && !leads.knew_a_node);
+        // The first other node turns up. While it waits for its try, and
+        // while it's being tried, that stays: the tries made are from
+        // before it. It counts once a round has nothing left to take.
+        db.add_introduction(&frogs, &bob, at).unwrap();
+        let knew = |at: i64| db.leads(&frogs, at).unwrap().knew_a_node;
+        assert!(!knew(at));
+        assert_eq!(
+            db.leads_round(&frogs, at, 0.0).unwrap(),
+            LeadsRound::NotShort
+        );
+        assert!(db.note_try(&frogs, &bob, at).unwrap());
+        assert!(!knew(at));
+        db.note_try_failed(&frogs, &bob, false, at).unwrap();
+        assert!(!knew(at));
+        assert_eq!(
+            db.leads_round(&frogs, at + ROUND, 0.0).unwrap(),
+            LeadsRound::Waiting
+        );
+        assert!(knew(at + ROUND));
+        // So does one it worked with.
+        let toads = subscribed(&db, 4);
+        db.credit_partner(&toads, &alice, &alice, Way::ServedMe, 1_000, at)
             .unwrap();
-        assert!(db.leads(&frogs, at).unwrap().knows_a_node);
+        assert_eq!(
+            took(db.leads_round(&toads, at, 0.0).unwrap()).partners,
+            [alice]
+        );
+        assert!(!db.leads(&toads, at).unwrap().told(at));
+        fail_fresh(&db, &toads, at);
+        db.leads_round(&toads, at + ROUND, 0.0).unwrap();
+        let leads = db.leads(&toads, at + ROUND).unwrap();
+        assert!(leads.told(at + ROUND) && leads.knew_a_node);
+        // A contact that answers that it doesn't carry the community is off
+        // the list at once, and counts among the nodes tried, for the 30
+        // days her node leaves it alone.
+        let newts = subscribed(&db, 5);
+        db.add_contact(&newts, &alice, at).unwrap();
+        assert!(db.note_try(&newts, &alice, at).unwrap());
+        assert_eq!(
+            db.note_not_carrying(&newts, &alice, at).unwrap(),
+            Some(Sign::Lead)
+        );
+        took(db.leads_round(&newts, at, 0.0).unwrap());
+        let tried = |at: i64| db.leads(&newts, at).unwrap().tried;
+        assert!(db.leads(&newts, at).unwrap().told(at));
+        assert_eq!((tried(at), tried(at + LEFT_ALONE_FOR_MS)), (1, 0));
         // Not of a subscription that is paused.
         let (active, off) = (SubscriptionState::Active, SubscriptionState::Paused);
         db.move_subscription(&birds, active, off, at).unwrap();

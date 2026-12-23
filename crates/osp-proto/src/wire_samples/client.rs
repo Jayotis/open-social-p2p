@@ -951,7 +951,6 @@ fn answers() -> Vec<Sample> {
         sent(
             "App answer Subscription short of nodes",
             &A::Subscription(CommunitySubscription {
-                conditions: vec![SubscriptionCondition::OneNodeToPullFrom],
                 contacts: vec![endpoint(14), endpoint(15)],
                 short_of_nodes: Some(ShortOfNodes {
                     nodes: 1,
@@ -1814,8 +1813,6 @@ fn answers() -> Vec<Sample> {
             SubscriptionCondition::EarlierLeavingUnsettled,
             SubscriptionCondition::MembershipRecordsNotBack,
             SubscriptionCondition::NoNodeToAsk,
-            SubscriptionCondition::NoNodeToPullFrom,
-            SubscriptionCondition::OneNodeToPullFrom,
         ],
     ));
     out.extend(values(

@@ -20,7 +20,7 @@ use anyhow::{Result, bail, ensure};
 use iroh::EndpointId;
 use osp_proto::{
     community::CommunityId,
-    rpc::{ShortOfNodes, SubscriptionCondition, SubscriptionState},
+    rpc::{ShortOfNodes, SubscriptionState},
 };
 use tracing::{debug, info};
 
@@ -90,23 +90,23 @@ impl Core {
 
     /// What the owner is told of an active subscription whose node has no
     /// node to pull it from, or one (part 5, as decided 2026-12-23): the
-    /// condition, its words for the command line, and what the node saw.
+    /// words for the command line, and what the node saw.
     /// None while it pulls from 2 nodes or more, though it goes on trying
     /// under 4; before its first tries have left it short; for the first
     /// 2 hours with one node; and on the node that founded a community
-    /// nobody else carries yet.
+    /// nobody else carries yet, until it has tried the first that turns up.
     pub(crate) fn short_of_nodes(
         &self,
         community: &CommunityId,
-    ) -> Result<Option<(SubscriptionCondition, String, ShortOfNodes)>> {
+    ) -> Result<Option<(String, ShortOfNodes)>> {
         let now = now_ms();
         let leads = self.db.leads(community, now)?;
         if !leads.told(now) {
             return Ok(None);
         }
-        // A node that founded the community and knows of no other node for
+        // A node that founded the community and knew of no other node for
         // it isn't missing anything: nobody has subscribed yet.
-        if !leads.knows_a_node && self.db.founded_by(community, &self.signer.identity())? {
+        if !leads.knew_a_node && self.db.founded_by(community, &self.signer.identity())? {
             return Ok(None);
         }
         let seen = ShortOfNodes {
@@ -114,19 +114,11 @@ impl Core {
             for_ms: leads.one_since_ms.map_or(0, |since| (now - since).max(0)),
             tried: leads.tried.max(0) as u32,
         };
-        Ok(Some(if seen.nodes == 0 {
-            (
-                SubscriptionCondition::NoNodeToPullFrom,
-                no_node(seen.tried),
-                seen,
-            )
-        } else {
-            (
-                SubscriptionCondition::OneNodeToPullFrom,
-                one_node(seen.for_ms),
-                seen,
-            )
-        }))
+        let words = match seen.nodes {
+            0 => no_node(seen.tried),
+            _ => one_node(seen.for_ms),
+        };
+        Ok(Some((words, seen)))
     }
 }
 
@@ -154,7 +146,9 @@ pub(crate) fn no_node(tried: u32) -> String {
 }
 
 /// Part 5's words for a node that pulls a community from 1 node, and has
-/// found no other for `for_ms`.
+/// found no other for `for_ms`. It's for her to know, and asks nothing of
+/// her: the community arrives, and the node goes on looking by itself. In
+/// a community of 2 nodes it stays.
 fn one_node(for_ms: i64) -> String {
     let hours = for_ms / HOUR_MS;
     let lasted = match hours {
@@ -164,7 +158,7 @@ fn one_node(for_ms: i64) -> String {
     };
     format!(
         "Receiving this community from 1 node only. Your node has found no other for {lasted}. \
-         Add a contact."
+         It goes on looking, and you can add a contact."
     )
 }
 
@@ -187,12 +181,12 @@ mod tests {
         assert_eq!(
             one_node(2 * HOUR_MS),
             "Receiving this community from 1 node only. Your node has found no other for 2 \
-             hours. Add a contact."
+             hours. It goes on looking, and you can add a contact."
         );
         assert_eq!(
             one_node(50 * HOUR_MS + 5),
             "Receiving this community from 1 node only. Your node has found no other for 2 \
-             days. Add a contact."
+             days. It goes on looking, and you can add a contact."
         );
         for words in [no_node(1), no_node(7), one_node(9 * HOUR_MS)] {
             for never in ["knows", "cut off", "isolated", "holding"] {
