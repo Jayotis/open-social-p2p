@@ -40,6 +40,7 @@ pub mod hosting;
 pub mod meeting;
 pub mod month;
 pub mod newcomers;
+pub mod peers;
 pub mod posts;
 pub mod standing;
 pub mod vouching;
