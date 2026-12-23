@@ -54,7 +54,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 ## Amendment (2026-12-22): a peer that has left, contacts that last, and a way out for a node with nobody to ask
 
-**Status: accepted by the maintainer on 2026-12-22, with its starting values as proposed** ([the acceptance](#accepted-2026-12-22)). Part 2 is built and in force ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)). Part 3 is built, with item 9: [at the node](#part-3-built-at-the-node-2026-12-22) and [in the app](#part-3-built-in-the-app-2026-12-22). Parts 4 and 5 are built: [at the node](#parts-4-and-5-built-at-the-node-2026-12-23), with [the maintainer's decisions on the first build](#the-maintainers-decisions-on-the-first-build-2026-12-23), and [in the app](#parts-4-and-5-built-in-the-app-2026-12-23). Nothing else of it is built, and the rest follows [the order of work](#order-of-work-2026-12-22). The decisions made on the way are recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
+**Status: accepted by the maintainer on 2026-12-22, with its starting values as proposed** ([the acceptance](#accepted-2026-12-22)). Part 2 is built and in force ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)). Part 3 is built, with item 9: [at the node](#part-3-built-at-the-node-2026-12-22) and [in the app](#part-3-built-in-the-app-2026-12-22). Parts 4 and 5 are built: [at the node](#parts-4-and-5-built-at-the-node-2026-12-23), with [the maintainer's decisions on the first build](#the-maintainers-decisions-on-the-first-build-2026-12-23), and [in the app](#parts-4-and-5-built-in-the-app-2026-12-23), with [the maintainer's correction](#the-maintainers-correction-what-removing-a-contact-leaves-2026-12-23) to what removing a contact leaves. Nothing else of it is built, and the rest follows [the order of work](#order-of-work-2026-12-22). The decisions made on the way are recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
 
 - **It revises [the amendment of 2026-12-21](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) in seven places** ([part 1](#part-1-corrections-to-the-amendment-of-2026-12-21): corrections A to E, as the maintainer approved, F, added while writing, and G, added with part 2's item 8). That amendment's text stays below as it was approved. Where the two differ, this one holds.
 - **It adds a state for a peer that answers but no longer carries the community** ([part 2](#part-2-a-peer-that-no-longer-carries-the-community)).
@@ -442,6 +442,7 @@ Unsubscribing means what it means today: the node stops, and forgets the communi
 | --- | --- | --- |
 | **Reachable and potential peers,** exclusions, cursors | As today: 14 days after a peer's last checked record; 3 tries for a lead | Deleted, as today |
 | **The owner's contacts** (new list) | Until the owner removes one. 8 a community | Deleted |
+| **What the node did with an anchor** (added 2026-12-23): when it last took it, and when it last answered that it doesn't carry the community | 30 days from each date, cleared in every round. The owner removing a contact doesn't end it | Deleted |
 | **Not carrying:** a date and a count beside a peer | While the peer is on the list | Deleted with the peer |
 | **Who counts this node** (2026-12-21, correction E): a state and a date beside a peer | 3 days a sign, as approved | Deleted with the peer |
 | **The record of working partners** (ADR 0023) | 16 a community, fading by half every 14 days | **Kept, as today,** and it fades on the same terms. This amendment is its first use to find a node |
@@ -870,6 +871,32 @@ The maintainer accepted the pair's delay, above, and authorized the rest of part
 - **That each can fail:** with the notice set to show at 2 nodes, with the search set to end at 3, and with the notice set to 3 hours, one of the two tests failed each time. `community_leads_busy` fails without the half hour. 40 and 48 copies of the first two and 96 of the third, held to a few processor cores, all passed.
 - **In the bridge and the app** (`app/rust`, `communities_test`, `community_bridge_test`): the words of both notices; the warning and the plain notice; either going from an open screen by itself once the node has 2; contacts listed, added, given again and removed; a ninth; and the screen at a phone's size, with ordinary and large text.
 - **On the command line** (`community_subscribe`): contacts in the order given, one taken off and given again, a ninth, and a removal refused during a check.
+
+#### The maintainer's correction: what removing a contact leaves (2026-12-23)
+
+The maintainer accepted parts 4 and 5 subject to one correction. When Kim took a contact off, her node deleted all it kept of it as an anchor, and two safeguards went with it:
+
+| Safeguard | What could happen |
+| --- | --- |
+| **The 30 days** in which a node that answered that it doesn't carry the community isn't taken as an anchor | A contact that once served is also a node hers worked with. Once she had removed it, her node tried it as that in its next turn |
+| **The day's 6 anchors** | They were counted from those records. Her node had tried six by 14:00. Once she had removed those six, its turn at 22:00 tried two more |
+
+**Now neither depends on her contacts:**
+- **Taking a contact off ends that it's kept as hers, and a try of it that still waits.** What her node did with it and saw of it stays. The 30 days end [as decided](#the-maintainers-decisions-on-the-first-build-2026-12-23): when she adds the node, or when it serves the founding record.
+- **The day's 6 are a count of their own,** so nothing that becomes of a record lowers it. It also counts a node taken twice in a day twice, which the records couldn't show: as her contact, and once she had taken it off, as a node hers worked with.
+
+**What's 30 days old is cleared in every round,** as the maintainer also asked. Before, only a turn cleared it, so a node that has its peers and never takes one kept it for good. Each date goes by itself, and those of a paused community too.
+
+**Two things followed from it.** Both are about what an owner is told:
+- **A founder who takes her only contact off** is told nothing again, as before she gave it. With the record kept, her node would have counted that contact among the nodes it knows of for 30 days more. It now goes by her contacts, its list of peers and the nodes it worked with, which is what was decided.
+- **What Kim reads before she takes one off.** The app said that her node stops turning to that one. That isn't so for a node hers worked with in the last 90 days, which it may take as it takes any of those. The app and the command line now say so.
+
+The turns, their waits, the asks and the recovery are as they were, and so is the pair's accepted limitation.
+
+**The tests:**
+- **With real nodes** (`community_leads_left`): Bob's node was the way in for Kim's and for Lee's, and leaves both their communities. Lee's node has one other to pull from, and takes a turn a day. Lee takes Bob's off the contacts: it's asked for nothing for the rest of its 30 days, then once, as a node Lee's worked with. Kim's has four others and never takes a turn: what it kept of Bob's goes in its first round after the 30 days.
+- **On the rule alone** (`db::community_leads`): the 30 days, day by day, after the contact is taken off; the day's 6 after six contacts are taken off, and with one node taken twice; a founder's only contact taken off; and each date cleared at its own 30 days, on a node with its peers and in a paused community.
+- **That each can fail:** all of these failed on the code before the correction or with their part of it taken out. 80 copies of the first, held to a few processor cores, all passed.
 
 ### Revised after review (2026-12-22)
 
