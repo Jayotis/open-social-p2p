@@ -547,6 +547,26 @@ impl Db {
         Ok(())
     }
 
+    /// Whether the note that the owner is rejoining `community` is kept.
+    #[cfg(feature = "sim")]
+    pub(crate) fn rejoining(&self, community: &CommunityId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM membership_rejoining WHERE community = ?1",
+                params![community.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// A subscription to `community` wasn't made after all: the note that
+    /// its owner is rejoining goes with it.
+    pub(crate) fn forget_rejoining(&self, community: &CommunityId) -> Result<()> {
+        self.membership_read(community)
+    }
+
     /// A peer's membership list of `community` was read to its end.
     pub(crate) fn membership_read(&self, community: &CommunityId) -> Result<()> {
         self.conn().execute(

@@ -558,6 +558,9 @@ pub(crate) struct Core {
     /// signed, so an unsubscription never misses the declaration it
     /// withdraws (ADR 0047 §4.1). Never held across the network.
     pub subscribing: std::sync::Mutex<()>,
+    /// The checks of subscriptions' founding records, and their
+    /// scheduler's state (ADR 0047, amended 2026-12-22, part 3).
+    pub checks: crate::community_checks::Checks,
     /// Files whose last hold went with a community record's delete, whose
     /// bytes the next pull round lets go (ADR 0047 §4.3). The database has
     /// forgotten them already, so they're refused meanwhile.
@@ -1014,6 +1017,7 @@ impl Node {
             gathering: tokio::sync::Mutex::new(()),
             pulling_communities: tokio::sync::Mutex::new(()),
             subscribing: std::sync::Mutex::new(()),
+            checks: Default::default(),
             letting_go: std::sync::Mutex::new(Vec::new()),
             community_parts: std::sync::Mutex::new(std::collections::HashMap::new()),
             community_room,
@@ -1155,6 +1159,9 @@ impl Node {
                 }
             }
         });
+        // The checks of subscriptions' founding records, whoever paces the
+        // pull rounds: they're apart from them.
+        let checks = tokio::spawn(crate::community_checks::checks_loop(core.clone()));
         let resharers = tokio::spawn(hosting::resharers_loop(core.clone()));
         let replies = tokio::spawn(replying::send_loop(core.clone()));
         let vouches = tokio::spawn(vouches::vouches_loop(core.clone()));
@@ -1184,6 +1191,7 @@ impl Node {
             opened,
             hide_list,
             communities,
+            checks,
             tag_groups,
         ];
         tasks.extend(directory_tasks);

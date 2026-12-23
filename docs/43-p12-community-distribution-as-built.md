@@ -61,7 +61,7 @@ As amended on 2026-12-10, and tested by the measured run:
 
 ## Subscriptions
 
-A subscription is a row on Kim's node, made only by her own request. It names the community and a node to reach it through. A node that already holds the community's founding record, as a former subscriber's does, needs none (corrected 2026-12-22: this said at least one node, always).
+A subscription is a row on Kim's node, made only by her own request. It names the community and up to 8 nodes to reach it through (one, before 2026-12-22). A node that already holds the community's founding record, as a former subscriber's does, needs none (corrected 2026-12-22: this said at least one node, always).
 
 | State | Pulls records | Fetches files | Serves | Keeps its holds |
 | --- | --- | --- | --- | --- |
@@ -70,12 +70,65 @@ A subscription is a row on Kim's node, made only by her own request. It names th
 | Paused | no | no | no | yes |
 | Unsubscribed | no | no | no | released |
 
-- **Checking** ends when the founding record is pulled and passes its checks. If it fails, or no contact answers within 10 minutes, the row goes and nothing is left. A contact that answers without the founding record ends the check at once, whatever another contact added meanwhile might have said, and no message tells the owner which of these happened. One row does stay after a failed check: a note that the owner is rejoining, until a later subscription to that community reads a membership list (added 2026-12-22, from the code; [the amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), part 3, changes it once it is built). Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one. How the contacts are asked (added 2026-12-22, from the code): the first ask is made inside the subscribe request. After that every contact of every subscription being checked is asked at the start of each pull round, one after another, before any active community is pulled. One that doesn't answer takes up to 20 seconds, and 20 more if it connects and sends nothing. The founding record that passes is credited to the contact that served it, as a record the node lacked ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#51-community-work)); served again later, it is already held and credits nothing.
+- **Checking** ends when a contact serves the founding record and it passes its checks, when 10 minutes have passed since the request, or when the owner cancels, and by nothing else. A contact that answers without the record no longer ends it. When it ends without a subscription the row goes and nothing is left, the note that the owner is rejoining included. [How a subscription is checked](#how-a-subscription-is-checked) has the rest (rewritten 2026-12-22, with [the amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), part 3). Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one. The founding record that passes is credited to the contact that served it, as a record the node lacked ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#51-community-work)); served again later, it is already held and credits nothing.
 - **Pausing** stops all the community's network work at once, serving included, and keeps what's held. The node's peers for the community are kept too, and the days of the pause don't count against them ([a member back from a pause](#a-member-back-from-a-pause)). A pause that lands while a round is working on the community stops what the round had left to send ([below](#a-pause-while-a-round-is-under-way)).
 - **The node pauses a subscription for room** when the community's essential records alone don't fit its share ([below](#records)), and resumes it once room returns. Only the owner's Resume ends her own Pause. One exception, from the migration that added this: on a node that had a subscription paused for room before it, an owner's Pause given on top of that left no trace, so the node resumes it too ([the limitation](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns)).
 - **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers: reachable and potential, with their exclusions and cursors. The record of working partners isn't a list of peers and stays, as [ADR 0023](decisions/0023-followers-keep-working-together.md) keeps it: it fades by half every 14 days, and a row whose last work is 90 days old is deleted the next time the node credits any partner (added 2026-12-22, from the code). Of the community's records it keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
 - **Subscribing is private; leaving recognized membership isn't.** Kim's node signs a participation declaration it shows nobody. If she held recognized membership, unsubscribing also signs a public withdrawal and delivers it until three other nodes hold it ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#leaving-and-rejoining)).
 - **Viewing or opening never subscribes,** and never makes the viewer anyone's peer.
+
+### How a subscription is checked
+
+Built on 2026-12-22 from [ADR 0047's amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#part-3-subscribing-through-several-contacts), part 3, at the node. The app's subscribe sheet isn't changed yet.
+
+Kim pastes a community's code, which names up to 8 nodes. Her node has nothing of the community, so it asks those nodes for the founding record. Until one serves it, the subscription is being checked.
+
+**Who asks.** One scheduler for the whole node, a task of its own. A pull round asks nothing for a subscription being checked and never waits for one. Before, every contact was asked at the head of every round, and one that didn't answer held every community's pull up by 20 to 40 seconds.
+
+**One ask at a time on the node.**
+- Each ask is one connection from a viewing endpoint, and gets 10 seconds for connecting and answering together. Past that it's cut, and counts as no answer.
+- **The checks take turns,** the one that waited longest first. In a check, a node not asked yet goes before one asked again.
+- **A new subscription's contact not asked yet goes before everything else,** as a person is waiting at the subscribe sheet. That is at most 32 asks, for 4 checks of 8 contacts.
+- So a check with many nodes to ask, as one after a pause for room can have, never has two asks in a row while another check has one due. (The maintainer's rule for the scheduler, 2026-12-22. The amendment's "first asks go first" holds within a check and for new subscriptions. Between a long check's first asks and another check's asks made again, the turns decide.)
+- **An ask gives way.** It starts only when one of the node's 4 viewing endpoints is free and no pull, fetch or private view is waiting for one. It never waits in their queue, so none of them waits behind it for longer than the one ask under way.
+
+**A new subscription's check.**
+- The contacts are asked in the order given. A node named twice counts once, and the node's own code is refused.
+- One that answered without the record, or with one that fails its checks, isn't asked again.
+- One that was busy or didn't answer is asked again no sooner than 3 minutes after its last ask ended, and 4 times at most.
+- It ends by a record served, by its 10 minutes, or by the owner, who cancels it by unsubscribing. With every contact refusing it waits for the owner to add one.
+- A contact added meanwhile is asked next. A check takes 8 contacts in its life, and adding one doesn't extend its 10 minutes.
+- At most 4 such checks at once. A fifth subscribe request is refused, with a message to try again in a few minutes.
+- The subscribe request answers once the subscription is active, the check has ended, or each contact given has been asked once, and after 20 seconds whatever became of it. The check goes on by itself.
+- A former subscriber's node holds the founding record: it's active at once, nobody is asked, and the contacts given are kept as its contacts.
+
+**A check after a pause for room.** A subscription whose founding record went with a pause for room is checked again when it resumes, with the peers it kept.
+- It has no 10 minutes and no 4 asks. It ends when a peer serves the record, or when the owner unsubscribes. It doesn't count among the 4.
+- A peer that didn't answer is asked again no sooner than an hour later.
+- A peer that answers without the record has given [the sign](#a-peer-that-no-longer-carries-the-community): a reachable peer is noted as not carrying, and asked again when its recheck is due; a lead is dropped.
+- A lead that doesn't answer uses a try, a day apart and 3 in all.
+- Reachable peers go after 14 quiet days of the check.
+- **When nobody is left to ask,** the subscription stays as it is and its owner is told: "Not receiving this community. Your node has no node to pull it from. The 3 it tried didn't answer, or aren't serving it. Add a contact." (with the number tried). A contact she adds is asked at once.
+
+**What the owner reads.** For each contact: not asked yet; no answer, with the number of asks; busy; it answered, and isn't serving this community; it sent a founding record that failed its checks; it served the record. And how the check ended: subscribed, 10 minutes passed, cancelled, or no room in the community budget. The node holds this in memory while the check runs and for 10 minutes after. Nothing of it is written down, and after a restart a check goes on with its first deadline and asks its contacts afresh.
+
+**The owner's API** (`osp-proto`, `rpc.rs`).
+- `CommunitySubscribe` takes `contacts`, a list, beside `contact`. A request of before, with one node or none, reads as it did.
+- `CommunityCheck` answers with the check of a community, open or lately ended.
+- `CommunitySubscription` carries `check` while it's being checked, and a new condition, `no_node_to_ask`.
+- `CommunityContact` on a subscription being checked adds to the check. `CommunityUnsubscribe` on a new subscription's check cancels it, and signs nothing.
+- `osp_proto::community::parse_code` reads a community's code: its ID, then up to 8 node codes.
+- `osp community subscribe --from` may be given up to 8 times, and `osp community check` shows a check.
+
+**Privacy.** Every ask goes from a viewing endpoint, as before. The node keeps what its own contacts did, in memory, and nothing about any node that asks it.
+
+**Limits.**
+- The app doesn't show a check yet. Its subscribe sheet takes a code with several nodes, and shows the subscription as checking with no detail.
+- A subscribe request that names a contact which refuses used to fail with an error. It now answers with the subscription being checked. A program that read the error as "not subscribed" has to read `check`.
+- "Short of leads", anchors and the notices of the amendment's parts 4 and 5 aren't built. Only the notice for a check with nobody left to ask is.
+- In the simulator's worlds, which pace the pull rounds themselves, the checks are still made by the node's own scheduler.
+
+**Tests** (`crates/osp-node/tests/community_check_*.rs`): the contacts' answers one by one; a twin node beside eight silent contacts; four checks at once; slow contacts; the viewing endpoints; the deadline and a restart; a check after a pause for room.
 
 ## Peers
 
@@ -173,7 +226,7 @@ Before, a pause wore out the paused node's own list: 14 days after their last ch
 
 **Limits.**
 - Nothing is sent after the 24 hours. A node that every peer still puts off then is overlooked.
-- **A subscription checked again after a pause for room can hold the node's other communities up.** Every round begins by asking each peer of each subscription being checked for the founding record, one after another, before any active community is pulled, and waits up to 20 seconds for one that doesn't connect and 20 more for one that connects and sends nothing. A new subscription's check ends at 10 minutes. This one ends only when a peer serves the record, and it asks every peer again every round. In a node test with five silent peers and a 1-second wait, each round began 5 seconds late and another community's note arrived after that. A reachable peer goes after 14 quiet days of the check; a lead that never served stays and is asked every round. The loop is as it was before 2026-12-22, and [the amendment's part 3](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) takes it out of the round. That part, the contact scheduler, is accepted and deferred to its own work.
+- **A subscription checked again after a pause for room no longer holds the node's other communities up** (2026-12-22). Its peers are asked apart from the pull rounds, one at a time, each again no sooner than an hour later ([how a subscription is checked](#how-a-subscription-is-checked)). Before, every round began by asking each of them, and five silent peers at a 1-second wait made each round begin 5 seconds late.
 - A subscription that was already paused when this was installed has no time of its pause. Its peers went on ageing, and it resumes with them as old as they are.
 - A node that is still overlooked after its 24 hours has no further way back: that of [ADR 0047's amendment of 2026-12-21](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) isn't built.
 
@@ -364,6 +417,10 @@ The node's own values. Those marked provisional were starting values the runs we
 | What | Value |
 | --- | --- |
 | Round | every 3 minutes; at most 10 pages a peer |
+| A check's ask for a founding record | 10 seconds, connecting and answering together; one at a time on the node |
+| A new subscription's check | 10 minutes; 8 contacts in its life; a silent or busy one asked again after 3 minutes, 4 times at most; 4 checks at once |
+| A check after a pause for room | no end but a record served; a silent peer asked again after an hour |
+| A subscribe request's answer | within 20 seconds |
 | Community files fetched at once, whole node | 2 |
 | A post's files count as new | 7 days |
 | Sources asked in one fetch | 8 (provisional) |

@@ -58,16 +58,34 @@ pub enum ClientRequest {
         attach: Option<std::path::PathBuf>,
     },
     /// Subscribes to a community (ADR 0047 §4.1), reached through the media
-    /// endpoint `contact`, where it was found. None only when the founding
-    /// record is already on the node, as on the founder's. Answered with
-    /// `Subscription`: active once its founding record is pulled and
-    /// checked, or checking while no contact has answered, for at most 10
-    /// minutes. Subscribing again resumes a paused one and changes nothing
-    /// else.
+    /// endpoints of the nodes where it was found: `contact`, then
+    /// `contacts`, up to 8 in all, a node named twice counted once (amended
+    /// 2026-12-22, part 3). None only when the founding record is already
+    /// on the node, as on the founder's. Answered with `Subscription`:
+    /// active once a contact has served its founding record and it passed
+    /// its checks, or checking, for at most 10 minutes, with what each
+    /// contact did so far in `check`. A contact that answers without the
+    /// record doesn't end the check: another may be added with
+    /// `CommunityContact`, and `CommunityUnsubscribe` cancels it.
+    /// Subscribing again resumes a paused one and changes nothing else.
+    ///
+    /// The answer comes once the check has ended or each contact given has
+    /// been asked once, and after 20 seconds whatever became of it.
+    /// `CommunityCheck` reads how it goes on.
     CommunitySubscribe {
         community: crate::community::CommunityId,
         #[serde(default)]
         contact: Option<EndpointId>,
+        /// More nodes to reach it through, asked after `contact` in this
+        /// order. A request of before 2026-12-22 has none.
+        #[serde(default)]
+        contacts: Vec<EndpointId>,
+    },
+    /// How the check of a community's founding record goes, or how the
+    /// last one ended if the node still remembers: it keeps that in memory,
+    /// for 10 minutes. Answered with `CommunityCheck`.
+    CommunityCheck {
+        community: crate::community::CommunityId,
     },
     /// Stops all of a community's network work, serving included, and keeps
     /// what's held.
@@ -78,7 +96,8 @@ pub enum ClientRequest {
     CommunityResume {
         community: crate::community::CommunityId,
     },
-    /// Ends a subscription at once and signs its withdrawal.
+    /// Ends a subscription at once and signs its withdrawal. For one still
+    /// being checked it cancels the check, and nothing is left.
     CommunityUnsubscribe {
         community: crate::community::CommunityId,
     },
@@ -103,6 +122,9 @@ pub enum ClientRequest {
     },
     /// Adds a node to reach a subscribed community through (ADR 0047
     /// §4.2), by its media endpoint: tried whatever a referral said of it.
+    /// For a subscription being checked it's asked next, ahead of any
+    /// contact waiting to be asked again; a new subscription's check takes
+    /// 8 contacts at most in its life.
     CommunityContact {
         community: crate::community::CommunityId,
         endpoint: EndpointId,
@@ -797,6 +819,11 @@ pub enum ClientResponse {
     },
     /// One subscription, as `CommunitySubscribe` left it.
     Subscription(CommunitySubscription),
+    /// The check of a community's founding record, open or lately ended.
+    /// None if the node knows of none.
+    CommunityCheck {
+        check: Option<CommunityCheck>,
+    },
     Subscriptions {
         subscriptions: Vec<CommunitySubscription>,
     },
@@ -1958,6 +1985,84 @@ pub struct CommunitySubscription {
     /// Read for the owner's requests only.
     #[serde(default)]
     pub recognized_member: bool,
+    /// While it's being checked: whom the node asked for its founding
+    /// record and what each did (ADR 0047, amended 2026-12-22, part 3).
+    #[serde(default)]
+    pub check: Option<CommunityCheck>,
+}
+
+/// The check of a community's founding record (ADR 0047, amended
+/// 2026-12-22, part 3): a new subscription's, through the contacts its owner
+/// gave, or that of a subscription whose founding record went with a pause
+/// for room, through the peers it kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityCheck {
+    pub community: crate::community::CommunityId,
+    /// When it began, in Unix milliseconds.
+    pub began_ms: i64,
+    /// When it ends if no contact has served the record by then: 10
+    /// minutes after the request. None for a check after a pause for room,
+    /// which ends only when a peer serves the record or the owner
+    /// unsubscribes.
+    #[serde(default)]
+    pub ends_ms: Option<i64>,
+    /// The owner's contacts in the order they're asked, with what each did
+    /// as this node saw it. Empty for a check after a pause for room: its
+    /// peers aren't the owner's to name, and `asked` counts them.
+    #[serde(default)]
+    pub contacts: Vec<ContactStatus>,
+    /// How many nodes it has asked.
+    #[serde(default)]
+    pub asked: u32,
+    /// How it ended, once it has. The node remembers an ended check for 10
+    /// minutes, in memory.
+    #[serde(default)]
+    pub ended: Option<CheckEnd>,
+}
+
+/// One contact of a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactStatus {
+    pub endpoint: EndpointId,
+    pub answer: ContactAnswer,
+    /// How many times it was asked.
+    pub asks: u8,
+}
+
+/// What a contact did when asked for a community's founding record, as the
+/// asking node saw it. It says nothing of why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactAnswer {
+    /// Not asked yet.
+    NotAsked,
+    /// No answer in the asks made: it couldn't be reached, or didn't
+    /// answer in the 10 seconds an ask gets. Asked again, 4 times at most.
+    NoAnswer,
+    /// It answered that it's busy. Asked again like one that didn't answer.
+    Busy,
+    /// It answered, and isn't serving this community. Not asked again.
+    NotServing,
+    /// It sent a founding record that failed its checks. Not asked again.
+    BadRecord,
+    /// It served the founding record, and the subscription is active.
+    Served,
+}
+
+/// How a check ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckEnd {
+    /// A contact served the founding record: subscribed.
+    Subscribed,
+    /// 10 minutes passed with no founding record. Nothing is left on the
+    /// node.
+    TimedOut,
+    /// The owner cancelled. Nothing is left on the node.
+    Cancelled,
+    /// A founding record came and passed, and found no room in the
+    /// community budget. Nothing is left on the node.
+    NoRoom,
 }
 
 /// Something the owner should know about a subscription (Doc 44, R2).
@@ -1984,6 +2089,10 @@ pub enum SubscriptionCondition {
     EarlierLeavingUnsettled,
     /// The owner's own membership records aren't all back on this node.
     MembershipRecordsNotBack,
+    /// Its founding record went with a pause for room, and no node this
+    /// one knows is left to ask for it: the owner can add a contact (ADR
+    /// 0047, amended 2026-12-22, part 3, item 9).
+    NoNodeToAsk,
 }
 
 /// The community budget and what's counted against it (Doc 44, R3).

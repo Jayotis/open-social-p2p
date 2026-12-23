@@ -1147,3 +1147,75 @@ mod tests {
         }
     }
 }
+
+/// Most nodes a community's code names, and most contacts a subscribe
+/// request carries (ADR 0047, amended 2026-12-22, part 3).
+pub const MAX_CODE_NODES: usize = 8;
+
+/// Reads a community's code: its ID, then the codes of up to
+/// [`MAX_CODE_NODES`] nodes to reach it through, each a node's media
+/// endpoint, apart by spaces. A node named twice counts once. A code with
+/// one node, or none, reads as it did before 2026-12-22. Until communities
+/// can be found (stages 6 and 9), that's what a code is.
+pub fn parse_code(code: &str) -> Result<(CommunityId, Vec<crate::EndpointId>), String> {
+    let mut parts = code.split_whitespace();
+    let community = parts
+        .next()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| "that isn't a community's code".to_string())?;
+    let mut nodes: Vec<crate::EndpointId> = Vec::new();
+    for part in parts {
+        let node = part
+            .parse()
+            .map_err(|_| "a node in that code isn't a node's code".to_string())?;
+        if !nodes.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    if nodes.len() > MAX_CODE_NODES {
+        return Err(format!(
+            "a community's code names {MAX_CODE_NODES} nodes at most"
+        ));
+    }
+    Ok((community, nodes))
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+
+    fn node(n: u8) -> crate::EndpointId {
+        crate::SecretKey::from_bytes(&[n; 32]).public()
+    }
+
+    #[test]
+    fn a_code_is_an_id_and_up_to_eight_nodes() {
+        let id = CommunityId::from_bytes([7; 32]);
+        // A code of before, with no node or one, reads the same.
+        assert_eq!(parse_code(&id.to_string()).unwrap(), (id, vec![]));
+        assert_eq!(
+            parse_code(&format!("  {id}   {} ", node(1))).unwrap(),
+            (id, vec![node(1)])
+        );
+        // Several, in the order given; one named twice counts once.
+        let three = format!("{id} {} {} {} {}", node(1), node(2), node(1), node(3));
+        assert_eq!(
+            parse_code(&three).unwrap(),
+            (id, vec![node(1), node(2), node(3)])
+        );
+        let nodes = |n: u8| -> String {
+            (1..=n)
+                .map(|i| node(i).to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            parse_code(&format!("{id} {}", nodes(8))).unwrap().1.len(),
+            8
+        );
+        assert!(parse_code(&format!("{id} {}", nodes(9))).is_err());
+        assert!(parse_code("gardeners").is_err());
+        assert!(parse_code("").is_err());
+        assert!(parse_code(&format!("{id} nobody")).is_err());
+    }
+}

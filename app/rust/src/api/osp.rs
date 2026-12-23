@@ -1582,14 +1582,23 @@ impl OspApp {
         Ok(subscriptions.into_iter().map(CommunitySub::from).collect())
     }
 
-    /// Subscribes from a community's code: its ID, then optionally a node's
-    /// media endpoint to reach it through, apart by a space. The node checks
-    /// the founding record; the answer is the subscription as it begins.
+    /// Subscribes from a community's code: its ID, then the media endpoints
+    /// of up to 8 nodes to reach it through, apart by spaces
+    /// (`osp_proto::community::parse_code`). The node asks them for the
+    /// founding record in that order; the answer is the subscription as it
+    /// begins.
     pub async fn community_subscribe(&self, code: String) -> Result<CommunitySub> {
-        let (community, contact) = community_code(&code)?;
+        let (community, nodes) =
+            osp_client::osp_proto::community::parse_code(&code).map_err(|e| anyhow::anyhow!(e))?;
+        // The first as a node of before reads it, the rest after it.
+        let mut nodes = nodes.into_iter();
         let ClientResponse::Subscription(sub) = self
             .client
-            .request(&ClientRequest::CommunitySubscribe { community, contact })
+            .request(&ClientRequest::CommunitySubscribe {
+                community,
+                contact: nodes.next(),
+                contacts: nodes.collect(),
+            })
             .await?
         else {
             bail!("unexpected reply to CommunitySubscribe");
@@ -2874,15 +2883,27 @@ impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
             conditions: s
                 .conditions
                 .into_iter()
-                .map(|c| match c {
-                    C::RecordsNeedRoom => CommunityConditionKind::RecordsNeedRoom,
-                    C::OutOfDate => CommunityConditionKind::OutOfDate,
-                    C::WantsRoom => CommunityConditionKind::WantsRoom,
-                    C::RecentHistoryOnly => CommunityConditionKind::RecentHistoryOnly,
-                    C::OwnPostNoRoom => CommunityConditionKind::OwnPostNoRoom,
-                    C::DiskNearlyFull => CommunityConditionKind::DiskNearlyFull,
-                    C::EarlierLeavingUnsettled => CommunityConditionKind::EarlierLeavingUnsettled,
-                    C::MembershipRecordsNotBack => CommunityConditionKind::MembershipRecordsNotBack,
+                .filter_map(|c| {
+                    Some(match c {
+                        C::RecordsNeedRoom => CommunityConditionKind::RecordsNeedRoom,
+                        C::OutOfDate => CommunityConditionKind::OutOfDate,
+                        C::WantsRoom => CommunityConditionKind::WantsRoom,
+                        C::RecentHistoryOnly => CommunityConditionKind::RecentHistoryOnly,
+                        C::OwnPostNoRoom => CommunityConditionKind::OwnPostNoRoom,
+                        C::DiskNearlyFull => CommunityConditionKind::DiskNearlyFull,
+                        C::EarlierLeavingUnsettled => {
+                            CommunityConditionKind::EarlierLeavingUnsettled
+                        }
+                        C::MembershipRecordsNotBack => {
+                            CommunityConditionKind::MembershipRecordsNotBack
+                        }
+                        // Not shown yet: the app's words and its *Add a
+                        // contact* come with the subscribe sheet's change
+                        // (ADR 0047, amended 2026-12-22, part 3). The check
+                        // itself (`CommunitySubscription::check`) isn't
+                        // passed on yet either.
+                        C::NoNodeToAsk => return None,
+                    })
                 })
                 .collect(),
             recognized_member: s.recognized_member,
@@ -2905,42 +2926,4 @@ fn community_id(id: &str) -> Result<CommunityId> {
     id.trim()
         .parse()
         .map_err(|_| anyhow::anyhow!("that isn't a community's code"))
-}
-
-/// A community's code: its ID, then optionally, after a space, the media
-/// endpoint of a node to reach it through. Until communities can be found
-/// (stages 6 and 9), that's what a code is.
-fn community_code(code: &str) -> Result<(CommunityId, Option<EndpointId>)> {
-    let mut parts = code.split_whitespace();
-    let community = community_id(parts.next().unwrap_or_default())?;
-    let contact = match parts.next() {
-        Some(e) => Some(
-            e.parse()
-                .map_err(|_| anyhow::anyhow!("the node in that code isn't a node's code"))?,
-        ),
-        None => None,
-    };
-    if parts.next().is_some() {
-        bail!("that isn't a community's code");
-    }
-    Ok((community, contact))
-}
-
-#[cfg(test)]
-mod community_code_tests {
-    use super::*;
-
-    #[test]
-    fn a_code_is_an_id_and_maybe_a_node() {
-        let id = CommunityId::from_bytes([7; 32]);
-        let node = osp_client::osp_proto::SecretKey::from_bytes(&[9; 32]).public();
-        assert_eq!(community_code(&id.to_string()).unwrap(), (id, None));
-        assert_eq!(
-            community_code(&format!("  {id}   {node} ")).unwrap(),
-            (id, Some(node))
-        );
-        assert!(community_code("gardeners").is_err());
-        assert!(community_code(&format!("{id} nobody")).is_err());
-        assert!(community_code(&format!("{id} {node} more")).is_err());
-    }
 }

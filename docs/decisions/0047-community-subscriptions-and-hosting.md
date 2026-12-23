@@ -54,13 +54,13 @@ The table says what holds today of each part. *In force* means the code on main 
 
 ## Amendment (2026-12-22): a peer that has left, contacts that last, and a way out for a node with nobody to ask
 
-**Status: accepted by the maintainer on 2026-12-22, with its starting values as proposed** ([the acceptance](#accepted-2026-12-22)). Part 2 is built and in force ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)). Nothing else of it is built: the contact scheduler of part 3 is deferred to its own work, and the rest follows [the order of work](#order-of-work-2026-12-22). The decisions made on the way are recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
+**Status: accepted by the maintainer on 2026-12-22, with its starting values as proposed** ([the acceptance](#accepted-2026-12-22)). Part 2 is built and in force ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)). Part 3 is built at the node, with item 9 ([below](#part-3-built-at-the-node-2026-12-22)); the app's subscribe sheet isn't changed yet. Nothing else of it is built, and the rest follows [the order of work](#order-of-work-2026-12-22). The decisions made on the way are recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
 
 - **It revises [the amendment of 2026-12-21](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) in seven places** ([part 1](#part-1-corrections-to-the-amendment-of-2026-12-21): corrections A to E, as the maintainer approved, F, added while writing, and G, added with part 2's item 8). That amendment's text stays below as it was approved. Where the two differ, this one holds.
 - **It adds a state for a peer that answers but no longer carries the community** ([part 2](#part-2-a-peer-that-no-longer-carries-the-community)).
 - **It gives a node leads that don't come from its peers** ([parts 3 to 5](#part-3-subscribing-through-several-contacts)), for the defect recorded on 2026-12-22 as [a node held to an isolated contact](../43-p12-community-distribution-as-built.md#a-node-held-to-an-isolated-contact-a-peer-discovery-defect-2026-12-22).
 
-Every number here is a starting value. The code stays in PRs that aren't merged until measured results support it, with the exception the maintainer allowed for part 2 ([order of work](#order-of-work-2026-12-22)). What a node does today is [4.2](#42-community-peers-and-partners) with part 2.
+Every number here is a starting value. The code stays in PRs that aren't merged until measured results support it, with the exception the maintainer allowed for part 2 ([order of work](#order-of-work-2026-12-22)). What a node does today is [4.2](#42-community-peers-and-partners) with part 2, and part 3 at the node.
 
 It comes from a review of peer discovery made on the code as it stands and on results already saved. Nothing was built or run for it. How a new post's files leave their author's node is a different question with a different cause. It has a second amendment of the same day, proposed in a PR of its own.
 
@@ -534,7 +534,7 @@ Row 1 is accepted and merged ([the acceptance](#accepted-2026-12-22)). No other 
 | | What | Merges |
 | --- | --- | --- |
 | **1** | **Not carrying** (part 2), with its node tests. Built in [#603](https://github.com/Jayotis/open-social-p2p/pull/603), with item 8 in it as commits of its own | On its node tests, by the maintainer's decision of 2026-12-22, once they show every case listed below. That decision was made before item 8 was written; the acceptance of the same day covers item 8 and what the reviews added |
-| **2** | **Subscribing through several contacts** (part 3): the code and the sheet's field, the check apart from the pull round with its time bounds, and its messages | For the maintainer to say. It is a correction that changes no distribution, shown whole by node tests and by the app's own tests of the sheet |
+| **2** | **Subscribing through several contacts** (part 3): the code and the sheet's field, the check apart from the pull round with its time bounds, and its messages. **Built at the node on 2026-12-22**; the sheet is still to do | For the maintainer to say. It is a correction that changes no distribution, shown whole by node tests and by the app's own tests of the sheet |
 | **3** | **Lasting contacts, short of leads, partners as anchors, and the owner's notice** (parts 4 and 5) | Not before the small world below has run |
 | **4** | **The amendment of 2026-12-21, parts 1 and 2,** with corrections A, B, C, E and F, as its own order of work says. Correction B reads the contacts that step 3 keeps | Not before its comparison |
 | **5** | The harness's additions, and the runs, each on the maintainer's separate authorization | – |
@@ -707,6 +707,26 @@ The maintainer closed the review of this amendment on 2026-12-22:
 - **The contact scheduler of part 3, with item 9, is deferred to its own work.** Until it is built, a subscription checked again after a pause for room can delay the node's other communities, as before.
 - **One discrepancy is kept and recorded for a later review.** [4.1](#41-subscriptions) says a pause stops all of a community's network work. A paused node still asks whose work a peer's was on a day (`worker`, ADR 0048 5.1), from a viewing endpoint, for records the peer served before the pause, for the two days such a question is answered. Stopping it would let that credit lapse.
 - Nothing else is authorized by this: no further pause cases, no measured run, and none of rows 2 to 5 of the order of work.
+
+#### Part 3 built at the node (2026-12-22)
+
+The maintainer then authorized the node's side of part 3, item 9 included: subscriptions through several contacts, the contact scheduler, the owner's API, what the owner is told, and the node tests. The app's sheet, parts 4 and 5 and any measured run stayed out. [As built](../43-p12-community-distribution-as-built.md#how-a-subscription-is-checked).
+
+**The maintainer's rule for the scheduler:** the checks take turns, first asks before asks made again, and a check that goes on for long must not take every turn. Item 2 says a contact not asked yet goes before any that has, across every check. Taken alone, that lets a check after a pause for room, which may have 96 peers to ask and no end, keep a new subscription's contacts waiting for their second ask. As built:
+- a new subscription's contact not asked yet goes before everything else;
+- otherwise the checks take turns, the one that waited longest first, each with a first ask before one made again.
+
+**Decided in building it,** each a routine choice, and each open to the maintainer's word:
+- **A check after a pause for room doesn't count among the 4.** The 4 bound what an owner can start from the subscribe sheet. Refusing a new subscription because the node is recovering others would punish her for the node's own work.
+- **A subscribe request answers within 20 seconds:** once the subscription is active, the check has ended, or each contact given has been asked once. With 8 silent contacts and nothing else on the node that is 80 seconds, so it answers at 20 with the subscription being checked. The check goes on, and `CommunityCheck` reads it.
+- **A fourth way a check is reported to end: no room.** A record that passes but finds no room in the community budget ends it, as it did before. Item 6 says no room is said apart, so it has an end of its own. Nothing is left.
+- **A new subscription's busy contact is asked again after the 3 minutes of item 2,** not after the longer wait a busy peer gets in distribution: a person is waiting, and it's 4 asks at most.
+- **An ended check is remembered for 10 minutes,** in memory, and at most 16 of them.
+- **A check after a pause for room also makes the rechecks of part 2** that come due for its peers. The pull round makes them for an active subscription, and does nothing for one being checked.
+- **A peer of such a check is never asked within an hour of its last ask in it,** whatever it answered.
+- **In the worlds of the simulator,** where the harness paces the pull rounds, the checks are still made by the node's own scheduler.
+
+**Of the tests listed below, not built here:** that a former subscriber is short of leads in its first round, which is part 4's; the app's tests of the sheet; and the per-community times of a round on the twin nodes, where the rounds are compared whole. The tests that must fail with the asks at the head of the round were run once with them put back, and failed: a pull round of the node beside eight silent contacts took 8 seconds at a 1-second wait, and its twin's took 14 milliseconds.
 
 ### Revised after review (2026-12-22)
 

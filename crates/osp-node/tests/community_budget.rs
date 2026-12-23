@@ -466,6 +466,10 @@ async fn essential_records_that_dont_fit_pause_the_community_until_it_catches_up
         subscription(&kim, &gardeners.id).state,
         SubscriptionState::Checking
     );
+    // Its peer is asked for the founding record apart from the pull round
+    // (ADR 0047, amended 2026-12-22, part 3, item 9): a round alone leaves
+    // it being checked.
+    kim.run_checks().await.unwrap();
     kim.pull_communities().await.unwrap();
     let shown = subscription(&kim, &gardeners.id);
     assert_eq!(

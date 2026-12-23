@@ -1064,8 +1064,9 @@ pub struct Phase {
 /// The phases of a round, in order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Phases {
-    /// Pending records and checking subscriptions expired, founding records
-    /// tried again, files let go.
+    /// Pending records expired and files let go. Until 2026-12-22 the
+    /// founding records of subscriptions being checked were tried again
+    /// here too.
     pub expire: Phase,
     pub fit_room: Phase,
     pub forget_quiet: Phase,

@@ -11,6 +11,12 @@
 //! introduction is put off, and it names no peers, holds no files, has no
 //! profiles.
 //!
+//! A test can also say what it does when asked for a community's founding
+//! record alone (`Founding`): answer without it, send one that fails, say
+//! it's busy, say nothing, or send its answer a byte at a time. That is
+//! what a contact does to a node subscribing through it (ADR 0047, amended
+//! 2026-12-22, part 3).
+//!
 //! A test can have it hold a connection before its handshake, or hold the
 //! answer to a request, until the test lets it go. While one is held Bob's
 //! node waits for it, and a round does one thing at a time. So whatever
@@ -84,6 +90,24 @@ pub struct Seen {
     pub scope: Option<Scope>,
 }
 
+/// What the stand-in does when asked for a community's founding record
+/// alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Founding {
+    /// Passes the request on to the node behind it, as for any record.
+    PassOn,
+    /// Answers without the record: it isn't serving the community.
+    Without,
+    /// Sends the founding record with a signature that isn't its signer's.
+    Bad,
+    /// Closes the connection as a node with no place free does.
+    Busy,
+    /// Takes the connection and the request, and sends nothing.
+    Silent,
+    /// Sends the true answer a byte at a time, this long apart.
+    Trickle(Duration),
+}
+
 type Matches = Box<dyn Fn(&Seen, &[Seen]) -> bool + Send>;
 
 struct Hold {
@@ -120,6 +144,7 @@ struct State {
     seen: Mutex<Vec<Seen>>,
     holds: Mutex<Vec<Hold>>,
     introduced: Mutex<IntroductionOutcome>,
+    founding: Mutex<Founding>,
 }
 
 /// The stand-in peer.
@@ -158,6 +183,7 @@ impl StandIn {
             seen: Mutex::new(Vec::new()),
             holds: Mutex::new(Vec::new()),
             introduced: Mutex::new(IntroductionOutcome::Deferred),
+            founding: Mutex::new(Founding::PassOn),
         });
         let accepting = state.clone();
         let task = tokio::spawn(async move {
@@ -175,6 +201,19 @@ impl StandIn {
     /// What it answers an introduction with from now on.
     pub fn answer_introductions(&self, outcome: IntroductionOutcome) {
         *lock(&self.state.introduced) = outcome;
+    }
+
+    /// What it does from now on when asked for a founding record alone.
+    pub fn answer_founding(&self, how: Founding) {
+        *lock(&self.state.founding) = how;
+    }
+
+    /// How many requests for a founding record alone have reached it.
+    pub fn founding_asks(&self) -> usize {
+        self.seen()
+            .iter()
+            .filter(|s| s.kind == Kind::Founding)
+            .count()
     }
 
     /// Everything that has reached it, in order.
@@ -285,7 +324,38 @@ impl State {
                 scope,
             })
             .await;
-            let answer = self.answer(req).await;
+            let founding = match kind {
+                Kind::Founding => *lock(&self.founding),
+                _ => Founding::PassOn,
+            };
+            let answer = match founding {
+                Founding::PassOn => self.answer(req).await,
+                Founding::Without => CommunityResponse::Records {
+                    records: Vec::new(),
+                },
+                Founding::Bad => badly_signed(self.answer(req).await),
+                Founding::Busy => {
+                    conn.close(BUSY.into(), b"busy");
+                    return;
+                }
+                Founding::Silent => {
+                    conn.closed().await;
+                    return;
+                }
+                Founding::Trickle(apart) => {
+                    let answer = serde_json::to_vec(&self.answer(req).await).unwrap();
+                    let mut frame = (answer.len() as u32).to_be_bytes().to_vec();
+                    frame.extend(answer);
+                    for byte in frame {
+                        if send.write_all(&[byte]).await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(apart).await;
+                    }
+                    let _ = send.finish();
+                    continue;
+                }
+            };
             let _ = write_frame(&mut send, &answer).await;
             let _ = send.finish();
         }
@@ -325,6 +395,31 @@ impl State {
         conn.close(0u32.into(), b"done");
         answer
     }
+}
+
+/// The code a node with no place free closes a connection with.
+const BUSY: u32 = 503;
+
+/// `answer`, with each record's signature changed: its ID is the same, and
+/// it no longer verifies.
+fn badly_signed(answer: CommunityResponse) -> CommunityResponse {
+    let CommunityResponse::Records { records } = answer else {
+        return answer;
+    };
+    let records = records
+        .into_iter()
+        .map(|record| {
+            let id = record.id();
+            let mut json = serde_json::to_value(&record).unwrap();
+            let sig = json["sig"].as_str().unwrap().to_string();
+            let first = if sig.starts_with('A') { "B" } else { "A" };
+            json["sig"] = format!("{first}{}", &sig[1..]).into();
+            let bad: SignedObject = serde_json::from_value(json).unwrap();
+            assert_eq!(bad.id(), id);
+            bad
+        })
+        .collect();
+    CommunityResponse::Records { records }
 }
 
 async fn ask(conn: &Connection, req: &CommunityRequest) -> Option<CommunityResponse> {
@@ -560,4 +655,100 @@ pub async fn post(node: &Node, community: &CommunityId, root: &Path, name: &str)
     node.post_community_note(community, name, vec![file])
         .unwrap();
     file
+}
+
+/// `node`'s subscription to `community`, as its owner's requests show it.
+pub fn subscription(
+    node: &Node,
+    community: &CommunityId,
+) -> Option<osp_proto::rpc::CommunitySubscription> {
+    node.community_subscriptions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.community == *community)
+}
+
+/// `node`'s check of `community`'s founding record, open or lately ended.
+pub fn check(node: &Node, community: &CommunityId) -> osp_proto::rpc::CommunityCheck {
+    node.community_check(community)
+        .unwrap()
+        .expect("the node knows of no check")
+}
+
+/// What each contact of `check` did, in the order they're asked.
+pub fn did(
+    check: &osp_proto::rpc::CommunityCheck,
+) -> Vec<(EndpointId, osp_proto::rpc::ContactAnswer, u8)> {
+    check
+        .contacts
+        .iter()
+        .map(|c| (c.endpoint, c.answer, c.asks))
+        .collect()
+}
+
+/// The asks `node`'s checks made for `community`, in order.
+pub fn asks_for(node: &Node, community: &CommunityId) -> Vec<osp_node::community_checks::CheckAsk> {
+    node.check_asks()
+        .into_iter()
+        .filter(|a| a.community == *community)
+        .collect()
+}
+
+/// The nodes `node`'s checks asked for `community`, in order.
+pub fn asked(node: &Node, community: &CommunityId) -> Vec<EndpointId> {
+    asks_for(node, community).iter().map(|a| a.to).collect()
+}
+
+/// Every ask `node`'s checks made was made alone, one ending before the
+/// next began, and none took longer than `wait`, with a little for the
+/// machine.
+pub fn asked_one_at_a_time(node: &Node, wait: Duration) {
+    let asks = node.check_asks();
+    for pair in asks.windows(2) {
+        assert!(
+            pair[1].began_ms >= pair[0].ended_ms,
+            "two asks at once: {pair:?}"
+        );
+    }
+    for ask in &asks {
+        assert!(ask.took <= wait + Duration::from_millis(500), "{ask:?}");
+    }
+}
+
+/// Nothing of `community` is on `node`: no subscription, no peer, no
+/// partner, no record, no note that its owner is rejoining, and it isn't a
+/// former subscription.
+pub fn nothing_left(node: &Node, community: &CommunityId) {
+    assert!(subscription(node, community).is_none());
+    let (reachable, leads) = node.community_peers(community).unwrap();
+    assert!(reachable.is_empty() && leads.is_empty());
+    assert!(node.community_partners(community).unwrap().is_empty());
+    assert!(
+        node.community_record(&community.founding())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(node.community_record_bytes(community).unwrap().0, 0);
+    assert!(!node.community_rejoining(community).unwrap());
+    assert!(!node.former_communities().unwrap().contains(community));
+}
+
+/// `n` stand-ins on `net` that pass requests on to `backing`.
+pub async fn stand_ins(net: &SimNet, backing: EndpointId, n: usize) -> Vec<StandIn> {
+    let mut all = Vec::new();
+    for _ in 0..n {
+        all.push(StandIn::start(net, backing).await);
+    }
+    all
+}
+
+/// Starts the node called `name` again, as it stopped.
+pub async fn start_again(root: &Path, net: &SimNet, name: &str) -> Node {
+    let sim = SimSettings {
+        network: Some(net.link(Link::default())),
+        ..SimSettings::default()
+    };
+    Node::spawn_sim(&root.join(name.to_lowercase()), sim)
+        .await
+        .unwrap()
 }

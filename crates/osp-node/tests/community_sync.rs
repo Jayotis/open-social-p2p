@@ -18,7 +18,7 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
     community::{CommunityDelete, FixtureFounding, FixtureNote},
-    rpc::{ClientRequest, ClientResponse, CommunitySubscription, SubscriptionState},
+    rpc::{ClientRequest, ClientResponse, CommunitySubscription, ContactAnswer, SubscriptionState},
 };
 
 fn home(root: &Path, name: &str) -> PathBuf {
@@ -283,6 +283,7 @@ async fn a_fixture_community_syncs_between_nodes() {
         .handle(ClientRequest::CommunitySubscribe {
             community: gardeners,
             contact: Some(media(&alices_node).await),
+            contacts: Vec::new(),
         })
         .await;
     let ClientResponse::Subscription(sub) = subscribed else {
@@ -464,17 +465,30 @@ async fn a_founding_record_that_doesnt_come_leaves_nothing() {
     write(&alices_node, &tomatoes);
     subscribe(&alices_node, &gardeners, None).await;
 
-    // Bob doesn't have it, or a paused one: refused, nothing left.
-    let refused = kim
-        .subscribe_community(&gardeners, Some(media(&bob).await))
-        .await;
-    assert!(refused.is_err(), "{refused:?}");
+    // Bob doesn't have it, or a paused one. That answer doesn't end the
+    // check (ADR 0047, amended 2026-12-22, part 3; before, it did): the
+    // owner reads it, and cancels. Nothing is left.
+    let bobs_media = media(&bob).await;
+    let sub = subscribe(&kim, &gardeners, Some(bobs_media)).await;
+    assert_eq!(sub.state, SubscriptionState::Checking);
+    let answers: Vec<_> = sub
+        .check
+        .expect("a check")
+        .contacts
+        .iter()
+        .map(|c| (c.endpoint, c.answer))
+        .collect();
+    assert_eq!(answers, [(bobs_media, ContactAnswer::NotServing)]);
+    let community = gardeners;
+    ok(&kim, ClientRequest::CommunityUnsubscribe { community }).await;
     assert!(subscriptions(&kim).await.is_empty());
     assert!(kim.community_live(&gardeners).unwrap().is_empty());
-    // Nor with no contact at all.
+    assert!(kim.former_communities().unwrap().is_empty());
+    // With no contact at all, there's nothing to check it through.
     assert!(kim.subscribe_community(&gardeners, None).await.is_err());
 
-    // Alice's node is away: checking, nothing signed.
+    // Alice's node is away: checking, nothing signed, and a pull round
+    // does nothing for it.
     let alices_media = media(&alices_node).await;
     alices_node.shutdown().await.unwrap();
     let sub = subscribe(&kim, &gardeners, Some(alices_media)).await;
@@ -486,10 +500,17 @@ async fn a_founding_record_that_doesnt_come_leaves_nothing() {
         SubscriptionState::Checking
     );
     assert!(kim.community_live(&gardeners).unwrap().is_empty());
+    assert!(declarations(&kim, &gardeners).is_empty());
 
-    // Back: the next round checks the founding record and pulls the rest.
+    // Back. Her contact is asked again 3 minutes after its last ask
+    // (`community_check_contacts` moves the clock to show it); here the
+    // owner cancels and subscribes again. The founding record is checked,
+    // and the next round pulls the rest.
     let alices_node = restart(dir.path(), &net, "Alice").await;
     assert_eq!(media(&alices_node).await, alices_media);
+    ok(&kim, ClientRequest::CommunityUnsubscribe { community }).await;
+    let sub = subscribe(&kim, &gardeners, Some(alices_media)).await;
+    assert_eq!(sub.state, SubscriptionState::Active);
     assert_eq!(pull(&kim).await.stored, 1);
     assert_eq!(
         subscriptions(&kim).await[0].state,
