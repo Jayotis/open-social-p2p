@@ -2,7 +2,7 @@
 
 **Status:** The authoritative description of stage 4 as built, accepted as that by the maintainer on 2026-12-16. A description, not a decision. It says how stage 4 of the [P12 build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) works in the code on main after the cleanup of 2026-12-18 (f7e1663), in one place. The decisions behind it, in the order they were made, are in [ADR 0047](decisions/0047-community-subscriptions-and-hosting.md); the runs that tested it are in [the hosting results](testing/p12-hosting.md). Neither is changed by this document. Where they say something different about what the code does today, this document is meant to be right, and is corrected when the code changes.
 
-Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18, with six named exceptions: [what's still open](#what-is-still-open) lists them and what is still owed. Stage 4.7, the app, is built and still to be checked on devices: its requirements are in [Doc 44](44-p12-4-7-app-requirements.md) (corrected 2026-12-22).
+Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18, with six named exceptions: [what's still open](#what-is-still-open) lists them and what is still owed. Stage 4.7, the app, was accepted for the prototype on 2026-12-23: its requirements, and what is still to be checked on devices, are in [Doc 44](44-p12-4-7-app-requirements.md#stage-47-accepted-for-the-prototype-2026-12-23).
 
 ## In short
 
@@ -757,7 +757,7 @@ Neither held up acceptance, and neither holds up the cleanup.
 
 - **A community's doors (stage 9).** Decided 2026-12-16: a community's public descriptor names several contact endpoints of its administrators' nodes, each with its own allowance of introductions and no authority ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#decided-a-popular-door-goes-to-stage-9), [Doc 42, 9.1](42-p12-build-plan.md#stage-9--founding-docs-21-e-22-adr-0052)). Nothing of it is built in stage 4, and it isn't an open question of this stage.
 - **Preservation (stage 9b)** isn't committed to reusing the copy-counting code. Its spec decides how keepers are checked, on its own merits.
-- **The app (stage 4.7)** is built after stage 4.6's acceptance and the cleanup, against the interfaces that remain ([Doc 44](44-p12-4-7-app-requirements.md)).
+- **The app (stage 4.7)** was built after stage 4.6's acceptance and the cleanup, against the interfaces that remain, and accepted for the prototype on 2026-12-23 ([Doc 44](44-p12-4-7-app-requirements.md#stage-47-accepted-for-the-prototype-2026-12-23)).
 
 ## Where the history is
 

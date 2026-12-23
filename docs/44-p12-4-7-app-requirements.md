@@ -1,6 +1,6 @@
 # P12 stage 4.7: app requirements
 
-**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Built after stage 4.6's acceptance and the cleanup, against the interfaces that remain: the node's requests (R4) and the screens, wired behind the Front Page switch, with widget tests. Not yet judged done: the checks on devices under [How 4.7 is judged done](#how-47-is-judged-done) are still to run. Added 2026-12-22, from [ADR 0047's amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#part-3-subscribing-through-several-contacts), part 3, and marked where it stands: several nodes to ask, what each did, the time left, *Cancel*, and the notice when nobody is left to ask. This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
+**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Built after stage 4.6's acceptance and the cleanup, against the interfaces that remain: the node's requests (R4) and the screens, wired behind the Front Page switch, with widget tests. **Accepted for the prototype by the maintainer on 2026-12-23,** after checks on two phones; [the acceptance](#stage-47-accepted-for-the-prototype-2026-12-23) lists what is still to be seen on a device and what waits for later stages. Added 2026-12-22, from [ADR 0047's amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#part-3-subscribing-through-several-contacts), part 3, and marked where it stands: several nodes to ask, what each did, the time left, *Cancel*, and the notice when nobody is left to ask. This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
 
 ## What 4.7 is
 
@@ -220,3 +220,41 @@ The draft asked seven questions. The answers, each now written into the requirem
 - With the node out of reach, subscribe and unsubscribe can't be tapped, and say why.
 - Nothing on any screen ranks, scores or compares, or shows a protocol counter, a count of copies or progress toward membership.
 - With the Front Page switch off, nothing of this shows.
+
+## Stage 4.7 accepted for the prototype (2026-12-23)
+
+The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](https://github.com/Jayotis/open-social-p2p/pull/607). What hasn't been seen on a device, and what can't be caused yet, stays open as listed here. Acceptance doesn't count it as checked.
+
+**What acceptance rests on.** The checks above, made on 2026-12-23 on two Android phones (Pixel 3 XL and 4 XL) against temporary nodes, with the node's own answers read back. The first round found two faults: after *Subscribe* the check was below the edge of the screen, and an open page didn't follow the node. #607 corrected both, and a second round confirmed the corrections on both phones, with a separate test copy of the app. The app's tests cover each state and message from fixed answers.
+
+**Still to be seen on a device.** These don't wait for a later stage. The first two need a test community with more than 1 MB of essential records:
+
+| What | Why it wasn't seen | What covers it now |
+| --- | --- | --- |
+| "Paused: its posts and records need more room than its share", and its resuming by itself | A test community's essential records are a few hundred bytes, and the smallest budget or limit is 1 MB | `community_budget.rs`, `community_room_pause.rs`, app tests |
+| "Not receiving this community. Your node has no node to pull it from", and adding a contact there | It follows a pause for room | `community_check_recovery.rs`, app tests |
+| A *Cancel* that comes too late | It needs a node to answer in the moment of the tap | Seen in the app's real screens against real nodes, not on a phone; `community_check_cancel.rs`, app tests |
+| "Catching up", and "Nobody answered just now; still trying" | The checks' record doesn't show them | App tests |
+| A change confirmed after the node was lost, which isn't sent | Not tried on a phone | App tests |
+| Any of these screens on an iPhone | The checks were on Android only | App tests |
+
+**Deferred: conditions that need later stages.** To be seen on a device when their stage can cause them.
+
+| Condition | Waits for |
+| --- | --- |
+| "Out of date: it needs more room to stay up to date" | Real essential records of some size (stages 5.7 and 9) |
+| "Keeps only recent membership history" | Real membership history (stages 5.7 and 9) |
+| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7 |
+
+**Also to verify later:** an older app has no cancel of its own ([Doc 43](43-p12-community-distribution-as-built.md#how-a-subscription-is-checked)).
+
+**Known and left as they are:**
+
+- "No room for your post" says to raise the budget, also when the community's own limit is the cause.
+- A file of her own post counts in the number of files and not in the size, so a page can say "0 B in 2 files".
+- The Front Page switch's text says it shows only groups.
+- A community's disk warning waits for the node's next round. The node's general warning shows at once.
+- The app takes the budget in whole gigabytes only.
+- The app learns that the node is gone when a request fails, which took 24 and 29 seconds on the phones.
+
+No further implementation or simulation is authorized by this acceptance.
