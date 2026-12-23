@@ -1458,6 +1458,32 @@ Each is still owed. None is a mark of stage 5.6 met.
 | **Part 11's open items:** how large the wait table grows on the way at 1,000 members, and which round took 12.8 s | [Part 11](#the-voucher-serve-defect-found-by-part-11-and-fixed) | Not traced |
 | **A leaver's vouchers with colluders** count for as long as the colluders renew them | ADR 0048, until stage 7.3's certified leave | Stage 7.3 |
 
+### The circle worlds' newcomers, read again (2026-12-22)
+
+Read from the saved runs for the review of peer discovery, at the maintainer's request. Nothing was run, and no result, mark or decision above is changed. It corrects how one finding is described.
+
+**What the record says.** [The first batch's results](#batch-1-results-2026-12-20) and the list above put the circle worlds' ordinary newcomers whose contact was a circle node with the nodes held to an isolated contact: each "asked its contact for its first records, got nothing, and asked nobody else".
+
+**What the saved runs show: those newcomers never subscribed.**
+
+- **Who.** 8 newcomers, the same in both circle worlds of a seed. Seed 501: Philosophy-26, -27 and -29. Seed 601: Philosophy-25, -26 and -28. Seed 701: Philosophy-24 and -28.
+- **What each did.** It asked its contact once, for the community's founding record, at the moment it joined. A circle node serves only the circle, so the answer came without the record. The node then removed the subscription it was checking, with its contact, and returned an error, as [Doc 43](../43-p12-community-distribution-as-built.md#subscriptions) describes. For the rest of the run it held no subscription, no peer and no record of the community. It asked nobody, its contact included, and no node asked it.
+- **Their contacts weren't cut off.** Each circle node was subscribed from day 5 to the end, with 14 or 15 peers.
+- **What the harness did.** The pinned harness logs a failed subscription as a warning and records the node as joined either way. It then judges the node as one of the community. So every miss of part 1's marks in the circle worlds is read at these nodes, as the batch's results say. No mark of part 7 reads them.
+- **Everywhere else.** In the 45 saved runs looked at, no other node recorded as joined had failed to subscribe. Every ordinary newcomer whose contact was a member subscribed. In part 8, every newcomer and both returning members did, on each seed.
+
+**What follows.**
+
+- **The acceptance stands.** The circle's own marks, that no node makes a circle node a member and that every voucher they sign is refused, don't rest on these newcomers.
+- **The finding is real, and it is a different one.** A person whose one contact answers that it doesn't have the community can't subscribe, and gets one message that doesn't say why. With several contacts, one such answer ends the subscription whatever the others would have said.
+- **Only seed 701's two returning members were held to an isolated contact** as the defect describes it: subscribed, with one peer that knew no others.
+- **The design for both:** [ADR 0047's amendment of 2026-12-22](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), accepted that day. The parts that bear on these two aren't built.
+- **The series stays pinned.** A later harness should record a failed subscription as failed, and not judge that node as one of the community.
+
+**How it was read.** Each node's saved events: one request sent, nothing received, and every round after it with no pull. Its database at the run's end: no subscription, peer or record. The run's log, with the warning. And the pinned harness's source, which records the join after the warning.
+
+**A member who leaves is still asked for 14 days,** counted again for the same review. [Batch 1](#batch-1-results-2026-12-20) noted it on seed 501, for the four who left: 14,558 to 17,097 asks each. This count is of the two who left and later came back, between their leaving and their return, on all three seeds: 13,800 to 18,700 requests a leaver, from 12 nodes, about 1,000 to 2,400 from each. Every one was for the founding record, and none was answered with it. The two counts were made differently and aren't reconciled. Each node stopped 14 days after its last checked record from the leaver. A few then tried the leaver 2 or 3 more times, a day apart, which fits a lead's 3 tries. On every seed, a node that joined on day 70 was given both leavers as leads and tried each 3 times. No mark reads any of this. The same amendment proposes the rule for it.
+
 ### The results, archived
 
 Seeds 601 and 701, all 22 runs, were copied to the external drive on 2026-12-22, beside the archive of 2026-12-21. Each run is a zstd tar, alongside one archive of the loose files: logs, times, binary sums, the remade reports and their diffs, the scripts, the binary that ran (599a3e0) and the harness that read the results (f1069e8). That makes 23 archives, 2.7 GB. As before, the nodes' media files are left out: the simulator generates them, and no mark or judge reads them.

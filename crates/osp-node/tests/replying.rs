@@ -6,7 +6,7 @@
 //! These run on the simulated network, so a node that restarts is reached by
 //! its ID as before, and every packet is noted by sender and receiver.
 
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, path::Path, time::Duration};
 
 use iroh::EndpointId;
 use osp_node::{
@@ -37,6 +37,26 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     config.endpoints.enabled = true;
     Node::init(&home(root, name), &config).unwrap();
     restart(root, net, name).await
+}
+
+/// Someone with media and direct endpoints, 15 ms from the middle of the
+/// network: a request of hers and its answer take 30 ms, more than the 25 ms
+/// a connection may wait before it acknowledges what it took. So whatever
+/// an earlier request left her endpoints to send goes during a later one,
+/// on any machine, not only a loaded one.
+async fn start_far(root: &Path, net: &SimNet, name: &str) -> Node {
+    let mut config = Config::local_test(name);
+    config.endpoints.enabled = true;
+    Node::init(&home(root, name), &config).unwrap();
+    let far = Link {
+        delay: Duration::from_millis(15),
+        ..Link::default()
+    };
+    let settings = SimSettings {
+        network: Some(net.link(far)),
+        ..SimSettings::default()
+    };
+    Node::spawn_sim(&home(root, name), settings).await.unwrap()
 }
 
 /// Someone whose node polls those it follows every 5 s, not hourly.
@@ -230,13 +250,50 @@ fn own_endpoints(node: &Node) -> HashSet<EndpointId> {
     ids
 }
 
+/// Longest a test waits for something that's sure to come.
+const SURE: Duration = Duration::from_secs(60);
+
+/// Waits until `node`, which followed `creator` and synced, has nothing left
+/// to send from its own endpoints. Returns `creator`'s node, restarted.
+///
+/// Two things are left after `follow`, and neither is a thread read:
+///
+/// - The follow woke the node's background sync, which runs 5 s after its
+///   last one: its public endpoint then asks the creator's for her profile
+///   and new posts.
+/// - The connection its public endpoint opened to the creator's stays open.
+///   For some 50 ms after a request it still sends acknowledgements, and
+///   clears the request's streams away.
+///
+/// So this waits for that sync, then restarts the creator's node, which
+/// closes the connection from its end: a connection closed from the other
+/// end sends nothing more. Nothing here waits for a time to pass.
+async fn quiet_after_follow(
+    node: &Node,
+    creator: Node,
+    root: &Path,
+    net: &SimNet,
+    name: &str,
+) -> Node {
+    // One sync when the node started, and the one the follow woke.
+    tokio::time::timeout(SURE, node.background_synced(2))
+        .await
+        .expect("the sync the follow woke never ran");
+    creator.shutdown().await.unwrap();
+    let creator = restart(root, net, name).await;
+    tokio::time::timeout(SURE, node.connections_closed())
+        .await
+        .expect("a connection of the node's stayed open");
+    creator
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_is_read_without_the_readers_endpoints_and_deletes_reach_it() {
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(81);
     let kim = start(dir.path(), &net, "Kim").await;
     let jimmy = start(dir.path(), &net, "Jimmy").await;
-    let alice = start(dir.path(), &net, "Alice").await;
+    let alice = start_far(dir.path(), &net, "Alice").await;
     let kims = post(&kim, "Kim's post").await;
     follow(&jimmy, &kim).await;
     follow(&alice, &kim).await;
@@ -253,21 +310,20 @@ async fn a_thread_is_read_without_the_readers_endpoints_and_deletes_reach_it() {
     };
     call(&kim, publish).await;
 
+    // What following Kim left Alice's endpoints to send has gone.
+    let kim = quiet_after_follow(&alice, kim, dir.path(), &net, "Kim").await;
+
     // Alice reads the thread, and nothing goes from her own endpoints.
     let alices = own_endpoints(&alice);
+    let from_alice = || -> Vec<(EndpointId, EndpointId)> {
+        let sent = net.senders().into_iter();
+        sent.filter(|(from, _)| alices.contains(from)).collect()
+    };
     net.record_senders();
     let (replies, _) = thread(&alice, kims, 0).await;
     let words: Vec<&str> = replies.iter().map(|r| r.content.as_str()).collect();
     assert_eq!(words, ["Kim's own reply", "Jimmy's reply"]);
-    let from_alice: Vec<_> = net
-        .senders()
-        .into_iter()
-        .filter(|(from, _)| alices.contains(from))
-        .collect();
-    assert!(
-        from_alice.is_empty(),
-        "Alice's endpoints sent: {from_alice:?}"
-    );
+    assert_eq!(from_alice(), [], "Alice's endpoints sent");
     assert!(alice.viewing_endpoints_made() >= 1);
     // The next page starts after the first reply.
     let (rest, _) = thread(&alice, kims, replies[0].seq).await;
@@ -283,6 +339,29 @@ async fn a_thread_is_read_without_the_readers_endpoints_and_deletes_reach_it() {
     // Kim deletes her own the same way.
     call(&kim, ClientRequest::Delete { id: own.id }).await;
     assert!(thread(&alice, kims, 0).await.0.is_empty());
+
+    // In all four reads nothing went from Alice's own endpoints. Kim's
+    // media endpoint was asked by one endpoint that is nobody's in the
+    // test: the viewing endpoint, a key made for it.
+    assert_eq!(from_alice(), [], "Alice's endpoints sent");
+    let known: HashSet<EndpointId> = [&alice, &jimmy, &kim]
+        .iter()
+        .flat_map(|node| node.endpoint_ids())
+        .collect();
+    let kims_media = kim.endpoint_ids()[1];
+    let asked_kim: HashSet<EndpointId> = net
+        .senders()
+        .into_iter()
+        .filter(|(_, to)| *to == kims_media)
+        .map(|(from, _)| from)
+        .collect();
+    assert_eq!(asked_kim.len(), 1, "{asked_kim:?}");
+    assert!(asked_kim.is_disjoint(&known), "{asked_kim:?}");
+    // The record would have shown her endpoints: a sync is noted, from her
+    // public endpoint to Kim's.
+    call(&alice, ClientRequest::Sync).await;
+    let (alices_public, kims_public) = (alice.endpoint_ids()[0], kim.endpoint_ids()[0]);
+    assert!(from_alice().contains(&(alices_public, kims_public)));
 
     // Kim deletes the post: a reader gets her `Delete`.
     call(&kim, ClientRequest::Delete { id: kims }).await;

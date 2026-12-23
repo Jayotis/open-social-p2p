@@ -69,16 +69,19 @@ impl ConnTracker {
         }
     }
 
-    /// One entry per remote node with a live connection.
-    pub fn peers(&self) -> Vec<PeerInfo> {
-        let live: Vec<Connection> = self
-            .lock()
+    /// Every live connection, made or taken.
+    pub fn live(&self) -> Vec<Connection> {
+        self.lock()
             .iter()
             .filter_map(|weak| weak.upgrade())
             .filter(|c| c.close_reason().is_none())
-            .collect();
+            .collect()
+    }
+
+    /// One entry per remote node with a live connection.
+    pub fn peers(&self) -> Vec<PeerInfo> {
         let mut peers: Vec<PeerInfo> = Vec::new();
-        for conn in live {
+        for conn in self.live() {
             let direction = match conn.side() {
                 Side::Client => Direction::Outgoing,
                 Side::Server => Direction::Incoming,
