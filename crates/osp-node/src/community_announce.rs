@@ -52,7 +52,7 @@
 
 use std::{collections::HashMap, sync::Mutex};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use n0_future::{BufferedStreamExt, StreamExt, stream};
 use osp_proto::{
@@ -176,17 +176,24 @@ pub(crate) fn bound_media(from: &EndpointBinding, asker: &EndpointId) -> bool {
 }
 
 impl Core {
-    /// One question to `to`'s media endpoint from this node's, counted as
-    /// `kind`.
+    /// One question about `community` to `to`'s media endpoint from this
+    /// node's, counted as `kind`. Not sent, an error, if the subscription
+    /// isn't active when the connection is to be made, or once it's made:
+    /// a pause stops the community's network work at once (ADR 0047 §4.1).
     pub(crate) async fn ask_from_media_as(
         &self,
         kind: ConnKind,
+        community: &CommunityId,
         to: EndpointId,
         req: &CommunityRequest,
     ) -> Result<CommunityResponse> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             bail!("no media endpoint");
         };
+        ensure!(
+            self.db.subscription_active(community)?,
+            crate::community::STOPPED
+        );
         let conn = self
             .measured_connect(
                 kind,
@@ -195,6 +202,10 @@ impl Core {
                     .connect(EndpointAddr::new(to), COMMUNITY_ALPN),
             )
             .await?;
+        if !self.db.subscription_active(community)? {
+            conn.close(0u32.into(), b"done");
+            bail!(crate::community::STOPPED);
+        }
         let answer = crate::community::ask(&conn, req).await;
         conn.close(0u32.into(), b"done");
         if let Err(e) = &answer
@@ -252,8 +263,13 @@ impl Core {
     /// Announces `community`'s files due, each once: to up to `FANOUT` of
     /// the reachable peers not known to hold it, `AUTHOR_FANOUT` for the
     /// owner's own posts' files, those whose question about it was noted
-    /// first, the rest at random, one message a peer.
+    /// first, the rest at random, one message a peer. None goes to a peer
+    /// that isn't carrying the community (amended 2026-12-22, part 2).
     pub(crate) async fn announce_round(&self, community: &CommunityId) -> Result<()> {
+        // Paused or ended since the round listed it: its files stay due.
+        if !self.db.subscription_active(community)? {
+            return Ok(());
+        }
         let due = self.db.announce_due(community)?;
         if due.is_empty() {
             return Ok(());
@@ -268,7 +284,7 @@ impl Core {
         };
         let diag = &self.community_diag;
         let now = now_ms();
-        let mut peers = self.db.reachable_peers(community)?;
+        let mut peers = self.db.carrying_peers(community)?;
         peers.retain(|p| *p != binding.endpoint && !self.busy.waiting(p, now));
         let mut plan: HashMap<EndpointId, Vec<BlobHash>> = HashMap::new();
         let mut done = Vec::with_capacity(due.len());
@@ -345,7 +361,10 @@ impl Core {
             blobs,
             from: from.clone(),
         };
-        match self.ask_from_media_as(ConnKind::Announce, peer, &req).await {
+        match self
+            .ask_from_media_as(ConnKind::Announce, community, peer, &req)
+            .await
+        {
             Ok(CommunityResponse::Announced) => self.note_not_busy(&peer),
             answer => {
                 diag.announce(A::MessagesFailed, 1);
@@ -525,8 +544,9 @@ impl Core {
     /// wanted new posts' files with no peer but their authors' nodes known
     /// to hold them, whose records came 30 minutes ago or more, or that no
     /// peer was asked about yet (amended 2026-12-13, second, part 4):
-    /// brought forward once. The newest first, each with whether it's
-    /// brought forward.
+    /// brought forward once. A peer that isn't carrying the community isn't
+    /// asked for files, so one it once said it holds is due all the same.
+    /// The newest first, each with whether it's brought forward.
     fn recovery_due(&self, community: &CommunityId, now: i64) -> Result<Vec<(BlobHash, bool)>> {
         let candidates = self.db.recovery_candidates(
             community,
@@ -534,6 +554,10 @@ impl Core {
             now - self.new_for_ms(),
             RECOVERY_LOOKAHEAD,
         )?;
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let away = self.db.peers_not_carrying(community)?;
         let mut due = Vec::new();
         for (blob, early) in candidates {
             let evidence = self.db.source_evidence(community, &blob, now)?;
@@ -542,7 +566,7 @@ impl Core {
             let authors_of = self.blob_author_endpoints(community, &blob)?;
             if evidence
                 .iter()
-                .any(|(p, e)| !authors_of.contains(p) && known_holder(e, now))
+                .any(|(p, e)| !authors_of.contains(p) && !away.contains(p) && known_holder(e, now))
             {
                 continue;
             }
@@ -560,7 +584,9 @@ impl Core {
         community: &CommunityId,
         pulled: &[EndpointId],
     ) -> Result<()> {
-        if pulled.is_empty() {
+        // Nobody answered, or the subscription was paused or ended since
+        // its pulls: then no question is noted or sent.
+        if pulled.is_empty() || !self.db.subscription_active(community)? {
             return Ok(());
         }
         let now = now_ms();
@@ -616,7 +642,10 @@ impl Core {
             community: *community,
             blobs: files.clone(),
         };
-        let held = match self.ask_from_media_as(ConnKind::Announce, peer, &req).await {
+        let asked = self
+            .ask_from_media_as(ConnKind::Announce, community, peer, &req)
+            .await;
+        let held = match asked {
             Ok(CommunityResponse::Have { blobs }) => blobs,
             answer => {
                 diag.announce(A::RecoveryFailed, 1);

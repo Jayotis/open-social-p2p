@@ -610,12 +610,14 @@ impl Db {
     /// room has returned (`room_returned`). One paused already keeps what
     /// it had: the owner's own pause stays hers to end, and a second pass
     /// over a paused one, with only its founding record left, doesn't
-    /// lower what it needs.
+    /// lower what it needs. An active one is paused from `now`
+    /// (`back_from_pause`); one paused already keeps its time.
     pub(crate) fn pause_for_room(
         &self,
         community: &CommunityId,
         keep_founding: bool,
         needed: u64,
+        now: i64,
     ) -> Result<u64> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -623,9 +625,10 @@ impl Db {
         tx.execute(
             "UPDATE community_subscriptions
              SET room_needed = CASE WHEN state = 'active' THEN ?2 ELSE room_needed END,
+                 paused_ms = CASE WHEN state = 'active' THEN ?3 ELSE paused_ms END,
                  state = 'paused', room_paused = 1, behind = 0, history_from_ms = NULL
              WHERE community = ?1 AND state != 'checking'",
-            params![c, needed.clamp(1, i64::MAX as u64) as i64],
+            params![c, needed.clamp(1, i64::MAX as u64) as i64, now],
         )?;
         let keep = if keep_founding {
             "r.id = r.community"

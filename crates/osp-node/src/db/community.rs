@@ -1924,6 +1924,7 @@ mod tests {
             &gardeners,
             SubscriptionState::Active,
             SubscriptionState::Paused,
+            T0,
         )
         .unwrap();
         assert!(!db.community_file_served(&held).unwrap());
@@ -2225,7 +2226,8 @@ mod tests {
             db.move_subscription(
                 &gardeners,
                 SubscriptionState::Active,
-                SubscriptionState::Paused
+                SubscriptionState::Paused,
+                T0,
             )
             .unwrap()
         );
@@ -2463,7 +2465,7 @@ mod tests {
         receive(&db, &note(&alice, gardeners, "Beans"), T0).unwrap();
 
         let remains = db.paused_remains_bytes(&gardeners).unwrap();
-        db.pause_for_room(&gardeners, true, 5000).unwrap();
+        db.pause_for_room(&gardeners, true, 5000, T0).unwrap();
         let sub = db.subscription(&gardeners).unwrap().unwrap();
         assert_eq!(sub.state, SubscriptionState::Paused);
         assert!(sub.room_paused);
@@ -2502,6 +2504,7 @@ mod tests {
             &gardeners,
             SubscriptionState::Paused,
             SubscriptionState::Active,
+            T0,
         )
         .unwrap();
         let beans = note(&alice, gardeners, "Beans again");
@@ -2530,7 +2533,7 @@ mod tests {
             "a rebuild forgot the tombstone"
         );
 
-        db.pause_for_room(&gardeners, false, 1).unwrap();
+        db.pause_for_room(&gardeners, false, 1, T0).unwrap();
         assert_eq!(db.community_record_bytes(&gardeners).unwrap().all, 0);
         assert!(!db.community_founded(&gardeners).unwrap());
     }
@@ -2555,15 +2558,15 @@ mod tests {
         };
         assert_eq!(shown(), (SubscriptionState::Active, false, None));
 
-        db.pause_for_room(&gardeners, true, 5000).unwrap();
+        db.pause_for_room(&gardeners, true, 5000, T0).unwrap();
         assert_eq!(shown(), (SubscriptionState::Paused, true, Some(5000)));
-        db.pause_for_room(&gardeners, true, 300).unwrap();
+        db.pause_for_room(&gardeners, true, 300, T0).unwrap();
         assert_eq!(shown(), (SubscriptionState::Paused, true, Some(5000)));
 
         // The owner pauses it herself.
         db.keep_room_pause(&gardeners).unwrap();
         assert_eq!(shown(), (SubscriptionState::Paused, true, None));
-        db.pause_for_room(&gardeners, true, 300).unwrap();
+        db.pause_for_room(&gardeners, true, 300, T0).unwrap();
         assert_eq!(shown(), (SubscriptionState::Paused, true, None));
 
         // Resumed by her, then paused by her before the node finds it too
@@ -2573,10 +2576,10 @@ mod tests {
             (SubscriptionState::Paused, SubscriptionState::Active),
             (SubscriptionState::Active, SubscriptionState::Paused),
         ] {
-            assert!(db.move_subscription(&gardeners, from, to).unwrap());
+            assert!(db.move_subscription(&gardeners, from, to, T0).unwrap());
         }
         assert_eq!(shown(), (SubscriptionState::Paused, false, None));
-        db.pause_for_room(&gardeners, true, 7000).unwrap();
+        db.pause_for_room(&gardeners, true, 7000, T0).unwrap();
         assert_eq!(shown(), (SubscriptionState::Paused, true, None));
 
         db.note_room_resumed(&gardeners, T0 + 5).unwrap();

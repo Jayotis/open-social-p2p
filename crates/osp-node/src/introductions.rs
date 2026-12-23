@@ -13,9 +13,23 @@
 //!   8 it takes by, so one deferred late in a day can go again once the
 //!   peer's day turns (amended 2026-12-16; a rolling 24 hours before).
 //!
+//! - **Back from a pause** (amended 2026-12-22, part 2, item 8): for a day
+//!   after its subscription resumes, a node introduces itself however many
+//!   usable peers it has. Its peers are nodes it pulls from. While it was
+//!   paused, those that pulled from it noted that it wasn't carrying the
+//!   community, and let it go after a week: what it has says nothing of
+//!   who pulls from it now. It stops before the day ends once 4 peers have
+//!   taken it as a new lead, which is as many as a newcomer introduces
+//!   itself for. An introduction that a peer knew it by costs that peer
+//!   none of its day's 8, so those aren't counted. No answer is read as a
+//!   sign that anyone pulls from this node. The repeats above hold, but an
+//!   answer from before the pause doesn't stand for one since.
+//!
 //! Kept in memory only, on the test clock's time: a restart forgets it, at
-//! the cost of an introduction each. Nothing here makes a peer reachable,
-//! a partner or anything toward standing.
+//! the cost of an introduction each. When a subscription resumed is in the
+//! database, so a restart doesn't end that day, and the count of 4 starts
+//! again. Nothing here makes a peer reachable, a partner or anything toward
+//! standing.
 
 use std::{
     collections::HashMap,
@@ -39,6 +53,10 @@ pub(crate) const ACKNOWLEDGED_FOR_MS: i64 = DAY_MS;
 pub(crate) const AGAIN_AFTER_MS: i64 = HOUR_MS;
 /// Most introductions to one peer in a UTC day.
 pub(crate) const MOST_A_DAY: usize = 7;
+/// How long after its subscription resumed a node introduces itself
+/// whatever peers it has. No longer than `ACKNOWLEDGED_FOR_MS`, so no peer
+/// takes or knows it twice for one return.
+pub(crate) const BACK_FOR_MS: i64 = DAY_MS;
 /// Past this many peers remembered, the old ones are let go.
 const PRUNE_PAST: usize = 4096;
 
@@ -148,18 +166,46 @@ impl Introductions {
         !lock(&self.needs).get(community).is_some_and(|n| n.settled)
     }
 
+    /// Since when, if the node introduces itself in `community` at `now`
+    /// because its subscription came back from a pause at `resumed`: for
+    /// `BACK_FOR_MS`, until `ENOUGH_PEERS` peers have accepted it since.
+    pub(crate) fn back_since(
+        &self,
+        community: &CommunityId,
+        resumed: Option<i64>,
+        now: i64,
+    ) -> Option<i64> {
+        let since = resumed.filter(|at| (0..BACK_FOR_MS).contains(&(now - at)))?;
+        let accepted = lock(&self.sent)
+            .iter()
+            .filter(|((c, _), _)| c == community)
+            .flat_map(|(_, list)| list)
+            .filter(|(at, a)| *at >= since && *a == Answer::Accepted)
+            .count();
+        (accepted < ENOUGH_PEERS).then_some(since)
+    }
+
     /// Whether an introduction to `peer` in `community` is due at `now`,
-    /// for a node that needs peers.
-    pub(crate) fn due(&self, community: &CommunityId, peer: &EndpointId, now: i64) -> Due {
+    /// for a node that needs peers or is back from a pause since `back`.
+    /// An acknowledgement from before the pause doesn't stand for one
+    /// since: the peer may have let this node go meanwhile.
+    pub(crate) fn due(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        now: i64,
+        back: Option<i64>,
+    ) -> Due {
         let mut sent = lock(&self.sent);
         let Some(list) = sent.get_mut(&(*community, *peer)) else {
             return Due::Yes;
         };
         list.retain(|(at, _)| *at > now - DAY_MS);
-        if list
-            .iter()
-            .any(|(at, a)| a.acknowledged() && *at > now - ACKNOWLEDGED_FOR_MS)
-        {
+        if list.iter().any(|(at, a)| {
+            a.acknowledged()
+                && *at > now - ACKNOWLEDGED_FOR_MS
+                && back.is_none_or(|since| *at >= since)
+        }) {
             return Due::Acknowledged;
         }
         let today = day_of(now);
@@ -243,11 +289,11 @@ mod tests {
         let (i, c) = (Introductions::default(), gardeners());
         for (n, answer) in [(1, Answer::Accepted), (2, Answer::Known)] {
             let p = peer(n);
-            assert_eq!(i.due(&c, &p, T0), Due::Yes);
+            assert_eq!(i.due(&c, &p, T0, None), Due::Yes);
             i.sent(&c, p, T0, answer);
-            assert_eq!(i.due(&c, &p, T0 + 2 * 60 * MIN), Due::Acknowledged);
-            assert_eq!(i.due(&c, &p, T0 + DAY_MS - 1), Due::Acknowledged);
-            assert_eq!(i.due(&c, &p, T0 + DAY_MS), Due::Yes, "{answer:?}");
+            assert_eq!(i.due(&c, &p, T0 + 2 * 60 * MIN, None), Due::Acknowledged);
+            assert_eq!(i.due(&c, &p, T0 + DAY_MS - 1, None), Due::Acknowledged);
+            assert_eq!(i.due(&c, &p, T0 + DAY_MS, None), Due::Yes, "{answer:?}");
         }
         for (n, answer) in [
             (3, Answer::Deferred),
@@ -257,25 +303,76 @@ mod tests {
             let p = peer(n);
             let mut at = T0;
             for k in 0..MOST_A_DAY {
-                assert_eq!(i.due(&c, &p, at), Due::Yes, "{answer:?} {k}");
+                assert_eq!(i.due(&c, &p, at, None), Due::Yes, "{answer:?} {k}");
                 i.sent(&c, p, at, answer);
-                assert_eq!(i.due(&c, &p, at + 59 * MIN), Due::NotYet);
+                assert_eq!(i.due(&c, &p, at + 59 * MIN, None), Due::NotYet);
                 at += 60 * MIN;
             }
-            assert_eq!(i.due(&c, &p, at), Due::NotYet, "7 in a UTC day");
+            assert_eq!(i.due(&c, &p, at, None), Due::NotYet, "7 in a UTC day");
             // Due again as the next UTC day begins, the day the peer counts
             // the 8 it takes by, not 24 hours after the first.
             let midnight = (day_of(T0) + 1) * DAY_MS;
             assert!(midnight < T0 + DAY_MS);
-            assert_eq!(i.due(&c, &p, midnight - 1), Due::NotYet);
-            assert_eq!(i.due(&c, &p, midnight), Due::Yes);
-            assert_eq!(i.due(&c, &p, T0 + DAY_MS + 1), Due::Yes);
+            assert_eq!(i.due(&c, &p, midnight - 1, None), Due::NotYet);
+            assert_eq!(i.due(&c, &p, midnight, None), Due::Yes);
+            assert_eq!(i.due(&c, &p, T0 + DAY_MS + 1, None), Due::Yes);
         }
         // An acknowledgement after deferrals stops the repeats.
         let p = peer(6);
         i.sent(&c, p, T0, Answer::Deferred);
         i.sent(&c, p, T0 + 60 * MIN, Answer::Accepted);
-        assert_eq!(i.due(&c, &p, T0 + 3 * 60 * MIN), Due::Acknowledged);
+        assert_eq!(i.due(&c, &p, T0 + 3 * 60 * MIN, None), Due::Acknowledged);
+    }
+
+    /// For a day after its subscription resumes a node introduces itself
+    /// whatever peers it has, until 4 have accepted it. An answer from
+    /// before the pause doesn't stand for one since.
+    #[test]
+    fn a_node_back_from_a_pause_introduces_itself_for_a_day_until_4_accept() {
+        let (i, c) = (Introductions::default(), gardeners());
+        // It has its peers, and introduces itself to nobody.
+        assert_eq!(i.needs_peers(&c, 6, T0), (false, Some(Change::Stopped)));
+        assert_eq!(i.back_since(&c, None, T0), None, "never paused");
+        // Kim knew it an hour before it paused.
+        let kim = peer(1);
+        i.sent(&c, kim, T0, Answer::Known);
+        let back = T0 + 3 * 60 * MIN;
+        assert_eq!(i.back_since(&c, Some(back), back - 1), None);
+        assert_eq!(i.back_since(&c, Some(back), back), Some(back));
+        assert_eq!(i.due(&c, &kim, back, None), Due::Acknowledged);
+        assert_eq!(i.due(&c, &kim, back, Some(back)), Due::Yes);
+        i.sent(&c, kim, back, Answer::Known);
+        assert_eq!(i.due(&c, &kim, back + MIN, Some(back)), Due::Acknowledged);
+        // Deferred is tried again an hour later, as ever.
+        let dave = peer(2);
+        i.sent(&c, dave, back, Answer::Deferred);
+        assert_eq!(i.due(&c, &dave, back + 59 * MIN, Some(back)), Due::NotYet);
+        assert_eq!(i.due(&c, &dave, back + 60 * MIN, Some(back)), Due::Yes);
+        // Known answers don't end it, however many. The fourth acceptance
+        // does. Those of another community, or from before, don't count.
+        for n in 10..40 {
+            i.sent(&c, peer(n), back + MIN, Answer::Known);
+        }
+        let other = CommunityId::from_bytes([8; 32]);
+        for n in 40..44 {
+            i.sent(&other, peer(n), back + MIN, Answer::Accepted);
+            i.sent(&c, peer(n), back - MIN, Answer::Accepted);
+        }
+        for n in 50..(50 + ENOUGH_PEERS as u8) {
+            assert_eq!(i.back_since(&c, Some(back), back + 2 * MIN), Some(back));
+            i.sent(&c, peer(n), back + 2 * MIN, Answer::Accepted);
+        }
+        assert_eq!(i.back_since(&c, Some(back), back + 2 * MIN), None);
+        assert_eq!(i.back_since(&other, Some(back), back + 2 * MIN), None);
+        // Without them, it ends with the day.
+        let (j, last) = (Introductions::default(), back + BACK_FOR_MS - 1);
+        j.sent(&c, kim, back, Answer::Accepted);
+        assert_eq!(j.back_since(&c, Some(back), last), Some(back));
+        assert_eq!(j.back_since(&c, Some(back), last + 1), None);
+        // A restart forgets the answers and not the resume: it goes on.
+        let k = Introductions::default();
+        assert_eq!(k.back_since(&c, Some(back), back + 2 * MIN), Some(back));
+        assert_eq!(k.due(&c, &kim, back + 2 * MIN, Some(back)), Due::Yes);
     }
 
     #[test]

@@ -815,7 +815,8 @@ impl Core {
                     .db
                     .paused_remains_bytes(c)?
                     .is_some_and(|b| b <= s.share);
-                self.db.pause_for_room(c, keep, s.records.essential)?;
+                self.db
+                    .pause_for_room(c, keep, s.records.essential, now_ms())?;
                 freed.extend(self.db.release_community(c)?);
                 info!(
                     community = %c.fmt_short(),

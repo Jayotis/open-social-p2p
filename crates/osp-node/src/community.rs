@@ -25,7 +25,8 @@ pub use crate::community_copies::{CommunityDecision, PassedWhy, SourceTier};
 pub use crate::community_diag::{
     Announcements, AskOutcomes, AttemptsByOutcome, ByBest, ByReferral, BySource, BySources,
     CommunityDiag, Distribution, Exclusion, Failures, FetchAttempts, FetchFailures, FetchSources,
-    Fills, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection, ServedFetch, TryFailure,
+    Fills, NotCarrying, Phase, PieceChecks, Place, Profiles, ScarcityCounts, Selection,
+    ServedFetch, TryFailure,
 };
 pub use crate::community_distribution::FetchWhy;
 pub use crate::community_lacked::LackedSeen;
@@ -885,8 +886,11 @@ impl Core {
     /// yet, ahead of those referrals brought (amended 2026-12-16). A place
     /// with no one of its kind goes to a reachable peer, and a busy or
     /// absent node gives its place to the next of its kind at once, up to
-    /// `MAX_ATTEMPTS` a place. Returns the reachable peers that answered,
-    /// in turn.
+    /// `MAX_ATTEMPTS` a place. A peer that isn't carrying the community has
+    /// no place but the third, after the potential peers, when it's due to
+    /// be asked for the founding record again (amended 2026-12-22, part 2).
+    /// Returns the reachable peers that answered, in turn, but for those
+    /// not carrying it.
     async fn pull_places(
         &self,
         community: &CommunityId,
@@ -929,6 +933,12 @@ impl Core {
                 .copied()
                 .collect(),
         ));
+        // Then those not carrying the community due to be asked again: a
+        // node trying to join comes before one that stopped. They're no
+        // potential peers, so they draw on none of the node's tries.
+        let mut rechecks = self.db.rechecks_due(community, now)?;
+        rechecks.retain(|p| !self.waiting_for(p, BusyPath::Pull));
+        potential_order.extend(shuffled(rechecks.clone()));
         let mut used = HashSet::new();
         let mut answered = false;
         let mut answered_by = Vec::new();
@@ -945,11 +955,16 @@ impl Core {
                     return Ok(());
                 }
                 match self.pull_community(community, peer, pulled).await {
-                    Ok(_) => {
-                        answered = true;
-                        answered_by.push(peer);
+                    Ok(PullAnswer::Stopped) => return Ok(()),
+                    Ok(answer) => {
                         self.note_not_busy(&peer);
                         diag.announce(AnnounceCount::PullsForwardAnswered, 1);
+                        if answer == PullAnswer::NotCarrying {
+                            self.note_not_carrying(community, &peer)?;
+                        } else {
+                            answered = true;
+                            answered_by.push(peer);
+                        }
                     }
                     Err(e) => {
                         pulled.failed += 1;
@@ -976,23 +991,44 @@ impl Core {
                     candidates = shuffled(reachable.clone());
                     candidates.retain(|p| !used.contains(p));
                 }
-                for peer in candidates.into_iter().take(MAX_ATTEMPTS) {
+                let mut attempts = 0;
+                // The node's tries for today are spent: no potential peer is
+                // tried, but a recheck is no try and still goes.
+                let mut no_tries = false;
+                for peer in candidates {
+                    let is_try = potential.contains(&peer);
+                    if is_try && no_tries {
+                        continue;
+                    }
+                    if attempts == MAX_ATTEMPTS {
+                        break;
+                    }
                     if !self.db.subscription_active(community)? {
                         return Ok(());
                     }
                     used.insert(peer);
-                    let is_try = potential.contains(&peer);
                     if is_try && !self.db.note_try(community, &peer, now_ms())? {
                         diag.try_(community, &peer, Try::NoneLeft);
                         debug!("the node's tries for today are used up");
-                        break;
+                        no_tries = true;
+                        continue;
                     }
+                    attempts += 1;
                     if is_try {
                         diag.try_(community, &peer, Try::Attempted);
+                    }
+                    if rechecks.contains(&peer) {
+                        self.db.note_recheck(community, &peer, now_ms())?;
+                        diag.recheck();
                     }
                     diag.place(place, PlaceOutcome::Attempt);
                     let before = pulled.stored;
                     let done = self.pull_community(community, peer, pulled).await;
+                    // A pause stopped it: nothing is made of the peer, and
+                    // nobody else is asked.
+                    if matches!(done, Ok(PullAnswer::Stopped)) {
+                        return Ok(());
+                    }
                     diag.place(
                         place,
                         match &done {
@@ -1003,8 +1039,8 @@ impl Core {
                         },
                     );
                     let failure = match &done {
-                        Ok(true) => None,
-                        Ok(false) => Some(TryFailure::Unserved),
+                        Ok(PullAnswer::Served) => None,
+                        Ok(_) => Some(TryFailure::Unserved),
                         Err(e) if is_busy(e) => Some(TryFailure::Busy),
                         Err(e) => Some(match e.downcast_ref::<ConnectFailure>() {
                             Some(ConnectFailure::TimedOut) => TryFailure::ConnectTimeout,
@@ -1016,14 +1052,21 @@ impl Core {
                         diag.try_(community, &peer, failure.map_or(Try::Served, Try::Failed));
                     }
                     match done {
-                        Ok(served) => {
-                            answered = true;
-                            if !is_try {
-                                answered_by.push(peer);
-                            }
+                        Ok(answer) => {
                             self.note_not_busy(&peer);
-                            if is_try && !served {
-                                self.try_failed(community, &peer, false)?;
+                            match answer {
+                                PullAnswer::NotCarrying => {
+                                    self.note_not_carrying(community, &peer)?;
+                                }
+                                PullAnswer::Stopped => {}
+                                PullAnswer::Served | PullAnswer::Unserved => {
+                                    answered = true;
+                                    if !is_try {
+                                        answered_by.push(peer);
+                                    } else if answer == PullAnswer::Unserved {
+                                        self.try_failed(community, &peer, false)?;
+                                    }
+                                }
                             }
                             break;
                         }
@@ -1058,9 +1101,25 @@ impl Core {
         }
         .await;
         // A community catching up shows as unavailable while none of its
-        // peers answers (§4.5).
+        // peers answers (§4.5): one that isn't carrying it can't bring it.
         crate::community_copies::mark(&self.community_room.unanswered, community, !answered);
         result.map(|()| answered_by)
+    }
+
+    /// Notes that `peer` answered without `community`'s founding record: it
+    /// isn't carrying the community, or is dropped if it was a potential
+    /// peer (ADR 0047, amended 2026-12-22, part 2).
+    fn note_not_carrying(&self, community: &CommunityId, peer: &EndpointId) -> Result<()> {
+        if let Some(sign) = self.db.note_not_carrying(community, peer, now_ms())? {
+            self.community_diag.sign(community, peer, sign);
+            debug!(
+                ?sign,
+                "{} doesn't carry community {}",
+                peer.fmt_short(),
+                community.fmt_short()
+            );
+        }
+        Ok(())
     }
 
     /// Notes a failed try of the potential peer `peer`, `busy` if it
@@ -1447,6 +1506,13 @@ impl Core {
         Ok(())
     }
 
+    /// Whether `community`'s subscription was paused or ended since work
+    /// on it began in `run` (`subscription_run`), even if it has been
+    /// resumed since: that work stops (ADR 0047 §4.1).
+    fn interrupted(&self, community: &CommunityId, run: i64) -> Result<bool> {
+        Ok(self.db.subscription_run(community)? != Some(run))
+    }
+
     /// Returns once `community` isn't actively subscribed to.
     async fn until_inactive(&self, community: &CommunityId) {
         loop {
@@ -1473,27 +1539,54 @@ impl Core {
     /// once a day once it answered with one; after an unsuccessful ask,
     /// again at least an hour apart, up to 6 times in a UTC day,
     /// within the node's allowance (`take_referral_turn`).
-    async fn ask_referrals(&self, community: &CommunityId, peer: EndpointId) -> Result<()> {
+    ///
+    /// Not `served`: the pull was answered to its end with nothing new, by
+    /// a peer that has served the founding record since this node's
+    /// subscription came back from a pause. Then only the introduction for
+    /// being back is due, and no referrals are asked (amended 2026-12-22,
+    /// part 2, item 8). In a community where nothing is published no pull
+    /// brings a record for a day, so an introduction a peer put off would
+    /// wait until the day it may be sent in is over.
+    ///
+    /// `run` is the stretch of being active the pull began in
+    /// (`subscription_run`): once a pause has ended it nothing is sent,
+    /// and no turn is taken (§4.1).
+    async fn ask_referrals(
+        &self,
+        community: &CommunityId,
+        peer: EndpointId,
+        served: bool,
+        run: i64,
+    ) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
         };
+        // Paused or ended since the pull began: nothing more is sent for
+        // it, and no turn is spent (§4.1).
+        if self.interrupted(community, run)? {
+            return Ok(());
+        }
         // A peer that answered busy lately isn't asked till its wait ends,
         // and no turn is spent on it (§4.2, busy peers).
         if self.waiting_for(&peer, BusyPath::Referral) {
             return Ok(());
         }
-        let introduce = self.introduction_due(community, &peer)?;
-        let turn = match self.db.take_referral_turn(community, &peer, now_ms())? {
-            ReferralTurn::Ask { id, retry } => Some((id, retry)),
-            ReferralTurn::NotDue => None,
-            ReferralTurn::Spent => {
-                self.community_diag.ask(Ask::Spent);
-                None
-            }
-            ReferralTurn::NoAllowance => {
-                let new = self.subscribed_lately(community)?;
-                self.community_diag.ask(Ask::NoAllowance { new });
-                None
+        let introduce = self.introduction_due(community, &peer, served)?;
+        let turn = if !served {
+            None
+        } else {
+            match self.db.take_referral_turn(community, &peer, now_ms())? {
+                ReferralTurn::Ask { id, retry } => Some((id, retry)),
+                ReferralTurn::NotDue => None,
+                ReferralTurn::Spent => {
+                    self.community_diag.ask(Ask::Spent);
+                    None
+                }
+                ReferralTurn::NoAllowance => {
+                    let new = self.subscribed_lately(community)?;
+                    self.community_diag.ask(Ask::NoAllowance { new });
+                    None
+                }
             }
         };
         if !introduce && turn.is_none() {
@@ -1504,17 +1597,18 @@ impl Core {
             self.community_diag.ask(Ask::Asked { retry, new });
         }
         let exchange = self
-            .ask_referrals_of(community, peer, media, introduce, turn.is_some())
+            .ask_referrals_of(community, peer, media, introduce, turn.is_some(), run)
             .await;
         if exchange.busy {
             self.note_busy(peer, BusyPath::Referral);
         } else if exchange.answered {
             self.note_not_busy(&peer);
         }
-        if introduce {
-            let answer = match &exchange.introduced {
-                Some(Ok(outcome)) => Answer::from(*outcome),
-                _ => Answer::Unanswered,
+        // Not sent if a pause came first: then none is counted.
+        if let Some(introduced) = &exchange.introduced {
+            let answer = match introduced {
+                Ok(outcome) => Answer::from(*outcome),
+                Err(_) => Answer::Unanswered,
             };
             self.introductions.sent(community, peer, now_ms(), answer);
             self.community_diag.introduction_sent(answer);
@@ -1551,15 +1645,38 @@ impl Core {
     /// 0047 §4.2, amended for run E): while it has fewer than 4 usable
     /// reachable peers, and not to a peer that took it or knew it in the
     /// last day. Every peer counts the same, whoever runs it.
-    fn introduction_due(&self, community: &CommunityId, peer: &EndpointId) -> Result<bool> {
+    ///
+    /// Also for a day after its subscription came back from a pause,
+    /// however many peers it has: those are nodes it pulls from, and say
+    /// nothing of who pulls from it (amended 2026-12-22, part 2, item 8).
+    /// When that was is in the database, so a restart doesn't end it.
+    ///
+    /// After a pull that was answered and brought no record (not `served`),
+    /// only for being back: a node short of peers introduces itself after
+    /// a checked record, as before.
+    fn introduction_due(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        served: bool,
+    ) -> Result<bool> {
         let now = now_ms();
-        let usable = self.db.reachable_ready(community, now)?.len();
-        let (needed, change) = self.introductions.needs_peers(community, usable, now);
-        if let Some(c) = change {
-            self.community_diag.introductions_changed(c);
+        let back = self
+            .introductions
+            .back_since(community, self.db.resumed_ms(community)?, now);
+        if !served && back.is_none() {
+            return Ok(false);
         }
-        let due = if needed {
-            self.introductions.due(community, peer, now)
+        let needed = served && {
+            let usable = self.db.reachable_ready(community, now)?.len();
+            let (needed, change) = self.introductions.needs_peers(community, usable, now);
+            if let Some(c) = change {
+                self.community_diag.introductions_changed(c);
+            }
+            needed
+        };
+        let due = if needed || back.is_some() {
+            self.introductions.due(community, peer, now, back)
         } else {
             Due::NotNeeded
         };
@@ -1580,6 +1697,11 @@ impl Core {
     /// on one connection: what became of the introduction, as the peer
     /// answered, and the referrals it answered with. If the introduction
     /// fails, the ask isn't made and fails with it.
+    ///
+    /// The subscription is read again before each of the two is sent: one
+    /// paused or ended while the connection was made, or while the
+    /// introduction was answered, sends no more (§4.1), even if it's
+    /// active again (`interrupted`). What wasn't sent is `None`.
     async fn ask_referrals_of(
         &self,
         community: &CommunityId,
@@ -1587,6 +1709,7 @@ impl Core {
         media: &crate::endpoints::OwnEndpoint,
         introduce: bool,
         ask_peers: bool,
+        run: i64,
     ) -> Exchange {
         let mut exchange = Exchange::default();
         let conn = match self
@@ -1606,7 +1729,8 @@ impl Core {
                 return exchange;
             }
         };
-        if introduce {
+        let going = || !self.interrupted(community, run).unwrap_or(true);
+        if introduce && going() {
             let answer = ask(
                 &conn,
                 &CommunityRequest::Introduce {
@@ -1630,7 +1754,7 @@ impl Core {
             }
             exchange.introduced = Some(introduced);
         }
-        if ask_peers && exchange.referrals.is_none() {
+        if ask_peers && exchange.referrals.is_none() && going() {
             let asked = ask(
                 &conn,
                 &CommunityRequest::Peers {
@@ -2050,7 +2174,9 @@ impl Core {
     }
 
     /// Stops the community's network work at once, serving included, and
-    /// keeps what it holds.
+    /// keeps what it holds. Its peers are kept as they are until it resumes:
+    /// the days of the pause don't count against them (ADR 0047, amended
+    /// 2026-12-22, part 2, item 8).
     pub(crate) fn pause_subscription(&self, community: &CommunityId) -> Result<()> {
         let _held = self
             .subscribing
@@ -2066,6 +2192,7 @@ impl Core {
                     community,
                     SubscriptionState::Active,
                     SubscriptionState::Paused,
+                    now_ms(),
                 )?;
                 self.db.keep_room_pause(community)
             }
@@ -2076,6 +2203,12 @@ impl Core {
         }
     }
 
+    /// Resumes a subscription the owner or the node paused. Nobody pulls
+    /// from a node that was paused for long: its peers noted that it wasn't
+    /// carrying the community, and let it go after a week. So from here the
+    /// node asks each of its peers for the founding record first, and for a
+    /// day introduces itself to those that serve it (`introduction_due`;
+    /// ADR 0047, amended 2026-12-22, part 2, item 8).
     pub(crate) fn resume_subscription(&self, community: &CommunityId) -> Result<()> {
         let _held = self
             .subscribing
@@ -2093,6 +2226,7 @@ impl Core {
                         community,
                         SubscriptionState::Paused,
                         SubscriptionState::Active,
+                        now_ms(),
                     )?;
                     return Ok(());
                 }
@@ -2113,6 +2247,7 @@ impl Core {
                 community,
                 SubscriptionState::Paused,
                 SubscriptionState::Checking,
+                now_ms(),
             )?;
             return Ok(());
         }
@@ -2120,6 +2255,7 @@ impl Core {
             community,
             SubscriptionState::Paused,
             SubscriptionState::Active,
+            now_ms(),
         )?;
         self.refresh_rooms_now()?;
         let declared = self
@@ -2455,15 +2591,22 @@ impl Core {
     /// One community from one peer's media endpoint, through a viewing
     /// endpoint. First, for a potential peer, or a reachable one that has
     /// served nothing checked for a day, its founding record is asked for
-    /// and checked, so a quiet community's peers stay reachable. True if
-    /// the peer served a record that passed the checking path, which makes
-    /// it reachable; then it's asked for referrals, once a day.
+    /// and checked, so a quiet community's peers stay reachable. If the
+    /// answer ends without it, the peer doesn't carry the community now,
+    /// and nothing more is asked of it. A peer that served a record that
+    /// passed the checking path is reachable; then it's asked for
+    /// referrals, once a day.
+    ///
+    /// A peer already not carrying the community is asked for the founding
+    /// record alone, and pulled from only once it has served it (ADR 0047,
+    /// amended 2026-12-22, part 2). A record that fails its checks is a
+    /// failure then, not the sign.
     async fn pull_community(
         &self,
         community: &CommunityId,
         peer: EndpointId,
         pulled: &mut Pulled,
-    ) -> Result<bool> {
+    ) -> Result<PullAnswer> {
         let before = pulled.stored;
         let done = self.pull_community_once(community, peer, pulled).await;
         self.record(|| {
@@ -2471,7 +2614,12 @@ impl Core {
                 community: *community,
                 peer,
                 records: pulled.stored.saturating_sub(before),
-                served: done.as_ref().ok().copied(),
+                served: match &done {
+                    // What it stored before a pause stopped it.
+                    Ok(PullAnswer::Stopped) => Some(pulled.stored > before),
+                    Ok(answer) => Some(*answer == PullAnswer::Served),
+                    Err(_) => None,
+                },
                 at_ms: now_ms(),
             })
         });
@@ -2483,23 +2631,47 @@ impl Core {
         community: &CommunityId,
         peer: EndpointId,
         pulled: &mut Pulled,
-    ) -> Result<bool> {
+    ) -> Result<PullAnswer> {
+        // The stretch of being active this pull belongs to: it ends with
+        // it.
+        let Some(run) = self.db.subscription_run(community)? else {
+            return Ok(PullAnswer::Stopped);
+        };
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
+        // Paused or ended while the connection was made.
+        if self.interrupted(community, run)? {
+            conn.close(0u32.into(), b"done");
+            return Ok(PullAnswer::Stopped);
+        }
         let mut served = false;
-        if self.db.needs_check(community, &peer, now_ms())? {
-            match self.founding_over(&conn, community, peer).await {
+        let recheck = self.db.not_carrying(community, &peer)?;
+        let check = recheck || self.db.needs_check(community, &peer, now_ms())?;
+        if check {
+            // Set if the pull ends here.
+            let ended = match self.founding_over(&conn, community, peer).await {
                 Ok((Some(obj), request)) => {
                     let stored = self.store_founding(community, &obj, peer, request);
                     served = stored.is_ok();
                     if matches!(stored, Ok(true)) {
                         self.note_work(community, peer, BTreeSet::from([obj.signer()]))?;
                     }
+                    match stored {
+                        Err(e) if recheck => {
+                            Some(Err(e.context("its founding record didn't check out")))
+                        }
+                        _ => None,
+                    }
                 }
-                Ok((None, _)) => {}
-                Err(e) => {
-                    conn.close(0u32.into(), b"done");
-                    return Err(e);
-                }
+                Ok((None, _)) => Some(Ok(PullAnswer::NotCarrying)),
+                Err(e) => Some(Err(e)),
+            };
+            if self.interrupted(community, run)? {
+                conn.close(0u32.into(), b"done");
+                return Ok(PullAnswer::Stopped);
+            }
+            if let Some(ended) = ended {
+                conn.close(0u32.into(), b"done");
+                return ended;
             }
         }
         let pull = Pull {
@@ -2507,19 +2679,61 @@ impl Core {
             conn: &conn,
             community,
             peer,
+            run,
         };
         let before = pulled.stored;
         let done = pull.run(pulled).await;
         conn.close(0u32.into(), b"done");
-        served |= pulled.stored > before;
-        if served {
-            self.db.note_served(community, &peer, now_ms())?;
-            if let Err(e) = self.ask_referrals(community, peer).await {
-                debug!("no referrals from {}: {e:#}", peer.fmt_short());
-            }
+        // A pause stopped it (§4.1). What came in before is kept and
+        // credited, and nothing more is made of the pull: the peer isn't
+        // noted as having served or failed, the node refused to go on, and
+        // nothing is sent from the media endpoint after it. So too if the
+        // subscription is active again: a peer is asked for the founding
+        // record first after a resume, and introduced to after that
+        // (`needs_check`), which a pull begun before the pause can't stand
+        // in for.
+        if self.interrupted(community, run)? {
+            return Ok(PullAnswer::Stopped);
         }
-        done.map(|()| served)
+        served |= pulled.stored > before;
+        if served && self.db.note_served(community, &peer, now_ms())? {
+            self.community_diag.returned();
+        }
+        // Answered to its end with nothing new, by a peer whose founding
+        // record needed no check: it carries the community, and has served
+        // that record since this node last resumed (`needs_check`).
+        let quiet = !served && !check && done.is_ok();
+        if (served || quiet)
+            && let Err(e) = self.ask_referrals(community, peer, served, run).await
+        {
+            debug!("no referrals from {}: {e:#}", peer.fmt_short());
+        }
+        done.map(|()| match served {
+            true => PullAnswer::Served,
+            false => PullAnswer::Unserved,
+        })
     }
+}
+
+/// Why a request for a community wasn't sent: its network work stops at
+/// once when it's paused or ended (ADR 0047 §4.1).
+pub(crate) const STOPPED: &str = "the subscription was paused or ended";
+
+/// How a peer answered a pull of a community. One that didn't answer, was
+/// busy or broke off is an error instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PullAnswer {
+    /// With a record that passed the checking path.
+    Served,
+    /// With none.
+    Unserved,
+    /// Without the founding record it was asked for: it doesn't carry the
+    /// community now.
+    NotCarrying,
+    /// The subscription was paused or ended before the pull was over: its
+    /// work stops at once (ADR 0047 §4.1), and this says nothing of the
+    /// peer.
+    Stopped,
 }
 
 /// A peer's answer to `get` the founding record of `community`, if it sent
@@ -2600,7 +2814,9 @@ struct Exchange {
 fn introduction_outcome(taken: Referral) -> IntroductionOutcome {
     match taken {
         Referral::Taken => IntroductionOutcome::Accepted,
-        Referral::Known => IntroductionOutcome::Known,
+        // One noted as not carrying the community is a peer too, and is
+        // told no more than any: what this node made of it stays here.
+        Referral::Known | Referral::Back => IntroductionOutcome::Known,
         Referral::Excluded | Referral::TooMany | Referral::Full | Referral::NotSubscribed => {
             IntroductionOutcome::Deferred
         }
@@ -2623,6 +2839,8 @@ struct Pull<'a> {
     conn: &'a Connection,
     community: &'a CommunityId,
     peer: EndpointId,
+    /// The stretch of being active it began in (`subscription_run`).
+    run: i64,
 }
 
 impl Pull<'_> {
@@ -2636,7 +2854,7 @@ impl Pull<'_> {
                     return Ok(());
                 }
                 // Paused or ended meanwhile: its work stops at once.
-                if !db.subscription_active(self.community)? {
+                if self.core.interrupted(self.community, self.run)? {
                     return Ok(());
                 }
                 pages += 1;
@@ -2898,12 +3116,10 @@ impl Pull<'_> {
         Ok(())
     }
 
-    /// One request, if the subscription is still active.
+    /// One request, if the subscription hasn't been paused or ended since
+    /// the pull began.
     async fn ask(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
-        ensure!(
-            self.core.db.subscription_active(self.community)?,
-            "the subscription was paused or ended"
-        );
+        ensure!(!self.core.interrupted(self.community, self.run)?, STOPPED);
         ask(self.conn, req).await
     }
 }
@@ -3191,6 +3407,17 @@ impl Node {
             self.core.db.reachable_peers(community)?,
             self.core.db.potential_peers(community)?,
         ))
+    }
+
+    /// Of `community`'s reachable peers, those that aren't carrying it: how
+    /// many rechecks of each counted, and when the next is due, in Unix
+    /// milliseconds (ADR 0047, amended 2026-12-22, part 2). For tests and
+    /// `osp-sim`.
+    pub fn community_not_carrying(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<(EndpointId, i64, i64)>> {
+        self.core.db.rechecks(community)
     }
 
     /// This node's partners for `community`'s swarm, the most work first.
@@ -3738,6 +3965,107 @@ mod tests {
             let e = asked.expect_err(name);
             assert_eq!(is_busy(&e), busy, "{name}: {e:#}");
         }
+    }
+
+    /// A node on the simulated network that doesn't carry the community it's
+    /// asked about: it answers a `get` with nothing, and counts them.
+    #[cfg(feature = "sim")]
+    #[derive(Debug, Clone, Default)]
+    struct Gone(Arc<std::sync::atomic::AtomicUsize>);
+    #[cfg(feature = "sim")]
+    impl ProtocolHandler for Gone {
+        async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+            while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+                let asked = read_frame_max::<_, CommunityRequest>(&mut recv, MAX_REQUEST_LEN).await;
+                if !matches!(asked, Ok(CommunityRequest::Get { .. })) {
+                    break;
+                }
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let records = Vec::new();
+                let _ = write_frame(&mut send, &CommunityResponse::Records { records }).await;
+                let _ = send.finish();
+            }
+            Ok(())
+        }
+    }
+
+    /// A round's third place goes to a potential peer that's due before a
+    /// peer not carrying the community whose recheck is. Once the node's
+    /// tries for today are spent no potential peer has it, however many
+    /// wait, and the recheck goes: it's no try (ADR 0047, amended
+    /// 2026-12-22, part 2).
+    #[cfg(feature = "sim")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_recheck_waits_for_a_lead_but_not_for_the_days_tries() {
+        use crate::{
+            Config, SimSettings,
+            db::carriers::DAY_MS,
+            simnet::{Link, SimNet},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let net = SimNet::new(131);
+        let mut config = Config::local_test("Kim");
+        config.endpoints.enabled = true;
+        Node::init(dir.path(), &config).unwrap();
+        let sim = SimSettings {
+            network: Some(net.link(Link::default())),
+            ..SimSettings::default()
+        };
+        let kim = Node::spawn_sim(dir.path(), sim).await.unwrap();
+        let db = &kim.core.db;
+        let (bob, carol) = (Gone::default(), Gone::default());
+        let mut routers = Vec::new();
+        for (n, peer) in [(1, &bob), (2, &carol)] {
+            let key = iroh::SecretKey::from_bytes(&[n; 32]);
+            let endpoint = Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .clear_ip_transports()
+                .add_custom_transport(net.link(Link::default()).transport(key.public()))
+                .secret_key(key)
+                .bind()
+                .await
+                .unwrap();
+            let router = Router::builder(endpoint).accept(COMMUNITY_ALPN, peer.clone());
+            routers.push(router.spawn());
+        }
+        let node = |n: u8| iroh::SecretKey::from_bytes(&[n; 32]).public();
+        let gardeners = CommunityId::from_bytes([1; 32]);
+        let now = now_ms();
+        db.activate_subscription(&gardeners, now).unwrap();
+        // Bob stopped carrying it 2 days ago: his first recheck is due.
+        db.add_contact(&gardeners, &node(1), now - 3 * DAY_MS)
+            .unwrap();
+        db.note_served(&gardeners, &node(1), now - 3 * DAY_MS)
+            .unwrap();
+        db.note_not_carrying(&gardeners, &node(1), now - 2 * DAY_MS)
+            .unwrap();
+        let asked = || [&bob, &carol].map(|p| p.0.load(std::sync::atomic::Ordering::Relaxed));
+        let round = || async {
+            let mut pulled = Pulled::default();
+            kim.core.pull_places(&gardeners, &mut pulled).await.unwrap()
+        };
+
+        // Carol, a lead, has the place first.
+        db.add_referral(&gardeners, &node(2), &node(9), now)
+            .unwrap();
+        assert!(round().await.is_empty(), "neither carries it");
+        assert_eq!(asked(), [0, 1]);
+        // More leads than a place tries, and no try left for any.
+        while db.note_try(&gardeners, &node(9), now).unwrap() {}
+        let leads = MAX_ATTEMPTS as u8 + 1;
+        for n in 10..10 + leads {
+            db.add_referral(&gardeners, &node(n), &node(9), now)
+                .unwrap();
+        }
+        round().await;
+        assert_eq!(asked(), [1, 1]);
+        let due = db.rechecks(&gardeners).unwrap();
+        assert_eq!((due.len(), due[0].1), (1, 1), "it counted");
+        let waiting = db.potential_due(&gardeners, now_ms()).unwrap();
+        assert_eq!(waiting.len(), leads as usize, "none was tried");
+        let n = kim.community_diag();
+        assert_eq!((n.not_carrying.rechecks, n.not_carrying.leads), (1, 1));
+        assert_eq!(n.tries.none_left, 1, "said once a round");
     }
 
     /// A second `deliver` from one endpoint while its first is answered is

@@ -60,7 +60,7 @@ impl Db {
         let ready_since = now - RETRY_AFTER_MS;
         let ready: i64 = conn.query_row(
             "SELECT COUNT(*) FROM community_peers
-             WHERE community = ?1 AND kind = 'reachable'
+             WHERE community = ?1 AND kind = 'reachable' AND recheck_ms IS NULL
                AND (failed_ms IS NULL OR failed_ms <= ?2)",
             params![c, ready_since],
             |r| r.get(0),
@@ -68,7 +68,7 @@ impl Db {
         let mut stmt = conn.prepare_cached(
             "WITH ready AS (
                  SELECT peer FROM community_peers
-                 WHERE community = ?1 AND kind = 'reachable'
+                 WHERE community = ?1 AND kind = 'reachable' AND recheck_ms IS NULL
                    AND (failed_ms IS NULL OR failed_ms <= ?2)),
              lacked AS (
                  SELECT m.blob, MAX(m.size) AS size, MIN(l.published_ms) AS posted
