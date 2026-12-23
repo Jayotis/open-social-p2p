@@ -529,12 +529,12 @@ The maintainer approved this division on 2026-12-22. The **prototype** is P12 bu
 
 ### Order of work (2026-12-22)
 
-Row 1 is accepted and merged ([the acceptance](#accepted-2026-12-22)). No other code is authorized yet. When it is:
+Rows 1 and 2 are accepted and merged ([row 1's acceptance](#accepted-2026-12-22)). No other code or simulation is authorized yet. When it is:
 
 | | What | Merges |
 | --- | --- | --- |
 | **1** | **Not carrying** (part 2), with its node tests. Built in [#603](https://github.com/Jayotis/open-social-p2p/pull/603), with item 8 in it as commits of its own | On its node tests, by the maintainer's decision of 2026-12-22, once they show every case listed below. That decision was made before item 8 was written; the acceptance of the same day covers item 8 and what the reviews added |
-| **2** | **Subscribing through several contacts** (part 3): the code and the sheet's field, the check apart from the pull round with its time bounds, and its messages. **Built on 2026-12-22,** [at the node](#part-3-built-at-the-node-2026-12-22) and [in the app](#part-3-built-in-the-app-2026-12-22) | For the maintainer to say. It is a correction that changes no distribution, shown whole by node tests and by the app's own tests of the sheet |
+| **2** | **Subscribing through several contacts** (part 3): the code and the sheet's field, the check apart from the pull round with its time bounds, and its messages. **Built on 2026-12-22,** [at the node](#part-3-built-at-the-node-2026-12-22) and [in the app](#part-3-built-in-the-app-2026-12-22) | Accepted as implemented by the maintainer on 2026-12-23 and merged in [#605](https://github.com/Jayotis/open-social-p2p/pull/605), on its node and app tests. No measured simulation is required for it: it changes no distribution. Two things are [recorded for later verification](../43-p12-community-distribution-as-built.md#how-a-subscription-is-checked) |
 | **3** | **Lasting contacts, short of leads, partners as anchors, and the owner's notice** (parts 4 and 5) | Not before the small world below has run |
 | **4** | **The amendment of 2026-12-21, parts 1 and 2,** with corrections A, B, C, E and F, as its own order of work says. Correction B reads the contacts that step 3 keeps | Not before its comparison |
 | **5** | The harness's additions, and the runs, each on the maintainer's separate authorization | – |
