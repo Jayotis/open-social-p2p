@@ -140,7 +140,6 @@ Kim pastes a community's code, which names up to 8 nodes. Her node has nothing o
 - A subscribe request that names a contact which refuses used to fail with an error. It now answers with the subscription being checked. A program that read the error as "not subscribed" has to read `check`.
 - **To verify later: an older app has no cancel of its own** (recorded 2026-12-23). An app from before #605 shows Checking, and the only way out it offers is *Unsubscribe*. It reads her subscription again, and then asks her to confirm. If a node serves the founding record while she reads that question, she's subscribed, and her *Unsubscribe* then ends an active subscription. If she was a member before, that signs a public withdrawal the question may not have mentioned. The node can't tell such a request from one meant to leave. An up-to-date app sends the cancel, which can't do this.
 - **What she sees of the contacts once she's subscribed.** The app asks the node how the check ended (`CommunityCheck`) and shows which node sent the community and what each other did, on the sheet and on the subscription's page, for the 10 minutes the node remembers it. If the node was started again meanwhile, or is from before checks were told of, the app says only that she's subscribed. Until 2026-12-23 it dropped the contacts once she was subscribed.
-- "Short of leads", anchors and the notices of the amendment's parts 4 and 5 are built at the node ([below](#a-node-short-of-leads)), and not yet shown in the app.
 - In the simulator's worlds, which pace the pull rounds themselves, the checks are still made by the node's own scheduler.
 
 **Tests.**
@@ -174,7 +173,7 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 ### A node short of leads
 
-Built at the node on 2026-12-23 from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#part-4-leads-that-dont-come-from-peers), parts 4 and 5, with [the choices made in building it](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-at-the-node-2026-12-23) and [the maintainer's decisions on the first build](decisions/0047-community-subscriptions-and-hosting.md#the-maintainers-decisions-on-the-first-build-2026-12-23). The app doesn't show the notices or the contacts yet.
+Built on 2026-12-23 from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#part-4-leads-that-dont-come-from-peers), parts 4 and 5: at the node, on the command line and in the app. That record has [the choices made at the node](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-at-the-node-2026-12-23), [the maintainer's decisions on the first build](decisions/0047-community-subscriptions-and-hosting.md#the-maintainers-decisions-on-the-first-build-2026-12-23) and [the app's side](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-in-the-app-2026-12-23).
 
 Kim's node learns of new nodes from its peers: a referral, or a peer that took its introduction. If its peers name nobody, or it has none, it had no other way to find one. Now it has two things of its own to fall back on, called **anchors** here.
 
@@ -207,27 +206,55 @@ The bounds are the ones these asks already had: an hour apart, at most 7 unsucce
 
 **An anchor is only ever tried.** It holds no place among the peers and gets no credit for being one. The try credits nothing: it asks for a record the node holds. Nothing new is sent between nodes, and no node learns that it is someone's anchor. Once an anchor is a peer, what it serves that Kim's node lacked is credited as any peer's work.
 
-**What Kim is told.** Her node turns to its anchors with fewer than 4 usable peers. She is told only when it has none, or 1. Her subscription's status then gains one of two conditions, with what her node saw (`short_of_nodes`: whether it pulls from 1 node or none, for how long, how many it tried):
-- `no_node_to_pull_from`: "Not receiving this community. Your node has no node to pull it from. The 5 it tried didn't answer, or aren't serving it. Add a contact."
-- `one_node_to_pull_from`: "Receiving this community from 1 node only. Your node has found no other for 2 hours. Add a contact."
+**What Kim is told.** Her node turns to its anchors with fewer than 4 usable peers. She is told only when it has none, or 1. Her subscription's status then carries `short_of_nodes`: whether it pulls from 1 node or none, for how long, and how many it tried. The app and the command line make a notice of it.
+
+| | What it says | In the app |
+| --- | --- | --- |
+| **No node** | "Not receiving this community. Your node has no node to pull it from. The 5 it tried didn't answer, or aren't serving it." And to add a contact | A warning, with *Add a contact* right under it |
+| **1 node** | "Receiving this community from 1 node only. Your node has found no other for 2 hours." And that it goes on looking | Something to know. It says that she needn't do anything |
 
 When it shows:
 - **After the node's first tries.** A round has found it short with nothing to take: the anchors of its turn are tried and didn't help, or it had none. That is minutes with no node, and just after the 2 hours with 1: within 3 hours either way.
 - **With 1 node, once it has had 1 or none for 2 hours.** With none, at once.
-- **Not with 2 or 3.** The node goes on with its turns and says nothing.
+- **Not with 2 or 3.** The notice goes in the round that brings the second node. The node goes on with its turns until it has 4, and says nothing of it.
 - **Steadily.** Once shown it follows the number of nodes, and a lead waiting for its try doesn't take it away. It starts afresh when the node has had 4 again.
-- **Not on the node that founded a community nobody else carries.**
+- **Not on the node that founded a community nobody else carries.** When the first other node turns up, its owner is told nothing until her node has tried it.
 
-It names no node, and says nothing about why no other node was named: a contact with no peers and one that chooses to name nobody give the same words. Her contacts are listed with the subscription, and she can take one off (`osp community contact <community> <node> --remove`).
+**What can hold the first notice back.** Nothing is said while a node it knows of waits for its first try, which is usually the next round's. Two things can make that wait longer:
+- **The contact is busy, and Kim's node asks it for another community too.** A busy answer keeps her node from asking that contact for anything for 3 to 30 minutes, and this community's first try waits its turn.
+- **Her node has spent its tries for the day,** the 8 kept for first tries among them. The try waits for the next UTC day.
+
+**What it doesn't say.** It names no node, and nothing about why no other node was named: a contact with no peers and one that chooses to name nobody give the same words. The number tried counts the nodes on the list that don't answer or don't carry the community, the anchors taken while short, and any node that answered in the last 30 days that it doesn't carry it.
+
+**Her contacts** are on the subscription's page in the app, and in `osp community list`. She adds one by its code, and can take one off (`osp community contact <community> <node> --remove`). One that the community comes from stays in use. A ninth is tried and not kept, and she's told so.
+
+**A field of its own, and not one of the named conditions.** An app that meets a condition it doesn't know can't read the list of subscriptions at all. It would say that it can't reach the node, and *Pause* and *Unsubscribe* would be off for as long as the notice stood. It passes over a field it doesn't know. So an app from before this shows no notice, and works as it did. A condition added later would still do that to an older app, as `no_node_to_ask` does to one from before [#605](https://github.com/Jayotis/open-social-p2p/pull/605).
 
 **What the tests showed.**
+- **An owner with no way in is told within 3 hours,** at a built node's pace: rounds 3 minutes apart, and a restart after an hour.
+  - With no node, after 3 minutes: her one contact is gone, or doesn't carry the community, or is always busy; or she gave none, and the node hers worked with is gone.
+  - With 1 node, after 2 hours or a round more: a contact that names nobody; a way back through one node, with two former ones gone; four nodes, three of which went; and a pair, where both owners are told.
+- **The notice goes at 2 nodes, and the search goes on until 4.** Kim's node has one node, and five contacts that are gone. They come back one at a time, each once her node has taken a turn. The notice goes in the round that brings the second. With 2, and with 3, her node takes its next turn all the same. With 4 it takes none in three days, though it has two contacts left to try.
 - **A member back after 15 days through a node that names nobody** has 3 peers other than that contact within a day: after 2 hours her node takes 2 nodes it worked with before she left, and 2 more at its next turn.
 - **A node whose peers all go silent** tells its owner within a few rounds, and the notice stays while they're silent.
-- **Two nodes that know only each other** recover through one contact, with nothing published. The contact comes back after 15 days and nobody tells them. Over 40 runs, the node that holds the contact tried it 6 to 24 hours later, by its own schedule, and had 3 other peers 3 hours after that. The other had its 3 within 9 to 27 hours of that try: it asks its one peer for referrals once a day. Counted from the contact's return that was 27 hours in 33 runs and 51 in 7.
+- **Two nodes that know only each other** recover through one contact, with nothing published ([below](#a-pair-that-knows-only-each-other-an-accepted-limitation)).
 - **A former subscriber who names no node** is active at once and short in its first round: it tries the nodes it worked with before. Until this, the community stayed unavailable to it.
 - **A community of fewer than 5 nodes** leaves each of its nodes short for good. Nothing more is sent for it: its turns find no anchor to take, and in a community of three with nothing published each node asks each peer for referrals once a day, as before. With 3 or 4 nodes no owner is told anything. With 2, each is told the community comes from 1 node, for as long as it has 2.
 - **A second contact in a community where nothing is published** brings 3 peers other than the first contact after 4 hours, with rounds an hour apart. Before the repeated ask it took 27.
 - **A new subscriber of a community that holds only its founding record** pulls from its contact alone until the next day's check, and is told so from its third hour. With any record to pull, it introduces itself in its first round.
+
+#### A pair that knows only each other: an accepted limitation
+
+**Accepted by the maintainer on 2026-12-23 as a limitation of the prototype.** No further asks are added for it.
+
+Kim's node and Lee's know only each other. Bob's node, which has peers of its own, is Lee's contact, and has been silent for 15 days. It comes back, nobody tells them, and nothing is published. How long until each has 3 other peers, over 40 runs:
+
+| Counted from | Lee's node | Kim's node |
+| --- | --- | --- |
+| **The round in which Lee's node reaches Bob's** | 3 hours, in every run | 9 to 27 hours |
+| **Bob's return** | 9 to 27 hours: 6 to 24 until its own schedule tries him, then 3 | **27 hours in 33 runs, 51 in 7** |
+
+So counted from the contact being reached, both recover within two days. Counted from a return nobody announced, Kim's node can take 3 hours longer than that. It asks Lee's node for referrals once a day, and in those 7 runs it had asked just before Lee's node had names to give. It sees no sign that Lee's list has changed. Asking more often would go on for good in a pair, for nothing. (The test's rounds are an hour apart, and a built node's 3 minutes, so a few of these hours are the test's.)
 
 ### A peer that no longer carries the community
 
@@ -635,7 +662,7 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - **The third case** is the node back from 30 days away, which stays in [the resilience record](testing/resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part).
 - **A member who leaves is still asked for 14 days,** as [noted on 2026-12-20](testing/p12-standing.md#batch-1-results-2026-12-20) and left for the backlog. The review counted it again and proposes its rule with the rest.
 - **The design** for all of it is [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask): a subscription checked through several contacts, contacts that last, a node short of leads trying them and its partners of before, the owner told when nothing can be done, and a peer that no longer carries the community left alone. The maintainer accepted it on 2026-12-22. Only the last of these is built; the rest isn't in force.
-- **Built since:** the check through several contacts ([how a subscription is checked](#how-a-subscription-is-checked), 2026-12-22), and at the node the contacts that last, the tries of them and of the nodes worked with, and the owner's notice ([a node short of leads](#a-node-short-of-leads), 2026-12-23). The second case is shown closed by a node test, with a member back after 15 days. The third is shown for a node whose clock moves 30 days on: it tries a contact in its first round. The scenario that judges that return stays the resilience record's.
+- **Built since:** the check through several contacts ([how a subscription is checked](#how-a-subscription-is-checked), 2026-12-22), and the contacts that last, the tries of them and of the nodes worked with, and the owner's notice ([a node short of leads](#a-node-short-of-leads), 2026-12-23). The second case is shown closed by a node test, with a member back after 15 days. The third is shown for a node whose clock moves 30 days on: it tries a contact in its first round. The scenario that judges that return stays the resilience record's.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
