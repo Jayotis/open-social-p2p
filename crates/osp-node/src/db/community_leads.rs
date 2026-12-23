@@ -614,8 +614,8 @@ fn free(tx: &rusqlite::Connection, community: &str, peer: &str, now: i64) -> Res
 ///
 /// Only the node's own choice of anchors is held back (`free`). A referral
 /// that names the node, its introduction, and the owner adding it as a
-/// contact are taken as they were, and the last two of these end the 30
-/// days (`carries_again`).
+/// contact are taken as they were. The last of these ends the 30 days, and
+/// so does its serving the founding record (`carries_again`).
 pub(super) fn seen_not_carrying(
     tx: &Transaction,
     community: &str,
