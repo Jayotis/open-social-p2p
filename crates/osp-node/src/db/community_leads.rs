@@ -39,9 +39,25 @@
 //! peers until it has served, as any lead, and is named to nobody. Nothing
 //! here credits anything. A partner whose 3 tries fail isn't taken again
 //! for 30 days, as any lead. A contact is taken again when its turn comes.
-//! A node seen not to carry the community, by its answer to a try or as a
-//! peer left alone after its rechecks, isn't taken for 30 days, a contact
-//! no more than a node worked with: a node that has left is left alone.
+//!
+//! **A node that answered that it doesn't carry the community** isn't
+//! taken as an anchor for 30 days, a contact no more than a node worked
+//! with: a node that has left is left alone. That is its answer to a try,
+//! ended without the founding record, or the last of the three rechecks of
+//! a peer (part 2). Silence never counts. The 30 days hold back this
+//! node's own choice of anchors and nothing else: the rechecks come
+//! before them, a referral that names the node or its own introduction is
+//! taken as any other, and its owner adding it as a contact has it tried
+//! in the next round. They end when the owner adds it, or when it serves
+//! the founding record (`carries_again`).
+//!
+//! **What the owner is told** (part 5, as decided 2026-12-23). The node
+//! turns to its anchors with fewer than 4 usable peers. Its owner is told
+//! only when it has none, or 1 for 2 hours, and only once a round has
+//! found it short with nothing to take: its first tries are made and
+//! didn't help, or it had none to make. From then on the notice follows
+//! the number of nodes it can pull from, whether or not a lead is being
+//! tried at the moment, until it has had 4 again.
 //!
 //! What a node holds of this is in the database, so a restart neither
 //! forgets the 2 hours nor starts the waits over. It goes with the
@@ -93,9 +109,14 @@ pub(crate) const WAITS_START_OVER_AFTER_MS: i64 = DAY_MS;
 /// How long a taken anchor is remembered, for the owner's count and the
 /// order of turns.
 const TAKEN_KEPT_FOR_MS: i64 = EXCLUDED_FOR_MS;
-/// How long a node seen not to carry the community isn't taken as an
-/// anchor.
+/// How long a node that answered that it doesn't carry the community
+/// isn't taken as an anchor.
 pub(crate) const LEFT_ALONE_FOR_MS: i64 = EXCLUDED_FOR_MS;
+/// Usable peers at or under which the owner is told.
+pub(crate) const TOLD_AT_PEERS: i64 = 1;
+/// How long a node has had 1 usable peer before its owner is told. With
+/// none she's told at once.
+pub(crate) const TOLD_AFTER_MS: i64 = SHORT_AFTER_MS;
 
 /// What a node holds for reaching a community, at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,14 +128,35 @@ pub(crate) struct Leads {
     /// Since when it has had fewer than `ENOUGH_PEERS` usable peers, as
     /// its rounds saw it.
     pub few_since_ms: Option<i64>,
+    /// Since when it has had `TOLD_AT_PEERS` usable peers or fewer.
+    pub one_since_ms: Option<i64>,
     /// Turns it has taken since its waits last started over.
     pub turns: i64,
     /// Nodes it tried and can't pull from now: peers on its list, and the
     /// anchors it took while short.
     pub tried: i64,
-    /// Anchors it may take and hasn't yet, since its waits last started
-    /// over: its owner is told nothing while one is still to try.
-    pub to_try: i64,
+    /// A round found it short with nothing to take, since it last had its
+    /// peers: its owner may be told (`Leads::told`).
+    pub tries_made: bool,
+    /// It knows of another node for the community: a contact, a node on
+    /// its list of peers or tried lately, or one it worked with. A node
+    /// that founded a community nobody has subscribed to yet knows none.
+    pub knows_a_node: bool,
+}
+
+impl Leads {
+    /// Whether the owner is told at `now` (part 5): the node's tries have
+    /// left it short, and it has no usable peer, or has had 1 for 2 hours.
+    pub(crate) fn told(&self, now: i64) -> bool {
+        self.tries_made
+            && match self.usable {
+                0 => true,
+                n if n <= TOLD_AT_PEERS => self
+                    .one_since_ms
+                    .is_some_and(|since| now - since >= TOLD_AFTER_MS),
+                _ => false,
+            }
+    }
 }
 
 /// The anchors one turn took as leads.
@@ -143,11 +185,16 @@ pub(crate) enum LeadsRound {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct State {
     few_since: Option<i64>,
+    /// Since when it has had at most 1 usable peer.
+    one_since: Option<i64>,
     /// Since when it hasn't been short, as its rounds saw it.
     well_since: Option<i64>,
     turns: i64,
     /// When its next turn may be taken: none before the first.
     next: Option<i64>,
+    /// A round found it short with nothing to take, since it last had 4
+    /// usable peers.
+    told: bool,
 }
 
 impl Db {
@@ -194,6 +241,24 @@ impl Db {
         Ok(removed)
     }
 
+    /// Whether `identity` signed `community`'s founding record: this node
+    /// founded it, if that's its own.
+    pub(crate) fn founded_by(
+        &self,
+        community: &CommunityId,
+        identity: &iroh::PublicKey,
+    ) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM community_founding WHERE community = ?1 AND actor = ?2",
+                params![community.to_string(), identity.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// What this node holds for reaching `community` at `now`, as its
     /// owner is told (part 5). Nothing is changed: a round keeps the times.
     pub(crate) fn leads(&self, community: &CommunityId, now: i64) -> Result<Leads> {
@@ -203,6 +268,7 @@ impl Db {
         let state = state(&conn, &c)?;
         // Before its first round a node with fewer has had them since now.
         let few_since_ms = (usable < ENOUGH_PEERS).then(|| state.few_since.unwrap_or(now));
+        let one_since_ms = (usable <= TOLD_AT_PEERS).then(|| state.one_since.unwrap_or(now));
         let on_list: i64 = conn.query_row(
             "SELECT COUNT(*) FROM (
                  SELECT peer FROM community_peers
@@ -213,28 +279,24 @@ impl Db {
             params![c],
             |r| r.get(0),
         )?;
-        let mut to_try = 0;
-        let mut anchors: Vec<String> = conn
-            .prepare_cached("SELECT peer FROM community_contacts WHERE community = ?1")?
-            .query_map(params![c], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for peer in partners::worked_with(&conn, &community.swarm_key(), now)? {
-            if !anchors.contains(&peer) {
-                anchors.push(peer);
-            }
-        }
-        for peer in &anchors {
-            if taken_ms(&conn, &c, peer)? == 0 && free(&conn, &c, peer, now)? {
-                to_try += 1;
-            }
-        }
+        let active = subscribed(&conn, &c, true)?;
+        let listed: i64 = conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM community_contacts WHERE community = ?1)
+                  + (SELECT COUNT(*) FROM community_peers WHERE community = ?1)",
+            params![c],
+            |r| r.get(0),
+        )?;
+        let knows_a_node = listed + on_list > 0
+            || !partners::worked_with(&conn, &community.swarm_key(), now)?.is_empty();
         Ok(Leads {
-            to_try,
             usable,
-            short: subscribed(&conn, &c, true)? && is_short(usable, fresh, few_since_ms, now),
+            short: active && is_short(usable, fresh, few_since_ms, now),
             few_since_ms,
+            one_since_ms,
             turns: state.turns,
             tried: (on_list - usable).max(0),
+            tries_made: active && state.told,
+            knows_a_node,
         })
     }
 
@@ -259,6 +321,9 @@ impl Db {
         let was = state(&tx, &c)?;
         let mut s = was;
         s.few_since = (usable < ENOUGH_PEERS).then(|| was.few_since.unwrap_or(now));
+        s.one_since = (usable <= TOLD_AT_PEERS).then(|| was.one_since.unwrap_or(now));
+        // With its 4 peers again, what its tries came to is over.
+        s.told &= s.few_since.is_some();
         let round = if !is_short(usable, fresh, s.few_since, now) {
             let since = *s.well_since.get_or_insert(now);
             if now - since >= WAITS_START_OVER_AFTER_MS {
@@ -284,10 +349,15 @@ impl Db {
                 params![c, today],
                 |r| r.get(0),
             )?;
+            // Short, and this round takes nothing: the leads it had are
+            // tried, and so are the anchors of its last turn. Its owner
+            // may be told.
             if s.next.is_some_and(|at| now < at) {
+                s.told = true;
                 LeadsRound::Waiting
             } else if taken_today >= ANCHORS_A_DAY {
                 s.next = Some(today + DAY_MS);
+                s.told = true;
                 LeadsRound::DaySpent
             } else {
                 let most = (ANCHORS_A_DAY - taken_today).min(ANCHORS_A_TURN);
@@ -296,18 +366,29 @@ impl Db {
                 let varied = (wait as f64 * vary.clamp(-WAIT_VARIES_BY, WAIT_VARIES_BY)) as i64;
                 s.turns += 1;
                 s.next = Some(now + wait + varied);
+                // It had none to take: told at once.
+                s.told |= turn.contacts.is_empty() && turn.partners.is_empty();
                 LeadsRound::Took(turn)
             }
         };
         if s != was {
             tx.execute(
                 "INSERT INTO community_leads
-                     (community, few_since_ms, well_since_ms, turns, next_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                     (community, few_since_ms, one_since_ms, well_since_ms, turns, next_ms, told)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (community) DO UPDATE SET few_since_ms = excluded.few_since_ms,
+                     one_since_ms = excluded.one_since_ms,
                      well_since_ms = excluded.well_since_ms, turns = excluded.turns,
-                     next_ms = excluded.next_ms",
-                params![c, s.few_since, s.well_since, s.turns, s.next],
+                     next_ms = excluded.next_ms, told = excluded.told",
+                params![
+                    c,
+                    s.few_since,
+                    s.one_since,
+                    s.well_since,
+                    s.turns,
+                    s.next,
+                    s.told
+                ],
             )?;
         }
         tx.commit()?;
@@ -393,6 +474,7 @@ pub(super) fn back_from_pause(
 ) -> Result<()> {
     tx.execute(
         "UPDATE community_leads SET few_since_ms = MIN(few_since_ms + ?2, ?3),
+             one_since_ms = MIN(one_since_ms + ?2, ?3),
              well_since_ms = MIN(well_since_ms + ?2, ?3), next_ms = next_ms + ?2
          WHERE community = ?1",
         params![community, away, now],
@@ -426,18 +508,33 @@ fn counts(conn: &rusqlite::Connection, community: &str) -> Result<(i64, i64)> {
     )?)
 }
 
+/// Whether the node is short of leads for `community` at `now`, by what
+/// its last round noted: for an ask that only a node short of leads makes
+/// (`Db::take_referral_turn`).
+pub(super) fn short_now(conn: &rusqlite::Connection, community: &str, now: i64) -> Result<bool> {
+    if !subscribed(conn, community, true)? {
+        return Ok(false);
+    }
+    let (usable, fresh) = counts(conn, community)?;
+    let few_since = (usable < ENOUGH_PEERS).then(|| state(conn, community).map(|s| s.few_since));
+    let few_since = few_since.transpose()?.map(|since| since.unwrap_or(now));
+    Ok(is_short(usable, fresh, few_since, now))
+}
+
 fn state(conn: &rusqlite::Connection, community: &str) -> Result<State> {
     Ok(conn
         .query_row(
-            "SELECT few_since_ms, well_since_ms, turns, next_ms FROM community_leads
-             WHERE community = ?1",
+            "SELECT few_since_ms, one_since_ms, well_since_ms, turns, next_ms, told
+             FROM community_leads WHERE community = ?1",
             params![community],
             |r| {
                 Ok(State {
                     few_since: r.get(0)?,
-                    well_since: r.get(1)?,
-                    turns: r.get(2)?,
-                    next: r.get(3)?,
+                    one_since: r.get(1)?,
+                    well_since: r.get(2)?,
+                    turns: r.get(3)?,
+                    next: r.get(4)?,
+                    told: r.get(5)?,
                 })
             },
         )
@@ -447,7 +544,7 @@ fn state(conn: &rusqlite::Connection, community: &str) -> Result<State> {
 
 /// Whether `peer` may be taken as an anchor of `community` at `now`: it
 /// isn't on the list of peers, as a peer or a lead, isn't put off, and
-/// wasn't seen not to carry the community in the last 30 days.
+/// didn't answer in the last 30 days that it doesn't carry the community.
 fn free(tx: &rusqlite::Connection, community: &str, peer: &str, now: i64) -> Result<bool> {
     if kind_of(tx, community, peer)?.is_some() {
         return Ok(false);
@@ -473,14 +570,19 @@ fn free(tx: &rusqlite::Connection, community: &str, peer: &str, now: i64) -> Res
     Ok(until.is_none_or(|until| until <= now))
 }
 
-/// `peer` was seen not to carry `community` at `now`: its answer to a try
-/// ended without the founding record, or it's a peer left alone after its
-/// rechecks (`note_not_carrying`). For 30 days it isn't taken as an anchor,
-/// a contact no more than a node worked with: a node that has left is left
-/// alone (ADR 0047, amended 2026-12-22, part 2). Without this a node short
-/// of leads would ask a contact that left once a day for as long as it's
-/// short, which in a community of fewer than 5 nodes is always. If it
-/// carries the community again and introduces itself, it's a peer as any.
+/// `peer` answered at `now` that it doesn't carry `community`: its answer
+/// to a try ended without the founding record, or it's a peer left alone
+/// after its rechecks (`note_not_carrying`). For 30 days it isn't taken as
+/// an anchor, a contact no more than a node worked with: a node that has
+/// left is left alone (ADR 0047, amended 2026-12-22, part 2). Without this
+/// a node short of leads would ask a contact that left once a day for as
+/// long as it's short, which in a community of fewer than 5 nodes is
+/// always.
+///
+/// Only the node's own choice of anchors is held back (`free`). A referral
+/// that names the node, its introduction, and the owner adding it as a
+/// contact are taken as they were, and the last two of these end the 30
+/// days (`carries_again`).
 pub(super) fn seen_not_carrying(
     tx: &Transaction,
     community: &str,
@@ -491,6 +593,19 @@ pub(super) fn seen_not_carrying(
         "INSERT INTO community_anchors (community, peer, left_ms) VALUES (?1, ?2, ?3)
          ON CONFLICT (community, peer) DO UPDATE SET left_ms = excluded.left_ms",
         params![community, peer, now],
+    )?;
+    Ok(())
+}
+
+/// `peer`'s answer that it doesn't carry `community` no longer holds it
+/// back as an anchor: the owner added it as a contact, which is hers to
+/// decide whatever this node made of it, or it has served the founding
+/// record, so it carries the community again.
+pub(super) fn carries_again(tx: &Transaction, community: &str, peer: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE community_anchors SET left_ms = NULL
+         WHERE community = ?1 AND peer = ?2 AND left_ms IS NOT NULL",
+        params![community, peer],
     )?;
     Ok(())
 }
@@ -602,7 +717,9 @@ mod tests {
 
     use super::*;
     use crate::db::{
-        community_peers::{MAX_REACHABLE, REACHABLE_FOR_MS, Referral, Sign, TriesOut},
+        community_peers::{
+            MAX_REACHABLE, REACHABLE_FOR_MS, RECHECK_AFTER_MS, Referral, Sign, TriesOut,
+        },
         partners::Way,
     };
 
@@ -1224,7 +1341,6 @@ mod tests {
             );
         }
         assert_eq!(db.contacts(&gardeners).unwrap(), vec![contact]);
-        assert_eq!(db.leads(&gardeners, at).unwrap().to_try, 0);
         // 30 days after its last try, the partner is taken again: its
         // work, 32 days old, is still on record. The contact isn't yet.
         at = T0 + 2 * DAY_MS + EXCLUDED_FOR_MS + 1;
@@ -1241,6 +1357,266 @@ mod tests {
         db.note_served(&gardeners, &contact, at).unwrap();
         assert_eq!(db.reachable_peers(&gardeners).unwrap(), vec![contact]);
         assert_eq!(db.leads(&gardeners, at).unwrap().usable, 1);
+    }
+
+    /// The owner is told when her node has no node to pull the community
+    /// from, or has had 1 for 2 hours, and only once its first tries have
+    /// left it short: within 3 hours, though it has anchors left to take.
+    /// With 2 or 3 nodes it goes on trying and she's told nothing. Once
+    /// she's told, a lead being tried doesn't take the notice away.
+    #[test]
+    fn the_owner_is_told_with_no_node_or_one_once_the_first_tries_failed() {
+        const ROUND: i64 = 3 * 60 * 1000;
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let alice = node(1);
+        peer(&db, &gardeners, &alice, T0);
+        // Five contacts that never answered, each off the list of peers
+        // after its 3 tries.
+        let contacts: Vec<EndpointId> = (11..=15).map(node).collect();
+        for (i, contact) in contacts.iter().enumerate() {
+            db.add_contact(&gardeners, contact, T0 - 9 * DAY_MS + i as i64)
+                .unwrap();
+            for day in 0..3 {
+                failed_try(&db, &gardeners, contact, T0 - 9 * DAY_MS + day * DAY_MS);
+            }
+        }
+        let told = |at: i64| db.leads(&gardeners, at).unwrap().told(at);
+
+        // One node for 2 hours, a round every 3 minutes: not short, and
+        // nothing told.
+        let mut at = T0;
+        while at < T0 + SHORT_AFTER_MS {
+            assert_eq!(
+                db.leads_round(&gardeners, at, 0.0).unwrap(),
+                LeadsRound::NotShort
+            );
+            assert!(!told(at));
+            at += ROUND;
+        }
+        // Short: the first two contacts are taken. Nothing is told while
+        // one of them still waits for its try.
+        let turn = took(db.leads_round(&gardeners, at, 0.0).unwrap());
+        assert_eq!(turn.contacts, contacts[..2]);
+        assert!(!told(at));
+        failed_try(&db, &gardeners, &contacts[0], at);
+        at += ROUND;
+        assert_eq!(
+            db.leads_round(&gardeners, at, 0.0).unwrap(),
+            LeadsRound::NotShort
+        );
+        assert!(!told(at));
+        failed_try(&db, &gardeners, &contacts[1], at);
+        // Both tried, and neither answered. The next round finds the node
+        // short with nothing to take, and its owner is told: 6 minutes
+        // after the 2 hours, with three contacts it hasn't taken yet.
+        at += ROUND;
+        assert_eq!(
+            db.leads_round(&gardeners, at, 0.0).unwrap(),
+            LeadsRound::Waiting
+        );
+        assert!(told(at));
+        assert!(at - T0 < 3 * HOUR_MS);
+        let leads = db.leads(&gardeners, at).unwrap();
+        assert_eq!((leads.usable, leads.tried), (1, 2));
+        assert_eq!(leads.one_since_ms, Some(T0));
+
+        // The next turn, 2 hours after the first, takes two more. While
+        // they wait the node isn't short, and she's still told: it still
+        // has 1 node.
+        at = T0 + 2 * SHORT_AFTER_MS;
+        let turn = took(db.leads_round(&gardeners, at, 0.0).unwrap());
+        assert_eq!(turn.contacts, contacts[2..4]);
+        assert!(!db.leads(&gardeners, at).unwrap().short);
+        assert!(told(at));
+        fail_fresh(&db, &gardeners, at);
+
+        // A second node serves. With 2 the node is still short of leads
+        // and goes on with its turns, and its owner is told nothing.
+        let bob = node(2);
+        at += 2 * ROUND;
+        peer(&db, &gardeners, &bob, at);
+        assert_eq!(
+            db.leads_round(&gardeners, at, 0.0).unwrap(),
+            LeadsRound::Waiting
+        );
+        let leads = db.leads(&gardeners, at).unwrap();
+        assert!(leads.short && leads.usable == 2 && !leads.told(at));
+        // Bob's node stops answering: 1 node again, from now. She's told
+        // once that has lasted 2 hours, and how long it has.
+        at = T0 + 5 * HOUR_MS;
+        db.note_unanswered(&gardeners, &bob, at).unwrap();
+        db.leads_round(&gardeners, at, 0.0).unwrap();
+        assert!(!told(at) && !told(at + TOLD_AFTER_MS - 1));
+        assert!(told(at + TOLD_AFTER_MS));
+        assert_eq!(db.leads(&gardeners, at).unwrap().one_since_ms, Some(at));
+        // It answers a pull: nothing to tell.
+        at += TOLD_AFTER_MS;
+        db.note_answered(&gardeners, &bob).unwrap();
+        assert!(!told(at));
+
+        // Four nodes: it isn't short, and what its tries came to is over.
+        for n in [3, 4] {
+            peer(&db, &gardeners, &node(n), at);
+        }
+        assert_eq!(
+            db.leads_round(&gardeners, at, 0.0).unwrap(),
+            LeadsRound::NotShort
+        );
+        assert!(!db.leads(&gardeners, at).unwrap().tries_made);
+        // All four stop answering. Short at once, and its next turn isn't
+        // due: the round takes nothing, and she's told in that round.
+        at += 10 * ROUND;
+        for n in 1..=4 {
+            db.note_unanswered(&gardeners, &node(n), at).unwrap();
+        }
+        assert!(!told(at), "no round has seen it yet");
+        assert_eq!(
+            db.leads_round(&gardeners, at, 0.0).unwrap(),
+            LeadsRound::Waiting
+        );
+        assert!(told(at));
+        assert_eq!(db.leads(&gardeners, at).unwrap().usable, 0);
+
+        // A node that never had a peer: two contacts, tried when given.
+        // Nothing is told while they wait. Both fail, the next round has
+        // nothing to take, and she's told within minutes.
+        let birds = subscribed(&db, 2);
+        for contact in &contacts[..2] {
+            db.add_contact(&birds, contact, T0).unwrap();
+        }
+        assert_eq!(
+            db.leads_round(&birds, T0, 0.0).unwrap(),
+            LeadsRound::NotShort
+        );
+        assert!(!db.leads(&birds, T0).unwrap().told(T0));
+        fail_fresh(&db, &birds, T0);
+        let at = T0 + 2 * ROUND;
+        assert_eq!(
+            took(db.leads_round(&birds, at, 0.0).unwrap()),
+            Turn::default()
+        );
+        let leads = db.leads(&birds, at).unwrap();
+        assert!(leads.told(at));
+        assert_eq!((leads.usable, leads.tried), (0, 2));
+        assert!(leads.knows_a_node);
+        // A node with no contact, no peer and nobody it worked with knows
+        // of no other node: what its owner is told then depends on whether
+        // it founded the community (`Core::short_of_nodes`).
+        let frogs = subscribed(&db, 3);
+        took(db.leads_round(&frogs, at, 0.0).unwrap());
+        let leads = db.leads(&frogs, at).unwrap();
+        assert!(leads.told(at) && !leads.knows_a_node);
+        db.credit_partner(&frogs, &alice, &alice, Way::ServedMe, 1_000, at)
+            .unwrap();
+        assert!(db.leads(&frogs, at).unwrap().knows_a_node);
+        // Not of a subscription that is paused.
+        let (active, off) = (SubscriptionState::Active, SubscriptionState::Paused);
+        db.move_subscription(&birds, active, off, at).unwrap();
+        assert!(!db.leads(&birds, at).unwrap().told(at));
+    }
+
+    /// The 30 days after a node answered that it doesn't carry the
+    /// community hold back this node's own choice of anchors, and nothing
+    /// else. A peer goes through part 2's three rechecks first. A referral
+    /// that names the node, and its own introduction, are taken as any
+    /// other. The owner adding it as a contact has it tried in the next
+    /// round. Serving the founding record, or the owner's choice, ends
+    /// the 30 days.
+    #[test]
+    fn the_30_days_hold_back_only_the_nodes_own_choice_of_anchors() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let (contact, partner, gone) = (node(1), node(2), node(3));
+        let held_back = || -> i64 {
+            db.conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM community_anchors WHERE left_ms IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        // A peer it worked with unsubscribes. Its first answer without
+        // the founding record starts the rechecks: a day, 2 days and 4
+        // days on. Until the last it's a peer being rechecked, and nothing
+        // is held against it.
+        peer(&db, &gardeners, &partner, T0);
+        db.credit_partner(&gardeners, &partner, &partner, Way::ServedMe, 1_000, T0)
+            .unwrap();
+        let mut at = T0 + DAY_MS;
+        assert_eq!(
+            db.note_not_carrying(&gardeners, &partner, at).unwrap(),
+            Some(Sign::First)
+        );
+        for (i, wait) in RECHECK_AFTER_MS.iter().enumerate() {
+            assert_eq!(held_back(), 0);
+            assert!(db.not_carrying(&gardeners, &partner).unwrap());
+            at += wait;
+            let last = i + 1 == RECHECK_AFTER_MS.len();
+            assert_eq!(
+                db.note_not_carrying(&gardeners, &partner, at).unwrap(),
+                Some(if last { Sign::Left } else { Sign::Counted })
+            );
+        }
+        assert_eq!(held_back(), 1);
+        // Two contacts, tried when given. Each answers without the
+        // founding record.
+        for c in [contact, gone] {
+            db.add_contact(&gardeners, &c, at).unwrap();
+            assert!(db.note_try(&gardeners, &c, at).unwrap());
+            assert_eq!(
+                db.note_not_carrying(&gardeners, &c, at).unwrap(),
+                Some(Sign::Lead)
+            );
+        }
+        assert_eq!(held_back(), 3);
+        // The node has nobody, and its turns take none of the three.
+        let left = at;
+        for days in [0, 1, 5, 20] {
+            at = left + days * DAY_MS;
+            assert_eq!(
+                took(db.leads_round(&gardeners, at, 0.0).unwrap()),
+                Turn::default(),
+                "day {days}"
+            );
+        }
+
+        // Ordinary rediscovery. A peer names the first contact: it's a
+        // lead as any referral. It serves the founding record, so it's a
+        // peer, and nothing is held against it any more.
+        at += HOUR_MS;
+        assert_eq!(
+            db.add_referral(&gardeners, &contact, &node(50), at)
+                .unwrap(),
+            Referral::Taken
+        );
+        db.note_served(&gardeners, &contact, at).unwrap();
+        assert_eq!(db.reachable_peers(&gardeners).unwrap(), vec![contact]);
+        assert_eq!(held_back(), 2);
+        // The node it worked with introduces itself: taken as any
+        // introduction, and a peer again once it serves.
+        assert_eq!(
+            db.add_introduction(&gardeners, &partner, at).unwrap(),
+            Referral::Taken
+        );
+        db.note_served(&gardeners, &partner, at).unwrap();
+        assert_eq!(held_back(), 1);
+
+        // The owner's action. She gives the other contact again: it's
+        // tried in the next round, whatever its last answer was, and is
+        // no longer held back.
+        assert!(db.add_contact(&gardeners, &gone, at).unwrap());
+        assert_eq!(db.potential_first(&gardeners).unwrap(), vec![gone]);
+        assert_eq!(held_back(), 0);
+        // This time nobody answers, 3 times. Silence holds nothing back:
+        // it leaves the list of peers, and the next turn takes it again.
+        for day in 0..3 {
+            failed_try(&db, &gardeners, &gone, at + day * DAY_MS);
+        }
+        at += 3 * DAY_MS;
+        let turn = took(db.leads_round(&gardeners, at, 0.0).unwrap());
+        assert_eq!((turn.contacts, turn.partners), (vec![gone], vec![]));
     }
 
     /// The days of a pause count neither toward the 2 hours nor toward a
@@ -1335,7 +1711,8 @@ mod tests {
             let conn = db.conn();
             conn.execute_batch(
                 "DROP TABLE community_contacts; DROP TABLE community_leads;
-                 DROP TABLE community_anchors;",
+                 DROP TABLE community_anchors;
+                 ALTER TABLE community_peers DROP COLUMN joined_ms;",
             )
             .unwrap();
             conn.pragma_update(None, "user_version", crate::db::MIGRATIONS.len() as i64 - 1)

@@ -66,6 +66,11 @@ pub struct Asks {
     pub spent: u64,
     #[serde(default)]
     pub no_allowance: u64,
+    /// Of the asks, those made after a pull that brought nothing new: a
+    /// node short of leads repeating an unanswered ask of a peer new to it
+    /// (ADR 0047, amended 2026-12-22, part 4).
+    #[serde(default)]
+    pub quiet: u64,
     #[serde(default)]
     pub by_retry: ByRetry,
 }
@@ -1218,7 +1223,7 @@ impl<const N: usize> std::ops::Deref for Counters<N> {
 pub(crate) struct Diag {
     introductions: ByReferralCounters,
     referrals: ByReferralCounters,
-    asks: [AtomicU64; 9],
+    asks: [AtomicU64; 10],
     tries: [AtomicU64; 9],
     places: [[AtomicU64; 5]; 4],
     fetches: [AtomicU64; 8],
@@ -1462,6 +1467,8 @@ pub(crate) enum Ask {
     NoAllowance {
         new: bool,
     },
+    /// The ask just counted followed a pull that brought nothing new.
+    Quiet,
 }
 
 /// A step of a try of a potential peer.
@@ -1587,6 +1594,7 @@ impl Diag {
             }
             Ask::Failed => bump(&self.asks[3]),
             Ask::Spent => bump(&self.asks[7]),
+            Ask::Quiet => bump(&self.asks[9]),
             Ask::NoAllowance { new } => {
                 bump(&self.asks[8]);
                 lock(&self.by_retry).no_allowance_new += u64::from(new);
@@ -2271,6 +2279,7 @@ impl Diag {
                 retries_referred: a[6],
                 spent: a[7],
                 no_allowance: a[8],
+                quiet: a[9],
                 by_retry: *lock(&self.by_retry),
             },
             tries: Tries {
@@ -2746,6 +2755,7 @@ impl Tally for Asks {
             retries_referred: n(self.retries_referred, o.retries_referred),
             spent: n(self.spent, o.spent),
             no_allowance: n(self.no_allowance, o.no_allowance),
+            quiet: n(self.quiet, o.quiet),
             by_retry: ByRetry {
                 asked: each(r.asked, q.asked),
                 referred: each(r.referred, q.referred),

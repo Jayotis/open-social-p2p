@@ -48,7 +48,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{
     Db,
-    community_leads::{is_contact, keep_contact, seen_not_carrying},
+    community_leads::{carries_again, is_contact, keep_contact, seen_not_carrying, short_now},
     day_of,
 };
 use crate::db::carriers::DAY_MS;
@@ -128,6 +128,9 @@ pub(crate) const MAX_REFERRAL_RETRIES: i64 = 6;
 pub(crate) const REFERRAL_RETRY_AFTER_MS: i64 = 60 * 60 * 1000;
 /// Retries on the node in a UTC day, every community together.
 pub(crate) const MAX_REFERRAL_RETRIES_ON_NODE: i64 = 64;
+/// How long after a peer came to serve a node short of leads repeats an
+/// unanswered ask of it after a pull that brought nothing new.
+pub(crate) const REPEAT_QUIETLY_FOR_MS: i64 = DAY_MS;
 
 /// Whether to ask a reachable peer for referrals now (`take_referral_turn`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +200,9 @@ impl Db {
             "DELETE FROM community_excluded WHERE community = ?1 AND peer = ?2",
             params![c, p],
         )?;
+        // Nor is it held back as an anchor for having answered that it
+        // doesn't carry the community (part 4).
+        carries_again(&tx, &c, &p)?;
         // The owner reaches a node she chose whatever this one made of it
         // (§4.2), so it isn't left to wait for its date.
         tx.execute(
@@ -729,13 +735,21 @@ impl Db {
         let Some((kind, back)) = was else {
             return Ok(false);
         };
+        // `joined_ms`: it comes to serve now, as a lead that served or a
+        // peer that carries the community again. Either way it may not
+        // count this node yet (`take_referral_turn`).
         tx.execute(
             "UPDATE community_peers SET kind = 'reachable', served_ms = ?3, tries = 0,
-                 tried_ms = NULL, failed_ms = NULL, recheck_ms = NULL, rechecks = NULL
+                 tried_ms = NULL, failed_ms = NULL, recheck_ms = NULL, rechecks = NULL,
+                 joined_ms = CASE WHEN kind = 'potential' OR recheck_ms IS NOT NULL
+                                  THEN ?3 ELSE joined_ms END
              WHERE community = ?1 AND peer = ?2",
             params![c, p, now],
         )?;
         if kind == "potential" {
+            // It serves the founding record: an earlier answer that it
+            // doesn't carry the community is over (part 4).
+            carries_again(&tx, &c, &p)?;
             let here: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM community_peers
                  WHERE community = ?1 AND kind = 'reachable'",
@@ -814,10 +828,28 @@ impl Db {
     /// rolling day before). Retries draw on the node's 64 a UTC day; first
     /// asks don't. Nothing else changes: no introduction, potential-peer or
     /// exclusion bound.
+    ///
+    /// `quiet`: the pull before it was answered to its end and brought
+    /// nothing new. Then only an ask left unanswered is repeated, by the
+    /// same bounds, and only where it can help and can't go on for good
+    /// (ADR 0047, amended 2026-12-22, part 4, as decided 2026-12-23):
+    /// - this node is short of leads;
+    /// - the peer came to serve in the last day. A node asked for
+    ///   referrals names nobody to one it hasn't pulled from, so a peer's
+    ///   first answer is empty. In a community where nothing is published
+    ///   no pull brings a record until the next day's check of the founding
+    ///   record, and the names would wait for it;
+    /// - an ask of it is on record and none was answered with a name: the
+    ///   first ask of a peer always follows a pull that served.
+    ///
+    /// A peer of longer standing is asked after a served pull only, as
+    /// before, so a node that is short for good, as every node of a
+    /// community of fewer than 5 is, asks nothing more than it did.
     pub(crate) fn take_referral_turn(
         &self,
         community: &CommunityId,
         peer: &EndpointId,
+        quiet: bool,
         now: i64,
     ) -> Result<ReferralTurn> {
         let conn = self.conn();
@@ -825,6 +857,18 @@ impl Db {
         let (c, p) = (community.to_string(), peer.to_string());
         if kind_of(&tx, &c, &p)?.as_deref() != Some("reachable") {
             return Ok(ReferralTurn::NotDue);
+        }
+        if quiet {
+            let joined: Option<i64> = tx.query_row(
+                "SELECT joined_ms FROM community_peers WHERE community = ?1 AND peer = ?2",
+                params![c, p],
+                |r| r.get(0),
+            )?;
+            if joined.is_none_or(|at| at <= now - REPEAT_QUIETLY_FOR_MS)
+                || !short_now(&tx, &c, now)?
+            {
+                return Ok(ReferralTurn::NotDue);
+            }
         }
         tx.execute(
             "DELETE FROM community_referral_asks WHERE at_ms <= ?1",
@@ -839,6 +883,10 @@ impl Db {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         if answered > 0 || last.is_some_and(|t| t > now - REFERRAL_RETRY_AFTER_MS) {
+            return Ok(ReferralTurn::NotDue);
+        }
+        // Nothing to repeat: its first ask follows a pull that served.
+        if quiet && last.is_none() {
             return Ok(ReferralTurn::NotDue);
         }
         if unsuccessful > MAX_REFERRAL_RETRIES {
@@ -2485,7 +2533,7 @@ mod tests {
     const HOUR_MS: i64 = REFERRAL_RETRY_AFTER_MS;
 
     fn ask(db: &Db, c: &CommunityId, peer: &EndpointId, at: i64) -> ReferralTurn {
-        db.take_referral_turn(c, peer, at).unwrap()
+        db.take_referral_turn(c, peer, false, at).unwrap()
     }
 
     /// Asked for referrals once a day once answered with one; after an
@@ -2568,6 +2616,167 @@ mod tests {
         ));
         assert!(matches!(
             ask(&db, &gardeners, &carol, T0 + HOUR_MS),
+            ReferralTurn::Ask { retry: 1, .. }
+        ));
+    }
+
+    fn quietly(db: &Db, c: &CommunityId, peer: &EndpointId, at: i64) -> ReferralTurn {
+        db.take_referral_turn(c, peer, true, at).unwrap()
+    }
+
+    /// After a pull that brought nothing new, a node short of leads
+    /// repeats an ask that a peer new to it left unanswered, by the bounds
+    /// every retry has: an hour apart, 6 of a peer in a UTC day. It's
+    /// never a first ask, never while the node isn't short, and never of a
+    /// peer that came to serve over a day ago: that one is asked after a
+    /// served pull, as before (ADR 0047, amended 2026-12-22, part 4).
+    #[test]
+    fn a_node_short_of_leads_repeats_an_unanswered_ask_of_a_new_peer_after_a_quiet_pull() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let (bob, carol, dave) = (node(1), node(2), node(3));
+        for contact in [&bob, &carol] {
+            db.add_contact(&gardeners, contact, T0).unwrap();
+            db.note_served(&gardeners, contact, T0).unwrap();
+        }
+        // Its round notes since when it has had fewer than 4 peers.
+        db.leads_round(&gardeners, T0, 0.0).unwrap();
+        let ReferralTurn::Ask { id, retry: 0 } = ask(&db, &gardeners, &bob, T0) else {
+            panic!("the first ask, after the pull that served");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        // An hour on the ask is due again, and the node isn't short yet:
+        // it has had its 2 peers for an hour.
+        assert_eq!(
+            quietly(&db, &gardeners, &bob, T0 + HOUR_MS),
+            ReferralTurn::NotDue
+        );
+        // Short after 2 hours: the unanswered ask is repeated after a pull
+        // that brought nothing, an hour apart, up to the day's 6 retries.
+        for n in 1..=MAX_REFERRAL_RETRIES {
+            let at = T0 + (n + 1) * HOUR_MS;
+            assert_eq!(
+                quietly(&db, &gardeners, &bob, at - 1),
+                ReferralTurn::NotDue,
+                "{n}"
+            );
+            let ReferralTurn::Ask { id, retry } = quietly(&db, &gardeners, &bob, at) else {
+                panic!("retry {n}");
+            };
+            assert_eq!(i64::from(retry), n);
+            db.note_referral_answer(id, false).unwrap();
+        }
+        assert_eq!(
+            quietly(&db, &gardeners, &bob, T0 + 8 * HOUR_MS),
+            ReferralTurn::Spent
+        );
+        // Carol's node was never asked: a quiet pull doesn't begin it.
+        assert_eq!(
+            quietly(&db, &gardeners, &carol, T0 + 8 * HOUR_MS),
+            ReferralTurn::NotDue
+        );
+        // The next UTC day brings Bob's node its asks again, while it's
+        // still new: until a day after it came to serve. From then on a
+        // quiet pull asks nothing, for as long as the node is short, and
+        // a pull that served asks as it always did.
+        let midnight = (day_of(T0) + 1) * DAY_MS;
+        let ReferralTurn::Ask { id, .. } = quietly(&db, &gardeners, &bob, midnight) else {
+            panic!("the next UTC day");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        assert!(matches!(
+            quietly(&db, &gardeners, &bob, T0 + DAY_MS - 1),
+            ReferralTurn::Ask { .. }
+        ));
+        for days in [1, 2, 30] {
+            let at = T0 + days * DAY_MS + HOUR_MS;
+            assert_eq!(
+                quietly(&db, &gardeners, &bob, at),
+                ReferralTurn::NotDue,
+                "day {days}"
+            );
+        }
+        assert!(matches!(
+            ask(&db, &gardeners, &bob, T0 + DAY_MS + HOUR_MS),
+            ReferralTurn::Ask { .. }
+        ));
+
+        // Dave's node comes to serve two days on, and names someone at the
+        // first repeat: no more is asked of it that day, quietly or not.
+        let at = T0 + 2 * DAY_MS;
+        db.add_contact(&gardeners, &dave, at).unwrap();
+        db.note_served(&gardeners, &dave, at).unwrap();
+        let ReferralTurn::Ask { id, retry: 0 } = ask(&db, &gardeners, &dave, at) else {
+            panic!("Dave's first ask");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        let ReferralTurn::Ask { id, retry: 1 } = quietly(&db, &gardeners, &dave, at + HOUR_MS)
+        else {
+            panic!("Dave's repeat");
+        };
+        db.note_referral_answer(id, true).unwrap();
+        for hours in [2, 5, 23] {
+            assert_eq!(
+                quietly(&db, &gardeners, &dave, at + hours * HOUR_MS),
+                ReferralTurn::NotDue
+            );
+        }
+        // A lead waits for its first try: the node isn't short, and
+        // repeats nothing.
+        let erin = node(4);
+        db.add_contact(&gardeners, &erin, at + DAY_MS).unwrap();
+        db.note_served(&gardeners, &erin, at + DAY_MS).unwrap();
+        let ReferralTurn::Ask { id, .. } = ask(&db, &gardeners, &erin, at + DAY_MS) else {
+            panic!("Erin's first ask");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        db.add_referral(&gardeners, &node(9), &erin, at + DAY_MS)
+            .unwrap();
+        assert_eq!(
+            quietly(&db, &gardeners, &erin, at + DAY_MS + HOUR_MS),
+            ReferralTurn::NotDue
+        );
+
+        // A node with its 4 peers isn't short: a new one is asked after a
+        // served pull only.
+        let birds = subscribed(&db, 2);
+        for n in 11..=14 {
+            db.add_contact(&birds, &node(n), T0).unwrap();
+            db.note_served(&birds, &node(n), T0).unwrap();
+        }
+        db.leads_round(&birds, T0, 0.0).unwrap();
+        let ReferralTurn::Ask { id, .. } = ask(&db, &birds, &node(11), T0) else {
+            panic!("the first ask");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        for hours in [1, 3, 9] {
+            assert_eq!(
+                quietly(&db, &birds, &node(11), T0 + hours * HOUR_MS),
+                ReferralTurn::NotDue
+            );
+        }
+        assert!(matches!(
+            ask(&db, &birds, &node(11), T0 + HOUR_MS),
+            ReferralTurn::Ask { retry: 1, .. }
+        ));
+
+        // A peer of long standing that stopped carrying the community and
+        // serves its founding record again is new once more: it may have
+        // subscribed afresh, and not count this node.
+        let frogs = subscribed(&db, 3);
+        let frank = node(21);
+        db.add_contact(&frogs, &frank, T0).unwrap();
+        db.note_served(&frogs, &frank, T0).unwrap();
+        db.leads_round(&frogs, T0, 0.0).unwrap();
+        let back = T0 + 10 * DAY_MS;
+        db.note_not_carrying(&frogs, &frank, back - DAY_MS).unwrap();
+        db.note_served(&frogs, &frank, back).unwrap();
+        let ReferralTurn::Ask { id, .. } = ask(&db, &frogs, &frank, back) else {
+            panic!("asked on its return");
+        };
+        db.note_referral_answer(id, false).unwrap();
+        assert!(matches!(
+            quietly(&db, &frogs, &frank, back + HOUR_MS),
             ReferralTurn::Ask { retry: 1, .. }
         ));
     }

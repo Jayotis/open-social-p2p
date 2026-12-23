@@ -21,8 +21,11 @@
 //!   community from 1 node only, and has found no other for 2 hours. The
 //!   words name no node;
 //! - Kim then gives Bob's node as a second contact for Gardeners. It's
-//!   tried in the next round, and within a day Kim's node has 3 peers other
-//!   than its first contact. The notice goes. Birds keeps its notice;
+//!   tried in the next round, and the notice goes with it: her node pulls
+//!   from 2. Within a day it has 3 peers other than its first contact,
+//!   with nothing published to help: a node short of leads repeats the ask
+//!   a new peer left unanswered after a pull that brought nothing. Birds
+//!   keeps its notice;
 //! - no anchor is tried once Gardeners has 4 usable peers;
 //! - her contacts are listed for her, and she can take one off: a node the
 //!   community is pulled from stays a peer.
@@ -41,7 +44,7 @@ use osp_proto::{
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
-use stand_in::{StandIn, found, note_at, ok, start, subscription};
+use stand_in::{StandIn, found, ok, start, subscription};
 
 const MINUTE: i64 = 60 * 1000;
 const HOUR: i64 = 60 * MINUTE;
@@ -71,7 +74,7 @@ fn told(
     let condition = sub.conditions.iter().copied().find(|c| {
         matches!(
             c,
-            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::FewNodesToPullFrom
+            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::OneNodeToPullFrom
         )
     });
     assert_eq!(condition.is_some(), sub.short_of_nodes.is_some(), "{sub:?}");
@@ -184,7 +187,7 @@ async fn a_contact_that_names_nobody_leaves_its_node_short_after_2_hours() {
     );
     let of_gardeners = told(&kim, &gardeners).expect("a notice for Gardeners");
     let of_birds = told(&kim, &birds).expect("a notice for Birds");
-    assert_eq!(of_gardeners.0, SubscriptionCondition::FewNodesToPullFrom);
+    assert_eq!(of_gardeners.0, SubscriptionCondition::OneNodeToPullFrom);
     assert_eq!(
         of_gardeners.1,
         "Receiving this community from 1 node only. Your node has found no other for 2 hours. \
@@ -220,33 +223,46 @@ async fn a_contact_that_names_nobody_leaves_its_node_short_after_2_hours() {
         kim.community_contacts(&gardeners).unwrap(),
         [quiet.id(), bobs]
     );
-    assert_eq!(told(&kim, &gardeners), None, "a lead waits to be tried");
+    // Until it has served, her node still has 1 node, and says so.
+    assert_eq!(
+        told(&kim, &gardeners).map(|t| t.0),
+        Some(SubscriptionCondition::OneNodeToPullFrom)
+    );
     rounds(&[&kim]).await;
     assert_eq!(peers(&kim, &gardeners).len(), 2);
     assert!(peers(&kim, &gardeners).contains(&bobs));
-    // Within a day she has 3 peers other than her first contact: Bob's
-    // node takes her introduction, pulls from hers, and names the others
-    // when she asks again. Her node asks a peer again after a pull that
-    // brought it a record, so each hour's post is published at Bob's node
-    // and reaches hers from his before her first contact has it.
+    // With 2 nodes her owner is told nothing. Her node is still short of
+    // leads, and goes on.
+    assert_eq!(told(&kim, &gardeners), None);
+    // Within a day she has 3 peers other than her first contact. Bob's
+    // node named nobody when hers first asked: it hadn't pulled from hers.
+    // It takes her introduction and pulls from hers. Nothing is published,
+    // so no pull of hers brings a record. Her node is short of leads and
+    // Bob's is new to it, so it repeats its ask an hour on, after a pull
+    // that brought nothing, and gets the names.
     let others = |kim: &Node| {
         peers(kim, &gardeners)
             .into_iter()
             .filter(|p| *p != quiet.id())
             .count()
     };
+    let quietly = kim.community_diag().asks.quiet;
     let mut hours = 0;
     while others(&kim) < 3 {
         hours += 1;
         assert!(hours <= 24, "{} peers other than the first", others(&kim));
         pass(HOUR);
-        note_at(&bob, &jimmy, gardeners, &format!("Hour {hours}"));
         rounds(&[&kim]).await;
         rounds(&group).await;
+        assert_eq!(told(&kim, &gardeners), None);
     }
-    // With 4 usable peers she isn't short, and the notice is gone. No
-    // anchor was taken for Gardeners at any time: the second contact was
-    // hers to give.
+    assert!(
+        kim.community_diag().asks.quiet > quietly,
+        "the names came by a repeated ask"
+    );
+    println!("3 peers other than the first contact {hours} hours after the second was given");
+    // No anchor was taken for Gardeners at any time: the second contact
+    // was hers to give.
     rounds(&[&kim]).await;
     assert_eq!(told(&kim, &gardeners), None);
     assert!(kim.community_anchors(&gardeners).unwrap().is_empty());
@@ -256,7 +272,7 @@ async fn a_contact_that_names_nobody_leaves_its_node_short_after_2_hours() {
     // Birds still comes from 1 node only, and its notice says for how
     // long.
     let of_birds = told(&kim, &birds).expect("a notice for Birds");
-    assert_eq!(of_birds.0, SubscriptionCondition::FewNodesToPullFrom);
+    assert_eq!(of_birds.0, SubscriptionCondition::OneNodeToPullFrom);
     assert_eq!(of_birds.2.nodes, 1);
     assert!(of_birds.2.for_ms >= 3 * HOUR, "{of_birds:?}");
     assert!(of_birds.1.starts_with(

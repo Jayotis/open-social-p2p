@@ -3099,7 +3099,7 @@ impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
                         // amendment of 2026-12-22, parts 4 and 5, adds
                         // these two with their words, `short_of_nodes`
                         // and the subscription's contacts.
-                        C::NoNodeToPullFrom | C::FewNodesToPullFrom => return None,
+                        C::NoNodeToPullFrom | C::OneNodeToPullFrom => return None,
                     })
                 })
                 .collect(),

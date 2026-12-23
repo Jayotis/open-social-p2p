@@ -1989,13 +1989,17 @@ const MIGRATIONS: &[&str] = &[
     // the node on the list of peers. Those she gave before this are taken
     // from that list, where a row still says so, the oldest 8.
     // `community_leads` is what a node keeps of being short of leads: since
-    // when it has had fewer than 4 usable peers, since when it hasn't been
-    // short, the turns it has taken at its anchors and when the next is
-    // due. `community_anchors` is the anchors it took as leads while short,
-    // and when: the day's 6 are counted from it, and the owner's notice
-    // says how many it tried. It also holds when a node was last seen not
-    // to carry the community: for 30 days that node isn't taken as an
-    // anchor.
+    // when it has had fewer than 4 usable peers, and at most 1, since when
+    // it hasn't been short, the turns it has taken at its anchors, when the
+    // next is due, and whether its tries have left it short, which is when
+    // its owner is told. `community_anchors` is the anchors it took as
+    // leads while short, and when: the day's 6 are counted from it, and the
+    // owner's notice says how many it tried. It also holds when a node was
+    // last seen not to carry the community: for 30 days that node isn't
+    // taken as an anchor. `community_peers.joined_ms` is when a peer last
+    // came to serve: for a day after, a node short of leads repeats an
+    // ask for referrals it left unanswered after a pull that brought
+    // nothing new.
     "CREATE TABLE community_contacts (
         community TEXT NOT NULL,
         peer TEXT NOT NULL,
@@ -2012,9 +2016,11 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE community_leads (
         community TEXT PRIMARY KEY,
         few_since_ms INTEGER,
+        one_since_ms INTEGER,
         well_since_ms INTEGER,
         turns INTEGER NOT NULL DEFAULT 0,
-        next_ms INTEGER
+        next_ms INTEGER,
+        told INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE community_anchors (
         community TEXT NOT NULL,
@@ -2022,7 +2028,8 @@ const MIGRATIONS: &[&str] = &[
         taken_ms INTEGER,
         left_ms INTEGER,
         PRIMARY KEY (community, peer)
-    );",
+    );
+    ALTER TABLE community_peers ADD COLUMN joined_ms INTEGER;",
 ];
 
 /// What the community store derives from `community_records` alone (ADR

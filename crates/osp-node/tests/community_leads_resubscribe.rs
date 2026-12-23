@@ -67,7 +67,7 @@ fn told(node: &Node, community: &CommunityId) -> bool {
     let told = sub.conditions.iter().any(|c| {
         matches!(
             c,
-            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::FewNodesToPullFrom
+            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::OneNodeToPullFrom
         )
     });
     assert_eq!(told, sub.short_of_nodes.is_some(), "{sub:?}");

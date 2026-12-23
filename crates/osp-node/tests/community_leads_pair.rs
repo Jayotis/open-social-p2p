@@ -1,6 +1,6 @@
 //! Two nodes that know only each other, one of them holding one other
 //! contact (ADR 0047, amended 2026-12-22, part 4), with real nodes on the
-//! simulated network.
+//! simulated network. No post is written anywhere in this test.
 //!
 //! Alice's node founded Gardeners, and Bob's, Carol's and Dave's carry it:
 //! the four know each other. Lee subscribed through Bob's node, and Kim
@@ -9,22 +9,25 @@
 //!
 //! What's shown:
 //! - **While Bob's node is away** Lee's node pulls from Kim's, and Kim's
-//!   from Lee's. Each is short of leads after 2 hours, each has no anchor
-//!   it can take, and each owner is told the community comes from 1 node
-//!   only. After 14 days without an answer Bob's node goes from Lee's list
-//!   of peers. It stays Lee's contact.
-//! - **Bob's node comes back.** Nobody tells Lee's node. At its next turn
-//!   it takes its contact as a lead and tries it. Bob's node serves, takes
-//!   Lee's introduction and names the others; Lee's node names them to
-//!   Kim's. Lee's node has 3 peers other than Kim's within two days of
-//!   Bob's return, and Kim's 3 other than Lee's within three. Neither
-//!   owner is told anything any more.
+//!   from Lee's. Each has no anchor it can take, and each owner is told
+//!   the community comes from 1 node only. After 14 days without an answer
+//!   Bob's node goes from Lee's list of peers. It stays Lee's contact.
+//! - **Bob's node comes back.** Nobody tells Lee's node. It tries its
+//!   contact when its own schedule has it: within 24 hours and a fifth,
+//!   the longest wait between two turns.
+//! - **From that try both recover within two days.** Bob's node serves,
+//!   takes Lee's introduction, and names nobody at first: it hasn't pulled
+//!   from Lee's. Lee's node is short of leads and Bob's is new to it, so
+//!   it repeats its ask an hour on, after a pull that brought nothing, and
+//!   has 3 peers other than Kim's within hours. Kim's node asks Lee's for
+//!   referrals once a day, as every node asks a peer of long standing, and
+//!   has 3 other than Lee's within a day of that. Neither owner is told
+//!   anything once its node pulls from 2.
 //!
-//! The amendment's test says two days for both. Over 40 runs of this
-//! world, Lee's node took 10 to 28 hours, by where its 24-hour turn fell,
-//! and Kim's 33 to 51: a day after Lee's each time, because a node asks a
-//! peer that has named someone for referrals once a day. Lee's node had
-//! named Bob's to Kim's while Bob's was away.
+//! Counted from Bob's return, Lee's node is within the two days in every
+//! case, and Kim's when the wait for Lee's turn and the wait for her own
+//! daily ask don't both fall long: the first is up to 29 hours and the
+//! second up to a day, neither of them new.
 //!
 //! This file moves the test clock, so it holds one test.
 
@@ -39,7 +42,7 @@ use osp_proto::{
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
-use stand_in::{found, note_at, ok, start, subscription, switch_off, switch_on};
+use stand_in::{found, ok, start, subscription, switch_off, switch_on};
 
 const MINUTE: i64 = 60 * 1000;
 const HOUR: i64 = 60 * MINUTE;
@@ -68,7 +71,7 @@ fn told(node: &Node, community: &CommunityId) -> Option<SubscriptionCondition> {
     sub.conditions.iter().copied().find(|c| {
         matches!(
             c,
-            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::FewNodesToPullFrom
+            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::OneNodeToPullFrom
         )
     })
 }
@@ -139,22 +142,18 @@ async fn a_pair_that_knows_only_each_other_recovers_through_one_contact() {
     assert_eq!(peers(&lee, &gardeners), [bobs]);
     assert_eq!(peers(&kim, &gardeners), [lees]);
 
-    // 15 days, a round every 6 hours. Kim's node introduces itself to
-    // Lee's, and Lee's comes to pull from it. Each has 1 node that answers, and no
-    // anchor it can take: each owner is told so after the first 2 hours.
-    for step in 0..15 * 4 {
+    // 15 days, a round every 6 hours, and nothing published. Kim's node
+    // introduces itself to Lee's after a day's check of the founding
+    // record, and Lee's comes to pull from it. Each has 1 node that
+    // answers, and no anchor it can take: each owner is told so.
+    for _ in 0..15 * 4 {
         pass(6 * HOUR);
-        // A post a day, written at Lee's node: Kim's node introduces
-        // itself after a pull that brought it a record.
-        if step % 4 == 0 {
-            note_at(&lee, &jimmy, gardeners, &format!("Day {}", step / 4));
-        }
         rounds(&pair).await;
     }
     for node in pair {
         assert_eq!(
             told(node, &gardeners),
-            Some(SubscriptionCondition::FewNodesToPullFrom)
+            Some(SubscriptionCondition::OneNodeToPullFrom)
         );
     }
     // The two know only each other. Bob's node is Lee's contact still.
@@ -163,8 +162,8 @@ async fn a_pair_that_knows_only_each_other_recovers_through_one_contact() {
     assert_eq!(lee.community_contacts(&gardeners).unwrap(), [bobs]);
     assert_eq!(kim.community_contacts(&gardeners).unwrap(), [lees]);
 
-    // Bob's node comes back. A post an hour is published at it, as in a
-    // community in use.
+    // Bob's node comes back. Nothing is published, and nobody tells Lee's
+    // node.
     switch_on(&net, bobs);
     // Every node answers from here on, so each gets the 10 seconds a built
     // node gives: on a busy machine an answer takes a while, and isn't to
@@ -176,32 +175,59 @@ async fn a_pair_that_knows_only_each_other_recovers_through_one_contact() {
             .filter(|p| *p != other)
             .count()
     };
+    // A round an hour. `reached` is the hour Lee's node first pulled from
+    // its contact again, and the other two the hours each node first had
+    // 3 peers other than its partner in the pair.
+    let (mut reached, mut lees_done, mut kims_done) = (None, None, None);
     let mut hours = 0;
-    let mut lees_done = None;
-    while others(&lee, kims) < 3 || others(&kim, lees) < 3 {
+    while lees_done.is_none() || kims_done.is_none() {
         hours += 1;
-        // Lee's node: its next turn is at most 24 hours and a fifth away.
-        // It takes its contact, and has 3 other peers within two days.
+        pass(HOUR);
+        rounds(&pair).await;
+        rounds(&group).await;
+        if peers(&lee, &gardeners).contains(&bobs) {
+            reached.get_or_insert(hours);
+        }
         if others(&lee, kims) >= 3 {
             lees_done.get_or_insert(hours);
         }
+        if others(&kim, lees) >= 3 {
+            kims_done.get_or_insert(hours);
+        }
+        // Lee's node tries its contact by its own schedule: its turns are
+        // 24 hours apart by now, each varied by a fifth.
+        assert!(
+            reached.is_some() || hours <= 30,
+            "Lee's node hasn't tried its contact in {hours} hours"
+        );
+        // From that try, two days for both.
+        if let Some(reached) = reached {
+            assert!(
+                hours <= reached + 48,
+                "Lee's has {} and Kim's {}, {} hours after Lee's node reached its contact",
+                others(&lee, kims),
+                others(&kim, lees),
+                hours - reached
+            );
+        }
+        // Lee's node is within two days of Bob's return in every case.
         assert!(
             lees_done.is_some() || hours <= 48,
             "Lee's has {}",
             others(&lee, kims)
         );
-        // Kim's node learns of them from Lee's, which it asks for
-        // referrals once a day: Lee's named Bob's to it while Bob's was
-        // away, and a peer that has named a node is asked a day later.
-        // So Kim's has them a day after Lee's, within three days. (Bob's
-        // itself it won't take for 30 days: named to it while silent, it
-        // failed its 3 tries.)
-        assert!(hours <= 72, "Kim's has {}", others(&kim, lees));
-        pass(HOUR);
-        note_at(&bob, &jimmy, gardeners, &format!("Hour {hours}"));
-        rounds(&pair).await;
-        rounds(&group).await;
     }
+    let (reached, lees_done, kims_done) =
+        (reached.unwrap(), lees_done.unwrap(), kims_done.unwrap());
+    // Lee's node had its names within hours of reaching its contact, by
+    // the ask it repeated after a pull that brought nothing: without it
+    // they'd have come with the next day's check.
+    assert!(lees_done <= reached + 12, "{reached} {lees_done}");
+    assert!(lee.community_diag().asks.quiet >= 1);
+    println!(
+        "hours after Bob's return: Lee's node reached it at {reached}, had its peers at \
+         {lees_done}; Kim's at {kims_done}"
+    );
     // It came through Lee's contact, taken as a lead in a turn of Lee's
     // node. Kim's had no anchor to take at any time.
     let lees_anchors = lee.community_diag().anchors;

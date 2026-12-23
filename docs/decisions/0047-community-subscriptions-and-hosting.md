@@ -54,7 +54,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 ## Amendment (2026-12-22): a peer that has left, contacts that last, and a way out for a node with nobody to ask
 
-**Status: accepted by the maintainer on 2026-12-22, with its starting values as proposed** ([the acceptance](#accepted-2026-12-22)). Part 2 is built and in force ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)). Part 3 is built, with item 9: [at the node](#part-3-built-at-the-node-2026-12-22) and [in the app](#part-3-built-in-the-app-2026-12-22). Parts 4 and 5 are [built at the node](#parts-4-and-5-built-at-the-node-2026-12-23), with their node tests; the app doesn't show them yet. Nothing else of it is built, and the rest follows [the order of work](#order-of-work-2026-12-22). The decisions made on the way are recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
+**Status: accepted by the maintainer on 2026-12-22, with its starting values as proposed** ([the acceptance](#accepted-2026-12-22)). Part 2 is built and in force ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)). Part 3 is built, with item 9: [at the node](#part-3-built-at-the-node-2026-12-22) and [in the app](#part-3-built-in-the-app-2026-12-22). Parts 4 and 5 are [built at the node](#parts-4-and-5-built-at-the-node-2026-12-23), with their node tests and [the maintainer's decisions on the first build](#the-maintainers-decisions-on-the-first-build-2026-12-23); the app doesn't show them yet. Nothing else of it is built, and the rest follows [the order of work](#order-of-work-2026-12-22). The decisions made on the way are recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
 
 - **It revises [the amendment of 2026-12-21](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) in seven places** ([part 1](#part-1-corrections-to-the-amendment-of-2026-12-21): corrections A to E, as the maintainer approved, F, added while writing, and G, added with part 2's item 8). That amendment's text stays below as it was approved. Where the two differ, this one holds.
 - **It adds a state for a peer that answers but no longer carries the community** ([part 2](#part-2-a-peer-that-no-longer-carries-the-community)).
@@ -432,6 +432,7 @@ The subscription's status, which the app already shows, gains what the node know
 - **When.** The notice appears when the first tries of part 4 have left the node short, or when it had no anchor to try. That is within minutes for a node with no peer, and soon after the 2 hours for one with a few. It goes when the node is no longer short.
 - **Add a contact** is the existing action. A contact added while the node is short is tried in the next round.
 - **It names no person and no place.** It says how many nodes, not which.
+- **Decided 2026-12-23:** the notice is shown with no node and with 1 only. A node with 2 or 3 goes on trying, and its owner is told nothing. It shows once the node's first tries have left it short, not when its last anchor is tried ([the decisions](#the-maintainers-decisions-on-the-first-build-2026-12-23)).
 
 ### What is kept, and what unsubscribing deletes
 
@@ -535,7 +536,7 @@ Rows 1 and 2 are accepted and merged ([row 1's acceptance](#accepted-2026-12-22)
 | --- | --- | --- |
 | **1** | **Not carrying** (part 2), with its node tests. Built in [#603](https://github.com/Jayotis/open-social-p2p/pull/603), with item 8 in it as commits of its own | On its node tests, by the maintainer's decision of 2026-12-22, once they show every case listed below. That decision was made before item 8 was written; the acceptance of the same day covers item 8 and what the reviews added |
 | **2** | **Subscribing through several contacts** (part 3): the code and the sheet's field, the check apart from the pull round with its time bounds, and its messages. **Built on 2026-12-22,** [at the node](#part-3-built-at-the-node-2026-12-22) and [in the app](#part-3-built-in-the-app-2026-12-22) | Accepted as implemented by the maintainer on 2026-12-23 and merged in [#605](https://github.com/Jayotis/open-social-p2p/pull/605), on its node and app tests. No measured simulation is required for it: it changes no distribution. Two things were [recorded for later verification](../43-p12-community-distribution-as-built.md#how-a-subscription-is-checked): the app's display of the contacts, settled in [#607](https://github.com/Jayotis/open-social-p2p/pull/607), and an older app's missing cancel, still open |
-| **3** | **Lasting contacts, short of leads, partners as anchors, and the owner's notice** (parts 4 and 5). **Built at the node on 2026-12-23,** [with its node tests](#parts-4-and-5-built-at-the-node-2026-12-23). The app's side isn't built | Not before the small world below has run. That world hasn't run, and no simulation was authorized with the building |
+| **3** | **Lasting contacts, short of leads, partners as anchors, and the owner's notice** (parts 4 and 5). **Built at the node on 2026-12-23,** [with its node tests](#parts-4-and-5-built-at-the-node-2026-12-23) and [the decisions that followed](#the-maintainers-decisions-on-the-first-build-2026-12-23). The app's side isn't built | Not before the small world below has run. That world hasn't run, and no simulation was authorized with the building |
 | **4** | **The amendment of 2026-12-21, parts 1 and 2,** with corrections A, B, C, E and F, as its own order of work says. Correction B reads the contacts that step 3 keeps | Not before its comparison |
 | **5** | The harness's additions, and the runs, each on the maintainer's separate authorization | – |
 | **6** | Doors as anchors | With stage 9 |
@@ -760,34 +761,85 @@ The maintainer accepted stage 4.7 for the prototype and authorized the node's si
 - **When the day's 6 anchors are taken, the turn waits for the next UTC day.** It isn't spent.
 - **How an anchor sits among the leads.** A contact is taken as the owner's contact is: it's tried before the leads referrals brought, and if the 32 leads are full it takes the place of the newest waiting referral. A node worked with is taken as a referral nobody gave, and not at all while the leads are full.
 - **A contact that doesn't answer is never shut out for 30 days,** as part 4 says. After 3 failed tries it leaves the list of peers and is taken again in its turn.
-- **A node seen not to carry the community isn't taken as an anchor for 30 days, a contact no more than a node worked with.** Seen means its answer to a try ended without the founding record, or it was a peer left alone after its three rechecks (part 2). The first whole run of the node's tests showed why: Bob unsubscribes, Kim's node asks him three times more and drops him as part 2 says, then finds itself short, takes him from the nodes it worked with and asks him again, day after day. In a community of fewer than 5 nodes a node is always short, so that would never have ended. The contact stays on the owner's list, and if the node carries the community again and introduces itself, it's a peer as any. **What it costs:** a contact that was paused on the day it was tried isn't tried again as an anchor for 30 days. The owner can take it off and add it again, which tries it in the next round.
+- **A node that answered that it doesn't carry the community isn't taken as an anchor for 30 days, a contact no more than a node worked with.** The first whole run of the node's tests showed why: Bob unsubscribes, Kim's node asks him three times more and drops him as part 2 says, then finds itself short, takes him from the nodes it worked with and asks him again, day after day. The maintainer accepted it with a qualification, [below](#the-maintainers-decisions-on-the-first-build-2026-12-23).
 - **Nodes worked with over 90 days ago are cleared in every round,** which is at least the once a day proposed.
-- **When the owner is told.** The table of part 5 has "no anchor that served" and "anchors still to try" as two rows. As built, a notice shows when the node is short, has taken at least one turn, and has no anchor left that it hasn't tried since it ran short. A node that reached 2 nodes it worked with, has none left to try and still has only 3 to pull from is told "from 3 nodes only": it's what the node sees, and *Add a contact* is still the remedy. While an anchor is still to try, nothing is shown.
 - **"The 3 it tried"** counts the nodes on its list that it can't pull from now, and the anchors it took in the last 30 days.
 - **Taking a contact off the list** is a new request (`CommunityContactRemove`). A node the community is pulled from stays a peer. During a new subscription's check it's refused: that check holds its contacts in memory, and cancelling it is the way to name others.
 - **When a node introduces itself is unchanged.** A node that had 4 peers and lost them waits the hour it waited before.
 
-**Found in the tests: in a community where nothing is published, a second contact's names come the next day.** Kim's node asks a peer for referrals after a pull that brought it a record. Bob's node names nobody the first time, as it hasn't pulled from hers yet. If nothing is published, or her first contact always has each post before Bob's node, no pull from Bob brings a record until the next day's check of the founding record. In `community_leads_quiet` she has 3 peers other than her first contact within 30 hours, where the test listed above says a day. In `community_leads_contact`, with a post an hour that reaches her from Bob's node first, it takes 4 hours. Nothing was changed for it: that a pull which brought nothing asks no referrals was decided with part 2, item 8. One way to close it, for the maintainer to decide: a node short of leads spends the hourly asks it already has after any answered pull.
-
-**Found in the tests: the second node of a pair has its peers a day after the first.** Lee subscribed through Bob's node and Kim through Lee's. Bob's node is away for 15 days and comes back. Lee's node takes its contact at its next turn: over 40 runs of the test it had 3 peers other than Kim's 10 to 28 hours after Bob's return, by where its 24-hour turn fell. Kim's node learns of them from Lee's, and had them 33 to 51 hours after: 23 hours later each time, and past the two days of the test listed above in 14 runs of 40. Two existing rules make it so, and neither was changed:
-- A node asks a peer for referrals once a day once that peer has named someone. Lee's node had named Bob's to Kim's while Bob's was away, as it names any peer on its list.
-- Kim's node tried Bob's three times, a day apart, got no answer, and shut it out for 30 days as any lead. So when Bob's node is back, Kim's doesn't take it from Lee's referrals, and waits for the others.
-
-The test holds Lee's node to two days and Kim's to three.
-
-**The tests,** each with real nodes on the simulated network unless it says otherwise:
-- **An isolated contact** (`community_leads_contact`): no turn and no notice for 2 hours; then the same notice, in the same words, for a contact with no peers and for one with peers that names nobody; a second contact tried in the next round, and 3 other peers within a day; the notice gone; a contact taken off the list.
-- **A member back after 15 days through a node that names nobody** (`community_leads_resubscribe`): an ordinary newcomer never short in its first 4 hours; no anchor tried in 14 quiet days with its peers; unsubscribing deletes the contacts and keeps the nodes worked with; back, active at once, nothing tried for 2 hours, then 2 nodes worked with taken a turn, and 3 peers other than the contact within a day; the tries credit nothing; what an anchor serves later is credited.
-- **Peers that all go silent** (`community_leads_silent`): short at once, the notice with the number tried, the same before and after the hour's retries; one node back and "from 1 node only"; all back and no notice; then the clock 30 days on, and in the first round a contact and a node worked with taken, and the contact tried.
-- **A pair that knows only each other** (`community_leads_pair`): both told after 2 hours; the contact that went silent leaves the list after 14 days and stays a contact; once it's back, the node that holds the contact has 3 other peers within two days, and the other within three ([below](#parts-4-and-5-built-at-the-node-2026-12-23)).
-- **A former subscriber with no contact** (`community_leads_former`): active at once, short in its first round, and both nodes it worked with tried.
-- **A node that has left stays left alone:** part 2's tests (`community_not_carrying`, `community_not_carrying_answers`) count the asks of a node that unsubscribed over 10 days, and failed until the 30 days above were built.
-- **Nothing published** (`community_leads_quiet`): above.
-- **On the rule alone** (`db::community_leads`): 8 contacts kept and a ninth not; a contact through 3 failed tries, a full list and 14 quiet days, and in no referral; the waits of 2, 4, 8, 12 and 24 hours, and their starting over after a day; 2 a turn and 6 a day, contacts first; a contact taken again in its turn and a partner not; one that answered without the record not taken for 30 days; a pause; 90 days; the upgrade.
-
 **Two existing tests changed with it.** `catching_up_needs_one_peer_and_says_when_none_answers` had a former subscriber who names no node stay unavailable. Her node now tries the nodes it worked with, and catches up from Bob's. And the test of a database from before dates lists the three new tables among those it takes away.
 
-**For the maintainer: a community of fewer than 5 nodes.** Each of its nodes has at most 3 others to pull from, so each is short of leads for good, as each introduces itself for good today. Nothing is sent for it: the turns find no anchor. But part 5 then tells every owner, for as long as the community is that small, "Receiving this community from 3 nodes only. Your node has found no other for 12 days. Add a contact." That is what part 5's table says, and it's built so. The node can't tell a small community from a large one it reaches 3 nodes of. The app doesn't show the notice yet, and `short_of_nodes` carries the number, so what to show for 2 or 3 nodes can be decided before anyone sees it.
+#### The maintainer's decisions on the first build (2026-12-23)
+
+The first build put four findings to the maintainer. These are the decisions, and what was built for each. The bounds on requests, the privacy rules, the protections of a pause and the rules of credit are as they were.
+
+**1. The owner is told with no node, or with 1. Four stays the number under which a node turns to its anchors.**
+
+Part 5 as written also told an owner whose node pulls from 2 or 3 nodes. In a community of fewer than 5 nodes every node is short of leads for good, so every owner would have read "from 3 nodes only" for as long as the community stayed small.
+
+- **Shown:** "Not receiving this community" with no usable peer, and "from 1 node only" once the node has had 1 or none for 2 hours. With 2 or 3 the node goes on with its turns and its owner is told nothing.
+- **After the first tries, not the last.** The notice shows once a round has found the node short with nothing to take: the anchors of its turn are tried and didn't help, or it had none, or its next turn isn't due. The first build waited until no anchor was left untried, which with 8 contacts and 16 nodes worked with is four days.
+- **Within 3 hours,** the mark of [the acceptance](#validation-and-what-it-would-cost). With no node, it's the round after its tries, minutes on. With 1, it's the round after the tries that follow the 2 hours.
+- **It doesn't come and go with each try.** Once shown, it follows the number of nodes the node can pull from. A lead waiting for its try doesn't take it away. It starts afresh when the node has had 4 again.
+- **The time in it** is how long the node has had 1 node or none, not how long it has had fewer than 4.
+- **The node that founded a community nobody else carries is told nothing.** It has no node to pull from and isn't missing anything. It's told as any node is once it knows of another: a contact, a peer, or a node it worked with.
+- **The condition for 1 node is `one_node_to_pull_from`.** `short_of_nodes.nodes` is 0 or 1.
+
+What follows from the decision, as a node can't tell a small community from a large one:
+- In a community of 2 nodes each owner is told "from 1 node only" for as long as it has 2, the founder's among them once the second has subscribed.
+- A new subscriber of a community that holds nothing but its founding record pulls from its contact alone until the next day's check, and is told so from its third hour. With any record to pull, it introduces itself in its first round.
+
+**2. The 30 days are accepted for the node's own choice of anchors, after an explicit negative answer.** They leave three things as they were:
+
+- **Part 2's rechecks.** A peer that answers without the founding record is asked again after 1, 2 and 4 days, as before. Only the last of those answers, or a lead's answer to its try, starts the 30 days. An answer that didn't come never does: a contact that is silent is taken again in its turn.
+- **Ordinary rediscovery.** A referral that names the node is taken as any referral, and so is the node's own introduction. Neither reads the 30 days.
+- **The owner's actions.** A contact she adds is tried in the next round, whatever its last answer was.
+
+Two things end the 30 days early: the owner adds the node as a contact, or it serves the founding record. Either way the answer that began them no longer describes it.
+
+**3. The objectives of a day and of two days are kept. A node short of leads repeats an unanswered ask of a new peer after a pull that brought nothing.**
+
+Both slow cases were traced before anything was changed, in worlds where nothing is published.
+
+| | What the trace showed |
+| --- | --- |
+| **A second contact** | Kim's node tried Bob's, introduced itself, and asked for referrals. It got no names, as Bob's node hadn't pulled from hers. Bob's node pulled from hers within the hour, and her ask was due again from then on. Her next 24 pulls of Bob's node brought nothing new, and a node asked for referrals only after a pull that brought a record. The names came with the next day's check of the founding record, and her 3 peers 27 hours after she gave the contact |
+| **The pair** | The same at Lee's node: it reached Bob's 12 hours after his return, and waited through 24 quiet pulls for the names. Then a second wait. Kim's node asks Lee's once a day. Her ask fell while Lee's list held only Bob's node, which hers had shut out for 30 days after three tries he didn't answer. Her next ask came a day later, and her peers 51 hours after Bob's return |
+
+**The change.** After a pull that a peer answered to its end with nothing new, a node repeats an ask for referrals when all of these hold:
+- the node is short of leads;
+- the peer came to serve in the last 24 hours: a lead that served, or a peer that carries the community again;
+- an ask of that peer is on record and none was answered with a name. A peer's first ask always follows a pull that served.
+
+The bounds are the ones these asks already had: an hour apart, at most 7 unsuccessful asks of a peer in a UTC day, and 64 retries on the node.
+
+**It can't go on for good.** A peer of more than a day's standing is asked after a served pull only, as before. So a node that is short for good asks nothing more than it did. In `community_leads_quiet`, a community of three with nothing published, each node asks each of its 2 peers once a day from the fifth day on, as before the change. What a new peer can cost is its 7 asks in each UTC day its first 24 hours touch, which a community in use spends on it already.
+
+**What it gives,** with nothing published:
+
+| | Before | Now |
+| --- | --- | --- |
+| A second contact, given at subscribing | 3 other peers after 27 hours | After 4 hours |
+| A second contact, given to a node already short | Not measured apart: the same wait for the next day's check | After 4 hours |
+| The pair: Lee's node, from when it reached its contact | 27 hours | 3 hours, in each of 40 runs |
+| The pair: Kim's node, from when Lee's reached its contact | 39 hours | 9 to 27 hours over 40 runs |
+
+**The pair's two days, and where they're counted from.** From the round in which Lee's node reaches its contact, both nodes had their 3 other peers within two days in every run, and the test holds them to it. That is where the objective is counted from when an owner gives a contact, which is tried in the next round. From Bob's return, which nobody tells Lee's node of, there is a wait this change doesn't touch:
+- Lee's node tries its contact when its own schedule has it. Its turns are 24 hours apart by then, each varied by a fifth. Over 40 runs it reached Bob's node 6 to 24 hours after his return, and had its peers 3 hours later. That is within two days of his return in every case, and the test holds it to that too.
+- Kim's node had hers 27 hours after Bob's return in 33 runs and 51 in 7. In those 7 her daily ask fell just before Lee's node had the names. The test's rounds are an hour apart and a node tries one lead a round, so 3 of those hours are the test's: a built node's rounds are 3 minutes apart.
+
+**Nothing bounded closes that last gap.** Kim's node has no sign that Lee's list has changed, and Lee's node is a peer of long standing to it. Asking it more than once a day while short would go on for good in a pair, which is the polling the maintainer ruled out. So from an unannounced return Kim's node can be a few hours past the two days.
+
+**The tests,** each with real nodes on the simulated network unless it says otherwise. No post is written to help a node recover in any of them:
+- **An isolated contact** (`community_leads_contact`): no turn and no notice for 2 hours; then the same notice, in the same words, for a contact with no peers and for one with peers that names nobody; a second contact tried in the next round, the notice gone once it serves, and 3 other peers within a day with nothing published; a contact taken off the list.
+- **Nothing published** (`community_leads_quiet`): a second contact given at subscribing brings 3 other peers within a day; a founder alone is told nothing; in a community of three, no owner is told anything once each pulls from 2, each node's turns take nothing, and from the fifth day no ask follows a pull that brought nothing.
+- **A member back after 15 days through a node that names nobody** (`community_leads_resubscribe`): an ordinary newcomer never short in its first 4 hours; no anchor tried in 14 quiet days with its peers; unsubscribing deletes the contacts and keeps the nodes worked with; back, active at once, nothing tried for 2 hours, then 2 nodes worked with taken a turn, and 3 peers other than the contact within a day; the tries credit nothing; what an anchor serves later is credited.
+- **Peers that all go silent** (`community_leads_silent`): short at once, the notice with the number tried within 5 rounds, the same before and after the hour's retries; one node back and "from 1 node only"; all back and no notice; then the clock 30 days on, and in the first round a contact and a node worked with taken, and the contact tried.
+- **A pair that knows only each other** (`community_leads_pair`): both told that the community comes from 1 node; the contact that went silent leaves the list after 14 days and stays a contact; once it's back, Lee's node tries it within 30 hours, and both have 3 other peers within two days of that.
+- **A pause stops the repeated ask** (`community_pause_pull`): a node with one new peer that named nobody would ask it again after a pull that brought nothing; with the owner's pause landing during that pull, neither that ask nor the introduction is sent. The whole node suite found this test pinning the earlier behaviour, and its comparison without the pause now shows the ask.
+- **A former subscriber with no contact** (`community_leads_former`): active at once, short in its first round, and both nodes it worked with tried.
+- **A node that has left stays left alone:** part 2's tests (`community_not_carrying`, `community_not_carrying_answers`) count the asks of a node that unsubscribed over 10 days, and failed until the 30 days were built.
+- **On the rule alone** (`db::community_leads`, `db::community_peers`): 8 contacts kept and a ninth not; a contact through 3 failed tries, a full list and 14 quiet days, and in no referral; the waits of 2, 4, 8, 12 and 24 hours, and their starting over after a day; 2 a turn and 6 a day, contacts first; a contact taken again in its turn and a partner not; the owner told with no node or one, within 3 hours and with anchors left to take, and not with 2; the 30 days, with the rechecks, a referral, an introduction and the owner's contact each as before; the repeated ask and each of its conditions; a pause; 90 days; the upgrade.
 
 **Of the tests listed above, not built:** none at the node. The app's tests come with its side. The small world of the order of work hasn't run.
 

@@ -1555,10 +1555,14 @@ impl Core {
     /// Not `served`: the pull was answered to its end with nothing new, by
     /// a peer that has served the founding record since this node's
     /// subscription came back from a pause. Then only the introduction for
-    /// being back is due, and no referrals are asked (amended 2026-12-22,
-    /// part 2, item 8). In a community where nothing is published no pull
-    /// brings a record for a day, so an introduction a peer put off would
-    /// wait until the day it may be sent in is over.
+    /// being back is due (amended 2026-12-22, part 2, item 8), and of the
+    /// asks for referrals only the repeat of one a peer new to this node
+    /// left unanswered, while the node is short of leads (part 4, as
+    /// decided 2026-12-23; `take_referral_turn`). In a community where
+    /// nothing is published no pull brings a record for a day. An
+    /// introduction a peer put off would wait until the day it may be sent
+    /// in is over, and a new peer's names until the day after it was
+    /// reached.
     ///
     /// `run` is the stretch of being active the pull began in
     /// (`subscription_run`): once a pause has ended it nothing is sent,
@@ -1584,21 +1588,20 @@ impl Core {
             return Ok(());
         }
         let introduce = self.introduction_due(community, &peer, served)?;
-        let turn = if !served {
-            None
-        } else {
-            match self.db.take_referral_turn(community, &peer, now_ms())? {
-                ReferralTurn::Ask { id, retry } => Some((id, retry)),
-                ReferralTurn::NotDue => None,
-                ReferralTurn::Spent => {
-                    self.community_diag.ask(Ask::Spent);
-                    None
-                }
-                ReferralTurn::NoAllowance => {
-                    let new = self.subscribed_lately(community)?;
-                    self.community_diag.ask(Ask::NoAllowance { new });
-                    None
-                }
+        let turn = match self
+            .db
+            .take_referral_turn(community, &peer, !served, now_ms())?
+        {
+            ReferralTurn::Ask { id, retry } => Some((id, retry)),
+            ReferralTurn::NotDue => None,
+            ReferralTurn::Spent => {
+                self.community_diag.ask(Ask::Spent);
+                None
+            }
+            ReferralTurn::NoAllowance => {
+                let new = self.subscribed_lately(community)?;
+                self.community_diag.ask(Ask::NoAllowance { new });
+                None
             }
         };
         if !introduce && turn.is_none() {
@@ -1607,6 +1610,9 @@ impl Core {
         if let Some((_, retry)) = turn {
             let new = retry > 0 && self.subscribed_lately(community)?;
             self.community_diag.ask(Ask::Asked { retry, new });
+            if !served {
+                self.community_diag.ask(Ask::Quiet);
+            }
         }
         let exchange = self
             .ask_referrals_of(community, peer, media, introduce, turn.is_some(), run)

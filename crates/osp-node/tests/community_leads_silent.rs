@@ -73,7 +73,7 @@ fn told(
     let condition = sub.conditions.iter().copied().find(|c| {
         matches!(
             c,
-            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::FewNodesToPullFrom
+            SubscriptionCondition::NoNodeToPullFrom | SubscriptionCondition::OneNodeToPullFrom
         )
     });
     assert_eq!(condition.is_some(), sub.short_of_nodes.is_some(), "{sub:?}");
@@ -226,19 +226,19 @@ async fn a_node_whose_peers_all_go_silent_tells_its_owner_at_once() {
     }
 
     // Bob's node comes back, and answers when it's next asked, an hour
-    // after it last didn't. Her node has had fewer than 4 nodes to pull
-    // from for over 2 hours by then, and nothing else to try: her owner is
-    // told it receives the community from 1 node only.
+    // after it last didn't. Once her node has had 1 node or none for 2
+    // hours, her owner is told it receives the community from 1 node
+    // only.
     switch_on(&net, bobs);
     let mut made = 0;
-    while told(&kim, &gardeners).map(|t| t.0) != Some(SubscriptionCondition::FewNodesToPullFrom) {
+    while told(&kim, &gardeners).map(|t| t.0) != Some(SubscriptionCondition::OneNodeToPullFrom) {
         made += 1;
         assert!(made <= 30, "Bob's node wasn't asked again in 90 minutes");
         pass(3 * MINUTE);
         rounds(&[&kim]).await;
     }
     let (condition, words, seen) = told(&kim, &gardeners).unwrap();
-    assert_eq!(condition, SubscriptionCondition::FewNodesToPullFrom);
+    assert_eq!(condition, SubscriptionCondition::OneNodeToPullFrom);
     assert_eq!(seen.nodes, 1);
     assert!(
         words.starts_with(
@@ -262,6 +262,13 @@ async fn a_node_whose_peers_all_go_silent_tells_its_owner_at_once() {
     while told(&kim, &gardeners).is_some() {
         made += 1;
         assert!(made <= 9, "{:?}", told(&kim, &gardeners));
+        pass(20 * MINUTE);
+        rounds(&everyone).await;
+    }
+    // Three hours more of rounds: each of the five is asked again an hour
+    // after it last didn't answer, and her node's rounds find it with its
+    // peers. What it kept of being short is over.
+    for _ in 0..9 {
         pass(20 * MINUTE);
         rounds(&everyone).await;
     }

@@ -11,9 +11,10 @@
 //! serves is a peer like any other: the node introduces itself to it and
 //! asks it for referrals by the rules it already has.
 //!
-//! The owner is told only what her node saw: how many nodes it can pull
-//! the community from, how many it tried, and for how long. Never which,
-//! and nothing of why no other node was named to it.
+//! The owner is told when her node has no node to pull the community
+//! from, or one, and only what it saw: how many it tried, and for how
+//! long. Never which, and nothing of why no other node was named to it.
+//! With 2 or 3 it goes on trying and says nothing.
 
 use anyhow::{Result, bail, ensure};
 use iroh::EndpointId;
@@ -87,25 +88,30 @@ impl Core {
         Ok(())
     }
 
-    /// What the owner is told of an active subscription whose node found
-    /// too few nodes to pull it from (part 5): the condition, its words
-    /// for the command line, and what the node saw. None while it has its
-    /// peers, while a lead or an anchor is still to be tried, and until
-    /// its first turn at its anchors has left it short.
+    /// What the owner is told of an active subscription whose node has no
+    /// node to pull it from, or one (part 5, as decided 2026-12-23): the
+    /// condition, its words for the command line, and what the node saw.
+    /// None while it pulls from 2 nodes or more, though it goes on trying
+    /// under 4; before its first tries have left it short; for the first
+    /// 2 hours with one node; and on the node that founded a community
+    /// nobody else carries yet.
     pub(crate) fn short_of_nodes(
         &self,
         community: &CommunityId,
     ) -> Result<Option<(SubscriptionCondition, String, ShortOfNodes)>> {
         let now = now_ms();
         let leads = self.db.leads(community, now)?;
-        // Nothing before its first turn, and nothing while an anchor is
-        // still to try: the node hasn't done what it can yet.
-        if !leads.short || leads.turns == 0 || leads.to_try > 0 {
+        if !leads.told(now) {
+            return Ok(None);
+        }
+        // A node that founded the community and knows of no other node for
+        // it isn't missing anything: nobody has subscribed yet.
+        if !leads.knows_a_node && self.db.founded_by(community, &self.signer.identity())? {
             return Ok(None);
         }
         let seen = ShortOfNodes {
             nodes: leads.usable.max(0) as u32,
-            for_ms: leads.few_since_ms.map_or(0, |since| (now - since).max(0)),
+            for_ms: leads.one_since_ms.map_or(0, |since| (now - since).max(0)),
             tried: leads.tried.max(0) as u32,
         };
         Ok(Some(if seen.nodes == 0 {
@@ -116,8 +122,8 @@ impl Core {
             )
         } else {
             (
-                SubscriptionCondition::FewNodesToPullFrom,
-                few_nodes(seen.nodes, seen.for_ms),
+                SubscriptionCondition::OneNodeToPullFrom,
+                one_node(seen.for_ms),
                 seen,
             )
         }))
@@ -147,13 +153,9 @@ pub(crate) fn no_node(tried: u32) -> String {
     }
 }
 
-/// Part 5's words for a node that pulls a community from `nodes` nodes, 1
-/// to 3, and has found no other for `for_ms`.
-fn few_nodes(nodes: u32, for_ms: i64) -> String {
-    let from = match nodes {
-        1 => "1 node".to_string(),
-        n => format!("{n} nodes"),
-    };
+/// Part 5's words for a node that pulls a community from 1 node, and has
+/// found no other for `for_ms`.
+fn one_node(for_ms: i64) -> String {
     let hours = for_ms / HOUR_MS;
     let lasted = match hours {
         ..=1 => "1 hour".to_string(),
@@ -161,7 +163,7 @@ fn few_nodes(nodes: u32, for_ms: i64) -> String {
         _ => format!("{} days", hours / 24),
     };
     format!(
-        "Receiving this community from {from} only. Your node has found no other for {lasted}. \
+        "Receiving this community from 1 node only. Your node has found no other for {lasted}. \
          Add a contact."
     )
 }
@@ -183,16 +185,16 @@ mod tests {
             "Not receiving this community. Your node has no node to pull it from. Add a contact."
         );
         assert_eq!(
-            few_nodes(1, 2 * HOUR_MS),
+            one_node(2 * HOUR_MS),
             "Receiving this community from 1 node only. Your node has found no other for 2 \
              hours. Add a contact."
         );
         assert_eq!(
-            few_nodes(3, 50 * HOUR_MS + 5),
-            "Receiving this community from 3 nodes only. Your node has found no other for 2 \
+            one_node(50 * HOUR_MS + 5),
+            "Receiving this community from 1 node only. Your node has found no other for 2 \
              days. Add a contact."
         );
-        for words in [no_node(1), no_node(7), few_nodes(2, 9 * HOUR_MS)] {
+        for words in [no_node(1), no_node(7), one_node(9 * HOUR_MS)] {
             for never in ["knows", "cut off", "isolated", "holding"] {
                 assert!(!words.contains(never), "{words}");
             }
