@@ -6,14 +6,15 @@ use crate::{
     connected::{self, Connection, Hop, How, Named, SideFrom},
     rpc::{
         ActivityEntry, ActivityPerson, ActivityWhat, AttachmentInfo, BackupInfo, BlockInfo,
-        BlockTarget, CarrierStatus, CatchUp, ClientRequest, ClientResponse, CommunityBudgetInfo,
-        CommunitySubscription, DeviceInfo, Direction, DirectoryStatus, DismissedGroup,
-        EmergingGroup, EndpointsStatus, FeedItem, FetchedFile, FollowInfo, FollowerInfo,
-        GroupAnswer, HideException, HideListInfo, IconChange, LikeInfo, NatKind, PeerCounts,
-        PeerInfo, PeerRecord, PersonInfo, ProfileInfo, ProfileItemKind, Reached, ReplierChoice,
-        ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo, SentStatus, SharedStatus,
-        SideInfo, StatusInfo, StorageInfo, SubscriptionCondition, SubscriptionState, TorStatus,
-        TrustInfo, Upload, UploadId, UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
+        BlockTarget, CarrierStatus, CatchUp, CheckEnd, ClientRequest, ClientResponse,
+        CommunityBudgetInfo, CommunityCheck, CommunitySubscription, ContactAnswer, ContactStatus,
+        DeviceInfo, Direction, DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus,
+        FeedItem, FetchedFile, FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo,
+        IconChange, LikeInfo, NatKind, PeerCounts, PeerInfo, PeerRecord, PersonInfo, ProfileInfo,
+        ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy,
+        SentReplyInfo, SentStatus, SharedStatus, SideInfo, StatusInfo, StorageInfo,
+        SubscriptionCondition, SubscriptionState, TorStatus, TrustInfo, Upload, UploadId,
+        UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
     },
     share::{CardPoint, ShareCard},
     social::ReplyPolicy,
@@ -316,6 +317,36 @@ fn subscription(state: SubscriptionState, catch_up: Option<CatchUp>) -> Communit
         conditions: vec![SubscriptionCondition::RecordsNeedRoom],
         name: Some("Gardeners".into()),
         recognized_member: true,
+        check: None,
+    }
+}
+
+/// A check with a contact of each answer, as its owner reads it.
+fn check(ended: Option<CheckEnd>) -> CommunityCheck {
+    let answers = [
+        ContactAnswer::NotAsked,
+        ContactAnswer::NoAnswer,
+        ContactAnswer::Busy,
+        ContactAnswer::NotServing,
+        ContactAnswer::BadRecord,
+        ContactAnswer::Served,
+    ];
+    CommunityCheck {
+        community: CommunityId::from_bytes([30; 32]),
+        began_ms: SINCE_MS as i64,
+        ends_ms: Some(SINCE_MS as i64 + 600_000),
+        left_ms: ended.is_none().then_some(420_000),
+        contacts: answers
+            .into_iter()
+            .zip(14u8..)
+            .map(|(answer, n)| ContactStatus {
+                endpoint: endpoint(n),
+                answer,
+                asks: n - 14,
+            })
+            .collect(),
+        asked: 5,
+        ended,
     }
 }
 
@@ -336,6 +367,7 @@ fn requests() -> Vec<Sample> {
             &Q::CommunitySubscribe {
                 community: c,
                 contact: Some(endpoint(14)),
+                contacts: vec![],
             },
         ),
         sent(
@@ -343,7 +375,21 @@ fn requests() -> Vec<Sample> {
             &Q::CommunitySubscribe {
                 community: c,
                 contact: None,
+                contacts: vec![],
             },
+        ),
+        sent(
+            "App CommunitySubscribe several",
+            &Q::CommunitySubscribe {
+                community: c,
+                contact: Some(endpoint(14)),
+                contacts: vec![endpoint(15), endpoint(16)],
+            },
+        ),
+        sent("App CommunityCheck", &Q::CommunityCheck { community: c }),
+        sent(
+            "App CommunityCancelCheck",
+            &Q::CommunityCancelCheck { community: c },
         ),
         sent("App CommunityPause", &Q::CommunityPause { community: c }),
         sent("App CommunityResume", &Q::CommunityResume { community: c }),
@@ -885,6 +931,23 @@ fn answers() -> Vec<Sample> {
                 SubscriptionState::Active,
                 Some(CatchUp::Synchronizing),
             )),
+        ),
+        sent(
+            "App answer Subscription checking",
+            &A::Subscription(CommunitySubscription {
+                check: Some(check(None)),
+                ..subscription(SubscriptionState::Checking, None)
+            }),
+        ),
+        sent(
+            "App answer CommunityCheck",
+            &A::CommunityCheck {
+                check: Some(check(Some(CheckEnd::TimedOut))),
+            },
+        ),
+        sent(
+            "App answer CommunityCheck none",
+            &A::CommunityCheck { check: None },
         ),
         sent(
             "App answer Subscriptions",
@@ -1728,6 +1791,16 @@ fn answers() -> Vec<Sample> {
             SubscriptionCondition::DiskNearlyFull,
             SubscriptionCondition::EarlierLeavingUnsettled,
             SubscriptionCondition::MembershipRecordsNotBack,
+            SubscriptionCondition::NoNodeToAsk,
+        ],
+    ));
+    out.extend(values(
+        "CheckEnd",
+        [
+            CheckEnd::Subscribed,
+            CheckEnd::TimedOut,
+            CheckEnd::Cancelled,
+            CheckEnd::NoRoom,
         ],
     ));
     out

@@ -1,6 +1,6 @@
 # P12 stage 4.7: app requirements
 
-**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Built after stage 4.6's acceptance and the cleanup, against the interfaces that remain: the node's requests (R4) and the screens, wired behind the Front Page switch, with widget tests. Not yet judged done: the checks on devices under [How 4.7 is judged done](#how-47-is-judged-done) are still to run. This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
+**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Built after stage 4.6's acceptance and the cleanup, against the interfaces that remain: the node's requests (R4) and the screens, wired behind the Front Page switch, with widget tests. Not yet judged done: the checks on devices under [How 4.7 is judged done](#how-47-is-judged-done) are still to run. Added 2026-12-22, from [ADR 0047's amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#part-3-subscribing-through-several-contacts), part 3, and marked where it stands: several nodes to ask, what each did, the time left, *Cancel*, and the notice when nobody is left to ask. This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
 
 ## What 4.7 is
 
@@ -77,7 +77,22 @@ It says three things, in short plain sentences. Each line is there because the n
   - that she's anonymous, or that nobody can tell what she opens or reads;
   - that nothing is signed in her name.
 - **No uptime figure.** The sheet says the node is meant to stay on, and nothing more. The app shows no measure, score or statistic of how much a node is on.
+- **The nodes to ask** (added 2026-12-22). Under all of that, just above the button: the nodes the community's code names, in the order they'll be asked. She can take one off, and there's a field for another node's code, up to 8 in all. Nothing is sent before the button. A mistyped code is said to be one there and then.
 - **After the tap** the sheet shows Checking: the node is reading the community's founding record, for at most 10 minutes. Then Active. If the check fails or nobody answers, it says so, and nothing is left on the node.
+- **While it checks** (added 2026-12-22) she reads what each node did, the time left, and *Add a contact* and *Cancel*. The node's answers and its count of the time are what's shown, and nothing is guessed.
+
+| A node | The sheet says |
+| --- | --- |
+| Hasn't been asked | Not asked yet |
+| Didn't answer | No answer (asked twice). It's asked again a few minutes later, up to 4 times |
+| Was busy | Busy (asked once). The same |
+| Answered without the community | It answered, and isn't serving this community |
+| Sent a founding record that fails | It sent a founding record that failed its checks |
+| Sent the community | Then she's subscribed |
+
+- **When every node has said no,** it says that her node has nobody else to ask, and to add a contact or cancel. The check stays open for that until its 10 minutes.
+- **When it ends** without a subscription (added 2026-12-22): 10 minutes passed, cancelled, or no room in her community budget. What each node did stays on the screen, and *Subscribe again* goes back to the button with the same nodes.
+- **Cancel ends a check and never a subscription** (added 2026-12-22). A node may send the community in the moment she taps it. Then she's told that it was too late, that she's subscribed, and that *Unsubscribe* is how to leave.
 - **Stage 5.7's line for this sheet** ("Members can see who vouched for whom") is taken in above, so the sheet is true of a node with standing from the day 4.7 is built.
 
 ### R2. Subscriptions
@@ -88,7 +103,7 @@ A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be
 
 | What | From | Words |
 | --- | --- | --- |
-| State | `state` | Checking · Active · Paused |
+| State | `state`, and the time left from `check` | Checking · Active · Paused. A new one: "Checking · About 7 minutes left" |
 | Whether it shows anything yet | `catch_up` | "Catching up" · "Nobody answered just now; still trying" · "Out of date: it needs more room" |
 | Media held | `held_bytes`, `files` | "1.2 GB in 340 files" |
 | Records | `records_bytes` | "38 MB of posts and records" |
@@ -106,6 +121,7 @@ A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be
 | Her own post's record found no room | "No room for your post here: this community's share holds only your own posts and records it can't do without" | Raise the budget |
 | Free disk is under 2 GiB | "Your node's disk is nearly full: community copies were let go, and nothing is fetched until there's space" | Free space on the node |
 | Her own membership records aren't settled on this node | The two conditions the node has for it, worded with stage 5.7 | Wait |
+| It's checked again after a pause for room, and nobody is left to ask (added 2026-12-22) | "Not receiving this community. Your node has no node to pull it from. The 3 it tried didn't answer, or aren't serving it" (the number tried) | *Add a contact*, right under the notice |
 
 **Actions:**
 
@@ -113,6 +129,7 @@ A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be
 - **Resume.**
 - **Unsubscribe.** A confirmation that says what happens: the node stops at once, the copies it held for this community go unless another community or her own posts keep them, and her own posts' files stay. **If she's a recognized member,** it also says that leaving is public: her node signs a withdrawal other members' nodes will see, and rejoining takes at least 24 hours. The node knows which case applies; the app asks it before showing the confirmation.
 - **Add a contact:** a node to reach this community through, by its code. For a subscription with nobody answering.
+- **A new one still being checked** (added 2026-12-22) has only *Add a contact* and *Cancel*, with what each node did. There's nothing to pause, limit or leave yet. One checked again after a pause for room is a subscription she has: it has *Unsubscribe*, with its confirmation, and no *Cancel*.
 - **Limit this community:** an optional cap in the advanced part of its page (R3).
 
 **The list is never a scoreboard.** No ranks, no counts of what was sent to others, no counts of copies, no protocol counters, no progress toward membership, and no comparison between communities or with other people.
@@ -142,11 +159,12 @@ Under You → Home node, a row "Communities: 3.1 of 10 GB" that opens the screen
 | Whether unsubscribing would sign a public withdrawal | Nothing | A field on each subscription: recognized member or not |
 | Each subscription's conditions | English sentences from the node | A named value for each condition. The node keeps its sentences for the command line and its log |
 | "Files under the target" | Gone: removed from the node with the design tried first | Nothing |
+| How a check goes, and cancelling it (added 2026-12-22) | Unsubscribing, which would also end a subscription the check had just become | On each subscription being checked: what each node did, and the time left. A request for one check, which tells how it ended. A cancel that ends only a check |
 | The subscribe sheet's facts: the community's name, and that its founding record checks | The founding record, once pulled | Enough of it in the answer to subscribe to show a name |
 
 The app–node interface is the project's own and versioned with the app. None of this changes the protocol between nodes.
 
-**Built** (2026-12-19). Each row above as required: the budget's two requests, the named conditions, the recognized-member field and the community's name in the node; a bridge function for each in `app/rust/src/api/osp.rs`; and `app/lib/community_bridge.dart` giving the screens what they need from it. The name comes from the founding record once the node holds it. Until then, and in a release build, where no community can be founded before stage 9, the screens show the start of the community's code.
+**Built** (2026-12-19). Each row above as required: the budget's two requests, the named conditions, the recognized-member field and the community's name in the node; a bridge function for each in `app/rust/src/api/osp.rs`; and `app/lib/community_bridge.dart` giving the screens what they need from it. The name comes from the founding record once the node holds it. Until then, and in a release build, where no community can be founded before stage 9, the screens show the start of the community's code. The row added on 2026-12-22 was built that day ([as built](43-p12-community-distribution-as-built.md#how-a-subscription-is-checked)).
 
 ### R5. Honest state
 
@@ -195,6 +213,7 @@ The draft asked seven questions. The answers, each now written into the requirem
 - Lowering the budget below what's held lets go at once, the screen says what went, and her own posts' files are all still there. The new budget is still in force after the node restarts.
 - No screen calls a counted figure disk use.
 - Unsubscribing as a recognized member shows the public-withdrawal warning; as a plain subscriber it doesn't.
+- Subscribing with a code whose first node is off works through the second, and the sheet shows both answers. A cancel in time leaves nothing on the node, and one that comes too late leaves her subscribed and says so (added 2026-12-22).
 - With the node out of reach, subscribe and unsubscribe can't be tapped, and say why.
 - Nothing on any screen ranks, scores or compares, or shows a protocol counter, a count of copies or progress toward membership.
 - With the Front Page switch off, nothing of this shows.

@@ -18,8 +18,22 @@ class BridgeCommunityNode implements CommunityNode {
       (await _app.communitySubscriptions()).map(_subscription).toList();
 
   @override
+  Future<CommunityCode> readCode(String text) async {
+    final code = await _app.communityCode(code: text);
+    return CommunityCode(code.id, code.nodes);
+  }
+
+  @override
   Future<CommunitySubscription> subscribe(String code) async =>
       _subscription(await _app.communitySubscribe(code: code));
+
+  @override
+  Future<CommunityCheck?> check(String id) async =>
+      _check(await _app.communityCheck(id: id));
+
+  @override
+  Future<CommunityCheck?> cancelCheck(String id) async =>
+      _check(await _app.communityCancelCheck(id: id));
 
   @override
   Future<void> pause(String id) => _app.communityPause(id: id);
@@ -96,7 +110,40 @@ CommunitySubscription _subscription(
           CommunityCondition.earlierLeavingUnsettled,
         osp.CommunityConditionKind.membershipRecordsNotBack =>
           CommunityCondition.membershipRecordsNotBack,
+        osp.CommunityConditionKind.noNodeToAsk =>
+          CommunityCondition.noNodeToAsk,
       },
   ],
   recognizedMember: s.recognizedMember,
+  check: _check(s.check),
 );
+
+CommunityCheck? _check(osp.CommunityCheckState? c) => c == null
+    ? null
+    : CommunityCheck(
+        id: c.id,
+        left: switch (c.leftMs) {
+          null => null,
+          final ms => Duration(milliseconds: ms.toInt()),
+        },
+        afterPause: c.afterPause,
+        contacts: [
+          for (final contact in c.contacts)
+            CommunityContact(contact.code, switch (contact.answer) {
+              osp.CommunityContactAnswer.notAsked => ContactAnswer.notAsked,
+              osp.CommunityContactAnswer.noAnswer => ContactAnswer.noAnswer,
+              osp.CommunityContactAnswer.busy => ContactAnswer.busy,
+              osp.CommunityContactAnswer.notServing => ContactAnswer.notServing,
+              osp.CommunityContactAnswer.badRecord => ContactAnswer.badRecord,
+              osp.CommunityContactAnswer.served => ContactAnswer.served,
+            }, asks: contact.asks),
+        ],
+        asked: c.asked,
+        ended: switch (c.ended) {
+          null => null,
+          osp.CommunityCheckEnd.subscribed => CheckEnd.subscribed,
+          osp.CommunityCheckEnd.timedOut => CheckEnd.timedOut,
+          osp.CommunityCheckEnd.cancelled => CheckEnd.cancelled,
+          osp.CommunityCheckEnd.noRoom => CheckEnd.noRoom,
+        },
+      );

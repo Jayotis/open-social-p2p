@@ -98,7 +98,10 @@ jobs:
       # The node as the release builds it, without the features the
       # workspace's other crates turn on: the lint below never sees it.
       - run: cargo clippy --locked -p osp-node -p osp-cli -- -D warnings
-      - run: cargo clippy --all-targets -- -D warnings
+      # With `osp community`, which only a development build has: nothing
+      # else here would compile it. The node has the feature already, from
+      # the simulator.
+      - run: cargo clippy --all-targets --features osp-cli/community-fixtures -- -D warnings
 
   release-run:
     # The node as a release builds it, run. The tests build the node with
@@ -179,9 +182,10 @@ jobs:
       # The tests `cargo test` runs, many at once (.config/nextest.toml);
       # this runner's quarter, by a hash of each test's name, so a test
       # always runs on the same shard. The standing worlds run in their own
-      # job.
+      # job. With `osp community`, so that its test runs too.
       - run: >-
           cargo nextest run --workspace --profile ci
+          --features osp-cli/community-fixtures
           --partition hash:${{ matrix.shard }}/4
           -E 'not binary_id(/^osp-sim::standing/)'
       # nextest doesn't run doc tests; they're quick, so one shard runs them.
@@ -270,6 +274,7 @@ jobs:
       # worlds run with the same features and the cache serves the build.
       - run: >-
           cargo nextest run --workspace --profile ci
+          --features osp-cli/community-fixtures
           -E '${{ matrix.worlds }}'
 
   flutter:

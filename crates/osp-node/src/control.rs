@@ -109,16 +109,31 @@ impl Core {
                     id: self.post_community_note(&community, &text, media)?,
                 }
             }
-            ClientRequest::CommunitySubscribe { community, contact } => {
-                let sub = self.subscribe_community(&community, contact).await?;
+            ClientRequest::CommunitySubscribe {
+                community,
+                contact,
+                contacts,
+            } => {
+                // The one node a request of before names, then the rest.
+                let contacts: Vec<_> = contact.into_iter().chain(contacts).collect();
+                let sub = self.subscribe_community(&community, &contacts).await?;
                 ClientResponse::Subscription(self.for_owner(sub)?)
+            }
+            ClientRequest::CommunityCheck { community } => ClientResponse::CommunityCheck {
+                check: self.community_check(&community)?,
+            },
+            ClientRequest::CommunityCancelCheck { community } => {
+                self.cancel_check(&community)?;
+                ClientResponse::CommunityCheck {
+                    check: self.community_check(&community)?,
+                }
             }
             ClientRequest::CommunityPause { community } => {
                 self.pause_subscription(&community)?;
                 ClientResponse::Ok
             }
             ClientRequest::CommunityResume { community } => {
-                self.resume_subscription(&community)?;
+                self.resume_subscription(&community, &self.subscribing())?;
                 ClientResponse::Ok
             }
             ClientRequest::CommunityUnsubscribe { community } => {

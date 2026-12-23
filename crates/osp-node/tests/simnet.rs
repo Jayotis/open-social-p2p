@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr,
-    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets},
+    endpoint::{Connection, QuicTransportConfig, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use iroh_blobs::{
@@ -657,25 +657,28 @@ async fn ask(conn: &Connection, req: &SocialRequest) -> SocialResponse {
     read_frame(&mut recv).await.unwrap()
 }
 
-/// Requests begun and never finished, on one connection.
-type Unfinished = (Endpoint, Connection, Vec<(SendStream, RecvStream)>);
-
 /// Takes all 32 of `node`'s places for social requests, as other nodes'
 /// requests would: 4 on each of 8 connections, each begun and never
-/// finished. Closing the endpoints gives them back.
-async fn take_social_places(net: &SimNet, node: EndpointId) -> Vec<Unfinished> {
+/// finished. The node may be answering someone's question just then, and
+/// have no place for the last: a request it's too busy for is begun again,
+/// until each has its place. Closing the endpoints gives them back.
+async fn take_social_places(net: &SimNet, node: EndpointId) -> Vec<Endpoint> {
     let mut taken = Vec::new();
     for _ in 0..8 {
         let ep = endpoint(net, delay(10)).await;
         let conn = ep.connect(sim_addr(node), SOCIAL_ALPN).await.unwrap();
-        let mut requests = Vec::new();
         for _ in 0..4 {
-            let (mut send, recv) = conn.open_bi().await.unwrap();
-            // The first byte of a request's length: the node waits for more.
-            send.write_all(&[0]).await.unwrap();
-            requests.push((send, recv));
+            let conn = conn.clone();
+            tokio::spawn(async move {
+                while let Ok((mut send, mut recv)) = conn.open_bi().await {
+                    // The first byte of a request's length: the node waits
+                    // for more, and answers only if it has no place.
+                    let _ = send.write_all(&[0]).await;
+                    let _ = recv.read_to_end(1024).await;
+                }
+            });
         }
-        taken.push((ep, conn, requests));
+        taken.push(ep);
     }
     taken
 }
@@ -689,7 +692,7 @@ struct Unheard {
     carol: Node,
     blob: BlobHash,
     follower: (Endpoint, Connection),
-    taken: Vec<Unfinished>,
+    taken: Vec<Endpoint>,
     _dir: tempfile::TempDir,
 }
 
@@ -771,7 +774,7 @@ impl Unheard {
     /// may not tell the other end, which then keeps the requests open until
     /// the connection times out.
     async fn end_others_requests(&mut self) {
-        for (endpoint, ..) in self.taken.drain(..) {
+        for endpoint in self.taken.drain(..) {
             endpoint.close().await;
         }
     }

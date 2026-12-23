@@ -64,6 +64,118 @@ enum CommunityCondition {
   /// Her own membership records aren't all back on this node. Stage 5.7
   /// words it.
   membershipRecordsNotBack,
+
+  /// Its node is asking for the community again after a pause for room, and
+  /// nobody it knows is left to ask. Only a contact she adds can bring it
+  /// back.
+  noNodeToAsk,
+}
+
+/// What a node asked for a community did, as her own node saw it (ADR 0047,
+/// amended 2026-12-22, part 3).
+enum ContactAnswer {
+  notAsked,
+
+  /// None in the asks made so far. It's asked again, a few times at most.
+  noAnswer,
+
+  /// It said it was busy. It's asked again the same way.
+  busy,
+
+  /// It answered, and isn't serving this community. It isn't asked again.
+  notServing,
+
+  /// It sent a founding record that failed its checks. It isn't asked
+  /// again.
+  badRecord,
+
+  /// It sent the founding record, so she's subscribed.
+  served,
+}
+
+/// How the check of a new subscription ended.
+enum CheckEnd {
+  /// A node sent the founding record: she's subscribed.
+  subscribed,
+
+  /// Its 10 minutes passed. Nothing is kept on her node.
+  timedOut,
+
+  /// She cancelled it. Nothing is kept on her node.
+  cancelled,
+
+  /// The founding record came, and there's no room for it in her budget.
+  /// Nothing is kept on her node.
+  noRoom,
+
+  /// She isn't subscribed, and her node no longer knows how the check
+  /// ended.
+  unknown,
+}
+
+/// One node a check asks, by its code.
+@immutable
+class CommunityContact {
+  const CommunityContact(this.code, this.answer, {this.asks = 0});
+
+  final String code;
+  final ContactAnswer answer;
+
+  /// How often it was asked.
+  final int asks;
+
+  /// It said no, so it isn't asked again in this check.
+  bool get saidNo =>
+      answer == ContactAnswer.notServing || answer == ContactAnswer.badRecord;
+}
+
+/// Her node's check of a community's founding record, as it last said.
+@immutable
+class CommunityCheck {
+  const CommunityCheck({
+    required this.id,
+    this.left,
+    this.afterPause = false,
+    this.contacts = const [],
+    this.asked = 0,
+    this.ended,
+  });
+
+  /// The community's ID.
+  final String id;
+
+  /// The time left when the node answered. Null once it ended, and for one
+  /// after a pause for room.
+  final Duration? left;
+
+  /// It's of a subscription she had, whose records went with a pause for
+  /// room. The node asks the nodes it kept for it, without a time limit. It
+  /// can't be cancelled, only left.
+  final bool afterPause;
+
+  /// The nodes it asks, in that order. Empty for one after a pause.
+  final List<CommunityContact> contacts;
+
+  /// How many nodes it has asked.
+  final int asked;
+
+  /// Null while it goes on.
+  final CheckEnd? ended;
+}
+
+/// Most nodes one check asks in its life.
+const maxContacts = 8;
+
+/// A community's code, read: whose it is, and the nodes to ask for it.
+@immutable
+class CommunityCode {
+  const CommunityCode(this.id, [this.nodes = const []]);
+
+  final String id;
+  final List<String> nodes;
+
+  /// As it's written, for the node or for someone else.
+  String get text => [id, ...nodes].join(' ');
 }
 
 /// One community she subscribed to, as the node's list gives it. Every
@@ -83,6 +195,7 @@ class CommunitySubscription {
     this.limitMb,
     this.conditions = const [],
     this.recognizedMember = false,
+    this.check,
   });
 
   final String id;
@@ -115,6 +228,19 @@ class CommunitySubscription {
   /// Whether she's a recognized member, so that unsubscribing would sign a
   /// public withdrawal.
   final bool recognizedMember;
+
+  /// How its check goes, while it's Checking. An older node doesn't say.
+  final CommunityCheck? check;
+
+  /// It's a new subscription still being checked, so there's nothing to
+  /// leave yet: it's cancelled, not unsubscribed from.
+  bool get isNew =>
+      state == SubscriptionState.checking &&
+      check != null &&
+      !check!.afterPause;
+
+  /// Nobody is left to ask for it.
+  bool get noNodeToAsk => conditions.contains(CommunityCondition.noNodeToAsk);
 }
 
 /// Megabytes as the node counts a limit, in bytes.
@@ -157,9 +283,23 @@ class CommunityBudget {
 abstract class CommunityNode {
   Future<List<CommunitySubscription>> subscriptions();
 
-  /// Starts a subscription from a community's code. The answer is the
-  /// subscription as it begins, Checking.
+  /// Reads a community's code. Nothing is sent. It throws what's wrong with
+  /// it.
+  Future<CommunityCode> readCode(String text);
+
+  /// Starts a subscription from a community's code. The answer comes once
+  /// each node it names was asked, or after 20 seconds: the subscription as
+  /// it is then, which may still be Checking.
   Future<CommunitySubscription> subscribe(String code);
+
+  /// How the check of a community goes, or how its last one ended, which
+  /// the node remembers for 10 minutes. Null if it knows of none.
+  Future<CommunityCheck?> check(String id);
+
+  /// Cancels the check of a new subscription, and never ends a
+  /// subscription. The answer says how the check ended: a node may have
+  /// sent the community first.
+  Future<CommunityCheck?> cancelCheck(String id);
 
   Future<void> pause(String id);
   Future<void> resume(String id);
@@ -199,6 +339,15 @@ class Communities extends ChangeNotifier {
   /// marked as that.
   bool stale = false;
 
+  /// The check of each new subscription as last read, open or ended, and
+  /// when an open one ends by the phone's clock.
+  final _checks = <String, CommunityCheck>{};
+  final _ends = <String, DateTime>{};
+
+  /// The reads sent, and the latest of them the node answered.
+  int _reads = 0;
+  int _taken = 0;
+
   /// Whether the phone reaches the node now, as far as it knows. Subscribing
   /// and unsubscribing are only offered then (Doc 44, R5).
   bool get reachable => online() && !stale;
@@ -212,20 +361,89 @@ class Communities extends ChangeNotifier {
     return null;
   }
 
+  /// The check of a new subscription to [id], as last read: how it goes,
+  /// or how it ended. Null if the phone read of none.
+  CommunityCheck? checkOf(String id) => _checks[id];
+
+  /// The time a new subscription's check has left now. Null if it has none.
+  Duration? timeLeft(String id) {
+    final ends = _ends[id];
+    if (ends == null) return null;
+    final left = ends.difference(now);
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  /// A new subscription is being checked, so a screen that shows it reads
+  /// it again every few seconds.
+  bool get checking =>
+      _checks.values.any((c) => c.ended == null) ||
+      (subscriptions?.any((s) => s.isNew) ?? false);
+
+  void _noteCheck(CommunityCheck check) {
+    if (check.afterPause) return;
+    _checks[check.id] = check;
+    final left = check.left;
+    if (left == null) {
+      _ends.remove(check.id);
+    } else {
+      _ends[check.id] = now.add(left);
+    }
+  }
+
+  void _forgetCheck(String id) {
+    _checks.remove(id);
+    _ends.remove(id);
+  }
+
   /// Reads the list and the budget again. True if the node answered.
   Future<bool> refresh() async {
+    final read = ++_reads;
     try {
       final subs = await _node.subscriptions();
       final b = await _node.budget();
+      // Two reads can be under way, and the later answered first.
+      if (read < _taken) return !stale;
+      _taken = read;
       subscriptions = subs;
       budget = b;
-      readAt = _now();
+      readAt = now;
       stale = false;
+      await _readChecks(subs);
     } catch (_) {
+      // Nor does one that failed count once a later one was answered.
+      if (read < _taken) return !stale;
       stale = true;
     }
     notifyListeners();
     return !stale;
+  }
+
+  /// Takes the checks the list tells of. One that went on and isn't in it
+  /// any more has ended: the node is asked how. If it doesn't remember, as
+  /// after it was started again, what the phone last read stands.
+  Future<void> _readChecks(List<CommunitySubscription> subs) async {
+    for (final s in subs) {
+      if (s.isNew) {
+        _noteCheck(s.check!);
+      } else {
+        _forgetCheck(s.id);
+      }
+    }
+    final over = [
+      for (final check in _checks.values)
+        if (check.ended == null && !subs.any((s) => s.id == check.id)) check,
+    ];
+    for (final was in over) {
+      _noteCheck(
+        await _node.check(was.id) ??
+            CommunityCheck(
+              id: was.id,
+              contacts: was.contacts,
+              asked: was.asked,
+              ended: CheckEnd.unknown,
+            ),
+      );
+    }
   }
 
   /// Sends one change and reads the state again. It throws what the node
@@ -235,17 +453,58 @@ class Communities extends ChangeNotifier {
     await refresh();
   }
 
-  Future<CommunitySubscription> subscribe(String code) async {
-    final sub = await _node.subscribe(code);
-    await refresh();
+  /// Reads a community's code, as someone gave it to her. It throws what's
+  /// wrong with it.
+  Future<CommunityCode> readCode(String text) => _node.readCode(text);
+
+  /// Subscribes through the nodes [code] names. While the node is asked,
+  /// [refresh] shows the check it began.
+  Future<CommunitySubscription> subscribe(CommunityCode code) async {
+    _forgetCheck(code.id);
+    final sub = await _node.subscribe(code.text);
+    if (!await refresh()) {
+      // It answered this, if not the question after it.
+      _putAside(sub.id);
+      subscriptions = [...?subscriptions, sub];
+      if (sub.isNew) _noteCheck(sub.check!);
+      notifyListeners();
+    }
     return sub;
+  }
+
+  /// Takes a subscription out of the list as last read.
+  void _putAside(String id) => subscriptions = [
+    for (final s in subscriptions ?? const <CommunitySubscription>[])
+      if (s.id != id) s,
+  ];
+
+  /// Cancels the check of a new subscription, and only that. The answer is
+  /// how the check ended. [CheckEnd.subscribed]: a node had sent the
+  /// community first, so she's subscribed and stays so. Leaving is
+  /// [unsubscribe], which a screen asks her to confirm.
+  Future<CheckEnd?> cancelCheck(String id) async {
+    final check = await _node.cancelCheck(id);
+    final end = check?.ended;
+    if (end != null && end != CheckEnd.subscribed) {
+      // The node said so, whether or not it answers the next question.
+      _noteCheck(check!);
+      _putAside(id);
+    }
+    await refresh();
+    return end;
   }
 
   Future<void> pause(String id) => _change(() => _node.pause(id));
   Future<void> resume(String id) => _change(() => _node.resume(id));
   Future<void> unsubscribe(String id) => _change(() => _node.unsubscribe(id));
-  Future<void> addContact(String id, String code) =>
-      _change(() => _node.addContact(id, code));
+
+  /// Adds nodes to reach a community through, by their codes. While it's
+  /// being checked they're asked next.
+  Future<void> addContacts(String id, List<String> nodes) => _change(() async {
+    for (final node in nodes) {
+      await _node.addContact(id, node);
+    }
+  });
   Future<void> setLimit(String id, int? megabytes) =>
       _change(() => _node.setLimit(id, megabytes));
   Future<void> setBudget(int megabytes) =>
@@ -268,6 +527,61 @@ String stateWord(SubscriptionState state) => switch (state) {
   SubscriptionState.checking => 'Checking',
   SubscriptionState.active => 'Active',
   SubscriptionState.paused => 'Paused',
+};
+
+/// The state of one subscription, with why it shows nothing yet, or how
+/// long its check still has: `Checking · About 7 minutes left`. Of one with
+/// nobody left to ask it doesn't say that the node is still trying.
+String stateLine(Communities c, CommunitySubscription s) => [
+  stateWord(s.state),
+  ?(s.isNew ? leftWords(c.timeLeft(s.id)) : null),
+  ?(s.noNodeToAsk ? null : catchUpWords(s.catchUp)),
+].join(' · ');
+
+/// `About 7 minutes left`.
+String? leftWords(Duration? left) {
+  if (left == null) return null;
+  if (left.inSeconds < 60) return 'Less than a minute left';
+  final minutes = (left.inSeconds / 60).round();
+  return minutes == 1 ? 'About a minute left' : 'About $minutes minutes left';
+}
+
+/// A node as a screen names it: the start of its code.
+String nodeName(String code) =>
+    'Node ${code.length > 10 ? code.substring(0, 10) : code}';
+
+String _asked(int times) => switch (times) {
+  1 => 'asked once',
+  2 => 'asked twice',
+  _ => 'asked $times times',
+};
+
+/// What a node asked for a community did.
+String contactWords(CommunityContact c) => switch (c.answer) {
+  ContactAnswer.notAsked => 'Not asked yet',
+  ContactAnswer.noAnswer => 'No answer (${_asked(c.asks)})',
+  ContactAnswer.busy => 'Busy (${_asked(c.asks)})',
+  ContactAnswer.notServing => "It answered, and isn't serving this community",
+  ContactAnswer.badRecord => 'It sent a founding record that failed its checks',
+  ContactAnswer.served => 'It sent the founding record',
+};
+
+/// How a check ended, for a community she isn't subscribed to.
+String endWords(CheckEnd end) => switch (end) {
+  CheckEnd.subscribed =>
+    "Your node subscribed you to this community, and you've left it since.",
+  CheckEnd.timedOut =>
+    'Not subscribed: 10 minutes passed, and no node sent this '
+        "community's founding record. Nothing was kept on your node.",
+  CheckEnd.cancelled =>
+    "Cancelled. You're not subscribed, and nothing was kept on your node.",
+  CheckEnd.noRoom =>
+    "Not subscribed: this community's founding record came, and there's no "
+        'room for it in your community budget. Nothing was kept on your '
+        'node.',
+  CheckEnd.unknown =>
+    "Not subscribed: your node couldn't check this community. Your phone "
+        "didn't hear why. This is what it last read.",
 };
 
 String? catchUpWords(CatchUp? catchUp) => switch (catchUp) {
@@ -305,26 +619,36 @@ String sinceWords(CommunitySubscription s, DateTime now) {
   return 'Subscribed ${days ~/ 30} months ago';
 }
 
-/// What the app says for a condition (Doc 44, R2).
-String conditionWords(CommunityCondition c) => switch (c) {
-  CommunityCondition.recordsNeedRoom =>
-    'Paused: its posts and records need more room than its share',
-  CommunityCondition.outOfDate =>
-    'Out of date: it needs more room to stay up to date',
-  CommunityCondition.wantsRoom => 'Wants more room than its share',
-  CommunityCondition.recentHistoryOnly =>
-    'Keeps only recent membership history',
-  CommunityCondition.ownPostNoRoom =>
-    "No room for your post here: this community's share holds only your "
-        "own posts and records it can't do without",
-  CommunityCondition.diskNearlyFull =>
-    "Your node's disk is nearly full: community copies were let go, and "
-        "nothing is fetched until there's space",
-  // Stage 5.7 writes these two; until then one plain line serves both.
-  CommunityCondition.earlierLeavingUnsettled ||
-  CommunityCondition.membershipRecordsNotBack =>
-    "Your membership here isn't settled on this node yet",
-};
+/// What the app says for a condition of [s] (Doc 44, R2).
+String conditionWords(CommunityCondition c, CommunitySubscription s) =>
+    switch (c) {
+      CommunityCondition.recordsNeedRoom =>
+        'Paused: its posts and records need more room than its share',
+      CommunityCondition.outOfDate =>
+        'Out of date: it needs more room to stay up to date',
+      CommunityCondition.wantsRoom => 'Wants more room than its share',
+      CommunityCondition.recentHistoryOnly =>
+        'Keeps only recent membership history',
+      CommunityCondition.ownPostNoRoom =>
+        "No room for your post here: this community's share holds only your "
+            "own posts and records it can't do without",
+      CommunityCondition.diskNearlyFull =>
+        "Your node's disk is nearly full: community copies were let go, and "
+            "nothing is fetched until there's space",
+      // Stage 5.7 writes these two; until then one plain line serves both.
+      CommunityCondition.earlierLeavingUnsettled ||
+      CommunityCondition.membershipRecordsNotBack =>
+        "Your membership here isn't settled on this node yet",
+      // What her node saw, with how many it asked and not which.
+      CommunityCondition.noNodeToAsk => [
+        'Not receiving this community. Your node has no node to pull it from.',
+        ?switch (s.check?.asked ?? 0) {
+          0 => null,
+          1 => "The 1 it tried didn't answer, or isn't serving it.",
+          final n => "The $n it tried didn't answer, or aren't serving it.",
+        },
+      ].join(' '),
+    };
 
 /// What she can do about it.
 String conditionRemedy(CommunityCondition c) => switch (c) {
@@ -338,6 +662,8 @@ String conditionRemedy(CommunityCondition c) => switch (c) {
   CommunityCondition.diskNearlyFull => 'Free space on your node.',
   CommunityCondition.earlierLeavingUnsettled ||
   CommunityCondition.membershipRecordsNotBack => 'Nothing to do but wait.',
+  CommunityCondition.noNodeToAsk =>
+    'Add a contact: a node that carries this community.',
 };
 
 /// The row under You → Home node: `Communities: 3.1 of 10 GB`.
@@ -351,6 +677,27 @@ String _gb(int bytes) {
       ? gb.round().toString()
       : gb.toStringAsFixed(1);
 }
+
+/// While a new subscription is checked.
+const checkingWords =
+    "Checking: your node is reading this community's founding record. That "
+    'takes at most 10 minutes.';
+
+/// While one she had is checked again after a pause for room. With nobody
+/// left to ask, the notice says the rest.
+String checkingAgainWords(CommunitySubscription s) =>
+    "Your node let go of this community's records for room"
+    "${s.noNodeToAsk ? '' : ', and is asking the nodes it knows for them '
+              'again'}.";
+
+/// Added while the phone can't reach the node.
+const stillCheckingWords =
+    '$cantReachNode Your node goes on checking on its own.';
+
+/// Said when she cancels a check a moment after it subscribed her.
+const cancelledTooLateWords =
+    'Too late to cancel: a node had just sent this community, so you\'re '
+    'subscribed. To leave, use Unsubscribe.';
 
 /// What pausing does, said before she confirms.
 const pauseWords =

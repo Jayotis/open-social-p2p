@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -472862110;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 9545900;
 
 // Section: executor
 
@@ -766,6 +766,182 @@ fn wire__crate__api__osp__OspApp_community_budget_impl(
                         let api_that_guard = api_that_guard.unwrap();
                         let output_ok =
                             crate::api::osp::OspApp::community_budget(&*api_that_guard).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__osp__OspApp_community_cancel_check_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "OspApp_community_cancel_check",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OspApp>,
+            >>::sse_decode(&mut deserializer);
+            let api_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let mut api_that_guard = None;
+                        let decode_indices_ =
+                            flutter_rust_bridge::for_generated::lockable_compute_decode_order(
+                                vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                    &api_that, 0, false,
+                                )],
+                            );
+                        for i in decode_indices_ {
+                            match i {
+                                0 => {
+                                    api_that_guard =
+                                        Some(api_that.lockable_decode_async_ref().await)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let api_that_guard = api_that_guard.unwrap();
+                        let output_ok = crate::api::osp::OspApp::community_cancel_check(
+                            &*api_that_guard,
+                            api_id,
+                        )
+                        .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__osp__OspApp_community_check_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "OspApp_community_check",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OspApp>,
+            >>::sse_decode(&mut deserializer);
+            let api_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let mut api_that_guard = None;
+                        let decode_indices_ =
+                            flutter_rust_bridge::for_generated::lockable_compute_decode_order(
+                                vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                    &api_that, 0, false,
+                                )],
+                            );
+                        for i in decode_indices_ {
+                            match i {
+                                0 => {
+                                    api_that_guard =
+                                        Some(api_that.lockable_decode_async_ref().await)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let api_that_guard = api_that_guard.unwrap();
+                        let output_ok =
+                            crate::api::osp::OspApp::community_check(&*api_that_guard, api_id)
+                                .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__osp__OspApp_community_code_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "OspApp_community_code",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OspApp>,
+            >>::sse_decode(&mut deserializer);
+            let api_code = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || async move {
+                        let mut api_that_guard = None;
+                        let decode_indices_ =
+                            flutter_rust_bridge::for_generated::lockable_compute_decode_order(
+                                vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                    &api_that, 0, false,
+                                )],
+                            );
+                        for i in decode_indices_ {
+                            match i {
+                                0 => {
+                                    api_that_guard =
+                                        Some(api_that.lockable_decode_async_ref().await)
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                        let api_that_guard = api_that_guard.unwrap();
+                        let output_ok =
+                            crate::api::osp::OspApp::community_code(&*api_that_guard, api_code)
+                                .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -5181,6 +5357,52 @@ impl SseDecode for crate::api::osp::CommunityCatchUp {
     }
 }
 
+impl SseDecode for crate::api::osp::CommunityCheckEnd {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::osp::CommunityCheckEnd::Subscribed,
+            1 => crate::api::osp::CommunityCheckEnd::TimedOut,
+            2 => crate::api::osp::CommunityCheckEnd::Cancelled,
+            3 => crate::api::osp::CommunityCheckEnd::NoRoom,
+            _ => unreachable!("Invalid variant for CommunityCheckEnd: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::osp::CommunityCheckState {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_leftMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_afterPause = <bool>::sse_decode(deserializer);
+        let mut var_contacts = <Vec<crate::api::osp::CommunityContact>>::sse_decode(deserializer);
+        let mut var_asked = <u32>::sse_decode(deserializer);
+        let mut var_ended = <Option<crate::api::osp::CommunityCheckEnd>>::sse_decode(deserializer);
+        return crate::api::osp::CommunityCheckState {
+            id: var_id,
+            left_ms: var_leftMs,
+            after_pause: var_afterPause,
+            contacts: var_contacts,
+            asked: var_asked,
+            ended: var_ended,
+        };
+    }
+}
+
+impl SseDecode for crate::api::osp::CommunityCode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_nodes = <Vec<String>>::sse_decode(deserializer);
+        return crate::api::osp::CommunityCode {
+            id: var_id,
+            nodes: var_nodes,
+        };
+    }
+}
+
 impl SseDecode for crate::api::osp::CommunityConditionKind {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5194,7 +5416,38 @@ impl SseDecode for crate::api::osp::CommunityConditionKind {
             5 => crate::api::osp::CommunityConditionKind::DiskNearlyFull,
             6 => crate::api::osp::CommunityConditionKind::EarlierLeavingUnsettled,
             7 => crate::api::osp::CommunityConditionKind::MembershipRecordsNotBack,
+            8 => crate::api::osp::CommunityConditionKind::NoNodeToAsk,
             _ => unreachable!("Invalid variant for CommunityConditionKind: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::osp::CommunityContact {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_code = <String>::sse_decode(deserializer);
+        let mut var_answer = <crate::api::osp::CommunityContactAnswer>::sse_decode(deserializer);
+        let mut var_asks = <u32>::sse_decode(deserializer);
+        return crate::api::osp::CommunityContact {
+            code: var_code,
+            answer: var_answer,
+            asks: var_asks,
+        };
+    }
+}
+
+impl SseDecode for crate::api::osp::CommunityContactAnswer {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::osp::CommunityContactAnswer::NotAsked,
+            1 => crate::api::osp::CommunityContactAnswer::NoAnswer,
+            2 => crate::api::osp::CommunityContactAnswer::Busy,
+            3 => crate::api::osp::CommunityContactAnswer::NotServing,
+            4 => crate::api::osp::CommunityContactAnswer::BadRecord,
+            5 => crate::api::osp::CommunityContactAnswer::Served,
+            _ => unreachable!("Invalid variant for CommunityContactAnswer: {}", inner),
         };
     }
 }
@@ -5228,6 +5481,8 @@ impl SseDecode for crate::api::osp::CommunitySub {
         let mut var_conditions =
             <Vec<crate::api::osp::CommunityConditionKind>>::sse_decode(deserializer);
         let mut var_recognizedMember = <bool>::sse_decode(deserializer);
+        let mut var_check =
+            <Option<crate::api::osp::CommunityCheckState>>::sse_decode(deserializer);
         return crate::api::osp::CommunitySub {
             id: var_id,
             name: var_name,
@@ -5241,6 +5496,7 @@ impl SseDecode for crate::api::osp::CommunitySub {
             limit_mb: var_limitMb,
             conditions: var_conditions,
             recognized_member: var_recognizedMember,
+            check: var_check,
         };
     }
 }
@@ -5604,6 +5860,20 @@ impl SseDecode for Vec<crate::api::osp::CommunityConditionKind> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::osp::CommunityConditionKind>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::osp::CommunityContact> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::osp::CommunityContact>::sse_decode(
                 deserializer,
             ));
         }
@@ -6061,6 +6331,32 @@ impl SseDecode for Option<crate::api::osp::CommunityCatchUp> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::osp::CommunityCatchUp>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::osp::CommunityCheckEnd> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::osp::CommunityCheckEnd>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::osp::CommunityCheckState> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::osp::CommunityCheckState>::sse_decode(
                 deserializer,
             ));
         } else {
@@ -6869,98 +7165,106 @@ fn pde_ffi_dispatcher_primary_impl(
         12 => {
             wire__crate__api__osp__OspApp_community_budget_impl(port, ptr, rust_vec_len, data_len)
         }
-        13 => wire__crate__api__osp__OspApp_community_pause_impl(port, ptr, rust_vec_len, data_len),
-        14 => {
+        13 => wire__crate__api__osp__OspApp_community_cancel_check_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        14 => wire__crate__api__osp__OspApp_community_check_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__osp__OspApp_community_code_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__osp__OspApp_community_pause_impl(port, ptr, rust_vec_len, data_len),
+        17 => {
             wire__crate__api__osp__OspApp_community_resume_impl(port, ptr, rust_vec_len, data_len)
         }
-        15 => wire__crate__api__osp__OspApp_community_set_budget_impl(
+        18 => wire__crate__api__osp__OspApp_community_set_budget_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        16 => wire__crate__api__osp__OspApp_community_set_limit_impl(
+        19 => wire__crate__api__osp__OspApp_community_set_limit_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        17 => wire__crate__api__osp__OspApp_community_subscribe_impl(
+        20 => wire__crate__api__osp__OspApp_community_subscribe_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        18 => wire__crate__api__osp__OspApp_community_subscriptions_impl(
+        21 => wire__crate__api__osp__OspApp_community_subscriptions_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        19 => wire__crate__api__osp__OspApp_community_unsubscribe_impl(
+        22 => wire__crate__api__osp__OspApp_community_unsubscribe_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        20 => wire__crate__api__osp__OspApp_continue_post_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__osp__OspApp_delete_post_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__osp__OspApp_discard_post_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__osp__OspApp_disconnect_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__osp__OspApp_emerging_groups_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__osp__OspApp_feed_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__osp__OspApp_follow_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__osp__OspApp_follow_person_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__osp__OspApp_following_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__osp__OspApp_forget_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__osp__OspApp_forget_opened_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__osp__OspApp_hide_exception_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__osp__OspApp_hide_list_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__osp__OspApp_hide_reply_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__osp__OspApp_how_connected_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__osp__OspApp_invite_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__osp__OspApp_like_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__osp__OspApp_likes_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__osp__OspApp_media_url_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__osp__OspApp_network_changed_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__osp__OspApp_open_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__osp__OspApp_open_post_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__osp__OspApp_pair_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__osp__OspApp_people_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__osp__OspApp_post_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__osp__OspApp_profile_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__osp__OspApp_profile_items_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__osp__OspApp_region_items_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__osp__OspApp_reply_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__osp__OspApp_reply_requests_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__osp__OspApp_reshare_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__osp__OspApp_resumed_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__osp__OspApp_search_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__osp__OspApp_sent_replies_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__osp__OspApp_set_carrying_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__osp__OspApp_set_hide_list_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__osp__OspApp_set_hops_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__osp__OspApp_set_profile_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__osp__OspApp_set_replier_impl(port, ptr, rust_vec_len, data_len),
-        66 => {
+        23 => wire__crate__api__osp__OspApp_continue_post_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__osp__OspApp_delete_post_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__osp__OspApp_discard_post_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__osp__OspApp_disconnect_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__osp__OspApp_emerging_groups_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__osp__OspApp_feed_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__osp__OspApp_follow_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__osp__OspApp_follow_person_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__osp__OspApp_following_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__osp__OspApp_forget_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__osp__OspApp_forget_opened_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__osp__OspApp_hide_exception_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__osp__OspApp_hide_list_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__osp__OspApp_hide_reply_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__osp__OspApp_how_connected_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__osp__OspApp_invite_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__osp__OspApp_like_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__osp__OspApp_likes_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__osp__OspApp_media_url_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__osp__OspApp_network_changed_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__osp__OspApp_open_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__osp__OspApp_open_post_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__osp__OspApp_pair_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__osp__OspApp_people_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__osp__OspApp_post_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__osp__OspApp_profile_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__osp__OspApp_profile_items_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__osp__OspApp_region_items_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__osp__OspApp_reply_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__osp__OspApp_reply_requests_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__osp__OspApp_reshare_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__osp__OspApp_resumed_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__osp__OspApp_search_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__osp__OspApp_sent_replies_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__osp__OspApp_set_carrying_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__osp__OspApp_set_hide_list_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__osp__OspApp_set_hops_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__osp__OspApp_set_profile_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__osp__OspApp_set_replier_impl(port, ptr, rust_vec_len, data_len),
+        69 => {
             wire__crate__api__osp__OspApp_set_reply_policy_impl(port, ptr, rust_vec_len, data_len)
         }
-        67 => wire__crate__api__osp__OspApp_share_card_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__osp__OspApp_show_post_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__osp__OspApp_status_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__osp__OspApp_sync_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__osp__OspApp_take_back_group_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__osp__OspApp_thread_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__osp__OspApp_trust_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__osp__OspApp_trust_list_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__osp__OspApp_unblock_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__osp__OspApp_unfollow_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__api__osp__OspApp_universe_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__api__osp__OspApp_universe_events_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__osp__OspApp_unsent_status_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__api__osp__OspApp_untrust_impl(port, ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__osp__OspApp_wait_for_media_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__api__osp__init_app_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__osp__OspApp_share_card_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__osp__OspApp_show_post_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__osp__OspApp_status_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__osp__OspApp_sync_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__osp__OspApp_take_back_group_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__osp__OspApp_thread_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__osp__OspApp_trust_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__osp__OspApp_trust_list_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__osp__OspApp_unblock_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__osp__OspApp_unfollow_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__osp__OspApp_universe_impl(port, ptr, rust_vec_len, data_len),
+        81 => wire__crate__api__osp__OspApp_universe_events_impl(port, ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__osp__OspApp_unsent_status_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__api__osp__OspApp_untrust_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__osp__OspApp_wait_for_media_impl(port, ptr, rust_vec_len, data_len),
+        86 => wire__crate__api__osp__init_app_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6973,18 +7277,18 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        22 => wire__crate__api__osp__OspApp_device_id_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__osp__OspApp_log_file_impl(ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__osp__OspApp_paired_node_impl(ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__osp__OspApp_pending_post_impl(ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__osp__OspApp_recent_log_impl(ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__osp__OspApp_saved_feed_impl(ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__osp__OspApp_saved_universe_impl(ptr, rust_vec_len, data_len),
-        82 => wire__crate__api__osp__find_osp_code_impl(ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__osp__is_follow_ticket_impl(ptr, rust_vec_len, data_len),
-        85 => wire__crate__api__osp__is_pairing_ticket_impl(ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__osp__new_device_key_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__api__osp__read_osp_code_impl(ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__osp__OspApp_device_id_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__osp__OspApp_log_file_impl(ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__osp__OspApp_paired_node_impl(ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__osp__OspApp_pending_post_impl(ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__osp__OspApp_recent_log_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__osp__OspApp_saved_feed_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__osp__OspApp_saved_universe_impl(ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__osp__find_osp_code_impl(ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__osp__is_follow_ticket_impl(ptr, rust_vec_len, data_len),
+        88 => wire__crate__api__osp__is_pairing_ticket_impl(ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__osp__new_device_key_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__osp__read_osp_code_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -7227,6 +7531,75 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::CommunityCatchUp>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityCheckEnd {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Subscribed => 0.into_dart(),
+            Self::TimedOut => 1.into_dart(),
+            Self::Cancelled => 2.into_dart(),
+            Self::NoRoom => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::osp::CommunityCheckEnd
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::CommunityCheckEnd>
+    for crate::api::osp::CommunityCheckEnd
+{
+    fn into_into_dart(self) -> crate::api::osp::CommunityCheckEnd {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityCheckState {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.left_ms.into_into_dart().into_dart(),
+            self.after_pause.into_into_dart().into_dart(),
+            self.contacts.into_into_dart().into_dart(),
+            self.asked.into_into_dart().into_dart(),
+            self.ended.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::osp::CommunityCheckState
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::CommunityCheckState>
+    for crate::api::osp::CommunityCheckState
+{
+    fn into_into_dart(self) -> crate::api::osp::CommunityCheckState {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityCode {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.nodes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::osp::CommunityCode
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::CommunityCode>
+    for crate::api::osp::CommunityCode
+{
+    fn into_into_dart(self) -> crate::api::osp::CommunityCode {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityConditionKind {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -7238,6 +7611,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityConditionKind {
             Self::DiskNearlyFull => 5.into_dart(),
             Self::EarlierLeavingUnsettled => 6.into_dart(),
             Self::MembershipRecordsNotBack => 7.into_dart(),
+            Self::NoNodeToAsk => 8.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -7250,6 +7624,53 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::CommunityConditionKind>
     for crate::api::osp::CommunityConditionKind
 {
     fn into_into_dart(self) -> crate::api::osp::CommunityConditionKind {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityContact {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.code.into_into_dart().into_dart(),
+            self.answer.into_into_dart().into_dart(),
+            self.asks.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::osp::CommunityContact
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::CommunityContact>
+    for crate::api::osp::CommunityContact
+{
+    fn into_into_dart(self) -> crate::api::osp::CommunityContact {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityContactAnswer {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::NotAsked => 0.into_dart(),
+            Self::NoAnswer => 1.into_dart(),
+            Self::Busy => 2.into_dart(),
+            Self::NotServing => 3.into_dart(),
+            Self::BadRecord => 4.into_dart(),
+            Self::Served => 5.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::osp::CommunityContactAnswer
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::osp::CommunityContactAnswer>
+    for crate::api::osp::CommunityContactAnswer
+{
+    fn into_into_dart(self) -> crate::api::osp::CommunityContactAnswer {
         self
     }
 }
@@ -7291,6 +7712,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunitySub {
             self.limit_mb.into_into_dart().into_dart(),
             self.conditions.into_into_dart().into_dart(),
             self.recognized_member.into_into_dart().into_dart(),
+            self.check.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8580,6 +9002,44 @@ impl SseEncode for crate::api::osp::CommunityCatchUp {
     }
 }
 
+impl SseEncode for crate::api::osp::CommunityCheckEnd {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::osp::CommunityCheckEnd::Subscribed => 0,
+                crate::api::osp::CommunityCheckEnd::TimedOut => 1,
+                crate::api::osp::CommunityCheckEnd::Cancelled => 2,
+                crate::api::osp::CommunityCheckEnd::NoRoom => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::osp::CommunityCheckState {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <Option<i64>>::sse_encode(self.left_ms, serializer);
+        <bool>::sse_encode(self.after_pause, serializer);
+        <Vec<crate::api::osp::CommunityContact>>::sse_encode(self.contacts, serializer);
+        <u32>::sse_encode(self.asked, serializer);
+        <Option<crate::api::osp::CommunityCheckEnd>>::sse_encode(self.ended, serializer);
+    }
+}
+
+impl SseEncode for crate::api::osp::CommunityCode {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <Vec<String>>::sse_encode(self.nodes, serializer);
+    }
+}
+
 impl SseEncode for crate::api::osp::CommunityConditionKind {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -8593,6 +9053,36 @@ impl SseEncode for crate::api::osp::CommunityConditionKind {
                 crate::api::osp::CommunityConditionKind::DiskNearlyFull => 5,
                 crate::api::osp::CommunityConditionKind::EarlierLeavingUnsettled => 6,
                 crate::api::osp::CommunityConditionKind::MembershipRecordsNotBack => 7,
+                crate::api::osp::CommunityConditionKind::NoNodeToAsk => 8,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::osp::CommunityContact {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.code, serializer);
+        <crate::api::osp::CommunityContactAnswer>::sse_encode(self.answer, serializer);
+        <u32>::sse_encode(self.asks, serializer);
+    }
+}
+
+impl SseEncode for crate::api::osp::CommunityContactAnswer {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::osp::CommunityContactAnswer::NotAsked => 0,
+                crate::api::osp::CommunityContactAnswer::NoAnswer => 1,
+                crate::api::osp::CommunityContactAnswer::Busy => 2,
+                crate::api::osp::CommunityContactAnswer::NotServing => 3,
+                crate::api::osp::CommunityContactAnswer::BadRecord => 4,
+                crate::api::osp::CommunityContactAnswer::Served => 5,
                 _ => {
                     unimplemented!("");
                 }
@@ -8634,6 +9124,7 @@ impl SseEncode for crate::api::osp::CommunitySub {
         <Option<u32>>::sse_encode(self.limit_mb, serializer);
         <Vec<crate::api::osp::CommunityConditionKind>>::sse_encode(self.conditions, serializer);
         <bool>::sse_encode(self.recognized_member, serializer);
+        <Option<crate::api::osp::CommunityCheckState>>::sse_encode(self.check, serializer);
     }
 }
 
@@ -8925,6 +9416,16 @@ impl SseEncode for Vec<crate::api::osp::CommunityConditionKind> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::osp::CommunityConditionKind>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::osp::CommunityContact> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::osp::CommunityContact>::sse_encode(item, serializer);
         }
     }
 }
@@ -9284,6 +9785,26 @@ impl SseEncode for Option<crate::api::osp::CommunityCatchUp> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::osp::CommunityCatchUp>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::osp::CommunityCheckEnd> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::osp::CommunityCheckEnd>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::osp::CommunityCheckState> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::osp::CommunityCheckState>::sse_encode(value, serializer);
         }
     }
 }

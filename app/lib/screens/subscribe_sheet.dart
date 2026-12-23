@@ -1,10 +1,9 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../communities.dart';
 import '../format.dart';
 import '../theme.dart';
+import '../widgets/community_check.dart';
 import '../widgets/sky_bar.dart';
 
 /// What her node will do for a community she subscribes to (Doc 44, R1).
@@ -51,12 +50,13 @@ const subscribeSigns = [
       'name unless you post it.',
 ];
 
-enum _Step { reading, asking, checking, active, refused, notChecked }
+enum _Step { reading, asking, lost, checking, subscribed, over, notChecked }
 
 /// What Kim reads before her node starts working for a community (Doc 44,
-/// R1). The node does nothing until she taps Subscribe, and the button
-/// comes after everything the sheet says. After the tap it shows what the
-/// node really did: Checking, then Active, or why not.
+/// R1), and the nodes it will ask for it. The node does nothing until she
+/// taps Subscribe, and the button comes after everything the sheet says.
+/// After the tap it shows what the node really did: whom it asked and what
+/// each did, then that she's subscribed, or why not.
 class SubscribeSheet extends StatefulWidget {
   const SubscribeSheet({
     super.key,
@@ -64,13 +64,13 @@ class SubscribeSheet extends StatefulWidget {
     required this.code,
     this.name,
     this.openBudget,
-    this.checkEvery = const Duration(seconds: 5),
+    this.checkEvery = const Duration(seconds: 3),
   });
 
   final Communities communities;
 
   /// The community's code, as she opened or scanned it.
-  final String code;
+  final CommunityCode code;
 
   /// Its name, when the code carries one.
   final String? name;
@@ -86,129 +86,180 @@ class SubscribeSheet extends StatefulWidget {
 }
 
 class _SubscribeSheetState extends State<SubscribeSheet> {
-  _Step _step = _Step.reading;
-  String? _refusal;
-  String? _id;
-  String? _name;
-  Timer? _timer;
+  /// The nodes to ask, in that order: those the code names, then hers.
+  late List<String> _nodes = widget.code.nodes;
+  final _another = TextEditingController();
+  String? _wrong;
+
+  /// She tapped Subscribe, and the node hasn't refused.
+  bool _sent = false;
+
+  /// The request came back, with an answer or with [_error].
+  bool _answered = false;
+  String? _error;
+
+  String get _id => widget.code.id;
 
   @override
   void initState() {
     super.initState();
-    _name = widget.name;
     widget.communities.refresh();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _another.dispose();
     super.dispose();
   }
 
-  Future<void> _subscribe() async {
+  /// Takes what she typed in the field into the list. False if it can't be:
+  /// the field says why.
+  Future<bool> _addNode() async {
+    final text = _another.text.trim();
+    if (text.isEmpty) return true;
+    final (all, wrong) = await readContacts(
+      widget.communities,
+      _id,
+      text,
+      have: _nodes,
+    );
+    if (!mounted) return false;
     setState(() {
-      _step = _Step.asking;
-      _refusal = null;
-    });
-    try {
-      final sub = await widget.communities.subscribe(widget.code);
-      if (!mounted) return;
-      _id = sub.id;
-      _name = sub.name;
-      setState(() {
-        _step = sub.state == SubscriptionState.checking
-            ? _Step.checking
-            : _Step.active;
-      });
-      if (_step == _Step.checking) {
-        _timer = Timer.periodic(widget.checkEvery, (_) => _check());
+      _wrong = wrong;
+      if (all != null) {
+        _nodes = all;
+        _another.clear();
       }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _step = _Step.refused;
-        _refusal = describeError(e);
-      });
-    }
-  }
-
-  Future<void> _check() async {
-    // While the phone can't reach the node, the node goes on checking on
-    // its own; the sheet says so and keeps asking.
-    if (await widget.communities.refresh() && mounted) _look();
-  }
-
-  /// Takes the step from what the node last said of this subscription.
-  void _look() {
-    final sub = widget.communities.find(_id!);
-    setState(() {
-      _step = switch (sub?.state) {
-        null => _Step.notChecked,
-        SubscriptionState.checking => _Step.checking,
-        _ => _Step.active,
-      };
     });
-    if (_step != _Step.checking) _timer?.cancel();
+    return all != null;
+  }
+
+  Future<void> _subscribe() async {
+    // A code she typed and didn't add is one she wants asked.
+    if (!await _addNode() || !mounted) return;
+    setState(() {
+      _sent = true;
+      _answered = false;
+      _error = null;
+    });
+    String? error;
+    try {
+      await widget.communities.subscribe(CommunityCode(_id, _nodes));
+    } catch (e) {
+      error = describeError(e);
+      // The node may have begun and the answer been lost, so it's asked what
+      // it has before anything is said.
+      await widget.communities.refresh();
+    }
+    if (!mounted) return;
+    setState(() {
+      _answered = true;
+      _error = error;
+    });
+  }
+
+  /// Back to the button, with every node asked so far still in the list.
+  void _again(CommunityCheck check) => setState(() {
+    _nodes = [
+      ..._nodes,
+      for (final c in check.contacts)
+        if (!_nodes.contains(c.code)) c.code,
+    ];
+    _sent = false;
+    _error = null;
+  });
+
+  /// Where it stands, from what the node last said and nothing else.
+  _Step _step(Communities c) {
+    if (!_sent) return _Step.reading;
+    final sub = c.find(_id);
+    if (sub != null) {
+      if (sub.state == SubscriptionState.checking) return _Step.checking;
+      // One she had paused shows so until the node has resumed it.
+      if (sub.state == SubscriptionState.active || _answered) {
+        return _Step.subscribed;
+      }
+      return _Step.asking;
+    }
+    final check = c.checkOf(_id);
+    if (check != null) return _Step.over;
+    if (!_answered) return _Step.asking;
+    if (c.stale) return _Step.lost;
+    return _error != null ? _Step.reading : _Step.notChecked;
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final name = _name ?? 'this community';
-    return Scaffold(
-      appBar: SkyBar(AppBar(title: Text('Subscribe to $name'))),
-      body: ListenableBuilder(
-        listenable: widget.communities,
-        builder: (context, _) {
-          final c = widget.communities;
-          return ListView(
-            padding: const EdgeInsets.all(Space.m),
-            children: [
-              Text(
-                'What your node will do',
-                style: theme.textTheme.titleMedium,
-              ),
-              _Point(subscribeDoes[0]),
-              _Point(subscribeDoes[1]),
-              _Point(subscribeStorageLine(c.budget)),
-              if (widget.openBudget != null)
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton(
-                    onPressed: widget.openBudget,
-                    child: const Text('Your community budget'),
-                  ),
+    final c = widget.communities;
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final step = _step(c);
+        final name = c.find(_id)?.name ?? widget.name ?? 'this community';
+        return WhileChecking(
+          communities: c,
+          // An older node tells of no check, so the sheet asks for itself.
+          also: const {_Step.asking, _Step.lost, _Step.checking}.contains(step),
+          every: widget.checkEvery,
+          child: Scaffold(
+            appBar: SkyBar(AppBar(title: Text('Subscribe to $name'))),
+            body: ListView(
+              padding: const EdgeInsets.all(Space.m),
+              children: [
+                Text(
+                  'What your node will do',
+                  style: theme.textTheme.titleMedium,
                 ),
-              _Point(subscribeDoes[2]),
-              _Point(subscribeDoes[3]),
-              const SizedBox(height: Space.l),
-              Text('What others can learn', style: theme.textTheme.titleMedium),
-              const _Point(subscribeSeen),
-              const _Point(subscribeOpened),
-              const SizedBox(height: Space.l),
-              Text('What it signs for you', style: theme.textTheme.titleMedium),
-              for (final line in subscribeSigns) _Point(line),
-              const SizedBox(height: Space.l),
-              ..._outcome(context, c),
-            ],
-          );
-        },
-      ),
+                _Point(subscribeDoes[0]),
+                _Point(subscribeDoes[1]),
+                _Point(subscribeStorageLine(c.budget)),
+                if (widget.openBudget != null)
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton(
+                      onPressed: widget.openBudget,
+                      child: const Text('Your community budget'),
+                    ),
+                  ),
+                _Point(subscribeDoes[2]),
+                _Point(subscribeDoes[3]),
+                const SizedBox(height: Space.l),
+                Text(
+                  'What others can learn',
+                  style: theme.textTheme.titleMedium,
+                ),
+                const _Point(subscribeSeen),
+                const _Point(subscribeOpened),
+                const SizedBox(height: Space.l),
+                Text(
+                  'What it signs for you',
+                  style: theme.textTheme.titleMedium,
+                ),
+                for (final line in subscribeSigns) _Point(line),
+                const SizedBox(height: Space.l),
+                ..._outcome(context, c, step),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
-  /// The button, or what came of tapping it.
-  List<Widget> _outcome(BuildContext context, Communities c) {
+  /// The nodes to ask and the button, or what came of tapping it.
+  List<Widget> _outcome(BuildContext context, Communities c, _Step step) {
     final theme = Theme.of(context);
-    switch (_step) {
+    switch (step) {
       case _Step.reading:
-      case _Step.refused:
         return [
-          if (_step == _Step.refused)
+          ..._nodesToAsk(context),
+          const SizedBox(height: Space.l),
+          if (_error != null)
             Padding(
               padding: const EdgeInsets.only(bottom: Space.m),
               child: Text(
-                'Not subscribed: $_refusal. Nothing was kept on your node.',
+                'Not subscribed: $_error. Nothing was kept on your node.',
                 style: TextStyle(color: theme.colorScheme.error),
               ),
             ),
@@ -226,31 +277,73 @@ class _SubscribeSheetState extends State<SubscribeSheet> {
           ),
         ];
       case _Step.asking:
-        return const [_Waiting('Asking your node…')];
-      case _Step.checking:
-        return [
-          const _Waiting(
-            "Checking: your node is reading this community's founding "
-            'record. That takes at most 10 minutes.',
+        return const [Working('Asking your node…')];
+      case _Step.lost:
+        return const [
+          Working(
+            '$cantReachNode It may have begun before that: this shows what '
+            'it did once your phone reaches it.',
           ),
+        ];
+      case _Step.checking:
+        final check = c.checkOf(_id);
+        if (check != null) return [OpenCheck(communities: c, check: check)];
+        // One she had before, or an older node, which doesn't say how a
+        // check goes.
+        final sub = c.find(_id)!;
+        if (sub.noNodeToAsk) {
+          return [
+            Text(checkingAgainWords(sub)),
+            const SizedBox(height: Space.s),
+            Text(conditionWords(CommunityCondition.noNodeToAsk, sub)),
+            const SizedBox(height: Space.s),
+            FilledButton(
+              onPressed: () => setState(() => _sent = false),
+              child: const Text('Ask another node'),
+            ),
+          ];
+        }
+        final again = sub.check?.afterPause ?? false;
+        return [
+          Working(again ? checkingAgainWords(sub) : checkingWords),
           if (c.stale)
             const Padding(
               padding: EdgeInsets.only(top: Space.s),
-              child: Text(
-                '$cantReachNode Your node goes on checking on its own.',
-              ),
+              child: Text(stillCheckingWords),
             ),
         ];
-      case _Step.active:
+      case _Step.subscribed:
         return [
           Text(
-            'Subscribed. Your node has started.',
+            c.find(_id)?.state == SubscriptionState.paused
+                ? "You're subscribed, and it's paused."
+                : 'Subscribed. Your node has started.',
             style: theme.textTheme.titleMedium,
           ),
           const SizedBox(height: Space.s),
           FilledButton(
             onPressed: () => Navigator.maybePop(context),
             child: const Text('Done'),
+          ),
+        ];
+      case _Step.over:
+        final check = c.checkOf(_id)!;
+        return [
+          OverCheck(check),
+          const SizedBox(height: Space.s),
+          Wrap(
+            spacing: Space.s,
+            runSpacing: Space.s,
+            children: [
+              FilledButton(
+                onPressed: () => _again(check),
+                child: const Text('Subscribe again'),
+              ),
+              OutlinedButton(
+                onPressed: () => Navigator.maybePop(context),
+                child: const Text('Close'),
+              ),
+            ],
           ),
         ];
       case _Step.notChecked:
@@ -268,6 +361,56 @@ class _SubscribeSheetState extends State<SubscribeSheet> {
           ),
         ];
     }
+  }
+
+  /// The nodes her node will ask, and a field for another.
+  List<Widget> _nodesToAsk(BuildContext context) {
+    return [
+      Text('Nodes to ask', style: Theme.of(context).textTheme.titleMedium),
+      const SizedBox(height: Space.s),
+      Text(
+        _nodes.isEmpty
+            ? "This code names no node to ask for the community. Add the code "
+                  'of one that carries it, unless your node has it from '
+                  'before.'
+            : 'Your node asks these nodes for the community, one at a time, '
+                  'until one sends it.',
+      ),
+      for (final node in _nodes)
+        ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.dns_outlined),
+          title: Text(nodeName(node)),
+          trailing: IconButton(
+            icon: const Icon(Icons.close),
+            tooltip: "Don't ask ${nodeName(node)}",
+            onPressed: () => setState(() {
+              _nodes = [
+                for (final n in _nodes)
+                  if (n != node) n,
+              ];
+            }),
+          ),
+        ),
+      if (_nodes.length < maxContacts)
+        TextField(
+          controller: _another,
+          decoration: InputDecoration(
+            labelText: "Another node's code",
+            errorText: _wrong,
+            suffixIcon: IconButton(
+              icon: const Icon(Icons.add),
+              tooltip: 'Add this node',
+              onPressed: _addNode,
+            ),
+          ),
+          onChanged: (_) => setState(() => _wrong = null),
+          onSubmitted: (_) => _addNode(),
+        )
+      else
+        const Text('That is the most one check asks: $maxContacts nodes.'),
+    ];
   }
 }
 
@@ -290,27 +433,6 @@ class _Point extends StatelessWidget {
           Expanded(child: Text(text)),
         ],
       ),
-    );
-  }
-}
-
-class _Waiting extends StatelessWidget {
-  const _Waiting(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        const SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
-        const SizedBox(width: Space.m),
-        Expanded(child: Text(text)),
-      ],
     );
   }
 }

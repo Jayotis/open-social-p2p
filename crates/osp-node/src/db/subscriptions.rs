@@ -296,9 +296,29 @@ impl Db {
         )?;
         if dropped > 0 {
             forget_peers(&tx, &c)?;
+            // Nothing is left of it, the note that its owner is rejoining
+            // included (amended 2026-12-22, part 3, item 8).
+            tx.execute(
+                "DELETE FROM membership_rejoining WHERE community = ?1",
+                params![c],
+            )?;
         }
         tx.commit()?;
         Ok(dropped > 0)
+    }
+
+    /// The contacts the owner gave for `community`, in the order they were
+    /// added: what a check goes on with after a restart.
+    pub(crate) fn contacts_added(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT peer FROM community_peers WHERE community = ?1 AND source = 'contact'
+             ORDER BY added_ms, rowid",
+        )?;
+        let rows = stmt
+            .query_map(params![community.to_string()], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(|p| Ok(p.parse()?)).collect()
     }
 
     /// Removes subscriptions that have been checking for 10 minutes, and
@@ -326,6 +346,7 @@ impl Db {
     }
 
     /// Each subscription in `state` with each peer it's reached through.
+    #[cfg(test)]
     pub(crate) fn subscription_peers(
         &self,
         state: SubscriptionState,

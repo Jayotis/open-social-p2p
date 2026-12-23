@@ -122,6 +122,8 @@ pub(crate) enum ViewingFor {
 pub(crate) struct Viewing {
     slots: tokio::sync::Mutex<Vec<Slot>>,
     freed: Notify,
+    /// Leases waiting for one of the `MAX_VIEWING` to be free.
+    waiting: AtomicUsize,
     made: AtomicUsize,
     reuse_for: Duration,
     max_life: Duration,
@@ -150,11 +152,29 @@ impl Drop for Lease<'_> {
     }
 }
 
+/// A lease that is waiting for a viewing endpoint, counted while it does:
+/// until it has one, or gives up.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    fn begin(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl Viewing {
     pub fn new(reuse_for: Duration, max_life: Duration) -> Self {
         Self {
             slots: tokio::sync::Mutex::new(Vec::new()),
             freed: Notify::new(),
+            waiting: AtomicUsize::new(0),
             made: AtomicUsize::new(0),
             reuse_for,
             max_life,
@@ -191,55 +211,97 @@ impl Viewing {
         F: Future<Output = Result<Endpoint>>,
     {
         let asked = Instant::now();
-        let mut waited = false;
+        // Counted from its first wait until it has an endpoint, so what
+        // gives way (`lease_giving_way`) sees it all that time.
+        let mut waiting: Option<Waiting<'_>> = None;
         loop {
             // Registered before looking, so a lease dropped meanwhile wakes it.
             let mut freed = pin!(self.freed.notified());
             freed.as_mut().enable();
             let mut slots = self.slots.lock().await;
-            // Past their life, or not taking new requests and unused: gone.
-            let (gone, kept): (Vec<Slot>, Vec<Slot>) = slots.drain(..).partition(|slot| {
-                slot.made.elapsed() >= self.max_life
-                    || (!slot.takes_new_requests(self.reuse_for) && !slot.in_use())
-            });
-            *slots = kept;
-            close(gone);
-            if let Some(slot) = slots
-                .iter()
-                .find(|s| s.of == of && s.takes_new_requests(self.reuse_for))
-            {
-                return Ok(self.hold(slot, waited.then(|| asked.elapsed())));
-            }
-            if slots.len() >= MAX_VIEWING
-                && let Some(idle) = slots.iter().position(|slot| !slot.in_use())
-            {
-                // Unused, but still taking requests for its author: it gives
-                // way to someone waiting.
-                close(vec![slots.remove(idle)]);
-            }
-            if slots.len() < MAX_VIEWING {
-                let endpoint = make().await?;
-                self.made.fetch_add(1, Ordering::Relaxed);
-                let pool = match &self.traffic {
-                    Some(traffic) => store::counted_pool(&endpoint, traffic),
-                    None => store::new_pool(&endpoint),
-                };
-                let inner = Arc::new(ViewingEndpoint { pool, endpoint });
-                self.end_at_life(&inner);
-                slots.push(Slot {
-                    of,
-                    made: Instant::now(),
-                    users: Arc::default(),
-                    inner,
-                });
-                let slot = slots.last().expect("just pushed");
-                return Ok(self.hold(slot, waited.then(|| asked.elapsed())));
+            let waited = waiting.is_some().then(|| asked.elapsed());
+            if let Some(lease) = self.take(&mut slots, of, &make, waited).await? {
+                return Ok(lease);
             }
             drop(slots);
             debug!("all viewing endpoints are in use; waiting for one");
-            waited = true;
+            waiting.get_or_insert_with(|| Waiting::begin(&self.waiting));
             freed.await;
         }
+    }
+
+    /// `lease`, for what gives way to every other use (ADR 0047, amended
+    /// 2026-12-22, part 3: a check's ask for a founding record): the
+    /// endpoint if one is free now and no other lease is waiting for one,
+    /// and None otherwise. It never waits, so it's never waited behind, and
+    /// it takes nothing from a transfer.
+    pub(crate) async fn lease_giving_way<F>(
+        &self,
+        of: ViewingFor,
+        make: impl Fn() -> F,
+    ) -> Result<Option<Lease<'_>>>
+    where
+        F: Future<Output = Result<Endpoint>>,
+    {
+        let mut slots = self.slots.lock().await;
+        if self.waiting.load(Ordering::Acquire) > 0 {
+            return Ok(None);
+        }
+        self.take(&mut slots, of, &make, None).await
+    }
+
+    /// The endpoint for a new request `of`, if there is or can be one now:
+    /// the one made for it, or a new one, in the place of an unused one if
+    /// all `MAX_VIEWING` are there. None if every one is in use for others.
+    async fn take<F>(
+        &self,
+        slots: &mut Vec<Slot>,
+        of: ViewingFor,
+        make: &impl Fn() -> F,
+        waited: Option<Duration>,
+    ) -> Result<Option<Lease<'_>>>
+    where
+        F: Future<Output = Result<Endpoint>>,
+    {
+        // Past their life, or not taking new requests and unused: gone.
+        let (gone, kept): (Vec<Slot>, Vec<Slot>) = slots.drain(..).partition(|slot| {
+            slot.made.elapsed() >= self.max_life
+                || (!slot.takes_new_requests(self.reuse_for) && !slot.in_use())
+        });
+        *slots = kept;
+        close(gone);
+        if let Some(slot) = slots
+            .iter()
+            .find(|s| s.of == of && s.takes_new_requests(self.reuse_for))
+        {
+            return Ok(Some(self.hold(slot, waited)));
+        }
+        if slots.len() >= MAX_VIEWING
+            && let Some(idle) = slots.iter().position(|slot| !slot.in_use())
+        {
+            // Unused, but still taking requests for its author: it gives
+            // way to someone waiting.
+            close(vec![slots.remove(idle)]);
+        }
+        if slots.len() >= MAX_VIEWING {
+            return Ok(None);
+        }
+        let endpoint = make().await?;
+        self.made.fetch_add(1, Ordering::Relaxed);
+        let pool = match &self.traffic {
+            Some(traffic) => store::counted_pool(&endpoint, traffic),
+            None => store::new_pool(&endpoint),
+        };
+        let inner = Arc::new(ViewingEndpoint { pool, endpoint });
+        self.end_at_life(&inner);
+        slots.push(Slot {
+            of,
+            made: Instant::now(),
+            users: Arc::default(),
+            inner,
+        });
+        let slot = slots.last().expect("just pushed");
+        Ok(Some(self.hold(slot, waited)))
     }
 
     fn hold(&self, slot: &Slot, waited: Option<Duration>) -> Lease<'_> {
@@ -731,6 +793,82 @@ mod tests {
             .expect("the fifth went on waiting")
             .unwrap();
         assert!(!ids.contains(&fifth));
+        drop(held);
+        viewing.close_all().await;
+    }
+
+    /// What gives way takes an endpoint only when one is free and nobody
+    /// waits for one: it takes none from a transfer, and one that waits
+    /// goes first.
+    #[tokio::test]
+    async fn what_gives_way_takes_only_a_free_endpoint_nobody_waits_for() {
+        let viewing = Arc::new(Viewing::new(REUSE_FOR, MAX_LIFE));
+        let giving_way = |byte: u8| {
+            let viewing = viewing.clone();
+            async move {
+                viewing
+                    .lease_giving_way(ViewingFor::Peer(author(byte)), endpoint)
+                    .await
+                    .unwrap()
+                    .map(|lease| id(&lease))
+            }
+        };
+        // Free: it has one, and lets it go when it's done.
+        assert!(giving_way(20).await.is_some());
+        let mut held = Vec::new();
+        for byte in 1..=MAX_VIEWING as u8 {
+            held.push(
+                viewing
+                    .lease(ViewingFor::Author(author(byte)), endpoint)
+                    .await
+                    .unwrap(),
+            );
+        }
+        // The unused one it had made gave way to the fourth transfer, and
+        // with all four in use it gets none, and none is closed for it.
+        assert_eq!(viewing.made(), 1 + MAX_VIEWING);
+        assert!(giving_way(21).await.is_none());
+        assert_eq!(viewing.made(), 1 + MAX_VIEWING);
+        assert!(held.iter().all(|l| !l.inner.endpoint.is_closed()));
+
+        // A fifth transfer waits for one. A transfer finishes: the place
+        // is the waiter's, and what gives way gets none, before the waiter
+        // has it and after.
+        let (has_it, had_it) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let waiter = {
+            let viewing = viewing.clone();
+            tokio::spawn(async move {
+                let lease = viewing
+                    .lease(ViewingFor::Author(author(9)), endpoint)
+                    .await
+                    .unwrap();
+                let _ = has_it.send(());
+                let _ = finished.await;
+                drop(lease);
+            })
+        };
+        while viewing.waiting.load(Ordering::Acquire) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(giving_way(21).await.is_none());
+        drop(held.remove(0));
+        assert!(giving_way(21).await.is_none());
+        had_it.await.unwrap();
+        assert_eq!(viewing.waiting.load(Ordering::Acquire), 0);
+        assert!(giving_way(21).await.is_none());
+        // Another finishes, and nobody waits: it has one.
+        drop(held.remove(0));
+        assert!(giving_way(21).await.is_some());
+        // A place is free, and a transfer is counted as waiting for one:
+        // it still gets none. That's the moment between a transfer's end
+        // and the waiter's turn.
+        let waiting = Waiting::begin(&viewing.waiting);
+        assert!(giving_way(21).await.is_none());
+        drop(waiting);
+        assert!(giving_way(21).await.is_some());
+        let _ = finish.send(());
+        waiter.await.unwrap();
         drop(held);
         viewing.close_all().await;
     }

@@ -3018,6 +3018,7 @@ dependencies = [
  "clap",
  "directories",
  "getrandom 0.4.3",
+ "iroh-relay",
  "osp-node",
  "osp-proto",
  "qr2term",

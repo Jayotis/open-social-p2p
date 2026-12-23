@@ -16,6 +16,7 @@ pub mod community;
 mod community_announce;
 mod community_authors;
 mod community_budget;
+pub mod community_checks;
 mod community_copies;
 mod community_diag;
 mod community_distribution;

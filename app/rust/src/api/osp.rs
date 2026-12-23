@@ -15,6 +15,7 @@ use flutter_rust_bridge::frb;
 use osp_client::{
     device_key_from_hex,
     osp_proto::{
+        community::parse_code,
         connected,
         lists::{project_key, Listed, SignedList},
         rpc::{
@@ -1582,19 +1583,67 @@ impl OspApp {
         Ok(subscriptions.into_iter().map(CommunitySub::from).collect())
     }
 
-    /// Subscribes from a community's code: its ID, then optionally a node's
-    /// media endpoint to reach it through, apart by a space. The node checks
-    /// the founding record; the answer is the subscription as it begins.
+    /// Reads a community's code: its ID, then the media endpoints of up to 8
+    /// nodes to reach it through, apart by spaces, one named twice counted
+    /// once. Nothing is sent. It fails with what's wrong with the code.
+    pub async fn community_code(&self, code: String) -> Result<CommunityCode> {
+        let (community, nodes) = parse_code(&code).map_err(|e| anyhow::anyhow!(e))?;
+        Ok(CommunityCode {
+            id: community.to_string(),
+            nodes: nodes.iter().map(EndpointId::to_string).collect(),
+        })
+    }
+
+    /// Subscribes from a community's code, as `community_code` reads it. The
+    /// node asks the nodes it names for the founding record in that order.
+    /// The answer is the subscription as it is once each has been asked, or
+    /// after 20 seconds at most: the check goes on by itself for 10 minutes.
     pub async fn community_subscribe(&self, code: String) -> Result<CommunitySub> {
-        let (community, contact) = community_code(&code)?;
+        let (community, nodes) = parse_code(&code).map_err(|e| anyhow::anyhow!(e))?;
+        // The first as a node of before reads it, the rest after it.
+        let mut nodes = nodes.into_iter();
         let ClientResponse::Subscription(sub) = self
             .client
-            .request(&ClientRequest::CommunitySubscribe { community, contact })
+            .request(&ClientRequest::CommunitySubscribe {
+                community,
+                contact: nodes.next(),
+                contacts: nodes.collect(),
+            })
             .await?
         else {
             bail!("unexpected reply to CommunitySubscribe");
         };
         Ok(sub.into())
+    }
+
+    /// How the node's check of a community's founding record goes, or how
+    /// its last one ended, which it remembers for 10 minutes. None if it
+    /// knows of no check. An older node refuses the question.
+    pub async fn community_check(&self, id: String) -> Result<Option<CommunityCheckState>> {
+        let community = community_id(&id)?;
+        let ClientResponse::CommunityCheck { check } = self
+            .client
+            .request(&ClientRequest::CommunityCheck { community })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityCheck");
+        };
+        Ok(check.map(CommunityCheckState::from))
+    }
+
+    /// Cancels the check of a new subscription, and only that: once a node
+    /// served the founding record she's subscribed, and stays so. The
+    /// answer is the check as it is then, whose `ended` says which it was.
+    pub async fn community_cancel_check(&self, id: String) -> Result<Option<CommunityCheckState>> {
+        let community = community_id(&id)?;
+        let ClientResponse::CommunityCheck { check } = self
+            .client
+            .request(&ClientRequest::CommunityCancelCheck { community })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityCancelCheck");
+        };
+        Ok(check.map(CommunityCheckState::from))
     }
 
     pub async fn community_pause(&self, id: String) -> Result<()> {
@@ -2788,6 +2837,100 @@ mod tests {
         assert!(hider.hides_reply(&reply(kim)));
         assert!(!hider.hides_reply(&reply(excepted)));
     }
+
+    #[test]
+    fn a_check_is_passed_on_as_the_node_told_it() {
+        use osp_client::osp_proto::{
+            community::CommunityId,
+            rpc::{
+                CheckEnd as E, CommunityCheck, CommunitySubscription, ContactAnswer as A,
+                ContactStatus, SubscriptionCondition, SubscriptionState,
+            },
+        };
+        use {CommunityCheckEnd as End, CommunityContactAnswer as Did};
+
+        let node = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
+        let community = CommunityId::from_bytes([30; 32]);
+        let answers = [
+            (A::NotAsked, Did::NotAsked),
+            (A::NoAnswer, Did::NoAnswer),
+            (A::Busy, Did::Busy),
+            (A::NotServing, Did::NotServing),
+            (A::BadRecord, Did::BadRecord),
+            (A::Served, Did::Served),
+        ];
+        let check = CommunityCheck {
+            community,
+            began_ms: 1_000,
+            ends_ms: Some(601_000),
+            left_ms: Some(420_000),
+            contacts: (1..)
+                .zip(answers)
+                .map(|(n, (answer, _))| ContactStatus {
+                    endpoint: node(n),
+                    answer,
+                    asks: n,
+                })
+                .collect(),
+            asked: 5,
+            ended: None,
+        };
+        let told = CommunityCheckState::from(check.clone());
+        assert_eq!(told.id, community.to_string());
+        assert_eq!((told.left_ms, told.asked), (Some(420_000), 5));
+        assert!(!told.after_pause && told.ended.is_none());
+        assert_eq!(told.contacts.len(), answers.len());
+        for ((n, contact), (answer, did)) in (1..).zip(&told.contacts).zip(answers) {
+            assert_eq!(contact.code, node(n).to_string());
+            assert!(contact.answer == did, "{answer:?}");
+            assert_eq!(contact.asks, u32::from(n));
+        }
+
+        for (end, how) in [
+            (E::Subscribed, End::Subscribed),
+            (E::TimedOut, End::TimedOut),
+            (E::Cancelled, End::Cancelled),
+            (E::NoRoom, End::NoRoom),
+        ] {
+            let ended = CommunityCheckState::from(CommunityCheck {
+                left_ms: None,
+                ended: Some(end),
+                ..check.clone()
+            });
+            assert!(ended.ended == Some(how), "{end:?}");
+            // It was a new subscription's, over or not.
+            assert!(!ended.after_pause && ended.left_ms.is_none());
+        }
+
+        // One after a pause for room, with nobody left to ask, comes with
+        // its subscription.
+        let sub = CommunitySub::from(CommunitySubscription {
+            community,
+            state: SubscriptionState::Checking,
+            since_ms: 1_000,
+            catch_up: None,
+            held_bytes: 0,
+            records_bytes: 0,
+            share_bytes: 0,
+            limit_mb: None,
+            files: 0,
+            problems: vec![],
+            conditions: vec![SubscriptionCondition::NoNodeToAsk],
+            name: None,
+            recognized_member: false,
+            check: Some(CommunityCheck {
+                ends_ms: None,
+                left_ms: None,
+                contacts: vec![],
+                asked: 3,
+                ..check
+            }),
+        });
+        assert!(sub.conditions == [CommunityConditionKind::NoNodeToAsk]);
+        let again = sub.check.expect("the check");
+        assert!(again.after_pause && again.left_ms.is_none());
+        assert_eq!(again.asked, 3);
+    }
 }
 
 /// What a subscription's node does for its community (ADR 0047 §4.1).
@@ -2818,6 +2961,65 @@ pub enum CommunityConditionKind {
     DiskNearlyFull,
     EarlierLeavingUnsettled,
     MembershipRecordsNotBack,
+    NoNodeToAsk,
+}
+
+/// A community's code, read: whose it is, and the nodes it names.
+pub struct CommunityCode {
+    pub id: String,
+    pub nodes: Vec<String>,
+}
+
+/// What a node asked for a community's founding record did so far (ADR
+/// 0047, amended 2026-12-22, part 3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityContactAnswer {
+    NotAsked,
+    NoAnswer,
+    Busy,
+    /// It answered, and isn't serving this community.
+    NotServing,
+    /// It sent a founding record that failed its checks.
+    BadRecord,
+    Served,
+}
+
+/// How a check ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityCheckEnd {
+    Subscribed,
+    /// Its 10 minutes passed.
+    TimedOut,
+    Cancelled,
+    /// The founding record passed, and found no room in the budget.
+    NoRoom,
+}
+
+/// One node a new subscription's check asks.
+pub struct CommunityContact {
+    /// Its code: its media endpoint.
+    pub code: String,
+    pub answer: CommunityContactAnswer,
+    /// How often it was asked.
+    pub asks: u32,
+}
+
+/// The node's check of a community's founding record.
+pub struct CommunityCheckState {
+    /// The community's ID.
+    pub id: String,
+    /// The time left as the node answered, in milliseconds. None once it
+    /// ended, and for one after a pause for room, which has no end.
+    pub left_ms: Option<i64>,
+    /// It's of a subscription she had, whose records went with a pause for
+    /// room: the node asks the nodes it kept, and names none of them.
+    pub after_pause: bool,
+    /// In the order they're asked.
+    pub contacts: Vec<CommunityContact>,
+    /// How many nodes it has asked.
+    pub asked: u32,
+    /// None while it goes on.
+    pub ended: Option<CommunityCheckEnd>,
 }
 
 /// One community subscribed to. Every figure is the node's.
@@ -2839,6 +3041,8 @@ pub struct CommunitySub {
     pub conditions: Vec<CommunityConditionKind>,
     /// Unsubscribing would sign a public withdrawal.
     pub recognized_member: bool,
+    /// While it's Checking. An older node leaves it out.
+    pub check: Option<CommunityCheckState>,
 }
 
 /// The community budget (Doc 44, R3): counted figures, not disk use.
@@ -2883,9 +3087,45 @@ impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
                     C::DiskNearlyFull => CommunityConditionKind::DiskNearlyFull,
                     C::EarlierLeavingUnsettled => CommunityConditionKind::EarlierLeavingUnsettled,
                     C::MembershipRecordsNotBack => CommunityConditionKind::MembershipRecordsNotBack,
+                    C::NoNodeToAsk => CommunityConditionKind::NoNodeToAsk,
                 })
                 .collect(),
             recognized_member: s.recognized_member,
+            check: s.check.map(CommunityCheckState::from),
+        }
+    }
+}
+
+impl From<osp_client::osp_proto::rpc::CommunityCheck> for CommunityCheckState {
+    fn from(c: osp_client::osp_proto::rpc::CommunityCheck) -> Self {
+        use osp_client::osp_proto::rpc::{CheckEnd, ContactAnswer as A};
+        Self {
+            id: c.community.to_string(),
+            left_ms: c.left_ms,
+            after_pause: c.ends_ms.is_none(),
+            contacts: c
+                .contacts
+                .into_iter()
+                .map(|contact| CommunityContact {
+                    code: contact.endpoint.to_string(),
+                    answer: match contact.answer {
+                        A::NotAsked => CommunityContactAnswer::NotAsked,
+                        A::NoAnswer => CommunityContactAnswer::NoAnswer,
+                        A::Busy => CommunityContactAnswer::Busy,
+                        A::NotServing => CommunityContactAnswer::NotServing,
+                        A::BadRecord => CommunityContactAnswer::BadRecord,
+                        A::Served => CommunityContactAnswer::Served,
+                    },
+                    asks: u32::from(contact.asks),
+                })
+                .collect(),
+            asked: c.asked,
+            ended: c.ended.map(|end| match end {
+                CheckEnd::Subscribed => CommunityCheckEnd::Subscribed,
+                CheckEnd::TimedOut => CommunityCheckEnd::TimedOut,
+                CheckEnd::Cancelled => CommunityCheckEnd::Cancelled,
+                CheckEnd::NoRoom => CommunityCheckEnd::NoRoom,
+            }),
         }
     }
 }
@@ -2905,42 +3145,4 @@ fn community_id(id: &str) -> Result<CommunityId> {
     id.trim()
         .parse()
         .map_err(|_| anyhow::anyhow!("that isn't a community's code"))
-}
-
-/// A community's code: its ID, then optionally, after a space, the media
-/// endpoint of a node to reach it through. Until communities can be found
-/// (stages 6 and 9), that's what a code is.
-fn community_code(code: &str) -> Result<(CommunityId, Option<EndpointId>)> {
-    let mut parts = code.split_whitespace();
-    let community = community_id(parts.next().unwrap_or_default())?;
-    let contact = match parts.next() {
-        Some(e) => Some(
-            e.parse()
-                .map_err(|_| anyhow::anyhow!("the node in that code isn't a node's code"))?,
-        ),
-        None => None,
-    };
-    if parts.next().is_some() {
-        bail!("that isn't a community's code");
-    }
-    Ok((community, contact))
-}
-
-#[cfg(test)]
-mod community_code_tests {
-    use super::*;
-
-    #[test]
-    fn a_code_is_an_id_and_maybe_a_node() {
-        let id = CommunityId::from_bytes([7; 32]);
-        let node = osp_client::osp_proto::SecretKey::from_bytes(&[9; 32]).public();
-        assert_eq!(community_code(&id.to_string()).unwrap(), (id, None));
-        assert_eq!(
-            community_code(&format!("  {id}   {node} ")).unwrap(),
-            (id, Some(node))
-        );
-        assert!(community_code("gardeners").is_err());
-        assert!(community_code(&format!("{id} nobody")).is_err());
-        assert!(community_code(&format!("{id} {node} more")).is_err());
-    }
 }

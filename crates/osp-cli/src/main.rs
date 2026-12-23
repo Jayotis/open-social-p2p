@@ -532,22 +532,34 @@ enum CommunityCommand {
     },
     /// Subscribe to a community (ADR 0047): your node pulls its records,
     /// keeps them and serves them to its other subscribers. Subscribing to a
-    /// paused one resumes it
+    /// paused one resumes it. Your node asks the nodes you name for its
+    /// founding record, one at a time, for up to 10 minutes: `check` shows
+    /// what each did, `contact` adds another, `cancel` ends it
     Subscribe {
         community: osp_proto::CommunityId,
-        /// A node's media endpoint to reach it through, where you found it;
-        /// not needed for one your node founded
+        /// A node's media endpoint to reach it through, where you found it.
+        /// Give it up to 8 times, for nodes asked in that order; not needed
+        /// for a community your node founded
         #[arg(long)]
-        from: Option<EndpointId>,
+        from: Vec<EndpointId>,
     },
+    /// How your node's check of a community's founding record goes, or how
+    /// the last one ended: what each node you named did
+    Check { community: osp_proto::CommunityId },
+    /// Cancel the check of a community you're subscribing to: nothing is
+    /// left of it. It never unsubscribes: if a node served the founding
+    /// record first, you're subscribed and stay so, and `unsubscribe` leaves
+    Cancel { community: osp_proto::CommunityId },
     /// Stop a community's network work, serving included, keeping what's held
     Pause { community: osp_proto::CommunityId },
     /// Resume a paused subscription
     Resume { community: osp_proto::CommunityId },
-    /// Unsubscribe from a community, at once
+    /// Unsubscribe from a community, at once. For one still being checked,
+    /// cancel the check
     Unsubscribe { community: osp_proto::CommunityId },
     /// Add a node to reach a subscribed community through, by its media
-    /// endpoint: tried whatever a referral said of it
+    /// endpoint: tried whatever a referral said of it. For one being
+    /// checked, it's asked next
     Contact {
         community: osp_proto::CommunityId,
         endpoint: EndpointId,
@@ -1029,10 +1041,21 @@ async fn main() -> Result<()> {
         },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Subscribe { community, from }) => {
+            // The first as a node of before reads it, the rest after it.
+            let mut from = from.into_iter();
             ClientRequest::CommunitySubscribe {
                 community,
-                contact: from,
+                contact: from.next(),
+                contacts: from.collect(),
             }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Check { community }) => {
+            ClientRequest::CommunityCheck { community }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Cancel { community }) => {
+            return cancel_check(&home, community, cli.json).await;
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Pause { community }) => {
@@ -2659,6 +2682,12 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
         ClientResponse::Ticket { ticket } => println!("{ticket}"),
         ClientResponse::Community { id } => println!("{id}"),
         ClientResponse::Subscription(sub) => println!("{}", subscription_line(&sub)),
+        ClientResponse::CommunityCheck { check } => match check {
+            Some(check) => println!("{}{}", check.community, check_lines(&check)),
+            None => {
+                println!("Your node isn't checking that community, and remembers no check of it.")
+            }
+        },
         ClientResponse::CommunityBudget(b) => {
             println!(
                 "Community budget: {} MB; counted against it: {} MB (not disk use)",
@@ -3144,12 +3173,50 @@ async fn carrier(home: &Path, change: Option<CarrierCommand>, json: bool) -> Res
     Ok(())
 }
 
-/// Ok for `Ok`, the node's message for an error.
+/// `osp community cancel`: cancels the check, then says what came of it.
+/// Fails if there was nothing to cancel, so a script can tell.
+#[cfg(feature = "community-fixtures")]
+async fn cancel_check(home: &Path, community: osp_proto::CommunityId, json: bool) -> Result<()> {
+    use osp_proto::rpc::CheckEnd;
+    let answer = send(home, ClientRequest::CommunityCancelCheck { community }).await?;
+    let check = match answer {
+        ClientResponse::CommunityCheck { check } => check,
+        other => return done(other),
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&check)?);
+    }
+    match check.map(|check| check.ended) {
+        Some(Some(CheckEnd::Cancelled)) => {
+            if !json {
+                println!("Cancelled: not subscribed, and nothing is left of it");
+            }
+            Ok(())
+        }
+        Some(Some(CheckEnd::Subscribed)) => bail!(
+            "too late to cancel: a node served the founding record, and you're subscribed. \
+             `osp community unsubscribe` leaves it"
+        ),
+        Some(Some(CheckEnd::TimedOut | CheckEnd::NoRoom)) => {
+            bail!("nothing to cancel: the check had ended, and you aren't subscribed")
+        }
+        // Checked again after a pause for room.
+        Some(None) => bail!(
+            "nothing to cancel: you were subscribed already, and still are. \
+             `osp community unsubscribe` leaves it"
+        ),
+        None => bail!(
+            "nothing to cancel: that community isn't being checked. \
+             `osp community list` shows your subscriptions"
+        ),
+    }
+}
+
 /// A subscription in one line: the community and its state.
 fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     use osp_proto::rpc::{CatchUp, SubscriptionState};
     let state = match sub.state {
-        SubscriptionState::Checking => "checking: pulling its founding record (up to 10 minutes)",
+        SubscriptionState::Checking => "checking: asking for its founding record",
         SubscriptionState::Active => "active",
         SubscriptionState::Paused => "paused",
     };
@@ -3180,9 +3247,54 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     for p in &sub.problems {
         line.push_str(&format!("\n    {p}"));
     }
+    if let Some(check) = &sub.check {
+        line.push_str(&check_lines(check));
+    }
     line
 }
 
+/// A check of a community's founding record: how it stands, then what each
+/// node asked did, a line each.
+fn check_lines(check: &osp_proto::rpc::CommunityCheck) -> String {
+    use osp_proto::rpc::{CheckEnd, ContactAnswer};
+    let mut lines = match (check.ended, check.left_ms) {
+        (Some(CheckEnd::Subscribed), _) => "\n    the check ended: subscribed".to_string(),
+        (Some(CheckEnd::TimedOut), _) => {
+            "\n    the check ended after 10 minutes with no founding record: not subscribed"
+                .to_string()
+        }
+        (Some(CheckEnd::Cancelled), _) => "\n    the check was cancelled".to_string(),
+        (Some(CheckEnd::NoRoom), _) => {
+            "\n    the check ended: no room in the community budget to subscribe".to_string()
+        }
+        (None, Some(left)) => format!("\n    checking: {} left", secs(left.max(0) as u64)),
+        (None, None) => format!(
+            "\n    checking after a pause for room: {} of its nodes asked",
+            check.asked
+        ),
+    };
+    for contact in &check.contacts {
+        let times = |n: u8| {
+            if n == 1 {
+                "1 ask".to_string()
+            } else {
+                format!("{n} asks")
+            }
+        };
+        let did = match contact.answer {
+            ContactAnswer::NotAsked => "not asked yet".to_string(),
+            ContactAnswer::NoAnswer => format!("no answer in {}", times(contact.asks)),
+            ContactAnswer::Busy => format!("busy ({})", times(contact.asks)),
+            ContactAnswer::NotServing => "answered: it isn't serving this community".to_string(),
+            ContactAnswer::BadRecord => "sent a founding record that failed its checks".to_string(),
+            ContactAnswer::Served => "served the founding record".to_string(),
+        };
+        lines.push_str(&format!("\n    {}: {did}", contact.endpoint.fmt_short()));
+    }
+    lines
+}
+
+/// Ok for `Ok`, the node's message for an error.
 fn done(response: ClientResponse) -> Result<()> {
     match response {
         ClientResponse::Ok => Ok(()),
