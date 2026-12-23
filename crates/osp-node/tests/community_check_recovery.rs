@@ -46,11 +46,11 @@ use osp_proto::{
 mod stand_in;
 use stand_in::{
     Founding, asked_one_at_a_time, asks_for, cancel, check, found, note_at, ok, stand_ins, start,
-    subscription,
+    subscription, switch_off, switch_on,
 };
 
-/// What an ask that isn't answered costs in this test. A built node waits
-/// 10 seconds.
+/// What an ask of a contact that doesn't answer costs in this test. Any
+/// other has a built node's 10 seconds.
 const WAIT: Duration = Duration::from_millis(300);
 const MINUTE: i64 = 60 * 1000;
 const HOUR: i64 = 60 * MINUTE;
@@ -95,7 +95,6 @@ fn times(node: &Node, community: &CommunityId, peer: EndpointId) -> usize {
 async fn a_check_after_a_pause_for_room_asks_its_peers_apart_from_the_rounds() {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
-    osp_node::community::set_network_wait(WAIT);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(367);
@@ -156,7 +155,7 @@ async fn a_check_after_a_pause_for_room_asks_its_peers_apart_from_the_rounds() {
     // While it's paused twelve of them go off, and the contact her owner
     // adds is off too. The thirteenth stops carrying the community.
     for n in (0..SILENT).chain([LEAD]) {
-        assert!(net.set_online(p(n), false));
+        switch_off(&net, p(n), WAIT);
     }
     peers[REFUSES].answer_founding(Founding::Without);
     contact(&kim, gardeners, p(LEAD)).await;
@@ -307,7 +306,7 @@ async fn a_check_after_a_pause_for_room_asks_its_peers_apart_from_the_rounds() {
     // Her owner adds a contact that serves the community: it's asked at
     // once, and the subscription is active again at the first record
     // served.
-    assert!(net.set_online(p(0), true));
+    switch_on(&net, p(0));
     contact(&kim, gardeners, p(0)).await;
     kim.run_checks().await.unwrap();
     let sub = subscription(&kim, &gardeners).unwrap();

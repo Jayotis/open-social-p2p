@@ -32,11 +32,11 @@ use osp_proto::{
 mod stand_in;
 use stand_in::{
     Founding, StandIn, asked, asks_for, check, did, found, nothing_left, ok, stand_ins, start,
-    subscription,
+    subscription, switch_off, switch_on,
 };
 
-/// What an ask that isn't answered costs in this test. A built node waits
-/// 10 seconds.
+/// What an ask of a contact that doesn't answer costs in this test. Any
+/// other has a built node's 10 seconds.
 const WAIT: Duration = Duration::from_millis(500);
 const MINUTE: i64 = 60 * 1000;
 
@@ -48,7 +48,6 @@ fn pass(ms: i64) {
 async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
-    osp_node::community::set_network_wait(WAIT);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(331);
@@ -127,7 +126,7 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     // in the same request.
     let off = found(&kim, "First is off", &members).await;
     tell(&[Founding::PassOn, Founding::PassOn]);
-    assert!(net.set_online(s(0), false));
+    switch_off(&net, s(0), WAIT);
     let sub = bob
         .subscribe_community_through(&off, &[s(0), s(1)])
         .await
@@ -138,7 +137,7 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
         [(s(0), NoAnswer, 1), (s(1), Served, 1)]
     );
     assert_eq!(bob.community_partners(&off).unwrap(), [s(1)]);
-    assert!(net.set_online(s(0), true));
+    switch_on(&net, s(0));
 
     // One contact, which refuses within a second. The check stays open,
     // asks nobody further and reports the answer.
@@ -226,14 +225,14 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     // later: it's asked again then, and Bob is subscribed through it.
     let back = found(&kim, "A contact comes back", &members).await;
     tell(&[Founding::PassOn]);
-    assert!(net.set_online(s(0), false));
+    switch_off(&net, s(0), WAIT);
     let sub = bob
         .subscribe_community_through(&back, &[s(0)])
         .await
         .unwrap();
     assert_eq!(sub.state, SubscriptionState::Checking);
     assert_eq!(did(&sub.check.unwrap()), [(s(0), NoAnswer, 1)]);
-    assert!(net.set_online(s(0), true));
+    switch_on(&net, s(0));
     bob.run_checks().await.unwrap();
     assert_eq!(asked(&bob, &back).len(), 1, "asked again within 3 minutes");
     pass(3 * MINUTE);
@@ -250,7 +249,7 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     // ends at its 10 minutes. Neither is credited anything.
     let silent = found(&kim, "No contact answers", &members).await;
     tell(&[Founding::PassOn, Founding::Busy]);
-    assert!(net.set_online(s(0), false));
+    switch_off(&net, s(0), WAIT);
     let sub = bob
         .subscribe_community_through(&silent, &[s(0), s(1)])
         .await
@@ -281,9 +280,12 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
     let asks = asks_for(&bob, &silent);
     assert_eq!(asks.len(), 8);
     for (n, ask) in asks.iter().enumerate() {
-        // One at a time, each cut at the wait, and each contact's asks 3
-        // minutes apart at least.
-        assert!(ask.took <= WAIT + Duration::from_millis(400), "{ask:?}");
+        // One at a time, each contact's asks 3 minutes apart at least, and
+        // those of the one that is off cut at the wait.
+        assert!(
+            ask.to != s(0) || ask.took <= WAIT + Duration::from_millis(400),
+            "{ask:?}"
+        );
         if let Some(next) = asks.get(n + 1) {
             assert!(next.began_ms >= ask.ended_ms, "two asks at once");
         }
@@ -292,7 +294,7 @@ async fn a_subscription_is_checked_through_its_contacts_one_at_a_time() {
         }
     }
     nothing_left(&bob, &silent);
-    assert!(net.set_online(s(0), true));
+    switch_on(&net, s(0));
 
     // The owner cancels with the request of an app from before there was
     // one for it: the check ends at once, and nothing is left.

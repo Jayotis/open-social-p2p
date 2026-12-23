@@ -10,22 +10,21 @@
 
 use std::time::{Duration, Instant};
 
-use osp_node::simnet::SimNet;
+use osp_node::{community_checks::set_ask_wait, simnet::SimNet};
 use osp_proto::rpc::{ContactAnswer, SubscriptionState};
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
 use stand_in::{Founding, check, did, found, stand_ins, start};
 
-/// What an ask that isn't answered costs in this test. A built node waits
-/// 10 seconds.
+/// What an ask of a contact that doesn't answer costs in this test. Any
+/// other has a built node's 10 seconds.
 const WAIT: Duration = Duration::from_secs(2);
 /// Longer than the scheduler takes to look again for an endpoint.
 const A_WHILE: Duration = Duration::from_millis(2500);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ask_gives_way_to_transfers_and_holds_one_up_for_one_wait_at_most() {
-    osp_node::community::set_network_wait(WAIT);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(359);
@@ -68,6 +67,7 @@ async fn an_ask_gives_way_to_transfers_and_holds_one_up_for_one_wait_at_most() {
     // start before the transfer has its endpoint, nor while it holds it.
     let held_up = found(&erin, "An ask holds one", &[kim.identity()]).await;
     contacts[1].answer_founding(Founding::Silent);
+    set_ask_wait(s(1), Some(WAIT));
     let through = [s(1), s(2)];
     let subscribe = kim.subscribe_community_through(&held_up, &through);
     let transfer = async {

@@ -856,8 +856,12 @@ impl Core {
         self.community_budget_info()
     }
 
-    /// Every subscription as the owner's requests show it.
+    /// Every subscription as the owner's requests show it, none in the
+    /// middle of a change: one being checked comes with its check, right
+    /// after a restart too.
     pub(crate) fn community_subscriptions(&self) -> Result<Vec<CommunitySubscription>> {
+        let held = self.subscribing();
+        self.open_checks(&held)?;
         let budget = self.community_budget(now_ms())?;
         self.db
             .subscriptions()?

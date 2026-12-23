@@ -20,11 +20,11 @@ use osp_proto::{
 mod stand_in;
 use stand_in::{
     Founding, asked, check, did, found, nothing_left, ok, stand_ins, start, start_again,
-    subscription,
+    subscription, switch_off,
 };
 
-/// What an ask that isn't answered costs in this test. A built node waits
-/// 10 seconds.
+/// What an ask of a contact that doesn't answer costs in this test. Any
+/// other has a built node's 10 seconds.
 const WAIT: Duration = Duration::from_millis(500);
 const MINUTE: i64 = 60 * 1000;
 
@@ -36,7 +36,6 @@ fn pass(ms: i64) {
 async fn a_check_keeps_its_first_deadline() {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
-    osp_node::community::set_network_wait(WAIT);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(353);
@@ -47,7 +46,7 @@ async fn a_check_keeps_its_first_deadline() {
     let contacts = stand_ins(&net, erins, 3).await;
     let s = |n: usize| contacts[n].id();
     contacts[0].answer_founding(Founding::Without);
-    assert!(net.set_online(s(1), false));
+    switch_off(&net, s(1), WAIT);
     use ContactAnswer::{NoAnswer, NotAsked, NotServing};
 
     // A contact added 5 seconds before the 10 minutes is asked once. It
@@ -95,7 +94,9 @@ async fn a_check_keeps_its_first_deadline() {
     pass(4 * MINUTE);
     kim.shutdown().await.unwrap();
     let kim = start_again(root, &net, "Kim").await;
-    let open = check(&kim, &restarted);
+    // Her list tells of it from the first, so her app can go on showing it.
+    let listed = subscription(&kim, &restarted).unwrap();
+    let open = listed.check.expect("a subscription being checked");
     assert_eq!(open.ended, None);
     assert_eq!(open.ends_ms, Some(ends));
     assert_eq!(open.began_ms, ends - 10 * MINUTE);

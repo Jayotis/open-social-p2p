@@ -26,11 +26,11 @@ use osp_proto::{
 mod stand_in;
 use stand_in::{
     asked_one_at_a_time, asks_for, check, found, note_at, nothing_left, stand_ins, start,
-    subscription,
+    subscription, switch_off, switch_on,
 };
 
-/// What an ask that isn't answered costs in this test. A built node waits
-/// 10 seconds.
+/// What an ask of a contact that doesn't answer costs in this test. Any
+/// other has a built node's 10 seconds.
 const WAIT: Duration = Duration::from_millis(300);
 const MINUTE: i64 = 60 * 1000;
 const CHECKS: usize = 4;
@@ -50,7 +50,6 @@ async fn timed_round(node: &Node) -> Duration {
 async fn four_checks_share_one_ask_at_a_time_and_a_fifth_is_refused() {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
-    osp_node::community::set_network_wait(WAIT);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(349);
@@ -74,7 +73,7 @@ async fn four_checks_share_one_ask_at_a_time_and_a_fifth_is_refused() {
         let contacts = stand_ins(&net, erins, CONTACTS).await;
         let ids: Vec<EndpointId> = contacts.iter().map(|c| c.id()).collect();
         for id in &ids {
-            assert!(net.set_online(*id, false));
+            switch_off(&net, *id, WAIT);
         }
         wanted.push((id, ids));
         all.push(contacts);
@@ -178,7 +177,7 @@ async fn four_checks_share_one_ask_at_a_time_and_a_fifth_is_refused() {
     }
     asked_one_at_a_time(&kim, WAIT);
     // With none open, a fifth is taken.
-    assert!(net.set_online(fifths[0], true));
+    switch_on(&net, fifths[0]);
     let sub = kim
         .subscribe_community_through(&fifth, &fifths[..1])
         .await

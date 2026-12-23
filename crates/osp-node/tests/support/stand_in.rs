@@ -37,6 +37,7 @@ use iroh::{
 use osp_node::{
     Config, Node, SimSettings,
     community::{Pulled, Received},
+    community_checks::set_ask_wait,
     simnet::{self, Link, SimNet},
 };
 use osp_proto::{
@@ -49,7 +50,7 @@ use osp_proto::{
         Scope,
     },
     framing::{read_frame, write_frame},
-    rpc::{ClientRequest, ClientResponse},
+    rpc::{ClientRequest, ClientResponse, ContactAnswer},
 };
 use tokio::sync::oneshot;
 
@@ -709,9 +710,24 @@ pub fn asked(node: &Node, community: &CommunityId) -> Vec<EndpointId> {
     asks_for(node, community).iter().map(|a| a.to).collect()
 }
 
+/// Takes `contact` off `net`: nothing sent to it arrives, and an ask of it
+/// takes `wait`, where a built node gives it 10 seconds. Contacts that
+/// answer keep those 10 seconds: on a busy machine an answer takes a while,
+/// and isn't to be taken for silence.
+pub fn switch_off(net: &SimNet, contact: EndpointId, wait: Duration) {
+    set_ask_wait(contact, Some(wait));
+    assert!(net.set_online(contact, false));
+}
+
+/// Puts `contact` back on `net`.
+pub fn switch_on(net: &SimNet, contact: EndpointId) {
+    assert!(net.set_online(contact, true));
+    set_ask_wait(contact, None);
+}
+
 /// Every ask `node`'s checks made was made alone, one ending before the
-/// next began, and none took longer than `wait`, with a little for the
-/// machine.
+/// next began, and none that went unanswered took longer than `wait`, with
+/// a little for the machine.
 pub fn asked_one_at_a_time(node: &Node, wait: Duration) {
     let asks = node.check_asks();
     for pair in asks.windows(2) {
@@ -720,7 +736,7 @@ pub fn asked_one_at_a_time(node: &Node, wait: Duration) {
             "two asks at once: {pair:?}"
         );
     }
-    for ask in &asks {
+    for ask in asks.iter().filter(|a| a.answer == ContactAnswer::NoAnswer) {
         assert!(ask.took <= wait + Duration::from_millis(500), "{ask:?}");
     }
 }

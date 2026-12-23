@@ -36,11 +36,11 @@ use osp_proto::{
 mod stand_in;
 use stand_in::{
     asked_one_at_a_time, asks_for, check, did, found, note_at, nothing_left, stand_ins, start,
-    subscription,
+    subscription, switch_off,
 };
 
-/// What an ask that isn't answered costs in this test. A built node waits
-/// 10 seconds.
+/// What an ask of a contact that doesn't answer costs in this test. Any
+/// other has a built node's 10 seconds.
 const WAIT: Duration = Duration::from_secs(1);
 const MINUTE: i64 = 60 * 1000;
 const CONTACTS: usize = 8;
@@ -60,7 +60,6 @@ async fn timed_round(node: &Node) -> Duration {
 async fn eight_silent_contacts_hold_up_no_pull_round() {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
-    osp_node::community::set_network_wait(WAIT);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(337);
@@ -87,7 +86,7 @@ async fn eight_silent_contacts_hold_up_no_pull_round() {
     let contacts = stand_ins(&net, erins, CONTACTS).await;
     let silent: Vec<EndpointId> = contacts.iter().map(|c| c.id()).collect();
     for id in &silent {
-        assert!(net.set_online(*id, false));
+        switch_off(&net, *id, WAIT);
     }
 
     // Kim's owner subscribes through the eight. The request answers once

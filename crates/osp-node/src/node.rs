@@ -556,10 +556,11 @@ pub(crate) struct Core {
     pub pulling_communities: tokio::sync::Mutex<()>,
     /// Held while a subscription changes state and its declaration is
     /// signed, so an unsubscription never misses the declaration it
-    /// withdraws (ADR 0047 §4.1); and while its check opens or ends, so a
-    /// check cancelled is never made active after all, one made active is
-    /// never cancelled, and how it ended is always kept (amended
-    /// 2026-12-22, part 3). Never held across the network.
+    /// withdraws (ADR 0047 §4.1); while its check opens or ends or takes
+    /// an answer in, so a check cancelled is never made active after all,
+    /// one made active is never cancelled, and how it ended is always kept;
+    /// and while the owner's requests read them, so none is shown half
+    /// changed (amended 2026-12-22, part 3). Never held across the network.
     pub subscribing: std::sync::Mutex<()>,
     /// The checks of subscriptions' founding records, and their
     /// scheduler's state (ADR 0047, amended 2026-12-22, part 3).

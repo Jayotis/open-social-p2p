@@ -11,22 +11,21 @@
 use std::time::{Duration, Instant};
 
 use iroh::EndpointId;
-use osp_node::simnet::SimNet;
+use osp_node::{community_checks::set_ask_wait, simnet::SimNet};
 use osp_proto::rpc::{CheckEnd, ContactAnswer, SubscriptionState};
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
 use stand_in::{
-    Founding, asked, asked_one_at_a_time, asks_for, check, did, found, stand_ins, start,
+    Founding, asked, asked_one_at_a_time, asks_for, check, did, found, stand_ins, start, switch_off,
 };
 
-/// What an ask that isn't answered costs in this test. A built node waits
-/// 10 seconds.
+/// What an ask of a contact that doesn't answer costs in this test. Any
+/// other has a built node's 10 seconds.
 const WAIT: Duration = Duration::from_secs(1);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ask_is_cut_at_its_wait_and_the_eighth_contact_serves() {
-    osp_node::community::set_network_wait(WAIT);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let net = SimNet::new(347);
@@ -42,6 +41,9 @@ async fn an_ask_is_cut_at_its_wait_and_the_eighth_contact_serves() {
     let slow = found(&erin, "Slow contacts", &[kim.identity()]).await;
     contacts[0].answer_founding(Founding::Silent);
     contacts[1].answer_founding(Founding::Trickle(WAIT / 10));
+    for id in &ids[..2] {
+        set_ask_wait(*id, Some(WAIT));
+    }
     let sub = kim
         .subscribe_community_through(&slow, &ids[..2])
         .await
@@ -75,7 +77,7 @@ async fn an_ask_is_cut_at_its_wait_and_the_eighth_contact_serves() {
     let eighth = found(&erin, "The eighth serves", &[kim.identity()]).await;
     for contact in &contacts[..7] {
         contact.answer_founding(Founding::PassOn);
-        assert!(net.set_online(contact.id(), false));
+        switch_off(&net, contact.id(), WAIT);
     }
     let began = Instant::now();
     let sub = kim

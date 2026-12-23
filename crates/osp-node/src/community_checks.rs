@@ -83,6 +83,26 @@ use crate::{
 /// ask is cut and counts as no answer.
 pub(crate) const ASK_WAIT: Duration = Duration::from_secs(10);
 
+/// With the `sim` feature, the contacts a test keeps from answering, and
+/// how long an ask of each takes in place of `ASK_WAIT` (`set_ask_wait`).
+#[cfg(feature = "sim")]
+static SHORTER_WAITS: Mutex<std::collections::BTreeMap<EndpointId, Duration>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// From now on an ask of `contact` takes `wait` at most, or with none as
+/// long as a built node gives it. For a test that keeps `contact` from
+/// answering, so each ask of it needn't cost 10 seconds. The others keep
+/// theirs: beside a build, a live contact's answer has taken over half a
+/// second, and a wait shortened for all would take that for silence.
+#[cfg(feature = "sim")]
+pub fn set_ask_wait(contact: EndpointId, wait: Option<Duration>) {
+    let mut waits = SHORTER_WAITS.lock().unwrap_or_else(|e| e.into_inner());
+    match wait {
+        Some(wait) => waits.insert(contact, wait),
+        None => waits.remove(&contact),
+    };
+}
+
 /// Soonest a new subscription's contact that was busy or didn't answer is
 /// asked again: the time between pull rounds.
 pub(crate) const ASK_AGAIN_MS: i64 = 3 * 60 * 1000;
@@ -418,6 +438,9 @@ impl Core {
             self.checks.wake();
             self.first_asks(community, &given).await?;
         }
+        // Not while a contact's answer is being taken in, or a check ended:
+        // what's said is what came of it.
+        let _held = self.subscribing();
         let Some(sub) = self.db.subscription(community)? else {
             match self
                 .checks
@@ -529,7 +552,7 @@ impl Core {
         &self,
         community: &CommunityId,
     ) -> Result<Option<CommunityCheck>> {
-        self.open_checks()?;
+        self.open_checks(&self.subscribing())?;
         Ok(self.checks.status(community, now_ms()))
     }
 
@@ -623,10 +646,9 @@ impl Core {
 
     /// Brings the checks in memory in line with the subscriptions: opens
     /// one for each being checked, and drops those whose subscription is no
-    /// longer.
-    fn open_checks(&self) -> Result<()> {
-        // One whose subscription is changing has its end noted first.
-        let held = self.subscribing();
+    /// longer. With `subscribing` held, so one whose subscription is
+    /// changing has its end noted first.
+    pub(crate) fn open_checks(&self, held: &Subscribing<'_>) -> Result<()> {
         let checking: BTreeSet<CommunityId> = self
             .db
             .subscriptions()?
@@ -644,7 +666,7 @@ impl Core {
             self.checks.changed();
         }
         for community in &checking {
-            self.open_check(community, &held)?;
+            self.open_check(community, held)?;
         }
         Ok(())
     }
@@ -707,7 +729,7 @@ impl Core {
     pub(crate) async fn run_checks(&self) -> Result<bool> {
         loop {
             let _one = self.checks.asking.lock().await;
-            self.open_checks()?;
+            self.open_checks(&self.subscribing())?;
             let now = now_ms();
             self.expire_checks(now)?;
             let Some(ask) = self.next_ask(now)? else {
@@ -889,9 +911,15 @@ impl Core {
             conn.close(0u32.into(), b"done");
             found
         };
+        let wait = network_wait(ASK_WAIT);
+        #[cfg(feature = "sim")]
+        let wait = {
+            let waits = SHORTER_WAITS.lock().unwrap_or_else(|e| e.into_inner());
+            waits.get(&to).copied().unwrap_or(wait)
+        };
         // One wait for connecting and answering together: a contact that
         // connects and says nothing, or answers a byte at a time, is cut.
-        let answer = match tokio::time::timeout(network_wait(ASK_WAIT), asked).await {
+        let answer = match tokio::time::timeout(wait, asked).await {
             Err(_) => Answer::Silent,
             Ok(Err(e)) if is_busy(&e) => Answer::Busy,
             Ok(Err(e)) => {
@@ -907,10 +935,14 @@ impl Core {
         };
         drop(lease);
         let took = began.elapsed();
+        // Held from reading the state until all that comes of the answer is
+        // noted. So the owner's cancel comes before it all or after it, and
+        // her requests read it whole.
+        let held = self.subscribing();
         let answer = if of == AskOf::Contact {
-            self.contact_answered(&community, to, answer)?
+            self.contact_answered(&community, to, answer, &held)?
         } else {
-            self.peer_answered(&community, to, of, answer)?
+            self.peer_answered(&community, to, of, answer, &held)?
         };
         #[cfg(feature = "sim")]
         self.checks.lock().log.push(CheckAsk {
@@ -921,6 +953,7 @@ impl Core {
             took,
             answer,
         });
+        drop(held);
         debug!(?answer, ?took, "{} was asked", to.fmt_short());
         self.checks.changed();
         Ok(true)
@@ -934,20 +967,18 @@ impl Core {
         community: &CommunityId,
         to: EndpointId,
         answer: Answer,
+        held: &Subscribing<'_>,
     ) -> Result<ContactAnswer> {
         let now = now_ms();
-        // From reading the state to the subscription being active, so the
-        // owner's cancel comes before it all or after it.
-        let held = self.subscribing();
-        // She may have cancelled while it was asked, or the 10 minutes
-        // passed: then nothing is made of the answer, and nothing it sent
-        // is kept.
+        // The owner may have cancelled while it was asked, or the 10
+        // minutes passed: then nothing is made of the answer, and nothing
+        // it sent is kept.
         let checking = self.subscription_state(community)? == Some(SubscriptionState::Checking);
         let mut end = None;
         let answer = match answer {
             Answer::Record(obj, request) if checking => {
                 match self.store_founding(community, &obj, to, request) {
-                    Ok(new) => match self.activate_subscription(community, &held) {
+                    Ok(new) => match self.activate_subscription(community, held) {
                         Ok(()) => {
                             self.founding_served(community, to, &obj, new)?;
                             end = Some(CheckEnd::Subscribed);
@@ -1000,7 +1031,6 @@ impl Core {
         if let Some(how) = end {
             self.checks.end(community, how, now);
         }
-        drop(held);
         Ok(answer)
     }
 
@@ -1014,12 +1044,12 @@ impl Core {
         to: EndpointId,
         of: AskOf,
         answer: Answer,
+        held: &Subscribing<'_>,
     ) -> Result<ContactAnswer> {
         let now = now_ms();
         let lead = of == AskOf::Lead;
-        // As for a contact: the owner may be leaving meanwhile, and what
+        // As for a contact: the owner may have left it meanwhile, and what
         // she left isn't made active again.
-        let held = self.subscribing();
         let checking = self.subscription_state(community)? == Some(SubscriptionState::Checking);
         let unanswered = |busy: bool| -> Result<()> {
             if busy {
@@ -1037,7 +1067,7 @@ impl Core {
                 match self.store_founding(community, &obj, to, request) {
                     Ok(new) => {
                         self.note_not_busy(&to);
-                        match self.activate_subscription(community, &held) {
+                        match self.activate_subscription(community, held) {
                             Ok(()) => {
                                 self.founding_served(community, to, &obj, new)?;
                                 self.checks.end(community, CheckEnd::Subscribed, now);
@@ -1079,7 +1109,6 @@ impl Core {
                 ContactAnswer::NoAnswer
             }
         };
-        drop(held);
         // It shows as unavailable while none of its peers serves it (§4.5).
         if checking {
             crate::community_copies::mark(
