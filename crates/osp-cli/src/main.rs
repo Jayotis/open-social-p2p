@@ -559,10 +559,14 @@ enum CommunityCommand {
     Unsubscribe { community: osp_proto::CommunityId },
     /// Add a node to reach a subscribed community through, by its media
     /// endpoint: tried whatever a referral said of it. For one being
-    /// checked, it's asked next
+    /// checked, it's asked next. Your node keeps 8 a community, and tries
+    /// them again when it finds too few nodes to pull the community from.
+    /// With --remove, take it off those kept
     Contact {
         community: osp_proto::CommunityId,
         endpoint: EndpointId,
+        #[arg(long)]
+        remove: bool,
     },
     /// Your subscriptions
     List,
@@ -1073,7 +1077,17 @@ async fn main() -> Result<()> {
         Command::Community(CommunityCommand::Contact {
             community,
             endpoint,
+            remove: false,
         }) => ClientRequest::CommunityContact {
+            community,
+            endpoint,
+        },
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Contact {
+            community,
+            endpoint,
+            remove: true,
+        }) => ClientRequest::CommunityContactRemove {
             community,
             endpoint,
         },
@@ -3246,6 +3260,12 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     }
     for p in &sub.problems {
         line.push_str(&format!("\n    {p}"));
+    }
+    for (n, contact) in sub.contacts.iter().enumerate() {
+        match n {
+            0 => line.push_str(&format!("\n    contacts: {contact}")),
+            _ => line.push_str(&format!("\n              {contact}")),
+        }
     }
     if let Some(check) = &sub.check {
         line.push_str(&check_lines(check));

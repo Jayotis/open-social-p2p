@@ -73,7 +73,7 @@ A subscription is a row on Kim's node, made only by her own request. It names th
 - **Checking** ends when a contact serves the founding record and it passes its checks, when 10 minutes have passed since the request, or when the owner cancels, and by nothing else. A contact that answers without the record no longer ends it. When it ends without a subscription the row goes and nothing is left, the note that the owner is rejoining included. [How a subscription is checked](#how-a-subscription-is-checked) has the rest (rewritten 2026-12-22, with [the amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), part 3). Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one. The founding record that passes is credited to the contact that served it, as a record the node lacked ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#51-community-work)); served again later, it is already held and credits nothing.
 - **Pausing** stops all the community's network work at once, serving included, and keeps what's held. The node's peers for the community are kept too, and the days of the pause don't count against them ([a member back from a pause](#a-member-back-from-a-pause)). A pause that lands while a round is working on the community stops what the round had left to send ([below](#a-pause-while-a-round-is-under-way)).
 - **The node pauses a subscription for room** when the community's essential records alone don't fit its share ([below](#records)), and resumes it once room returns. Only the owner's Resume ends her own Pause. One exception, from the migration that added this: on a node that had a subscription paused for room before it, an owner's Pause given on top of that left no trace, so the node resumes it too ([the limitation](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns)).
-- **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers: reachable and potential, with their exclusions and cursors. The record of working partners isn't a list of peers and stays, as [ADR 0023](decisions/0023-followers-keep-working-together.md) keeps it: it fades by half every 14 days, and a row whose last work is 90 days old is deleted the next time the node credits any partner (added 2026-12-22, from the code). Of the community's records it keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
+- **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers: reachable and potential, with their exclusions and cursors. The record of working partners isn't a list of peers and stays, as [ADR 0023](decisions/0023-followers-keep-working-together.md) keeps it: it fades by half every 14 days, and a row whose last work is 90 days old is deleted in the node's next round (since 2026-12-23; before, the next time the node credited any partner). The owner's contacts for the community are deleted ([a node short of leads](#a-node-short-of-leads)). Of the community's records it keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
 - **Subscribing is private; leaving recognized membership isn't.** Kim's node signs a participation declaration it shows nobody. If she held recognized membership, unsubscribing also signs a public withdrawal and delivers it until three other nodes hold it ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#leaving-and-rejoining)).
 - **Viewing or opening never subscribes,** and never makes the viewer anyone's peer.
 
@@ -154,7 +154,7 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 | Kind | What makes it | Bounds |
 | --- | --- | --- |
-| Potential peer | Where Kim subscribed, a contact she added, a referral, or an introduction | 32 a community, 1,024 on the node. 3 tries, a day apart. 256 tries a day on the node. One that never answers, or that answers and serves no checked record, is excluded for 30 days; one that was busy is only dropped (corrected 2026-12-22: this said only one that never answers). |
+| Potential peer | Where Kim subscribed, a contact she added, a referral, or an introduction | 32 a community, 1,024 on the node. 3 tries, a day apart. 256 tries a day on the node. One that never answers, or that answers and serves no checked record, is excluded for 30 days; one that was busy is only dropped (corrected 2026-12-22: this said only one that never answers). One of the owner's contacts is dropped and never excluded ([a node short of leads](#a-node-short-of-leads)). |
 | Reachable peer | It served a checked record in the last 14 days | 64 a community, 4,096 on the node. One that didn't answer isn't picked again for an hour. |
 | Partner | Checked work: a record Kim lacked, or a whole checked file | 4 partners and 16 on record a community |
 
@@ -171,6 +171,48 @@ Kim's node keeps three kinds of relationship, each established by something diff
 **Busy peers.** A node with all 32 of its places for strangers taken, or serving all the community requests it takes at once, answers busy. Kim's node then asks that endpoint nothing for 3 minutes, doubled after each further busy answer up to 30 minutes, for every community and protocol alike. Busy changes no evidence: no copy is doubted, no try counts toward an exclusion, and nothing is held against the peer.
 
 **What others can learn.** A node that serves real records to many subscribers collects 8 referrals a day from each, and over time can list a good part of a community's subscribers by media endpoint. The bounds slow it; they don't prevent it. Stage 4 adds no reputation system for it: Sybil resistance in community discovery is reviewed in P15.
+
+### A node short of leads
+
+Built at the node on 2026-12-23 from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#part-4-leads-that-dont-come-from-peers), parts 4 and 5, with [the choices made in building it](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-at-the-node-2026-12-23). The app doesn't show the notices or the contacts yet.
+
+Kim's node learns of new nodes from its peers: a referral, or a peer that took its introduction. If its peers name nobody, or it has none, it had no other way to find one. Now it has two things of its own to fall back on, called **anchors** here.
+
+| Anchor | What it is | Bounds |
+| --- | --- | --- |
+| **Kim's contacts** | The nodes she named at subscribing, and any she added since | 8 a community, the first 8. Kept until she takes one off or unsubscribes. 3 failed tries, a full list or 14 quiet days take a contact off the list of peers and leave it her contact |
+| **Nodes her node worked with** | The record of working partners that [ADR 0023](decisions/0023-followers-keep-working-together.md) keeps: 16 a community, fading by half every 14 days | Only a row whose last work is under 90 days old. Nothing new is stored. It outlasts unsubscribing, as it did |
+
+The community's doors are a third kind, with stage 9.
+
+**Short of leads.** Each round, before it pulls a community, the node counts what it has:
+- **Usable peers:** reachable peers that carry the community and answered the last pull made of them. One that didn't answer is picked again an hour later, as before, but isn't counted until it answers.
+- **Leads waiting for their first try.**
+
+With no usable peer and no such lead it is short at once. With 1 to 3 usable peers it is short once it has had fewer than 4 for 2 hours. With 4, or with a lead still to try, it isn't.
+
+**A turn.** While short, the node takes up to 2 anchors that aren't on its list of peers as leads: her contacts first, then the nodes it worked with, in each kind the one taken longest ago first. The round then tries them as it tries any lead, one a round: a pull of the founding record from a viewing endpoint, out of the node's 256 tries a day.
+- One that serves is a peer. Kim's node introduces itself to it and asks it for referrals, as it does with any peer while it has fewer than 4.
+- Still short, it takes its next turn after 2 hours, then 4, 8, 12, and then every 24, each wait a fifth longer or shorter at random. At most 6 anchors a community a UTC day; once they're taken the turn waits for the next day. It never gives up.
+- The waits start from 2 hours again after a whole day of not being short.
+- A node worked with that fails 3 tries, a day apart, is shut out for 30 days as any lead. A contact that doesn't answer is taken again in its turn.
+- **A node that has left is left alone.** One seen not to carry the community isn't taken as an anchor for 30 days, contact or not: its answer to a try ended without the founding record, or it was a peer dropped after its three rechecks ([below](#a-peer-that-no-longer-carries-the-community)). It stays Kim's contact.
+
+**An anchor is only ever tried.** It holds no place among the peers and gets no credit for being one. The try credits nothing: it asks for a record the node holds. Nothing new is sent between nodes, and no node learns that it is someone's anchor. Once an anchor is a peer, what it serves that Kim's node lacked is credited as any peer's work.
+
+**What Kim is told.** Her subscription's status gains one of two conditions, with what her node saw (`short_of_nodes`: how many nodes it pulls from, for how long it has had too few, how many it tried):
+- "Not receiving this community. Your node has no node to pull it from. The 5 it tried didn't answer, or aren't serving it. Add a contact."
+- "Receiving this community from 1 node only. Your node has found no other for 2 hours. Add a contact."
+
+It shows once the node is short, has taken a turn, and has no anchor left that it hasn't tried. It goes when the node is no longer short. It names no node, and says nothing about why no other node was named: a contact with no peers and one that chooses to name nobody give the same words. Her contacts are listed with the subscription, and she can take one off (`osp community contact <community> <node> --remove`).
+
+**What the tests showed.**
+- **A member back after 15 days through a node that names nobody** has 3 peers other than that contact within a day: after 2 hours her node takes 2 nodes it worked with before she left, and 2 more at its next turn.
+- **A node whose peers all go silent** tells its owner within a few rounds, and the notice stays while they're silent.
+- **Two nodes that know only each other** recover through one contact. The node that holds the contact had 3 other peers 10 to 28 hours after the contact answered again, and the other a day after it: it asks its one peer for referrals once a day.
+- **A former subscriber who names no node** is active at once and short in its first round: it tries the nodes it worked with before. Until this, the community stayed unavailable to it.
+- **A community of fewer than 5 nodes** leaves each of its nodes short for good. No traffic comes of it, as there is no anchor to take, but each owner's status then says "from 3 nodes only" for as long as the community is that small. [Recorded for the maintainer](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-at-the-node-2026-12-23).
+- **A second contact in a community where nothing is published** brings its names the next day, not within the hour. Kim's node asks a peer for referrals after a pull that brought a record, and Bob's node names nobody until it has pulled from hers. With a post an hour it took 4 hours to have 3 peers other than the first contact; with none, up to 30. It is recorded with [the choices](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-at-the-node-2026-12-23), and nothing was changed for it.
 
 ### A peer that no longer carries the community
 
@@ -459,6 +501,11 @@ The node's own values. Those marked provisional were starting values the runs we
 | Reachable peers | 64 a community, 4,096 a node; 14 days |
 | Rechecks of a peer not carrying the community | 1 day after the first such answer, then 2, then 4; 3 asks a UTC day at most |
 | Introductions after a resume | For 24 hours, until 4 nodes took it; after any pull, with or without a record |
+| The owner's contacts kept | 8 a community |
+| Short of leads | no usable peer and no lead waiting: at once; 1 to 3 usable peers: after 2 hours of fewer than 4 |
+| Anchors taken | 2 a turn, 6 a community a UTC day; turns 2, 4, 8, 12, then 24 hours apart, each varied by a fifth; from 2 hours again after a day not short |
+| Nodes worked with, as anchors | last work under 90 days ago |
+| A node seen not to carry the community | not taken as an anchor for 30 days |
 | Referrals | 8 an answer; 7 unsuccessful asks a peer a UTC day; 64 retries a UTC day |
 | Strangers' connections at once | 32 |
 | Community budget | 10 GiB unless set; disk floor 2 GiB |
@@ -571,6 +618,7 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - **The third case** is the node back from 30 days away, which stays in [the resilience record](testing/resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part).
 - **A member who leaves is still asked for 14 days,** as [noted on 2026-12-20](testing/p12-standing.md#batch-1-results-2026-12-20) and left for the backlog. The review counted it again and proposes its rule with the rest.
 - **The design** for all of it is [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask): a subscription checked through several contacts, contacts that last, a node short of leads trying them and its partners of before, the owner told when nothing can be done, and a peer that no longer carries the community left alone. The maintainer accepted it on 2026-12-22. Only the last of these is built; the rest isn't in force.
+- **Built since:** the check through several contacts ([how a subscription is checked](#how-a-subscription-is-checked), 2026-12-22), and at the node the contacts that last, the tries of them and of the nodes worked with, and the owner's notice ([a node short of leads](#a-node-short-of-leads), 2026-12-23). The second case is shown closed by a node test, with a member back after 15 days. The third is shown for a node whose clock moves 30 days on: it tries a contact in its first round. The scenario that judges that return stays the resilience record's.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 

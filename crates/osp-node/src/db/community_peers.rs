@@ -46,7 +46,11 @@ use iroh::EndpointId;
 use osp_proto::community::CommunityId;
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::{Db, day_of};
+use super::{
+    Db,
+    community_leads::{is_contact, keep_contact, seen_not_carrying},
+    day_of,
+};
 use crate::db::carriers::DAY_MS;
 
 /// What an answer without the founding record made of the peer that gave
@@ -70,7 +74,8 @@ pub(crate) enum TriesOut {
     /// Every try failed without a busy answer: dropped, and not taken from
     /// a referral for `EXCLUDED_FOR_MS`.
     Excluded,
-    /// At least one try was answered busy: dropped with no exclusion.
+    /// At least one try was answered busy, or it's one of the owner's
+    /// contacts: dropped with no exclusion.
     Dropped,
 }
 
@@ -169,18 +174,25 @@ impl Db {
     /// community, it's asked again at the next round and its three rechecks
     /// start over from that answer, so it never leaves the list sooner for
     /// having been added. Nothing without a subscription.
+    ///
+    /// It's also kept among the community's contacts, 8 at most, until the
+    /// owner removes it or unsubscribes (amended 2026-12-22, part 4;
+    /// `db::community_leads`): from there the node may try it again when
+    /// it's short of leads, whatever became of it on this list. True if
+    /// it's kept. A ninth is taken as a lead all the same, and not kept.
     pub(crate) fn add_contact(
         &self,
         community: &CommunityId,
         contact: &EndpointId,
         now: i64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), contact.to_string());
         if !subscribed(&tx, &c, false)? {
-            return Ok(());
+            return Ok(false);
         }
+        let kept = keep_contact(&tx, &c, &p, now)?;
         tx.execute(
             "DELETE FROM community_excluded WHERE community = ?1 AND peer = ?2",
             params![c, p],
@@ -213,7 +225,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(kept)
     }
 
     /// `peer`, referred by `referrer` for an active subscription. A full
@@ -508,6 +520,11 @@ impl Db {
         if sign == Sign::Lead {
             exclude(&tx, &c, &p, (day_of(now) + 1) * DAY_MS, now)?;
         }
+        // Off the list, and not to be taken from the owner's contacts or
+        // the nodes worked with for 30 days (part 4).
+        if matches!(sign, Sign::Left | Sign::Lead) {
+            seen_not_carrying(&tx, &c, &p, now)?;
+        }
         tx.commit()?;
         Ok(Some(sign))
     }
@@ -524,6 +541,22 @@ impl Db {
             "UPDATE community_peers SET failed_ms = ?3
              WHERE community = ?1 AND peer = ?2 AND kind = 'reachable'",
             params![community.to_string(), peer.to_string(), now],
+        )?;
+        Ok(())
+    }
+
+    /// The reachable peer `peer` answered a pull, with a record or with
+    /// none: it's no longer one that didn't answer. Nothing changes in
+    /// when it's picked, since an hour has passed for it to be pulled at
+    /// all. What it changes is what a node short of leads counts as a
+    /// node it can pull from (`community_leads`): one that didn't answer
+    /// its last pull isn't, until it answers one.
+    pub(crate) fn note_answered(&self, community: &CommunityId, peer: &EndpointId) -> Result<()> {
+        self.conn().execute(
+            "UPDATE community_peers SET failed_ms = NULL
+             WHERE community = ?1 AND peer = ?2 AND kind = 'reachable'
+               AND failed_ms IS NOT NULL",
+            params![community.to_string(), peer.to_string()],
         )?;
         Ok(())
     }
@@ -624,7 +657,8 @@ impl Db {
     /// (ADR 0047 §4.2, busy peers). Once its tries are spent it's dropped: excluded,
     /// not taken from a referral for 30 days, if every try failed without a
     /// busy answer; otherwise let go with no exclusion, since a busy node
-    /// says nothing against itself. What became of it, if its tries ran out.
+    /// says nothing against itself. One of the owner's contacts is let go
+    /// with no exclusion either. What became of it, if its tries ran out.
     pub(crate) fn note_try_failed(
         &self,
         community: &CommunityId,
@@ -651,8 +685,11 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?;
+        // The owner's contact is never shut out (amended 2026-12-22, part
+        // 4): it's off this list, and tried again from hers in its turn.
+        let contact = busy_tries.is_some() && is_contact(&tx, &c, &p)?;
         let out = busy_tries.map(|busy_tries| {
-            if busy_tries > 0 {
+            if busy_tries > 0 || contact {
                 TriesOut::Dropped
             } else {
                 TriesOut::Excluded
@@ -905,7 +942,11 @@ impl Db {
 }
 
 /// Whether there's a subscription to `community`, active if `active`.
-fn subscribed(conn: &rusqlite::Connection, community: &str, active: bool) -> Result<bool> {
+pub(super) fn subscribed(
+    conn: &rusqlite::Connection,
+    community: &str,
+    active: bool,
+) -> Result<bool> {
     let state: Option<String> = conn
         .query_row(
             "SELECT state FROM community_subscriptions WHERE community = ?1",
@@ -1012,7 +1053,11 @@ fn waiting_referral(tx: &Transaction, community: &str, peer: &str) -> Result<boo
         .is_some())
 }
 
-fn kind_of(conn: &rusqlite::Connection, community: &str, peer: &str) -> Result<Option<String>> {
+pub(super) fn kind_of(
+    conn: &rusqlite::Connection,
+    community: &str,
+    peer: &str,
+) -> Result<Option<String>> {
     Ok(conn
         .query_row(
             "SELECT kind FROM community_peers WHERE community = ?1 AND peer = ?2",
@@ -1022,7 +1067,7 @@ fn kind_of(conn: &rusqlite::Connection, community: &str, peer: &str) -> Result<O
         .optional()?)
 }
 
-fn potential_here(tx: &Transaction, community: &str) -> Result<i64> {
+pub(super) fn potential_here(tx: &Transaction, community: &str) -> Result<i64> {
     Ok(tx.query_row(
         "SELECT COUNT(*) FROM community_peers WHERE community = ?1 AND kind = 'potential'",
         params![community],
@@ -1030,7 +1075,7 @@ fn potential_here(tx: &Transaction, community: &str) -> Result<i64> {
     )?)
 }
 
-fn potential_on_node(tx: &Transaction) -> Result<i64> {
+pub(super) fn potential_on_node(tx: &Transaction) -> Result<i64> {
     Ok(tx.query_row(
         "SELECT COUNT(*) FROM community_peers WHERE kind = 'potential'",
         [],
@@ -1041,7 +1086,7 @@ fn potential_on_node(tx: &Transaction) -> Result<i64> {
 /// Makes room for the owner's contact: the newest referral or
 /// introduction still waiting goes, in `community` or on the node. If there's none, the contact is
 /// taken anyway: only the owner adds contacts.
-fn drop_newest_referral(tx: &Transaction, community: Option<&str>) -> Result<()> {
+pub(super) fn drop_newest_referral(tx: &Transaction, community: Option<&str>) -> Result<()> {
     tx.execute(
         "DELETE FROM community_peers WHERE rowid = (
              SELECT rowid FROM community_peers

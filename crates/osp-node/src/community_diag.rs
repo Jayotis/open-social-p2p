@@ -24,6 +24,7 @@ use crate::{
     db::{
         community_distribution::Why,
         community_fill::{Coverage, FillEnd},
+        community_leads::LeadsRound,
         community_peers::{Referral, Sign},
     },
     introductions::{Answer, Change, Due},
@@ -133,6 +134,24 @@ pub struct NotCarrying {
     /// carries the community again (part 2, item 8).
     #[serde(default)]
     pub forward: u64,
+}
+
+/// What a node short of leads did with its anchors: the owner's contacts
+/// and the nodes it worked with, tried when its peers name nobody (ADR
+/// 0047, amended 2026-12-22, part 4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Anchors {
+    /// Rounds in which a community was short of leads.
+    pub short_rounds: u64,
+    /// Turns taken at the anchors, and those that found none to take.
+    pub turns: u64,
+    pub turns_empty: u64,
+    /// Anchors taken as leads: the owner's contacts, and nodes it worked
+    /// with.
+    pub contacts: u64,
+    pub partners: u64,
+    /// Turns put off to the next UTC day: the day's 6 were taken.
+    pub day_spent: u64,
 }
 
 /// One place of a round: the pulls that went to it.
@@ -1150,6 +1169,8 @@ pub struct CommunityDiag {
     pub route: FetchRoute,
     #[serde(default)]
     pub not_carrying: NotCarrying,
+    #[serde(default)]
+    pub anchors: Anchors,
 }
 
 /// Why one try of a potential peer failed.
@@ -1254,6 +1275,8 @@ pub(crate) struct Diag {
     part_f: Counters<FAILURE_COUNTS>,
     /// `NotCarrying`'s counts, in its order.
     not_carrying: [AtomicU64; 7],
+    /// `Anchors`' counts, in its order.
+    anchors: [AtomicU64; 6],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1644,6 +1667,25 @@ impl Diag {
     /// A peer that wasn't carrying the community served its founding record.
     pub(crate) fn returned(&self) {
         bump(&self.not_carrying[3]);
+    }
+
+    /// What a round made of a community's leads.
+    pub(crate) fn leads(&self, round: &LeadsRound) {
+        if *round != LeadsRound::NotShort {
+            bump(&self.anchors[0]);
+        }
+        match round {
+            LeadsRound::NotShort | LeadsRound::Waiting => {}
+            LeadsRound::DaySpent => bump(&self.anchors[5]),
+            LeadsRound::Took(turn) => {
+                bump(&self.anchors[1]);
+                if turn.contacts.is_empty() && turn.partners.is_empty() {
+                    bump(&self.anchors[2]);
+                }
+                self.anchors[3].fetch_add(turn.contacts.len() as u64, Relaxed);
+                self.anchors[4].fetch_add(turn.partners.len() as u64, Relaxed);
+            }
+        }
     }
 
     /// A busy answer to what `path` asked, and the wait it began.
@@ -2632,6 +2674,17 @@ impl Diag {
                     forward: n[6],
                 }
             },
+            anchors: {
+                let n = load(&self.anchors);
+                Anchors {
+                    short_rounds: n[0],
+                    turns: n[1],
+                    turns_empty: n[2],
+                    contacts: n[3],
+                    partners: n[4],
+                    day_spent: n[5],
+                }
+            },
         }
     }
 }
@@ -2727,6 +2780,7 @@ tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
 tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, opened_out_of_time, notes_kept, notes_dropped, noted_first } max {});
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
 tally!(NotCarrying { signs, rechecks, counted, returned, left, leads, forward } max {});
+tally!(Anchors { short_rounds, turns, turns_empty, contacts, partners, day_spent } max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
@@ -2884,7 +2938,8 @@ tally_of!(CommunityDiag {
     failures,
     announcements,
     route,
-    not_carrying
+    not_carrying,
+    anchors
 });
 
 impl CommunityDiag {

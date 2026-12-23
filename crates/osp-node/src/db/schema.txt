@@ -96,6 +96,8 @@ table carrier_tips on carrier_tips: CREATE TABLE carrier_tips ( machine TEXT PRI
   index sqlite_autoindex_carrier_tips_1 unique=1 origin=pk partial=0: machine asc BINARY
 table carriers_worked on carriers_worked: CREATE TABLE carriers_worked ( machine TEXT PRIMARY KEY, first_ms INTEGER NOT NULL )
   index sqlite_autoindex_carriers_worked_1 unique=1 origin=pk partial=0: machine asc BINARY
+table community_anchors on community_anchors: CREATE TABLE community_anchors ( community TEXT NOT NULL, peer TEXT NOT NULL, taken_ms INTEGER, left_ms INTEGER, PRIMARY KEY (community, peer) )
+  index sqlite_autoindex_community_anchors_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
 table community_announce_notes on community_announce_notes: CREATE TABLE community_announce_notes ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, blob, peer) )
   index sqlite_autoindex_community_announce_notes_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
 table community_announce_out on community_announce_out: CREATE TABLE community_announce_out ( community TEXT NOT NULL, blob TEXT NOT NULL, author INTEGER NOT NULL, queued_ms INTEGER NOT NULL, sent_ms INTEGER, PRIMARY KEY (community, blob) )
@@ -111,6 +113,8 @@ table community_authors on community_authors: CREATE TABLE community_authors ( a
 table community_busy_wait_ends on community_busy_wait_ends: CREATE TABLE community_busy_wait_ends ( community TEXT NOT NULL, blob TEXT NOT NULL, at_ms INTEGER NOT NULL )
 table community_catch_up on community_catch_up: CREATE TABLE community_catch_up ( community TEXT NOT NULL, scope TEXT NOT NULL, PRIMARY KEY (community, scope) )
   index sqlite_autoindex_community_catch_up_1 unique=1 origin=pk partial=0: community asc BINARY, scope asc BINARY
+table community_contacts on community_contacts: CREATE TABLE community_contacts ( community TEXT NOT NULL, peer TEXT NOT NULL, added_ms INTEGER NOT NULL, PRIMARY KEY (community, peer) )
+  index sqlite_autoindex_community_contacts_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
 table community_copies on community_copies: CREATE TABLE community_copies ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, claimed_ms INTEGER NOT NULL, confirmed_ms INTEGER, PRIMARY KEY (community, blob, peer) )
   index sqlite_autoindex_community_copies_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
 table community_cursors on community_cursors: CREATE TABLE community_cursors ( peer TEXT NOT NULL, community TEXT NOT NULL, scope TEXT NOT NULL, after_seq INTEGER NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY (peer, community, scope) )
@@ -137,6 +141,8 @@ table community_former on community_former: CREATE TABLE community_former ( comm
   index sqlite_autoindex_community_former_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_founding on community_founding: CREATE TABLE community_founding ( community TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, published_ms INTEGER NOT NULL )
   index sqlite_autoindex_community_founding_1 unique=1 origin=pk partial=0: community asc BINARY
+table community_leads on community_leads: CREATE TABLE community_leads ( community TEXT PRIMARY KEY, few_since_ms INTEGER, well_since_ms INTEGER, turns INTEGER NOT NULL DEFAULT 0, next_ms INTEGER )
+  index sqlite_autoindex_community_leads_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_live on community_live: CREATE TABLE community_live ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, actor TEXT NOT NULL, published_ms INTEGER NOT NULL, seq INTEGER NOT NULL )
   index sqlite_autoindex_community_live_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_media on community_media: CREATE TABLE community_media ( record TEXT NOT NULL, community TEXT NOT NULL, blob TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (record, blob) )

@@ -538,16 +538,17 @@ async fn catching_up_needs_one_peer_and_says_when_none_answers() {
     assert_eq!(subscription(&kim, &gardeners.id).catch_up, None);
     assert_eq!(content(&kim, &gardeners.id), gardeners.live());
 
-    // No peer at all, though her remains are here: unavailable, never
-    // caught up by default.
+    // No contact at all, though her remains are here. Until 2026-12-23
+    // that left the community unavailable. A node with no peer and no lead
+    // is short of leads at once, and tries the nodes it worked with (ADR
+    // 0047, amended 2026-12-22, part 4): Alice's doesn't answer, and
+    // Bob's serves.
     ok(&kim, unsubscribe()).await;
     kim.subscribe_community(&gardeners.id, None).await.unwrap();
-    kim.pull_communities().await.unwrap();
-    assert_eq!(
-        subscription(&kim, &gardeners.id).catch_up,
-        Some(CatchUp::Unavailable)
-    );
     assert!(kim.community_live(&gardeners.id).unwrap().is_empty());
+    kim.pull_communities().await.unwrap();
+    assert_eq!(subscription(&kim, &gardeners.id).catch_up, None);
+    assert_eq!(content(&kim, &gardeners.id), gardeners.live());
 
     // Both offline: unavailable, and caught up once Bob's is back.
     ok(&kim, unsubscribe()).await;

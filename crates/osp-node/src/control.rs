@@ -147,6 +147,13 @@ impl Core {
                 self.add_community_contact(&community, endpoint)?;
                 ClientResponse::Ok
             }
+            ClientRequest::CommunityContactRemove {
+                community,
+                endpoint,
+            } => {
+                self.remove_community_contact(&community, endpoint)?;
+                ClientResponse::Ok
+            }
             ClientRequest::CommunityLimit { community, mb } => {
                 self.set_community_limit(&community, mb).await?;
                 ClientResponse::Ok

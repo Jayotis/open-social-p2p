@@ -137,7 +137,24 @@ pub enum ClientRequest {
     /// For a subscription being checked it's asked next, ahead of any
     /// contact waiting to be asked again; a new subscription's check takes
     /// 8 contacts at most in its life.
+    ///
+    /// The node keeps it among the community's contacts, 8 at most, until
+    /// `CommunityContactRemove` or `CommunityUnsubscribe` (amended
+    /// 2026-12-22, part 4): from there it may be tried again when the node
+    /// is short of nodes to pull the community from. With 8 kept, another
+    /// is tried now all the same and not kept. `CommunitySubscription`
+    /// lists those kept.
     CommunityContact {
+        community: crate::community::CommunityId,
+        endpoint: EndpointId,
+    },
+    /// Takes a node off a subscribed community's contacts (ADR 0047,
+    /// amended 2026-12-22, part 4). If it still waits to be tried as the
+    /// owner's contact, that goes too. A node the community is pulled from
+    /// stays one: it's on that list by what it served. Not for a new
+    /// subscription still being checked, which `CommunityCancelCheck`
+    /// cancels. An error if it isn't one of the contacts.
+    CommunityContactRemove {
         community: crate::community::CommunityId,
         endpoint: EndpointId,
     },
@@ -2001,6 +2018,32 @@ pub struct CommunitySubscription {
     /// record and what each did (ADR 0047, amended 2026-12-22, part 3).
     #[serde(default)]
     pub check: Option<CommunityCheck>,
+    /// The contacts the owner gave for it, by media endpoint, in the order
+    /// given: 8 at most, kept until she removes one or unsubscribes (ADR
+    /// 0047, amended 2026-12-22, part 4). Read for the owner's requests
+    /// only, and sent to no other node.
+    #[serde(default)]
+    pub contacts: Vec<EndpointId>,
+    /// Set with `NoNodeToPullFrom` or `FewNodesToPullFrom`: what this node
+    /// saw, for the notice's words (part 5).
+    #[serde(default)]
+    pub short_of_nodes: Option<ShortOfNodes>,
+}
+
+/// What a node that found too few nodes to pull a community from saw (ADR
+/// 0047, amended 2026-12-22, part 5). It says how many nodes, never which,
+/// and nothing of why no other was named to it: that it can't know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortOfNodes {
+    /// Nodes it can pull the community from now: 0 to 3.
+    pub nodes: u32,
+    /// For how long it has had fewer than 4, in milliseconds, as the node
+    /// counts it: for a phone, whose clock may not be the node's.
+    pub for_ms: i64,
+    /// Nodes it tried and can't pull from: those on its list that didn't
+    /// answer or aren't serving the community, and the contacts and former
+    /// partners it tried since it ran short.
+    pub tried: u32,
 }
 
 /// The check of a community's founding record (ADR 0047, amended
@@ -2110,6 +2153,16 @@ pub enum SubscriptionCondition {
     /// one knows is left to ask for it: the owner can add a contact (ADR
     /// 0047, amended 2026-12-22, part 3, item 9).
     NoNodeToAsk,
+    /// Active, with no node to pull it from, and the contacts and former
+    /// partners the node tried didn't bring one: it isn't receiving the
+    /// community. The owner can add a contact. `short_of_nodes` has the
+    /// number tried (part 5).
+    NoNodeToPullFrom,
+    /// Active, pulled from 1 to 3 nodes, and the node has found no other
+    /// for 2 hours or more, its contacts and former partners tried. The
+    /// owner can add a contact. `short_of_nodes` has the number and the
+    /// time (part 5).
+    FewNodesToPullFrom,
 }
 
 /// The community budget and what's counted against it (Doc 44, R3).

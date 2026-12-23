@@ -8,6 +8,7 @@
 //! Times are passed in, so tests can run 10 minutes in a moment.
 
 use anyhow::{Result, bail};
+#[cfg(test)]
 use iroh::EndpointId;
 use osp_proto::{ObjectId, community::CommunityId, rpc::SubscriptionState};
 use rusqlite::{OptionalExtension, params};
@@ -307,20 +308,6 @@ impl Db {
         Ok(dropped > 0)
     }
 
-    /// The contacts the owner gave for `community`, in the order they were
-    /// added: what a check goes on with after a restart.
-    pub(crate) fn contacts_added(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT peer FROM community_peers WHERE community = ?1 AND source = 'contact'
-             ORDER BY added_ms, rowid",
-        )?;
-        let rows = stmt
-            .query_map(params![community.to_string()], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(|p| Ok(p.parse()?)).collect()
-    }
-
     /// Removes subscriptions that have been checking for 10 minutes, and
     /// returns them. One resumed after its records were removed (ADR 0047
     /// §4.5) goes on trying instead: it's the owner's, and shows as
@@ -436,14 +423,22 @@ pub(super) fn back_from_pause(tx: &rusqlite::Transaction, community: &str, now: 
          WHERE community = ?1",
         params![community, now],
     )?;
+    // Nor do they count toward being short of leads (part 4).
+    super::community_leads::back_from_pause(tx, community, away, now)?;
     Ok(())
 }
 
 /// Forgets a community's peers of every kind, what referrals were taken
-/// and refused for it and asked of whom, and its cursors.
+/// and refused for it and asked of whom, its cursors, and the contacts its
+/// owner gave with what the node made of them while short of leads (ADR
+/// 0047, amended 2026-12-22, "what unsubscribing deletes"). The record of
+/// working partners stays.
 pub(super) fn forget_peers(tx: &rusqlite::Transaction, community: &str) -> Result<()> {
     for table in [
         "community_peers",
+        "community_contacts",
+        "community_leads",
+        "community_anchors",
         "community_excluded",
         "community_referred",
         "community_referral_asks",

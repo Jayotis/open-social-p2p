@@ -2925,6 +2925,8 @@ mod tests {
                 asked: 3,
                 ..check
             }),
+            contacts: vec![],
+            short_of_nodes: None,
         });
         assert!(sub.conditions == [CommunityConditionKind::NoNodeToAsk]);
         let again = sub.check.expect("the check");
@@ -3078,16 +3080,27 @@ impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
             conditions: s
                 .conditions
                 .into_iter()
-                .map(|c| match c {
-                    C::RecordsNeedRoom => CommunityConditionKind::RecordsNeedRoom,
-                    C::OutOfDate => CommunityConditionKind::OutOfDate,
-                    C::WantsRoom => CommunityConditionKind::WantsRoom,
-                    C::RecentHistoryOnly => CommunityConditionKind::RecentHistoryOnly,
-                    C::OwnPostNoRoom => CommunityConditionKind::OwnPostNoRoom,
-                    C::DiskNearlyFull => CommunityConditionKind::DiskNearlyFull,
-                    C::EarlierLeavingUnsettled => CommunityConditionKind::EarlierLeavingUnsettled,
-                    C::MembershipRecordsNotBack => CommunityConditionKind::MembershipRecordsNotBack,
-                    C::NoNodeToAsk => CommunityConditionKind::NoNodeToAsk,
+                .filter_map(|c| {
+                    Some(match c {
+                        C::RecordsNeedRoom => CommunityConditionKind::RecordsNeedRoom,
+                        C::OutOfDate => CommunityConditionKind::OutOfDate,
+                        C::WantsRoom => CommunityConditionKind::WantsRoom,
+                        C::RecentHistoryOnly => CommunityConditionKind::RecentHistoryOnly,
+                        C::OwnPostNoRoom => CommunityConditionKind::OwnPostNoRoom,
+                        C::DiskNearlyFull => CommunityConditionKind::DiskNearlyFull,
+                        C::EarlierLeavingUnsettled => {
+                            CommunityConditionKind::EarlierLeavingUnsettled
+                        }
+                        C::MembershipRecordsNotBack => {
+                            CommunityConditionKind::MembershipRecordsNotBack
+                        }
+                        C::NoNodeToAsk => CommunityConditionKind::NoNodeToAsk,
+                        // Not shown yet: the app's side of ADR 0047's
+                        // amendment of 2026-12-22, parts 4 and 5, adds
+                        // these two with their words, `short_of_nodes`
+                        // and the subscription's contacts.
+                        C::NoNodeToPullFrom | C::FewNodesToPullFrom => return None,
+                    })
                 })
                 .collect(),
             recognized_member: s.recognized_member,

@@ -506,6 +506,7 @@ impl Core {
     /// The owner adds a contact for a community subscribed to (ADR 0047
     /// §4.2), taken whatever a referral said of it. For one being checked
     /// it's asked next, ahead of any contact waiting to be asked again.
+    /// It's kept among the community's contacts, 8 at most (part 4).
     pub(crate) fn add_community_contact(
         &self,
         community: &CommunityId,
@@ -520,7 +521,15 @@ impl Core {
             self.open_check(community, &held)?;
             self.room_for_contacts(community, &[endpoint])?;
         }
-        self.db.add_contact(community, &endpoint, now_ms())?;
+        if !self.db.add_contact(community, &endpoint, now_ms())? {
+            // Tried now, as she asked, and not kept for later: she removes
+            // one of the 8 to keep another (part 4).
+            info!(
+                "community {} has its {MAX_CONTACTS} contacts: {} is tried, and not kept",
+                community.fmt_short(),
+                endpoint.fmt_short()
+            );
+        }
         self.checks.add(community, endpoint);
         self.checks.wake();
         self.checks.changed();
@@ -636,7 +645,7 @@ impl Core {
                 sub.since_ms,
                 Some(sub.since_ms + CHECKING_FOR_MS),
             );
-            for contact in self.db.contacts_added(community)? {
+            for contact in self.db.contacts(community)? {
                 self.checks.add(community, contact);
             }
         }
