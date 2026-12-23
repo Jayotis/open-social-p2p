@@ -3892,6 +3892,22 @@ fn spread_section(out: &mut String, saved: &Saved, hours: &[Hour]) {
             a.recovery_early, a.recovery_early_files, a.recovery_early_held
         );
     }
+    // Step 1 of newcomer-assisted distribution (proposed 2026-12-20): a
+    // build without it counts none of these, and its report says nothing.
+    let signs = a.signs_announced + a.signs_introduced + a.signs_referred;
+    if signs + a.to_listeners + a.at_random > 0 {
+        let _ = writeln!(
+            out,
+            "- Telling first the peers known to take a node's announcements (step 1, proposed 2026-12-20): of the places holders gave, {} to peers with a sign and {} at random (the authors' own posts' included), with {} peers with a sign they could have told, summed over the files; signs noted: {} from announcements taken, {} from introductions, {} from answers with referrals; {} let go past the bound.",
+            a.to_listeners,
+            a.at_random,
+            a.listeners_known,
+            a.signs_announced,
+            a.signs_introduced,
+            a.signs_referred,
+            a.signs_let_go
+        );
+    }
     let sent = |t: fn(&Hour) -> &CommunityTraffic| {
         hours
             .iter()

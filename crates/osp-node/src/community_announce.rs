@@ -2,7 +2,10 @@
 //!
 //! When Kim's node comes to hold a new post's file for a community, whole
 //! and checked, it announces it once to up to `FANOUT` of its reachable
-//! peers there, at random, leaving out those it knows hold the file. When
+//! peers there, leaving out those it knows hold the file: those that
+//! noted asking about it first, then peers known to take its
+//! announcements, then at random (`community_listeners`, step 1 of
+//! newcomer-assisted distribution, proposed 2026-12-20). When
 //! Alice posts, her node announces her post's files once to up to
 //! `AUTHOR_FANOUT`. Files due in the same round go in one message a peer,
 //! from the node's community media endpoint with its binding. Nothing else
@@ -62,9 +65,9 @@ use osp_proto::{
 use tracing::debug;
 
 use crate::{
-    community::shuffled,
     community_copies::known_holder,
     community_diag::{AnnounceCount as A, BusyPath, ConnKind},
+    community_listeners::{Listeners, Sign, targets},
     db::{
         community_announce::{RECOVERY_FILES, Taken, Unseen},
         now_ms,
@@ -156,6 +159,8 @@ pub(crate) struct AnnounceState {
     /// in the community's next round. At most `PULLS_ON_NODE` an hour come
     /// in, and each round takes its community's.
     pull_soon: Mutex<HashMap<CommunityId, Vec<EndpointId>>>,
+    /// The peers known to take this node's announcements.
+    listeners: Listeners,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -249,10 +254,35 @@ impl Core {
         Ok(())
     }
 
+    /// A sign at `now` that `peer` counts this node as its own peer in
+    /// `community` (`community_listeners`). The caller has checked that
+    /// this node has `peer` as a peer of either kind.
+    pub(crate) fn note_listening(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        sign: Sign,
+        now: i64,
+    ) {
+        let diag = &self.community_diag;
+        let let_go = self.announce.listeners.note(community, peer, now);
+        diag.announce(A::SignsLetGo, let_go as u64);
+        diag.announce(
+            match sign {
+                Sign::Announced => A::SignsAnnounced,
+                Sign::Introduced => A::SignsIntroduced,
+                Sign::Referred => A::SignsReferred,
+            },
+            1,
+        );
+    }
+
     /// Announces `community`'s files due, each once: to up to `FANOUT` of
     /// the reachable peers not known to hold it, `AUTHOR_FANOUT` for the
-    /// owner's own posts' files, those whose question about it was noted
-    /// first, the rest at random, one message a peer.
+    /// owner's own posts' files, one message a peer. Those whose question
+    /// about it was noted come first; then, for a file not the owner's own
+    /// post's, peers known to take this node's announcements, leaving 2
+    /// places; the rest at random (`community_listeners::targets`).
     pub(crate) async fn announce_round(&self, community: &CommunityId) -> Result<()> {
         let due = self.db.announce_due(community)?;
         if due.is_empty() {
@@ -270,6 +300,7 @@ impl Core {
         let now = now_ms();
         let mut peers = self.db.reachable_peers(community)?;
         peers.retain(|p| *p != binding.endpoint && !self.busy.waiting(p, now));
+        let listening = self.announce.listeners.listening(community, &peers, now);
         let mut plan: HashMap<EndpointId, Vec<BlobHash>> = HashMap::new();
         let mut done = Vec::with_capacity(due.len());
         for (blob, author) in due {
@@ -286,21 +317,26 @@ impl Core {
             let fanout = if author { AUTHOR_FANOUT } else { FANOUT };
             // The peers that asked about it lately first, the latest of
             // them if more did (item 9), within the fan-out.
-            let mut to: Vec<EndpointId> = self
+            let noted: Vec<EndpointId> = self
                 .db
                 .noted_askers(community, &blob, now)?
                 .into_iter()
                 .filter(|p| tell(p))
                 .take(fanout)
                 .collect();
-            diag.announce(A::NotedFirst, to.len() as u64);
             let rest: Vec<EndpointId> = peers
                 .iter()
-                .filter(|p| tell(p) && !to.contains(p))
+                .filter(|p| tell(p) && !noted.contains(p))
                 .copied()
                 .collect();
-            to.extend(shuffled(rest));
-            to.truncate(fanout);
+            // The owner's own post's: as before, whatever the signs, as
+            // more of those heard would mean more fetches from her.
+            let picked = targets(noted, rest, &listening, fanout, !author);
+            diag.announce(A::NotedFirst, picked.noted as u64);
+            diag.announce(A::ToListeners, picked.listeners as u64);
+            diag.announce(A::AtRandom, picked.random as u64);
+            diag.announce(A::ListenersKnown, picked.listening as u64);
+            let to = picked.to;
             if to.is_empty() {
                 diag.announce(A::NoPeer, 1);
                 continue;
@@ -385,6 +421,8 @@ impl Core {
             diag.announce(A::UnknownSender, 1);
             return Ok(CommunityResponse::Announced);
         }
+        // It announces only to its own reachable peers: this node is one.
+        self.note_listening(community, asker, Sign::Announced, now);
         let mut unseen = false;
         let mut taken = Vec::new();
         for blob in blobs.iter().take(MAX_ANNOUNCED) {
