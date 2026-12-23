@@ -1687,9 +1687,10 @@ impl OspApp {
         Ok(())
     }
 
-    /// Takes a node off a community's contacts, so this one stops turning
-    /// to it when it's short of nodes. One the community is pulled from
-    /// stays in use. An older node refuses it.
+    /// Takes a node off a community's contacts. One the community is pulled
+    /// from stays in use, and one this node worked with in the last 90 days
+    /// may be tried again when it's short of nodes. An older node refuses
+    /// it.
     pub async fn community_remove_contact(&self, id: String, endpoint: String) -> Result<()> {
         let community = community_id(&id)?;
         let endpoint = node_code(&endpoint)?;

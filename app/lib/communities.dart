@@ -357,7 +357,7 @@ abstract class CommunityNode {
   Future<void> addContact(String id, String code);
 
   /// Takes a node off the contacts kept for this community. One it's pulled
-  /// from stays in use.
+  /// from stays in use, and one her node worked with may be tried again.
   Future<void> removeContact(String id, String code);
 
   /// Her cap on one community, in megabytes. Null: none.
@@ -909,10 +909,13 @@ String addContactWords(CommunitySubscription s) {
       '$tries$keeps';
 }
 
-/// What removing a contact does, said before she confirms.
+/// What removing a contact does, said before she confirms. It isn't a way to
+/// keep her node from another: that node may be one hers has worked with.
 const removeContactWords =
-    'Your node stops turning to this one when it has too few others. If the '
-    'community comes from it now, it stays in use.';
+    'Your node no longer keeps this one as your contact. If the community '
+    'comes from it now, it stays in use. And if the two exchanged something '
+    'here in the last 90 days, your node may try it again when it has too few '
+    'others.';
 
 /// Said with a contact's whole code: elsewhere she sees only its start.
 const contactCodeWords = 'To add it again you need its code:';

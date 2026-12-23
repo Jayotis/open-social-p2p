@@ -3243,7 +3243,8 @@ async fn change_contact(
     if remove {
         println!(
             "Taken off this community's contacts. If the community comes from it now, it stays \
-             in use."
+             in use. If the two exchanged something here in the last 90 days, your node may try \
+             it again."
         );
         return Ok(());
     }

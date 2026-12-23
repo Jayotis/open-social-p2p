@@ -141,7 +141,7 @@ table community_former on community_former: CREATE TABLE community_former ( comm
   index sqlite_autoindex_community_former_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_founding on community_founding: CREATE TABLE community_founding ( community TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, published_ms INTEGER NOT NULL )
   index sqlite_autoindex_community_founding_1 unique=1 origin=pk partial=0: community asc BINARY
-table community_leads on community_leads: CREATE TABLE community_leads ( community TEXT PRIMARY KEY, few_since_ms INTEGER, one_since_ms INTEGER, well_since_ms INTEGER, turns INTEGER NOT NULL DEFAULT 0, next_ms INTEGER, told INTEGER NOT NULL DEFAULT 0 )
+table community_leads on community_leads: CREATE TABLE community_leads ( community TEXT PRIMARY KEY, few_since_ms INTEGER, one_since_ms INTEGER, well_since_ms INTEGER, turns INTEGER NOT NULL DEFAULT 0, next_ms INTEGER, told INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, day_taken INTEGER NOT NULL DEFAULT 0 )
   index sqlite_autoindex_community_leads_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_live on community_live: CREATE TABLE community_live ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, actor TEXT NOT NULL, published_ms INTEGER NOT NULL, seq INTEGER NOT NULL )
   index sqlite_autoindex_community_live_1 unique=1 origin=pk partial=0: id asc BINARY

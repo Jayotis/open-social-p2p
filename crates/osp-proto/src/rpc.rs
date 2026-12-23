@@ -151,9 +151,13 @@ pub enum ClientRequest {
     /// Takes a node off a subscribed community's contacts (ADR 0047,
     /// amended 2026-12-22, part 4). If it still waits to be tried as the
     /// owner's contact, that goes too. A node the community is pulled from
-    /// stays one: it's on that list by what it served. Not for a new
-    /// subscription still being checked, which `CommunityCancelCheck`
-    /// cancels. An error if it isn't one of the contacts.
+    /// stays one: it's on that list by what it served. What this node did
+    /// with it and saw of it stays too, and holds as for any other: one
+    /// that answered that it doesn't carry the community is left alone for
+    /// the rest of its 30 days, and one this node worked with in the last
+    /// 90 days may be tried again as that. Not for a new subscription still
+    /// being checked, which `CommunityCancelCheck` cancels. An error if it
+    /// isn't one of the contacts.
     CommunityContactRemove {
         community: crate::community::CommunityId,
         endpoint: EndpointId,

@@ -751,6 +751,9 @@ impl Core {
         // short of leads tries from is bounded whether or not it credits
         // anyone again (amended 2026-12-22, "what is kept").
         self.db.forget_old_partners(now_ms())?;
+        // And what's kept of the anchors a node took or left alone, 30 days
+        // on, whether or not it ever takes one again.
+        self.db.forget_old_anchors(now_ms())?;
         timer.lap(PhaseKind::ForgetQuiet);
         let mut pulled = Pulled::default();
         let mut active: Vec<CommunityId> = self
