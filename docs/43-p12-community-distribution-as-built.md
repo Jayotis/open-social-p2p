@@ -71,7 +71,7 @@ A subscription is a row on Kim's node, made only by her own request. It names th
 | Unsubscribed | no | no | no | released |
 
 - **Checking** ends when the founding record is pulled and passes its checks. If it fails, or no contact answers within 10 minutes, the row goes and nothing is left. Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one.
-- **Pausing** stops all the community's network work at once, serving included, and keeps what's held. The node's peers for the community are kept too, and the days of the pause don't count against them ([a member back from a pause](#a-member-back-from-a-pause)).
+- **Pausing** stops all the community's network work at once, serving included, and keeps what's held. The node's peers for the community are kept too, and the days of the pause don't count against them ([a member back from a pause](#a-member-back-from-a-pause)). A pause that lands while a round is working on the community stops what the round had left to send ([below](#a-pause-while-a-round-is-under-way)).
 - **The node pauses a subscription for room** when the community's essential records alone don't fit its share ([below](#records)), and resumes it once room returns. Only the owner's Resume ends her own Pause. One exception, from the migration that added this: on a node that had a subscription paused for room before it, an owner's Pause given on top of that left no trace, so the node resumes it too ([the limitation](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns)).
 - **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers. It keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
 - **Subscribing is private; leaving recognized membership isn't.** Kim's node signs a participation declaration it shows nobody. If she held recognized membership, unsubscribing also signs a public withdrawal and delivers it until three other nodes hold it ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#leaving-and-rejoining)).
@@ -176,6 +176,39 @@ Before, a pause wore out the paused node's own list: 14 days after their last ch
 - **A subscription checked again after a pause for room can hold the node's other communities up.** Every round begins by asking each peer of each subscription being checked for the founding record, one after another, before any active community is pulled, and waits up to 20 seconds for one that doesn't connect and 20 more for one that connects and sends nothing. A new subscription's check ends at 10 minutes. This one ends only when a peer serves the record, and it asks every peer again every round. In a node test with five silent peers and a 1-second wait, each round began 5 seconds late and another community's note arrived after that. A reachable peer goes after 14 quiet days of the check; a lead that never served stays and is asked every round. The loop is as it was before 2026-12-22, and [the proposed amendment's part 3](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) takes it out of the round (on #601 until it merges).
 - A subscription that was already paused when this was installed has no time of its pause. Its peers went on ageing, and it resumes with them as old as they are.
 - A node that is still overlooked after its 24 hours has no further way back: that of [ADR 0047's amendment of 2026-12-21](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) isn't built.
+
+### A pause while a round is under way
+
+Added 2026-12-22. A round lists the node's active subscriptions once and then takes each in turn: its pulls, and after them the requests that go from the node's community media endpoint, the one its profile names. A pull read the subscription again before each request. The requests after it did not, so a pause that landed during a round stopped the pull and not what followed it.
+
+Found with node tests in which Bob's one peer is an endpoint the test runs. It notes every request that reaches it and from which of Bob's endpoints, and holds one answer while Bob's owner pauses. Bob's node is waiting for that answer, so a request the peer notes after the pause was begun after it.
+
+| Bob's owner pauses while | Reached the peer after the pause, before | As built |
+| --- | --- | --- |
+| a pull that has stored a record is at its last list | An introduction, an ask for referrals | Nothing |
+| a pull that will store nothing is at its first list, Bob back from a pause | An introduction (since [the rule above](#a-member-back-from-a-pause); nothing before it) | Nothing |
+| a pull's own connection is being made, a day after the peer last served | The request for the founding record, then an introduction and an ask for referrals | Nothing |
+| the connection for the introduction is being made | An introduction, an ask for referrals | Nothing |
+| the introduction is being answered | An ask for referrals | Nothing |
+| the pull is at its last list, with a question about a new file, a request for profiles and an announcement waiting | All three, with an introduction and an ask for referrals | Nothing |
+| another community is pulled, and this one's turn hasn't come | A request for profiles, an announcement | Nothing |
+
+In each row a request for authors' profiles went too where one was due. The pulls themselves were from viewing endpoints before and are now; nothing here changes which endpoint a request goes from.
+
+**As built, the subscription is read again before each request a round still has to send for it:** when the step begins, and once more when its connection is made. One that is paused sends nothing. So an introduction, an ask for referrals, a question about new posts' files, a request for profiles and an announcement all stop with the pause, as a pull's lists and fetches did.
+
+**A pull that a pause stops says nothing about the peer.** What it stored before the pause is kept, and credited to the peer that served it. The peer is not noted as having served, and not as having failed. Before, a pause that landed while a list was on its way made Bob's node refuse its own next request, count the pull as failed and put the peer off for an hour; resumed a minute later it asked nobody. Now it pulls from that peer in the next round. No other peer is asked for that community in the round.
+
+**A pause and a resume inside one pull end that pull too.** After a resume Bob's node asks a peer for the founding record first and introduces itself after that. A pull that began before the pause asked for no founding record. Without this it went on after the resume: it introduced Bob before any check, and a record it had stored, before the pause or after, made the next round skip the check. Now the next round begins with the founding record, and a record the old pull hadn't fetched comes then. The pull tells the two stretches apart by the time of the last resume, in milliseconds.
+
+**An announcement the pause kept back is still owed.** The files of a paused community stay due, and go in the first round after the resume.
+
+**What still goes, and what is left as it was:**
+- **An answer already asked for is taken.** If a peer's answer to a fetch is on its way when the pause lands, the records in it are stored. One answer at most, a page of records.
+- **The question whose work a peer's was on a day still goes for a paused community,** from a viewing endpoint, which names nobody. It settles credit for records the peer served before the pause, and a peer answers it for that day and the next only. Whether a pause should stop it is an open decision: stopping it lets that credit lapse.
+- A pause in the moment a connection is being made, up to 20 seconds, leaves small traces of what wasn't sent: an ask for referrals counts as one of the day's 7 unsuccessful ones for that peer, the authors count as asked about, and the question about a new file as asked. Each is asked again after its usual wait.
+- A pause while a round's announcements are going out stops those not yet sent, and their files aren't announced again. Peers find them by pulling.
+- Not examined: file transfers under way, a membership withdrawal being delivered, and what a paused node answers to others. Serving reads the subscription with each request.
 
 ## Records
 
