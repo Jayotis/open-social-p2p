@@ -95,6 +95,8 @@ It says three things, in short plain sentences. Each line is there because the n
 - **Cancel ends a check and never a subscription** (added 2026-12-22). A node may send the community in the moment she taps it. Then she's told that it was too late, that she's subscribed, and that *Unsubscribe* is how to leave.
 - **Stage 5.7's line for this sheet** ("Members can see who vouched for whom") is taken in above, so the sheet is true of a node with standing from the day 4.7 is built.
 
+**After the tap** (added 2026-12-23, from the checks on devices), how it goes takes the place of the text above, so it's in view from its start. *Add a contact* and *Cancel* stay at the foot of the screen, whatever the number of nodes. When the check ends she reads which node sent the community and what each other did, or why she isn't subscribed. After a refusal she's back at the button, with everything the sheet says above it.
+
 ### R2. Subscriptions
 
 A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be, opens a list, with a page for each.
@@ -171,6 +173,7 @@ The app–node interface is the project's own and versioned with the app. None o
 - **Every action shows its real outcome:** done, waiting for the node, or refused with the reason. A tap is never shown as done before the node answers.
 - **Nothing is queued while the node can't be reached.** Subscribe and unsubscribe are disabled then, with the reason. Subscribing needs the node to check the founding record, and an unsubscribe sent later could sign a public withdrawal at a time she didn't choose. This narrows [Doc 39](39-p12-technical-front-page-interface.md)'s decision 64 for these two actions.
 - **When the phone can't reach the node,** the screens show the last state it read, marked as such.
+- **What's open stays current** (added 2026-12-23, from the checks on devices). While she can see one of these screens, the phone reads her communities again every 10 seconds, or every 3 while a new subscription is being checked, and at once when she comes back to it or the phone reaches the node again. One read at a time. Nothing is read behind another screen or dialog, or with the app in the background. When the app finds it can't reach the node, the open screen marks what it shows and disables what needs the node, without waiting for a tap. A change confirmed after that isn't sent.
 - **Numbers are the node's.** The app computes no storage figure of its own.
 
 ### R6. Testing

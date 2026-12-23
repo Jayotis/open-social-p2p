@@ -23,12 +23,6 @@ class SubscriptionsScreen extends StatefulWidget {
 
 class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
   @override
-  void initState() {
-    super.initState();
-    widget.communities.refresh();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final c = widget.communities;
     return Scaffold(
@@ -44,7 +38,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
           ],
         ),
       ),
-      body: WhileChecking(communities: c, child: _list(c)),
+      body: KeepCurrent(communities: c, child: _list(c)),
     );
   }
 
@@ -55,7 +49,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
       return ListView(
         padding: const EdgeInsets.symmetric(vertical: Space.s),
         children: [
-          if (c.stale) _LastRead(c),
+          if (c.old) _LastRead(c),
           if (subs == null && !c.stale)
             const Padding(
               padding: EdgeInsets.all(Space.m),
@@ -253,7 +247,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   @override
   Widget build(BuildContext context) {
     final c = widget.communities;
-    return WhileChecking(
+    return KeepCurrent(
       communities: c,
       child: ListenableBuilder(
         listenable: c,
@@ -262,9 +256,44 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           return Scaffold(
             appBar: SkyBar(AppBar(title: Text(s?.name ?? 'Subscription'))),
             body: s == null ? _none(c) : _body(context, c, s),
+            bottomNavigationBar: _actions(context, c, s),
           );
         },
       ),
+    );
+  }
+
+  /// A new subscription still being checked: there's nothing to pause,
+  /// limit or leave yet, only a check to add to or cancel. Of one that ended
+  /// without subscribing her: to try again.
+  Widget? _actions(
+    BuildContext context,
+    Communities c,
+    CommunitySubscription? s,
+  ) {
+    final check = c.checkOf(widget.id);
+    if (s != null) {
+      return s.isNew
+          ? CheckActions(communities: c, check: check ?? s.check!)
+          : null;
+    }
+    if (check == null) return null;
+    return ActionBar(
+      actions: [
+        FilledButton(
+          // The sheet again, with all it says and the same nodes.
+          onPressed: () => Navigator.pushReplacement(
+            context,
+            _sheet(
+              c,
+              CommunityCode(check.id, [
+                for (final contact in check.contacts) contact.code,
+              ]),
+            ),
+          ),
+          child: const Text('Subscribe again'),
+        ),
+      ],
     );
   }
 
@@ -272,37 +301,19 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   Widget _none(Communities c) {
     final check = c.checkOf(widget.id);
     return ListView(
+      key: const ValueKey('none'),
       padding: const EdgeInsets.all(Space.m),
       children: [
         if (check == null)
           const Text("Your node isn't subscribed to this community.")
-        else ...[
+        else
           OverCheck(check),
-          const SizedBox(height: Space.s),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: FilledButton(
-              // The sheet again, with all it says and the same nodes.
-              onPressed: () => Navigator.pushReplacement(
-                context,
-                _sheet(
-                  c,
-                  CommunityCode(check.id, [
-                    for (final contact in check.contacts) contact.code,
-                  ]),
-                ),
-              ),
-              child: const Text('Subscribe again'),
-            ),
-          ),
-        ],
       ],
     );
   }
 
-  /// A new subscription still being checked: there's nothing to pause,
-  /// limit or leave yet, only a check to add to or cancel.
   Widget _beingChecked(Communities c, CommunitySubscription s) => ListView(
+    key: const ValueKey('checking'),
     padding: const EdgeInsets.all(Space.m),
     children: [OpenCheck(communities: c, check: c.checkOf(s.id) ?? s.check!)],
   );
@@ -314,10 +325,11 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     // With nobody left to ask, it isn't "still trying": the notice says so.
     final catchUp = s.noNodeToAsk ? null : catchUpWords(s.catchUp);
     final upFront = s.noNodeToAsk || s.catchUp == CatchUp.unavailable;
+    final served = c.servedCheck(s.id);
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: Space.s),
       children: [
-        if (c.stale) _LastRead(c),
+        if (c.old) _LastRead(c),
         Padding(
           padding: const EdgeInsets.all(Space.m),
           child: Column(
@@ -376,7 +388,14 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           onTap: _unsubscribe,
         ),
         if (upFront && !s.noNodeToAsk) _contactTile(s, can),
+        if (served != null)
+          Padding(
+            padding: const EdgeInsets.all(Space.m),
+            child: ServedCheck(served),
+          ),
         ExpansionTile(
+          // What comes and goes above it doesn't close it.
+          key: const ValueKey('advanced'),
           title: const Text('Advanced'),
           children: [
             ListTile(

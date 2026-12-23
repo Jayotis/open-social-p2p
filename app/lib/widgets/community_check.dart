@@ -11,51 +11,61 @@ import '../communities.dart';
 import '../format.dart';
 import '../theme.dart';
 
-/// Reads her communities again every few seconds while a new subscription
-/// is being checked, for the screen [child]. One read at a time: a node out
-/// of reach is asked again once the last try is over. Only while she can
-/// see it: nothing is read under another screen, which reads for itself, or
+/// Keeps what [child] shows of her communities current while she can see it:
+/// it reads them when the screen opens, when she comes back to it, when the
+/// phone reaches the node again, and every [every] in between, or
+/// [everyChecking] while a new subscription is being checked. One read at a
+/// time. Nothing is read under another screen, which reads for itself, or
 /// with the app in the background, where it lets go of the node to save the
-/// battery.
-class WhileChecking extends StatefulWidget {
-  const WhileChecking({
+/// battery. While the app doesn't reach the node it waits until it does.
+class KeepCurrent extends StatefulWidget {
+  const KeepCurrent({
     super.key,
     required this.communities,
     required this.child,
-    this.also = false,
-    this.every = const Duration(seconds: 3),
+    this.checking = false,
+    this.every = const Duration(seconds: 10),
+    this.everyChecking = const Duration(seconds: 3),
   });
 
   final Communities communities;
   final Widget child;
 
-  /// Read even when no check is known of, as while the request that begins
-  /// one waits for its answer.
-  final bool also;
+  /// A check goes on that the phone hasn't read of, as while the request
+  /// that begins one waits for its answer.
+  final bool checking;
 
   final Duration every;
+  final Duration everyChecking;
 
   @override
-  State<WhileChecking> createState() => _WhileCheckingState();
+  State<KeepCurrent> createState() => _KeepCurrentState();
 }
 
-class _WhileCheckingState extends State<WhileChecking>
-    with WidgetsBindingObserver {
+class _KeepCurrentState extends State<KeepCurrent> with WidgetsBindingObserver {
   Timer? _timer;
-  bool _reading = false;
+  Duration? _period;
 
   /// No screen or dialog is over it.
   bool _onTop = true;
   bool _inBackground = false;
 
+  /// She came back while another read was under way, which may have begun
+  /// before: one more follows it.
+  bool _owed = false;
+  bool _wasOnline = false;
+
+  bool get _seen => _onTop && !_inBackground;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.communities.addListener(_follow);
-    _follow();
+    widget.communities.addListener(_told);
+    _wasOnline = widget.communities.online();
   }
 
+  /// When it opens, and when something came over it or went.
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -66,17 +76,22 @@ class _WhileCheckingState extends State<WhileChecking>
   /// The two states the app itself goes by (`HomeNode`).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) _inBackground = true;
-    if (state == AppLifecycleState.resumed) _inBackground = false;
-    _follow(back: true);
+    if (state == AppLifecycleState.paused) {
+      _inBackground = true;
+      _follow();
+    } else if (state == AppLifecycleState.resumed && _inBackground) {
+      _inBackground = false;
+      _follow(back: true);
+    }
   }
 
   @override
-  void didUpdateWidget(WhileChecking old) {
+  void didUpdateWidget(KeepCurrent old) {
     super.didUpdateWidget(old);
     if (old.communities != widget.communities) {
-      old.communities.removeListener(_follow);
-      widget.communities.addListener(_follow);
+      old.communities.removeListener(_told);
+      widget.communities.addListener(_told);
+      _wasOnline = widget.communities.online();
     }
     _follow();
   }
@@ -84,44 +99,98 @@ class _WhileCheckingState extends State<WhileChecking>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    widget.communities.removeListener(_follow);
+    widget.communities.removeListener(_told);
     _timer?.cancel();
     super.dispose();
+  }
+
+  /// Something was read, or the app reached the node or lost it.
+  void _told() {
+    final online = widget.communities.online();
+    final again = online && !_wasOnline;
+    _wasOnline = online;
+    _follow(back: again || _owed);
   }
 
   /// Starts or stops the reading. When she's [back] at it, what it shows
   /// may be old, so it reads at once.
   void _follow({bool back = false}) {
-    if (!_onTop ||
-        _inBackground ||
-        !widget.also && !widget.communities.checking) {
+    if (!_seen) {
       _timer?.cancel();
       _timer = null;
-    } else if (_timer == null) {
-      _timer = Timer.periodic(widget.every, (_) => _read());
-      if (back) _read();
+      _owed = false;
+      return;
     }
+    final c = widget.communities;
+    final period = widget.checking || c.checking
+        ? widget.everyChecking
+        : widget.every;
+    if (_timer == null || period != _period) {
+      _timer?.cancel();
+      _period = period;
+      _timer = Timer.periodic(period, (_) {
+        if (c.online()) _read();
+      });
+    }
+    if (back) _read(owed: true);
   }
 
-  Future<void> _read() async {
-    if (_reading) return;
-    _reading = true;
-    try {
-      await widget.communities.refresh();
-    } finally {
-      _reading = false;
+  void _read({bool owed = false}) {
+    final c = widget.communities;
+    if (c.reading) {
+      _owed = _owed || owed;
+      return;
     }
+    _owed = false;
+    unawaited(c.refresh());
   }
 
   @override
   Widget build(BuildContext context) => widget.child;
 }
 
+/// What she can do on a screen, kept in reach under what scrolls.
+class ActionBar extends StatelessWidget {
+  const ActionBar({super.key, required this.actions, this.says});
+
+  final List<Widget> actions;
+
+  /// A line over them.
+  final String? says;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.m,
+            vertical: Space.s,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (says != null) Text(says!),
+              Wrap(spacing: Space.s, runSpacing: Space.s, children: actions),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// What each node asked for a community did, in the order they're asked.
 class CheckContacts extends StatelessWidget {
-  const CheckContacts(this.contacts, {super.key});
+  const CheckContacts(this.contacts, {super.key, this.over = false});
 
   final List<CommunityContact> contacts;
+
+  /// The check has ended.
+  final bool over;
 
   @override
   Widget build(BuildContext context) {
@@ -133,7 +202,7 @@ class CheckContacts extends StatelessWidget {
             contentPadding: EdgeInsets.zero,
             leading: Icon(_icon(c.answer)),
             title: Text(nodeName(c.code)),
-            subtitle: Text(contactWords(c)),
+            subtitle: Text(contactWords(c, over: over)),
           ),
       ],
     );
@@ -149,20 +218,24 @@ class CheckContacts extends StatelessWidget {
   };
 }
 
-/// A new subscription's check while it goes on, with *Add a contact* and
-/// *Cancel*. Cancel ends the check and never a subscription: if a node sent
+/// *Add a contact* and *Cancel* for a new subscription's check while it goes
+/// on, for the foot of the screen that shows it. Cancel ends the check and never a subscription: if a node sent
 /// the community a moment before, she's told that she's subscribed.
-class OpenCheck extends StatefulWidget {
-  const OpenCheck({super.key, required this.communities, required this.check});
+class CheckActions extends StatefulWidget {
+  const CheckActions({
+    super.key,
+    required this.communities,
+    required this.check,
+  });
 
   final Communities communities;
   final CommunityCheck check;
 
   @override
-  State<OpenCheck> createState() => _OpenCheckState();
+  State<CheckActions> createState() => _CheckActionsState();
 }
 
-class _OpenCheckState extends State<OpenCheck> {
+class _CheckActionsState extends State<CheckActions> {
   /// She asked for something and the node hasn't answered yet.
   bool _waiting = false;
 
@@ -220,10 +293,38 @@ class _OpenCheckState extends State<OpenCheck> {
 
   @override
   Widget build(BuildContext context) {
-    final c = widget.communities;
-    final contacts = widget.check.contacts;
-    final left = leftWords(c.timeLeft(widget.check.id));
-    final can = c.reachable && !_waiting;
+    final can = widget.communities.reachable && !_waiting;
+    return ActionBar(
+      says: _waiting ? 'Waiting for your node…' : null,
+      actions: [
+        if (widget.check.contacts.length < maxContacts)
+          OutlinedButton.icon(
+            onPressed: can ? _add : null,
+            icon: const Icon(Icons.add_link),
+            label: const Text('Add a contact'),
+          ),
+        OutlinedButton(
+          onPressed: can ? _cancel : null,
+          child: const Text('Cancel'),
+        ),
+      ],
+    );
+  }
+}
+
+/// How a new subscription's check goes: what each node asked did so far, and
+/// the time left. [CheckActions] goes with it.
+class OpenCheck extends StatelessWidget {
+  const OpenCheck({super.key, required this.communities, required this.check});
+
+  final Communities communities;
+  final CommunityCheck check;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = communities;
+    final contacts = check.contacts;
+    final left = leftWords(c.timeLeft(check.id));
     final full = contacts.length >= maxContacts;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -234,7 +335,7 @@ class _OpenCheckState extends State<OpenCheck> {
             padding: const EdgeInsets.only(top: Space.s),
             child: Text('$left.'),
           ),
-        if (c.stale)
+        if (!c.reachable)
           const Padding(
             padding: EdgeInsets.only(top: Space.s),
             child: Text(stillCheckingWords),
@@ -263,28 +364,28 @@ class _OpenCheckState extends State<OpenCheck> {
               'cancel it and subscribe again.',
             ),
           ),
-        const SizedBox(height: Space.s),
-        Wrap(
-          spacing: Space.s,
-          runSpacing: Space.s,
-          children: [
-            if (!full)
-              OutlinedButton.icon(
-                onPressed: can ? _add : null,
-                icon: const Icon(Icons.add_link),
-                label: const Text('Add a contact'),
-              ),
-            OutlinedButton(
-              onPressed: can ? _cancel : null,
-              child: const Text('Cancel'),
-            ),
-          ],
+      ],
+    );
+  }
+}
+
+/// What each node asked did, in the check that subscribed her: which one
+/// sent her the community first.
+class ServedCheck extends StatelessWidget {
+  const ServedCheck(this.check, {super.key});
+
+  final CommunityCheck check;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          servedWords(check),
+          style: Theme.of(context).textTheme.titleMedium,
         ),
-        if (_waiting)
-          const Padding(
-            padding: EdgeInsets.only(top: Space.s),
-            child: Text('Waiting for your node…'),
-          ),
+        CheckContacts(check.contacts, over: true),
       ],
     );
   }
@@ -311,7 +412,7 @@ class OverCheck extends StatelessWidget {
               : TextStyle(color: colors.error),
         ),
         const SizedBox(height: Space.s),
-        CheckContacts(check.contacts),
+        CheckContacts(check.contacts, over: true),
       ],
     );
   }
@@ -432,6 +533,8 @@ class _ContactDialogState extends State<_ContactDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      // With large text and the keyboard up it doesn't all fit.
+      scrollable: true,
       title: const Text('Add a contact'),
       content: Column(
         mainAxisSize: MainAxisSize.min,

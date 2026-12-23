@@ -30,31 +30,37 @@ class FakeApp implements OspApp {
   bool underFloor = false;
   final sent = <String>[];
 
-  @override
-  Future<NodeStatus> status() async => NodeStatus(
-    name: 'Kim',
-    version: '0.1.0',
-    uptimeSecs: 3600,
-    follows: 2,
-    followers: 1,
-    devices: 1,
-    diskFreeBytes: 40 * _gb,
-    relayConnected: true,
-    problems: const [],
-    path: 'direct',
-    trustRequests: 0,
-    replyRequests: 0,
-    activityUnread: 0,
-    overTor: false,
-    torStarting: false,
-    hostedPosts: 0,
-    servedLatelyBytes: 0,
-    spaceBytes: 0,
-    lookedForPeople: true,
-  );
+  /// The phone can't reach the node.
+  bool offline = false;
 
   @override
-  Future<List<CommunitySub>> communitySubscriptions() async => subs;
+  Future<NodeStatus> status() async => offline
+      ? throw Exception('the node is out of reach')
+      : NodeStatus(
+          name: 'Kim',
+          version: '0.1.0',
+          uptimeSecs: 3600,
+          follows: 2,
+          followers: 1,
+          devices: 1,
+          diskFreeBytes: 40 * _gb,
+          relayConnected: true,
+          problems: const [],
+          path: 'direct',
+          trustRequests: 0,
+          replyRequests: 0,
+          activityUnread: 0,
+          overTor: false,
+          torStarting: false,
+          hostedPosts: 0,
+          servedLatelyBytes: 0,
+          spaceBytes: 0,
+          lookedForPeople: true,
+        );
+
+  @override
+  Future<List<CommunitySub>> communitySubscriptions() async =>
+      offline ? throw Exception('the node is out of reach') : subs;
 
   @override
   Future<CommunityBudgetState> communityBudget() async => CommunityBudgetState(
@@ -366,6 +372,31 @@ void main() {
     expectPlainWords(tester);
     await tester.tap(find.text('Subscriptions'));
     expect(opened, isA<SubscriptionsScreen>());
+  });
+
+  testWidgets('an open page follows what the app finds of the node', (
+    tester,
+  ) async {
+    app.subs = [_sub()];
+    await show(
+      tester,
+      SubscriptionScreen(communities: node.communities, id: _gardeners),
+    );
+    bool canPause() =>
+        tester.widget<ListTile>(find.widgetWithText(ListTile, 'Pause')).enabled;
+    expect(canPause(), isTrue);
+    app.offline = true;
+    // The app's own look at the node, every 20 seconds.
+    await node.checkStatus();
+    await tester.pump();
+    expect(find.textContaining('This is what it last read'), findsOne);
+    expect(canPause(), isFalse);
+    app.offline = false;
+    await node.checkStatus();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('This is what it last read'), findsNothing);
+    expect(canPause(), isTrue);
+    expect(app.sent, isEmpty);
   });
 
   testWidgets('a code opens the sheet, and nothing is sent before it', (

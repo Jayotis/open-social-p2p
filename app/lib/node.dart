@@ -41,7 +41,14 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   final UploadsFolder uploads;
 
   NodeInfo? paired;
-  Reachability reachability = Reachability.unknown;
+  Reachability _reachability = Reachability.unknown;
+  Reachability get reachability => _reachability;
+  set reachability(Reachability now) {
+    _reachability = now;
+    // Her community screens mark what they show, or no longer.
+    communities.reachabilityChanged();
+  }
+
   NodeStatus? status;
 
   /// Her communities as the phone last read them (P12 stage 4.7, Doc 44):

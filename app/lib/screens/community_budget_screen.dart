@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../communities.dart';
 import '../format.dart';
 import '../theme.dart';
+import '../widgets/community_check.dart';
 import '../widgets/sky_bar.dart';
 
 /// The community budget (Doc 44, R3): her one limit for all communities,
@@ -24,12 +25,6 @@ class CommunityBudgetScreen extends StatefulWidget {
 
 class _CommunityBudgetScreenState extends State<CommunityBudgetScreen> {
   bool _waiting = false;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.communities.refresh();
-  }
 
   Future<void> _change(Future<void> Function() change) async {
     setState(() => _waiting = true);
@@ -83,18 +78,21 @@ class _CommunityBudgetScreenState extends State<CommunityBudgetScreen> {
     final c = widget.communities;
     return Scaffold(
       appBar: SkyBar(AppBar(title: const Text('Community budget'))),
-      body: ListenableBuilder(
-        listenable: c,
-        builder: (context, _) {
-          final b = c.budget;
-          if (b == null) {
-            return Padding(
-              padding: const EdgeInsets.all(Space.m),
-              child: Text(c.stale ? cantReachNode : 'Asking your node…'),
-            );
-          }
-          return _body(context, c, b);
-        },
+      body: KeepCurrent(
+        communities: c,
+        child: ListenableBuilder(
+          listenable: c,
+          builder: (context, _) {
+            final b = c.budget;
+            if (b == null) {
+              return Padding(
+                padding: const EdgeInsets.all(Space.m),
+                child: Text(c.stale ? cantReachNode : 'Asking your node…'),
+              );
+            }
+            return _body(context, c, b);
+          },
+        ),
       ),
     );
   }
@@ -107,7 +105,7 @@ class _CommunityBudgetScreenState extends State<CommunityBudgetScreen> {
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: Space.s),
       children: [
-        if (c.stale)
+        if (c.old)
           ListTile(
             leading: const Icon(Icons.cloud_off),
             title: Text(lastReadWords(c)),
