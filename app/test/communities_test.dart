@@ -358,6 +358,43 @@ void main() {
     await tester.pump();
   }
 
+  /// A phone's own size, with [text] as large as she set it.
+  Future<void> showOnPhone(
+    WidgetTester tester,
+    Widget screen, {
+    double text = 1,
+  }) async {
+    tester.view.physicalSize = const Size(1080, 2160);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(text)),
+          child: child!,
+        ),
+        home: screen,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+  }
+
+  /// Whether she sees the middle of [what] without scrolling, with nothing
+  /// over it.
+  bool inView(Finder what) => what.hitTestable().evaluate().length == 1;
+
+  /// The app reaches the node, or loses it, as the rest of the app sees it.
+  Future<void> reaches(WidgetTester tester, bool now) async {
+    online = now;
+    node.offline = !now;
+    communities.reachabilityChanged();
+    await tester.pump();
+    await tester.pump();
+  }
+
   /// Lets a dialog or a page come or go. A screen with something under way
   /// on it never settles by itself.
   Future<void> turn(WidgetTester tester) async {
@@ -848,6 +885,145 @@ void main() {
       expect(canTap(tester, 'Subscribe'), isTrue);
     });
 
+    for (final text in [1.0, 1.6]) {
+      testWidgets('on a phone, the check comes into view with its controls, '
+          'and stays so with 8 nodes (text $text)', (tester) async {
+        final seven = [for (var n = 1; n <= 7; n++) 'node$n'];
+        await showOnPhone(tester, sheet(seven), text: text);
+        // The button is after everything the sheet says.
+        expect(inView(find.text('Subscribe')), isFalse);
+        await tester.ensureVisible(find.text('Subscribe'));
+        await tester.pump();
+        await tap(tester, 'Subscribe');
+        expect(inView(find.textContaining('Checking: your node')), isTrue);
+        expect(inView(find.text('About 10 minutes left.')), isTrue);
+        expect(inView(find.text('Node node1')), isTrue);
+        expect(inView(find.text('Add a contact')), isTrue);
+        expect(inView(find.text('Cancel')), isTrue);
+
+        await tap(tester, 'Add a contact');
+        await tester.enterText(find.byType(TextField), 'node8');
+        await tester.pump();
+        await tap(tester, 'Add');
+        // Eight is all one check asks. She can read them all, and cancel
+        // from wherever she is.
+        await tester.dragUntilVisible(
+          find.textContaining('One check asks 8 nodes'),
+          find.byType(ListView),
+          const Offset(0, -100),
+        );
+        await turn(tester);
+        expect(find.text('Add a contact'), findsNothing);
+        expect(inView(find.text('Cancel')), isTrue);
+
+        // The last sends it. What came of it is in view too.
+        node.checks(
+          'gardeners',
+          did: {
+            for (final n in seven) n: (ContactAnswer.noAnswer, 1),
+            'node8': (ContactAnswer.served, 1),
+          },
+        );
+        node.ends('gardeners', CheckEnd.subscribed);
+        await nextRead(tester);
+        expect(inView(find.text('Subscribed. Your node has started.')), isTrue);
+        expect(inView(find.text('Subscribed through Node node8')), isTrue);
+        expect(inView(find.text('Done')), isTrue);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('on a phone, a refusal is in view at the button she tapped', (
+      tester,
+    ) async {
+      node.refuse = 'that code is for no community';
+      node.hold = Completer<void>();
+      await showOnPhone(tester, sheet(['kims']));
+      await tester.ensureVisible(find.text('Subscribe'));
+      await tester.pump();
+      await tap(tester, 'Subscribe');
+      expect(inView(find.textContaining('Not subscribed:')), isTrue);
+      expect(inView(find.text('Subscribe')), isTrue);
+    });
+
+    testWidgets('once subscribed, says which node sent it and what each '
+        'other did, even if it was over before the first read', (tester) async {
+      node.hold = Completer<void>();
+      await show(tester, sheet(['alices', 'bobs', 'kims', 'erins']));
+      await tap(tester, 'Subscribe');
+      node.checks(
+        'gardeners',
+        did: {
+          'alices': (ContactAnswer.noAnswer, 1),
+          'bobs': (ContactAnswer.notServing, 1),
+          'kims': (ContactAnswer.served, 1),
+        },
+      );
+      node.ends('gardeners', CheckEnd.subscribed);
+      node.hold!.complete();
+      await turn(tester);
+      expect(find.text('Subscribed. Your node has started.'), findsOne);
+      expect(find.text('Subscribed through Node kims'), findsOne);
+      expect(find.text('No answer (asked once)'), findsOne);
+      expect(
+        find.text("It answered, and isn't serving this community"),
+        findsOne,
+      );
+      expect(find.text('It sent the founding record'), findsOne);
+      // It's over, so "yet" would be wrong.
+      expect(find.text('Not asked'), findsOne);
+      _expectHonestWords(tester);
+
+      // Her subscription's page says the same, as long as the node knows.
+      Widget page() => SubscriptionScreen(
+        key: UniqueKey(),
+        communities: communities,
+        id: 'gardeners',
+      );
+      await show(tester, page());
+      expect(find.text('Subscribed through Node kims'), findsOne);
+      expect(find.text('Pause'), findsOne);
+      clock = clock.add(const Duration(minutes: 11));
+      await show(tester, page());
+      expect(find.textContaining('Subscribed through'), findsNothing);
+      expect(find.text('Active'), findsOne);
+    });
+
+    testWidgets('a node that tells of no checks subscribes her all the same', (
+      tester,
+    ) async {
+      node.older = true;
+      await show(tester, sheet(['kims']));
+      node.hold = Completer<void>();
+      await tap(tester, 'Subscribe');
+      node._set('gardeners', (s) => _as(s, state: SubscriptionState.active));
+      node.hold!.complete();
+      await turn(tester);
+      expect(find.text('Subscribed. Your node has started.'), findsOne);
+      expect(find.textContaining('Subscribed through'), findsNothing);
+      expect(communities.stale, isFalse);
+    });
+
+    testWidgets('says so as soon as the app loses the node, and Subscribe '
+        'waits', (tester) async {
+      await show(tester, sheet(['kims']));
+      expect(canTap(tester, 'Subscribe'), isTrue);
+      await reaches(tester, false);
+      expect(canTap(tester, 'Subscribe'), isFalse);
+      expect(find.textContaining('it waits until your phone'), findsOne);
+      await reaches(tester, true);
+      expect(canTap(tester, 'Subscribe'), isTrue);
+      expect(node.sent, isEmpty);
+
+      await tap(tester, 'Subscribe');
+      await reaches(tester, false);
+      expect(find.textContaining('goes on checking on its own'), findsOne);
+      expect(canTap(tester, 'Cancel'), isFalse);
+      expect(canTap(tester, 'Add a contact'), isFalse);
+      await reaches(tester, true);
+      expect(canTap(tester, 'Cancel'), isTrue);
+    });
+
     testWidgets("can't be tapped while the node is out of reach, and says "
         'why', (tester) async {
       node.offline = true;
@@ -1103,10 +1279,12 @@ void main() {
       expect(find.text(checkingAgainWords(node.subs.single)), findsOne);
       expect(find.text('Cancel'), findsNothing);
       expect(find.text('Add a contact'), findsOne);
-      // It has no end to wait for, so it isn't read over and over.
+      // It has no end to wait for, so it's read no more often than others.
       final lists = node.lists;
-      await tester.pump(const Duration(minutes: 1));
-      expect(node.lists, lists);
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(node.lists - lists, 6);
       await tap(tester, 'Unsubscribe');
       expect(find.text('Unsubscribe from Gardeners?'), findsOne);
       await tester.tap(find.widgetWithText(TextButton, 'Unsubscribe'));
@@ -1263,11 +1441,11 @@ void main() {
       expect(node.lists - before, 1);
       expect(await readsIn(3), 3);
 
-      // Once the check is over, nobody asks any more.
+      // Once the check is over, it's read every 10 seconds.
       node.ends('gardeners', CheckEnd.subscribed);
       await nextRead(tester);
       expect(find.text('Active'), findsOne);
-      expect(await readsIn(5), 0);
+      expect(await readsIn(10), 3);
     });
 
     testWidgets('pausing says what it does, and shows Paused only once the '
@@ -1396,6 +1574,139 @@ void main() {
       await tester.tap(find.text('Pause'), warnIfMissed: false);
       await tester.pumpAndSettle();
       expect(node.sent, isEmpty, reason: 'nothing is sent, nothing is queued');
+    });
+
+    testWidgets('an open page follows the node by itself', (tester) async {
+      node.subs = [_sub(heldBytes: 5 * _mbBytes, files: 2)];
+      await show(
+        tester,
+        SubscriptionScreen(communities: communities, id: 'gardeners'),
+      );
+      expect(find.text('5.0 MB in 2 files'), findsOne);
+      node.subs = [
+        _sub(
+          heldBytes: 9 * _mbBytes,
+          files: 3,
+          conditions: const [CommunityCondition.wantsRoom],
+        ),
+      ];
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(find.text('9.0 MB in 3 files'), findsOne);
+      expect(find.text('Wants more room than its share'), findsOne);
+      // Paused from the computer, say.
+      node.subs = [_sub(state: SubscriptionState.paused)];
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pump();
+      expect(find.text('Resume'), findsOne);
+    });
+
+    testWidgets('marks what it shows, and stops offering what needs the node, '
+        'as soon as the app loses it', (tester) async {
+      node.subs = [_sub(heldBytes: 5 * _mbBytes, files: 2)];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      bool enabled(String text) =>
+          tester.widget<ListTile>(find.widgetWithText(ListTile, text)).enabled;
+
+      // The list first, then the community's page over it.
+      await reaches(tester, false);
+      expect(find.textContaining('This is what it last read'), findsOne);
+      expect(find.textContaining('5.0 MB in 2 files'), findsOne);
+      await reaches(tester, true);
+      expect(find.textContaining('This is what it last read'), findsNothing);
+      await tap(tester, 'Gardeners');
+      await tap(tester, 'Advanced');
+      const needNode = [
+        'Pause',
+        'Unsubscribe',
+        'Limit this community',
+        'Add a contact',
+      ];
+      for (final action in needNode) {
+        expect(enabled(action), isTrue, reason: action);
+      }
+      await reaches(tester, false);
+      expect(find.textContaining('This is what it last read'), findsOne);
+      expect(find.text('5.0 MB in 2 files'), findsOne);
+      for (final action in needNode) {
+        expect(enabled(action), isFalse, reason: action);
+        await tester.tap(find.text(action), warnIfMissed: false);
+        await tester.pump();
+      }
+      expect(find.byType(AlertDialog), findsNothing);
+      // It waits for the app to reach the node, and doesn't ask by itself.
+      final lists = node.lists;
+      node.offline = false;
+      await tester.pump(const Duration(minutes: 1));
+      expect(node.lists, lists);
+
+      // Reached again, it reads at once and needs nothing from her.
+      node.subs = [_sub(heldBytes: 9 * _mbBytes, files: 3)];
+      await reaches(tester, true);
+      expect(node.lists - lists, 1);
+      expect(find.text('9.0 MB in 3 files'), findsOne);
+      expect(find.textContaining('This is what it last read'), findsNothing);
+      expect(enabled('Pause'), isTrue);
+      expect(node.sent, isEmpty, reason: 'nothing is sent, nothing is queued');
+    });
+
+    testWidgets('a change she confirms after the node went is not sent, nor '
+        'kept to send later', (tester) async {
+      node.subs = [_sub()];
+      await show(
+        tester,
+        SubscriptionScreen(communities: communities, id: 'gardeners'),
+      );
+      await tap(tester, 'Pause');
+      online = false;
+      await expectLater(communities.setBudget(1024), throwsException);
+      await expectLater(
+        communities.addContacts('gardeners', ['kims']),
+        throwsException,
+      );
+      communities.reachabilityChanged();
+      await tester.tap(find.widgetWithText(TextButton, 'Pause'));
+      await turn(tester);
+      expect(
+        find.textContaining("Not changed: Your phone can't reach"),
+        findsOne,
+      );
+      await reaches(tester, true);
+      await tester.pump(const Duration(seconds: 30));
+      expect(node.sent, isEmpty);
+      expect(find.text('Active'), findsOne);
+    });
+
+    testWidgets('a slow read is waited for, and coming back meanwhile reads '
+        'once more after it', (tester) async {
+      node.subs = [_sub()];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      final first = node.holdList = Completer<void>();
+      await tester.pump(const Duration(seconds: 10));
+      final lists = node.lists;
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(seconds: 10));
+      }
+      expect(node.lists, lists, reason: 'one read at a time');
+      for (final state in const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      expect(node.lists, lists);
+      node.holdList = null;
+      node.subs = [_sub(name: 'Gardeners of today')];
+      first.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(node.lists - lists, 1);
+      expect(find.text('Gardeners of today'), findsOne);
     });
 
     testWidgets('her own limit on a community is under Advanced', (

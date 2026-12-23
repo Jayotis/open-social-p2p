@@ -320,7 +320,8 @@ abstract class CommunityNode {
 /// What the phone last read of her communities, and whether it can act now.
 class Communities extends ChangeNotifier {
   Communities(this._node, {required this.online, DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+    : _now = now ?? DateTime.now,
+      _wasOnline = online();
 
   final CommunityNode _node;
 
@@ -344,13 +345,41 @@ class Communities extends ChangeNotifier {
   final _checks = <String, CommunityCheck>{};
   final _ends = <String, DateTime>{};
 
+  /// When the phone read that a check had ended in a subscription.
+  final _served = <String, DateTime>{};
+
+  /// New subscriptions she asked for here. A node may serve one before the
+  /// phone reads its check, so the node is asked how that went.
+  final _begun = <String>{};
+
   /// The reads sent, and the latest of them the node answered.
   int _reads = 0;
   int _taken = 0;
 
+  /// How many reads are under way.
+  int _underWay = 0;
+
+  /// Whether the app reached the node when the screens were last told.
+  bool _wasOnline;
+
   /// Whether the phone reaches the node now, as far as it knows. Subscribing
   /// and unsubscribing are only offered then (Doc 44, R5).
   bool get reachable => online() && !stale;
+
+  /// What's shown is only what the phone last read, and is marked as that.
+  bool get old => !reachable && (stale || readAt != null);
+
+  /// A read is under way, so a screen that keeps itself current waits.
+  bool get reading => _underWay > 0;
+
+  /// The app's own view of the node may have changed: what's shown is
+  /// marked, or no longer, at once.
+  void reachabilityChanged() {
+    final now = online();
+    if (now == _wasOnline) return;
+    _wasOnline = now;
+    notifyListeners();
+  }
 
   DateTime get now => _now();
 
@@ -364,6 +393,18 @@ class Communities extends ChangeNotifier {
   /// The check of a new subscription to [id], as last read: how it goes,
   /// or how it ended. Null if the phone read of none.
   CommunityCheck? checkOf(String id) => _checks[id];
+
+  /// What each node did in the check that subscribed her to [id], for as
+  /// long as her node remembers it too. Null if there's nothing to tell.
+  CommunityCheck? servedCheck(String id) {
+    final at = _served[id];
+    final check = _checks[id];
+    if (at == null || check == null || check.contacts.isEmpty) return null;
+    return now.difference(at) < _remembered ? check : null;
+  }
+
+  /// How long a node remembers a check that ended.
+  static const _remembered = Duration(minutes: 10);
 
   /// The time a new subscription's check has left now. Null if it has none.
   Duration? timeLeft(String id) {
@@ -382,6 +423,14 @@ class Communities extends ChangeNotifier {
   void _noteCheck(CommunityCheck check) {
     if (check.afterPause) return;
     _checks[check.id] = check;
+    if (check.ended == null) {
+      _served.remove(check.id);
+    } else {
+      _begun.remove(check.id);
+      if (check.ended == CheckEnd.subscribed) {
+        _served.putIfAbsent(check.id, () => now);
+      }
+    }
     final left = check.left;
     if (left == null) {
       _ends.remove(check.id);
@@ -393,11 +442,14 @@ class Communities extends ChangeNotifier {
   void _forgetCheck(String id) {
     _checks.remove(id);
     _ends.remove(id);
+    _served.remove(id);
+    _begun.remove(id);
   }
 
   /// Reads the list and the budget again. True if the node answered.
   Future<bool> refresh() async {
     final read = ++_reads;
+    _underWay++;
     try {
       final subs = await _node.subscriptions();
       final b = await _node.budget();
@@ -408,11 +460,13 @@ class Communities extends ChangeNotifier {
       budget = b;
       readAt = now;
       stale = false;
-      await _readChecks(subs);
+      await _readChecks(subs, read);
     } catch (_) {
       // Nor does one that failed count once a later one was answered.
       if (read < _taken) return !stale;
       stale = true;
+    } finally {
+      _underWay--;
     }
     notifyListeners();
     return !stale;
@@ -421,11 +475,15 @@ class Communities extends ChangeNotifier {
   /// Takes the checks the list tells of. One that went on and isn't in it
   /// any more has ended: the node is asked how. If it doesn't remember, as
   /// after it was started again, what the phone last read stands.
-  Future<void> _readChecks(List<CommunitySubscription> subs) async {
+  Future<void> _readChecks(List<CommunitySubscription> subs, int read) async {
     for (final s in subs) {
       if (s.isNew) {
         _noteCheck(s.check!);
-      } else {
+      } else if (s.state != SubscriptionState.checking) {
+        await _readServed(s.id, read);
+      } else if (!_begun.contains(s.id)) {
+        // Checked again after a pause for room, or by a node that doesn't
+        // tell of its checks.
         _forgetCheck(s.id);
       }
     }
@@ -434,8 +492,10 @@ class Communities extends ChangeNotifier {
         if (check.ended == null && !subs.any((s) => s.id == check.id)) check,
     ];
     for (final was in over) {
+      final check = await _node.check(was.id);
+      if (read < _taken) return;
       _noteCheck(
-        await _node.check(was.id) ??
+        check ??
             CommunityCheck(
               id: was.id,
               contacts: was.contacts,
@@ -446,9 +506,35 @@ class Communities extends ChangeNotifier {
     }
   }
 
+  /// She's subscribed to [id]. If that came of a check the phone read of or
+  /// asked for, the node is asked once what each node in it did.
+  Future<void> _readServed(String id, int read) async {
+    final was = _checks[id];
+    if (was?.ended == CheckEnd.subscribed) return;
+    final open = was != null && was.ended == null;
+    if (!open && !_begun.contains(id)) return _forgetCheck(id);
+    CommunityCheck? check;
+    try {
+      check = await _node.check(id);
+    } catch (_) {
+      // A node that told of the check can tell how it ended, so it didn't
+      // answer. One from before checks were told of refuses, and that says
+      // nothing of what else was read.
+      if (open) rethrow;
+    }
+    if (read < _taken) return;
+    if (check?.ended == CheckEnd.subscribed) {
+      _noteCheck(check!);
+    } else {
+      _forgetCheck(id);
+    }
+  }
+
   /// Sends one change and reads the state again. It throws what the node
-  /// answered when it refused, with nothing shown as changed.
+  /// answered when it refused, with nothing shown as changed. The phone may
+  /// have lost the node while she read a dialog: then nothing is sent.
   Future<void> _change(Future<void> Function() change) async {
+    if (!reachable) throw const NodeOutOfReach();
     await change();
     await refresh();
   }
@@ -461,6 +547,8 @@ class Communities extends ChangeNotifier {
   /// [refresh] shows the check it began.
   Future<CommunitySubscription> subscribe(CommunityCode code) async {
     _forgetCheck(code.id);
+    // Not for one she has already, paused say: nothing is checked for it.
+    if (find(code.id) == null) _begun.add(code.id);
     final sub = await _node.subscribe(code.text);
     if (!await refresh()) {
       // It answered this, if not the question after it.
@@ -485,10 +573,10 @@ class Communities extends ChangeNotifier {
   Future<CheckEnd?> cancelCheck(String id) async {
     final check = await _node.cancelCheck(id);
     final end = check?.ended;
-    if (end != null && end != CheckEnd.subscribed) {
+    if (end != null) {
       // The node said so, whether or not it answers the next question.
       _noteCheck(check!);
-      _putAside(id);
+      if (end != CheckEnd.subscribed) _putAside(id);
     }
     await refresh();
     return end;
@@ -496,7 +584,10 @@ class Communities extends ChangeNotifier {
 
   Future<void> pause(String id) => _change(() => _node.pause(id));
   Future<void> resume(String id) => _change(() => _node.resume(id));
-  Future<void> unsubscribe(String id) => _change(() => _node.unsubscribe(id));
+  Future<void> unsubscribe(String id) => _change(() async {
+    await _node.unsubscribe(id);
+    _forgetCheck(id);
+  });
 
   /// Adds nodes to reach a community through, by their codes. While it's
   /// being checked they're asked next.
@@ -513,6 +604,14 @@ class Communities extends ChangeNotifier {
 
 /// Why nothing can be sent now.
 const cantReachNode = "Your phone can't reach your node right now.";
+
+/// A change wasn't sent, since the phone doesn't reach the node.
+class NodeOutOfReach implements Exception {
+  const NodeOutOfReach();
+
+  @override
+  String toString() => cantReachNode;
+}
 
 /// The words over a state that isn't current.
 String lastReadWords(Communities c) {
@@ -556,15 +655,29 @@ String _asked(int times) => switch (times) {
   _ => 'asked $times times',
 };
 
-/// What a node asked for a community did.
-String contactWords(CommunityContact c) => switch (c.answer) {
-  ContactAnswer.notAsked => 'Not asked yet',
+/// What a node asked for a community did, in a check that goes on or is
+/// [over].
+String contactWords(
+  CommunityContact c, {
+  bool over = false,
+}) => switch (c.answer) {
+  ContactAnswer.notAsked => over ? 'Not asked' : 'Not asked yet',
   ContactAnswer.noAnswer => 'No answer (${_asked(c.asks)})',
   ContactAnswer.busy => 'Busy (${_asked(c.asks)})',
   ContactAnswer.notServing => "It answered, and isn't serving this community",
   ContactAnswer.badRecord => 'It sent a founding record that failed its checks',
   ContactAnswer.served => 'It sent the founding record',
 };
+
+/// Who sent her a community: `Subscribed through Node 1a2b3c4d5e`.
+String servedWords(CommunityCheck check) {
+  for (final c in check.contacts) {
+    if (c.answer == ContactAnswer.served) {
+      return 'Subscribed through ${nodeName(c.code)}';
+    }
+  }
+  return 'The nodes asked';
+}
 
 /// How a check ended, for a community she isn't subscribed to.
 String endWords(CheckEnd end) => switch (end) {
