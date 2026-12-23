@@ -17,7 +17,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
-| [2026-12-22: a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) | Seven corrections to the amendment of 2026-12-21. A peer that answers without the founding record is left alone and dropped after three more checks. A subscriber back from a pause keeps its peers and introduces itself for a day. A subscription is checked through several contacts. The owner's contacts last, and a node short of leads tries them and its partners of before. The owner is told when nothing can be done | **Proposed 2026-12-22, not in force.** Part 2 is built as an unmerged draft, nothing else. Its direction is approved; its text is for review |
+| [2026-12-22: a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) | Seven corrections to the amendment of 2026-12-21. A peer that answers without the founding record is left alone and dropped after three more checks. A subscriber back from a pause keeps its peers and introduces itself for a day. A subscription is checked through several contacts. The owner's contacts last, and a node short of leads tries them and its partners of before. The owner is told when nothing can be done | **Accepted 2026-12-22,** with its starting values as proposed. Part 2 is built ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)), nothing else. The contact scheduler is its own work, not started |
 | [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Nothing of it is built. It takes effect only if its measured comparison supports it, and its numbers are starting values until then |
 | [2026-12-18: a file is picked only when its fetch would have a source](#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source) | What picks a round's files judges a new post's sources as its fetch does: only peers known to hold it and its authors' nodes count. No new wait | In force since the cleanup of 2026-12-18 |
 | [2026-12-17: holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened) | Before a file the owner opened goes to its authors' nodes, a few established peers are asked whether they hold it, from the viewing endpoint for opened files | In force since the cleanup of 2026-12-18, with the five changes the maintainer asked for |
@@ -54,13 +54,13 @@ The table says what holds today of each part. *In force* means the code on main 
 
 ## Amendment (2026-12-22): a peer that has left, contacts that last, and a way out for a node with nobody to ask
 
-**Status: proposed, for the maintainer's review. Not in force.** Part 2 is built as a draft that isn't merged ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)); nothing else of it is built. The maintainer approved its direction on 2026-12-22, with the decisions recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
+**Status: accepted by the maintainer on 2026-12-22, with its starting values as proposed** ([the acceptance](#accepted-2026-12-22)). Part 2 is built and in force ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)). Nothing else of it is built: the contact scheduler of part 3 is deferred to its own work, and the rest follows [the order of work](#order-of-work-2026-12-22). The decisions made on the way are recorded [below](#the-maintainers-decisions-2026-12-22). It does three things:
 
 - **It revises [the amendment of 2026-12-21](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) in seven places** ([part 1](#part-1-corrections-to-the-amendment-of-2026-12-21): corrections A to E, as the maintainer approved, F, added while writing, and G, added with part 2's item 8). That amendment's text stays below as it was approved. Where the two differ, this one holds.
 - **It adds a state for a peer that answers but no longer carries the community** ([part 2](#part-2-a-peer-that-no-longer-carries-the-community)).
 - **It gives a node leads that don't come from its peers** ([parts 3 to 5](#part-3-subscribing-through-several-contacts)), for the defect recorded on 2026-12-22 as [a node held to an isolated contact](../43-p12-community-distribution-as-built.md#a-node-held-to-an-isolated-contact-a-peer-discovery-defect-2026-12-22).
 
-Every number here is a starting value. The code stays in PRs that aren't merged until measured results support it, with the exception the maintainer allowed for part 2 ([order of work](#order-of-work-2026-12-22)). What a node does today is still [4.2](#42-community-peers-and-partners).
+Every number here is a starting value. The code stays in PRs that aren't merged until measured results support it, with the exception the maintainer allowed for part 2 ([order of work](#order-of-work-2026-12-22)). What a node does today is [4.2](#42-community-peers-and-partners) with part 2.
 
 It comes from a review of peer discovery made on the code as it stands and on results already saved. Nothing was built or run for it. How a new post's files leave their author's node is a different question with a different cause. It has a second amendment of the same day, proposed in a PR of its own.
 
@@ -529,11 +529,11 @@ The maintainer approved this division on 2026-12-22. The **prototype** is P12 bu
 
 ### Order of work (2026-12-22)
 
-No code is authorized yet. When it is:
+Row 1 is accepted and merged ([the acceptance](#accepted-2026-12-22)). No other code is authorized yet. When it is:
 
 | | What | Merges |
 | --- | --- | --- |
-| **1** | **Not carrying** (part 2), with its node tests. Built as a draft, [#603](https://github.com/Jayotis/open-social-p2p/pull/603), with item 8 in it as commits of its own | On its node tests, by the maintainer's decision of 2026-12-22, once they show every case listed below. That decision was made before item 8 was written, so it is for the maintainer to say whether it covers it |
+| **1** | **Not carrying** (part 2), with its node tests. Built as a draft, [#603](https://github.com/Jayotis/open-social-p2p/pull/603), with item 8 in it as commits of its own | On its node tests, by the maintainer's decision of 2026-12-22, once they show every case listed below. That decision was made before item 8 was written; the acceptance of the same day covers item 8 and what the reviews added |
 | **2** | **Subscribing through several contacts** (part 3): the code and the sheet's field, the check apart from the pull round with its time bounds, and its messages | For the maintainer to say. It is a correction that changes no distribution, shown whole by node tests and by the app's own tests of the sheet |
 | **3** | **Lasting contacts, short of leads, partners as anchors, and the owner's notice** (parts 4 and 5) | Not before the small world below has run |
 | **4** | **The amendment of 2026-12-21, parts 1 and 2,** with corrections A, B, C, E and F, as its own order of work says. Correction B reads the contacts that step 3 keeps | Not before its comparison |
@@ -685,7 +685,7 @@ The maintainer read the review and approved its direction, with these decisions:
 
 #### Added with item 8 (2026-12-22)
 
-Written after the maintainer's decisions above, with the code in [#603](https://github.com/Jayotis/open-social-p2p/pull/603). For the maintainer to confirm or change:
+Written after the maintainer's decisions above, with the code in [#603](https://github.com/Jayotis/open-social-p2p/pull/603). They were for the maintainer to confirm or change, and [the acceptance](#accepted-2026-12-22) takes them as written; what is marked not built stays so:
 - **The days of a pause don't count against the paused node's own peers** (rule a). It corrects a defect on main, beyond what part 2 was approved for.
 - **24 hours and 4 taken** (rule c). Both are starting values. The count is in memory until correction E is built.
 - **Whether to keep the count of 4 with the subscription now,** ahead of correction E: one number beside the time of the resume. Without it a restart can add up to 4 nodes that take him, never more than his peers and none twice (rule c). Left in memory for now.
@@ -698,6 +698,15 @@ Written after the maintainer's decisions above, with the code in [#603](https://
 - **An introduction doesn't lift a lead's exclusion for the day** (item 4). A node that resumed, was tried as a lead while paused that same UTC day, and introduces itself is put off until the next day by that one node, and is taken then if its 24 hours still run.
 - **Correction G:** when the amendment of 2026-12-21 is built, a resume starts its tries at once, and rule c's 24 hours and count go.
 - **A subscription already paused at the upgrade** gets no protection for the days already passed.
+
+#### Accepted (2026-12-22)
+
+The maintainer closed the review of this amendment on 2026-12-22:
+- **The amendment is accepted,** with the starting values it proposes. Each stays a starting value.
+- **Part 2 is accepted as built in #603,** with item 8, the two corrections of the second review (a quiet community, a check after a pause for room), and the correction of the third: a pause stops what a round still had to send ([as built](../43-p12-community-distribution-as-built.md#a-pause-while-a-round-is-under-way)).
+- **The contact scheduler of part 3, with item 9, is deferred to its own work.** Until it is built, a subscription checked again after a pause for room can delay the node's other communities, as before.
+- **One discrepancy is kept and recorded for a later review.** [4.1](#41-subscriptions) says a pause stops all of a community's network work. A paused node still asks whose work a peer's was on a day (`worker`, ADR 0048 5.1), from a viewing endpoint, for records the peer served before the pause, for the two days such a question is answered. Stopping it would let that credit lapse.
+- Nothing else is authorized by this: no further pause cases, no measured run, and none of rows 2 to 5 of the order of work.
 
 ### Revised after review (2026-12-22)
 

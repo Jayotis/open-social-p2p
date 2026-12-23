@@ -1477,7 +1477,7 @@ Read from the saved runs for the review of peer discovery, at the maintainer's r
 - **The acceptance stands.** The circle's own marks, that no node makes a circle node a member and that every voucher they sign is refused, don't rest on these newcomers.
 - **The finding is real, and it is a different one.** A person whose one contact answers that it doesn't have the community can't subscribe, and gets one message that doesn't say why. With several contacts, one such answer ends the subscription whatever the others would have said.
 - **Only seed 701's two returning members were held to an isolated contact** as the defect describes it: subscribed, with one peer that knew no others.
-- **Proposed for both:** [ADR 0047's amendment of 2026-12-22](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), for review and not in force.
+- **The design for both:** [ADR 0047's amendment of 2026-12-22](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), accepted that day. The parts that bear on these two aren't built.
 - **The series stays pinned.** A later harness should record a failed subscription as failed, and not judge that node as one of the community.
 
 **How it was read.** Each node's saved events: one request sent, nothing received, and every round after it with no pull. Its database at the run's end: no subscription, peer or record. The run's log, with the warning. And the pinned harness's source, which records the join after the warning.

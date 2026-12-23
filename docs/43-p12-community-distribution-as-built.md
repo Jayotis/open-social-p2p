@@ -376,14 +376,14 @@ As of 2026-12-18. None of it changes what's described above. Three kinds, kept a
 
 The fix is to be designed with that amendment, and is handed to review with it, including what viewing endpoints may and mustn't reveal. Nothing is built yet. The [community doors of stage 9](#settled-for-later-stages) are a later way in.
 
-**Read again, and a design proposed (2026-12-22).** The review asked for above was made on the code and the saved results, with nothing run. It changes how this defect is described, and nothing above is rewritten.
+**Read again, and a design accepted (2026-12-22).** The review asked for above was made on the code and the saved results, with nothing run. It changes how this defect is described, and nothing above is rewritten.
 
 - **It is three cases.** A node that never subscribed, because its one contact answered that it doesn't have the community. A node that subscribed through a contact with no peers of its own. And a node that was working and lost every peer.
 - **The circle worlds' newcomers are the first case.** They never held a subscription: the check of the founding record ended at the contact's first answer, nothing was left on the node, and the harness recorded them as joined ([the reading](testing/p12-standing.md#the-circle-worlds-newcomers-read-again-2026-12-22)). Their contacts weren't cut off. So the sentences above that have them take in what the contact has, and go on serving, describe only the two members of seed 701.
 - **Seed 701's two returning members are the second case,** as described above.
 - **The third case** is the node back from 30 days away, which stays in [the resilience record](testing/resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part).
 - **A member who leaves is still asked for 14 days,** as [noted on 2026-12-20](testing/p12-standing.md#batch-1-results-2026-12-20) and left for the backlog. The review counted it again and proposes its rule with the rest.
-- **The design proposed** for all of it is [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask): a subscription checked through several contacts, contacts that last, a node short of leads trying them and its partners of before, the owner told when nothing can be done, and a peer that no longer carries the community left alone. It is for review, and not in force.
+- **The design** for all of it is [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask): a subscription checked through several contacts, contacts that last, a node short of leads trying them and its partners of before, the owner told when nothing can be done, and a peer that no longer carries the community left alone. The maintainer accepted it on 2026-12-22. Only the last of these is built; the rest isn't in force.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
