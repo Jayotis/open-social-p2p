@@ -18,9 +18,11 @@
 //! One question still goes for a paused community, from a viewing endpoint
 //! that names nobody: whose work a peer's was on a day (`worker`, ADR 0048
 //! §5.1), for records the peer served before the pause. It settles credit
-//! the peer has already earned, and whether a pause should stop it too is
-//! an open decision, so the test notes it and nothing rests on it. The
-//! stand-in doesn't answer it, so it's asked again each round.
+//! the peer has already earned. ADR 0047 §4.1 says a pause stops all of a
+//! community's network work, so it's a discrepancy: kept for now and
+//! recorded for a later review (the maintainer, 2026-12-22). The test pins
+//! it, so a change to it shows here. The stand-in doesn't answer it, so
+//! it's asked again each round.
 //!
 //! This file moves the test clock, so it holds one test.
 

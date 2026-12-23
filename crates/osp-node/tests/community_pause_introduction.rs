@@ -19,8 +19,8 @@
 //!
 //! One question still goes for a paused community, from a viewing endpoint
 //! that names nobody: whose work a peer's was on a day (`worker`), for
-//! records it served before the pause. Whether a pause should stop it too
-//! is an open decision; see `community_pause_pull.rs`.
+//! records it served before the pause. It's kept for now and recorded for a
+//! later review; see `community_pause_pull.rs`.
 //!
 //! This file moves the test clock, so it holds one test.
 
