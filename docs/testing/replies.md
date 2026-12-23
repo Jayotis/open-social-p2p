@@ -51,6 +51,19 @@ Every expected result was met. Times are from the command, or the tap, to the re
 
 Not run on real nodes, and left to the automated tests: sending the same reply twice, a deleted reply sent again, the limits under a flood, and checking that a reader's thread read sends nothing from its public endpoints.
 
+### How the automated check watches a thread read
+
+`tests/replying.rs` notes every packet on the simulated network while Alice, who follows Kim, reads a thread four times, and fails if any left her public, media or direct endpoint. It then has her sync, and checks that the record shows her public endpoint, so a record that noted nothing would fail too.
+
+Corrected 2026-12-22. The test used to start the record 4 ms after Alice followed Kim, and failed about one run in three on a loaded machine. Traced, with each packet and each connection's frames noted: in every failing run her public endpoint sent Kim's one to three packets of 30 to 37 bytes on the connection her follow's sync had opened. They were acknowledgements, sometimes a probe or the clearing away of a finished request's streams, and never a request. The same packets went in a control with no thread read, 200 runs of 200. The read itself sent only from its viewing endpoint to Kim's media endpoint. So the read was sound and the test wasn't apart from its own setup.
+
+Two things are left on a node after a follow and a sync, and the test now waits for both to end before it starts the record:
+
+- **The sync the follow woke.** A follow wakes the background sync, which runs 5 s after the last one: her public endpoint then asks Kim's for her profile and new posts. The test waits for that sync to have run.
+- **The open connection.** For some 50 ms after a request it still sends acknowledgements. Kim's node restarts, which closes the connection from its end, and the test waits until Alice's node has seen it close. A connection closed from the other end sends nothing more.
+
+Neither wait is for a time to pass. Alice is also 15 ms from the middle of the network, so a read takes her longer than a connection waits before acknowledging. Without the two waits the test now fails every run on an idle machine (30 of 30), not one in three on a loaded one; with only the first, 10 of 10. With both it passed 600 runs of 600, 48 at once.
+
 ### Found on the way
 
 - **Fixed:** the requests screen's four buttons didn't fit on one row of a phone, so they stacked in a column. They now wrap onto two rows, as the post card's buttons do.
