@@ -105,6 +105,11 @@ impl Core {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
         };
+        // Paused or ended since the round listed it: nobody is asked, and
+        // no author is noted as asked about (ADR 0047 §4.1).
+        if !self.db.subscription_active(community)? {
+            return Ok(());
+        }
         let now = now_ms();
         let authors =
             self.db
@@ -134,6 +139,11 @@ impl Core {
                         .connect(EndpointAddr::new(peer), COMMUNITY_ALPN),
                 )
                 .await?;
+            // Paused or ended while the connection was made.
+            if !self.db.subscription_active(community)? {
+                conn.close(0u32.into(), b"done");
+                bail!(crate::community::STOPPED);
+            }
             let answer = crate::community::ask(&conn, &req).await;
             conn.close(0u32.into(), b"done");
             answer

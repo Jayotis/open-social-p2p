@@ -955,6 +955,7 @@ impl Core {
                     return Ok(());
                 }
                 match self.pull_community(community, peer, pulled).await {
+                    Ok(PullAnswer::Stopped) => return Ok(()),
                     Ok(answer) => {
                         self.note_not_busy(&peer);
                         diag.announce(AnnounceCount::PullsForwardAnswered, 1);
@@ -1023,6 +1024,11 @@ impl Core {
                     diag.place(place, PlaceOutcome::Attempt);
                     let before = pulled.stored;
                     let done = self.pull_community(community, peer, pulled).await;
+                    // A pause stopped it: nothing is made of the peer, and
+                    // nobody else is asked.
+                    if matches!(done, Ok(PullAnswer::Stopped)) {
+                        return Ok(());
+                    }
                     diag.place(
                         place,
                         match &done {
@@ -1052,6 +1058,7 @@ impl Core {
                                 PullAnswer::NotCarrying => {
                                     self.note_not_carrying(community, &peer)?;
                                 }
+                                PullAnswer::Stopped => {}
                                 PullAnswer::Served | PullAnswer::Unserved => {
                                     answered = true;
                                     if !is_try {
@@ -1499,6 +1506,13 @@ impl Core {
         Ok(())
     }
 
+    /// Whether `community`'s subscription was paused or ended since work
+    /// on it began in `run` (`subscription_run`), even if it has been
+    /// resumed since: that work stops (ADR 0047 §4.1).
+    fn interrupted(&self, community: &CommunityId, run: i64) -> Result<bool> {
+        Ok(self.db.subscription_run(community)? != Some(run))
+    }
+
     /// Returns once `community` isn't actively subscribed to.
     async fn until_inactive(&self, community: &CommunityId) {
         loop {
@@ -1533,15 +1547,25 @@ impl Core {
     /// part 2, item 8). In a community where nothing is published no pull
     /// brings a record for a day, so an introduction a peer put off would
     /// wait until the day it may be sent in is over.
+    ///
+    /// `run` is the stretch of being active the pull began in
+    /// (`subscription_run`): once a pause has ended it nothing is sent,
+    /// and no turn is taken (§4.1).
     async fn ask_referrals(
         &self,
         community: &CommunityId,
         peer: EndpointId,
         served: bool,
+        run: i64,
     ) -> Result<()> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             return Ok(());
         };
+        // Paused or ended since the pull began: nothing more is sent for
+        // it, and no turn is spent (§4.1).
+        if self.interrupted(community, run)? {
+            return Ok(());
+        }
         // A peer that answered busy lately isn't asked till its wait ends,
         // and no turn is spent on it (§4.2, busy peers).
         if self.waiting_for(&peer, BusyPath::Referral) {
@@ -1573,17 +1597,18 @@ impl Core {
             self.community_diag.ask(Ask::Asked { retry, new });
         }
         let exchange = self
-            .ask_referrals_of(community, peer, media, introduce, turn.is_some())
+            .ask_referrals_of(community, peer, media, introduce, turn.is_some(), run)
             .await;
         if exchange.busy {
             self.note_busy(peer, BusyPath::Referral);
         } else if exchange.answered {
             self.note_not_busy(&peer);
         }
-        if introduce {
-            let answer = match &exchange.introduced {
-                Some(Ok(outcome)) => Answer::from(*outcome),
-                _ => Answer::Unanswered,
+        // Not sent if a pause came first: then none is counted.
+        if let Some(introduced) = &exchange.introduced {
+            let answer = match introduced {
+                Ok(outcome) => Answer::from(*outcome),
+                Err(_) => Answer::Unanswered,
             };
             self.introductions.sent(community, peer, now_ms(), answer);
             self.community_diag.introduction_sent(answer);
@@ -1672,6 +1697,11 @@ impl Core {
     /// on one connection: what became of the introduction, as the peer
     /// answered, and the referrals it answered with. If the introduction
     /// fails, the ask isn't made and fails with it.
+    ///
+    /// The subscription is read again before each of the two is sent: one
+    /// paused or ended while the connection was made, or while the
+    /// introduction was answered, sends no more (§4.1), even if it's
+    /// active again (`interrupted`). What wasn't sent is `None`.
     async fn ask_referrals_of(
         &self,
         community: &CommunityId,
@@ -1679,6 +1709,7 @@ impl Core {
         media: &crate::endpoints::OwnEndpoint,
         introduce: bool,
         ask_peers: bool,
+        run: i64,
     ) -> Exchange {
         let mut exchange = Exchange::default();
         let conn = match self
@@ -1698,7 +1729,8 @@ impl Core {
                 return exchange;
             }
         };
-        if introduce {
+        let going = || !self.interrupted(community, run).unwrap_or(true);
+        if introduce && going() {
             let answer = ask(
                 &conn,
                 &CommunityRequest::Introduce {
@@ -1722,7 +1754,7 @@ impl Core {
             }
             exchange.introduced = Some(introduced);
         }
-        if ask_peers && exchange.referrals.is_none() {
+        if ask_peers && exchange.referrals.is_none() && going() {
             let asked = ask(
                 &conn,
                 &CommunityRequest::Peers {
@@ -2582,7 +2614,12 @@ impl Core {
                 community: *community,
                 peer,
                 records: pulled.stored.saturating_sub(before),
-                served: done.as_ref().ok().map(|a| *a == PullAnswer::Served),
+                served: match &done {
+                    // What it stored before a pause stopped it.
+                    Ok(PullAnswer::Stopped) => Some(pulled.stored > before),
+                    Ok(answer) => Some(*answer == PullAnswer::Served),
+                    Err(_) => None,
+                },
                 at_ms: now_ms(),
             })
         });
@@ -2595,7 +2632,17 @@ impl Core {
         peer: EndpointId,
         pulled: &mut Pulled,
     ) -> Result<PullAnswer> {
+        // The stretch of being active this pull belongs to: it ends with
+        // it.
+        let Some(run) = self.db.subscription_run(community)? else {
+            return Ok(PullAnswer::Stopped);
+        };
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
+        // Paused or ended while the connection was made.
+        if self.interrupted(community, run)? {
+            conn.close(0u32.into(), b"done");
+            return Ok(PullAnswer::Stopped);
+        }
         let mut served = false;
         let recheck = self.db.not_carrying(community, &peer)?;
         let check = recheck || self.db.needs_check(community, &peer, now_ms())?;
@@ -2618,6 +2665,10 @@ impl Core {
                 Ok((None, _)) => Some(Ok(PullAnswer::NotCarrying)),
                 Err(e) => Some(Err(e)),
             };
+            if self.interrupted(community, run)? {
+                conn.close(0u32.into(), b"done");
+                return Ok(PullAnswer::Stopped);
+            }
             if let Some(ended) = ended {
                 conn.close(0u32.into(), b"done");
                 return ended;
@@ -2628,10 +2679,22 @@ impl Core {
             conn: &conn,
             community,
             peer,
+            run,
         };
         let before = pulled.stored;
         let done = pull.run(pulled).await;
         conn.close(0u32.into(), b"done");
+        // A pause stopped it (§4.1). What came in before is kept and
+        // credited, and nothing more is made of the pull: the peer isn't
+        // noted as having served or failed, the node refused to go on, and
+        // nothing is sent from the media endpoint after it. So too if the
+        // subscription is active again: a peer is asked for the founding
+        // record first after a resume, and introduced to after that
+        // (`needs_check`), which a pull begun before the pause can't stand
+        // in for.
+        if self.interrupted(community, run)? {
+            return Ok(PullAnswer::Stopped);
+        }
         served |= pulled.stored > before;
         if served && self.db.note_served(community, &peer, now_ms())? {
             self.community_diag.returned();
@@ -2641,7 +2704,7 @@ impl Core {
         // that record since this node last resumed (`needs_check`).
         let quiet = !served && !check && done.is_ok();
         if (served || quiet)
-            && let Err(e) = self.ask_referrals(community, peer, served).await
+            && let Err(e) = self.ask_referrals(community, peer, served, run).await
         {
             debug!("no referrals from {}: {e:#}", peer.fmt_short());
         }
@@ -2651,6 +2714,10 @@ impl Core {
         })
     }
 }
+
+/// Why a request for a community wasn't sent: its network work stops at
+/// once when it's paused or ended (ADR 0047 §4.1).
+pub(crate) const STOPPED: &str = "the subscription was paused or ended";
 
 /// How a peer answered a pull of a community. One that didn't answer, was
 /// busy or broke off is an error instead.
@@ -2663,6 +2730,10 @@ enum PullAnswer {
     /// Without the founding record it was asked for: it doesn't carry the
     /// community now.
     NotCarrying,
+    /// The subscription was paused or ended before the pull was over: its
+    /// work stops at once (ADR 0047 §4.1), and this says nothing of the
+    /// peer.
+    Stopped,
 }
 
 /// A peer's answer to `get` the founding record of `community`, if it sent
@@ -2768,6 +2839,8 @@ struct Pull<'a> {
     conn: &'a Connection,
     community: &'a CommunityId,
     peer: EndpointId,
+    /// The stretch of being active it began in (`subscription_run`).
+    run: i64,
 }
 
 impl Pull<'_> {
@@ -2781,7 +2854,7 @@ impl Pull<'_> {
                     return Ok(());
                 }
                 // Paused or ended meanwhile: its work stops at once.
-                if !db.subscription_active(self.community)? {
+                if self.core.interrupted(self.community, self.run)? {
                     return Ok(());
                 }
                 pages += 1;
@@ -3043,12 +3116,10 @@ impl Pull<'_> {
         Ok(())
     }
 
-    /// One request, if the subscription is still active.
+    /// One request, if the subscription hasn't been paused or ended since
+    /// the pull began.
     async fn ask(&self, req: &CommunityRequest) -> Result<CommunityResponse> {
-        ensure!(
-            self.core.db.subscription_active(self.community)?,
-            "the subscription was paused or ended"
-        );
+        ensure!(!self.core.interrupted(self.community, self.run)?, STOPPED);
         ask(self.conn, req).await
     }
 }

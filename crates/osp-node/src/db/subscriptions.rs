@@ -366,6 +366,25 @@ impl Db {
             .subscription(community)?
             .is_some_and(|s| s.state == SubscriptionState::Active))
     }
+
+    /// Which stretch of being active `community`'s subscription is in:
+    /// when it last came back from a pause, 0 if it never did. None while
+    /// it isn't active. A pull reads it when it begins and again before
+    /// each thing it still sends or concludes: another answer means a
+    /// pause came in between, even one that's already over (ADR 0047
+    /// §4.1). Times are in ms, so a pause and a resume in the ms of the
+    /// last resume don't show.
+    pub(crate) fn subscription_run(&self, community: &CommunityId) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT COALESCE(resumed_ms, 0) FROM community_subscriptions
+                 WHERE community = ?1 AND state = 'active'",
+                params![community.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
 }
 
 /// `community`'s subscription leaves its pause at `now` (ADR 0047, amended

@@ -52,7 +52,7 @@
 
 use std::{collections::HashMap, sync::Mutex};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use n0_future::{BufferedStreamExt, StreamExt, stream};
 use osp_proto::{
@@ -176,17 +176,24 @@ pub(crate) fn bound_media(from: &EndpointBinding, asker: &EndpointId) -> bool {
 }
 
 impl Core {
-    /// One question to `to`'s media endpoint from this node's, counted as
-    /// `kind`.
+    /// One question about `community` to `to`'s media endpoint from this
+    /// node's, counted as `kind`. Not sent, an error, if the subscription
+    /// isn't active when the connection is to be made, or once it's made:
+    /// a pause stops the community's network work at once (ADR 0047 §4.1).
     pub(crate) async fn ask_from_media_as(
         &self,
         kind: ConnKind,
+        community: &CommunityId,
         to: EndpointId,
         req: &CommunityRequest,
     ) -> Result<CommunityResponse> {
         let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
             bail!("no media endpoint");
         };
+        ensure!(
+            self.db.subscription_active(community)?,
+            crate::community::STOPPED
+        );
         let conn = self
             .measured_connect(
                 kind,
@@ -195,6 +202,10 @@ impl Core {
                     .connect(EndpointAddr::new(to), COMMUNITY_ALPN),
             )
             .await?;
+        if !self.db.subscription_active(community)? {
+            conn.close(0u32.into(), b"done");
+            bail!(crate::community::STOPPED);
+        }
         let answer = crate::community::ask(&conn, req).await;
         conn.close(0u32.into(), b"done");
         if let Err(e) = &answer
@@ -255,6 +266,10 @@ impl Core {
     /// first, the rest at random, one message a peer. None goes to a peer
     /// that isn't carrying the community (amended 2026-12-22, part 2).
     pub(crate) async fn announce_round(&self, community: &CommunityId) -> Result<()> {
+        // Paused or ended since the round listed it: its files stay due.
+        if !self.db.subscription_active(community)? {
+            return Ok(());
+        }
         let due = self.db.announce_due(community)?;
         if due.is_empty() {
             return Ok(());
@@ -346,7 +361,10 @@ impl Core {
             blobs,
             from: from.clone(),
         };
-        match self.ask_from_media_as(ConnKind::Announce, peer, &req).await {
+        match self
+            .ask_from_media_as(ConnKind::Announce, community, peer, &req)
+            .await
+        {
             Ok(CommunityResponse::Announced) => self.note_not_busy(&peer),
             answer => {
                 diag.announce(A::MessagesFailed, 1);
@@ -566,7 +584,9 @@ impl Core {
         community: &CommunityId,
         pulled: &[EndpointId],
     ) -> Result<()> {
-        if pulled.is_empty() {
+        // Nobody answered, or the subscription was paused or ended since
+        // its pulls: then no question is noted or sent.
+        if pulled.is_empty() || !self.db.subscription_active(community)? {
             return Ok(());
         }
         let now = now_ms();
@@ -622,7 +642,10 @@ impl Core {
             community: *community,
             blobs: files.clone(),
         };
-        let held = match self.ask_from_media_as(ConnKind::Announce, peer, &req).await {
+        let asked = self
+            .ask_from_media_as(ConnKind::Announce, community, peer, &req)
+            .await;
+        let held = match asked {
             Ok(CommunityResponse::Have { blobs }) => blobs,
             answer => {
                 diag.announce(A::RecoveryFailed, 1);
