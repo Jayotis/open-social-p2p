@@ -59,6 +59,12 @@
 //! the number of nodes it can pull from, whether or not a lead is being
 //! tried at the moment, until it has had 4 again.
 //!
+//! A lead's first try is usually the next round's, and can be hours away:
+//! its node is busy and is asked for other communities too, or the day's
+//! tries are spent. So a lead still waiting for it holds the notice back
+//! for half an hour at most (`HOLDS_BACK_MS`). That changes what the owner
+//! is told and nothing the node asks.
+//!
 //! What a node holds of this is in the database, so a restart neither
 //! forgets the 2 hours nor starts the waits over. It goes with the
 //! subscription.
@@ -117,6 +123,11 @@ pub(crate) const TOLD_AT_PEERS: i64 = 1;
 /// How long a node has had 1 usable peer before its owner is told. With
 /// none she's told at once.
 pub(crate) const TOLD_AFTER_MS: i64 = SHORT_AFTER_MS;
+/// How long a lead still waiting for its first try holds back what the
+/// owner is told: the longest wait a busy answer begins. A busy node is
+/// left alone for every community at once, and when that ends one of them
+/// gets its try, so the last of several could wait for hours.
+pub(crate) const HOLDS_BACK_MS: i64 = crate::busy::MOST_WAIT_MS;
 
 /// What a node holds for reaching a community, at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,7 +147,8 @@ pub(crate) struct Leads {
     /// anchors it took while short, and those that answered in the last 30
     /// days that they don't carry the community.
     pub tried: i64,
-    /// A round found it short with nothing to take, since it last had its
+    /// A round found it short with nothing to take, or with a lead that had
+    /// waited `HOLDS_BACK_MS` for its first try, since it last had its
     /// peers: its owner may be told (`Leads::told`).
     pub tries_made: bool,
     /// The last such round knew of another node for the community
@@ -193,7 +205,7 @@ enum Tries {
     NobodyKnown = 1,
     /// The last that did knew of one, and had tried it: a node that has
     /// just turned up waits for its try, and until then the node isn't
-    /// short.
+    /// short. Or a lead has waited `HOLDS_BACK_MS` for its first try.
     Made = 2,
 }
 
@@ -385,6 +397,16 @@ impl Db {
             }
             round
         };
+        // A lead that can't have its first try for so long no longer holds
+        // back what the owner is told. The node isn't short for it, and
+        // takes nothing in its place.
+        let long_ago = |since: i64| now - since >= HOLDS_BACK_MS;
+        if fresh > 0
+            && s.few_since.is_some_and(long_ago)
+            && waits_since(&tx, &c)?.is_some_and(long_ago)
+        {
+            s.tries = Tries::Made;
+        }
         if s != was {
             tx.execute(
                 "INSERT INTO community_leads
@@ -519,6 +541,17 @@ fn counts(conn: &rusqlite::Connection, community: &str) -> Result<(i64, i64)> {
          FROM community_peers WHERE community = ?1",
         params![community],
         |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+/// Since when the first of `community`'s leads still to have its first try
+/// has been on the list.
+fn waits_since(conn: &rusqlite::Connection, community: &str) -> Result<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MIN(added_ms) FROM community_peers
+         WHERE community = ?1 AND kind = 'potential' AND tries = 0",
+        params![community],
+        |r| r.get(0),
     )?)
 }
 
@@ -1590,6 +1623,88 @@ mod tests {
         let (active, off) = (SubscriptionState::Active, SubscriptionState::Paused);
         db.move_subscription(&birds, active, off, at).unwrap();
         assert!(!db.leads(&birds, at).unwrap().told(at));
+    }
+
+    /// A lead can wait for hours before its first try: its node is busy and
+    /// is asked for other communities too, or the day's tries are spent. It
+    /// holds back what the owner is told for half an hour at most, so she's
+    /// told within 3 hours all the same. Nothing else comes of it: the node
+    /// isn't short of leads, and takes no anchor in its place.
+    #[test]
+    fn a_lead_that_waits_for_its_first_try_holds_the_notice_back_for_half_an_hour() {
+        const ROUND: i64 = 3 * 60 * 1000;
+        let (_dir, db) = open();
+        let (alice, bob, carol, dave) = (node(1), node(2), node(3), node(4));
+        // A round every 3 minutes from `from` on, until the owner is told:
+        // how long that took.
+        let told_after = |c: &CommunityId, from: i64| {
+            for at in (0..).map(|n| from + n * ROUND) {
+                assert!(at - from <= 4 * HOUR_MS, "never told");
+                db.leads_round(c, at, 0.0).unwrap();
+                if db.leads(c, at).unwrap().told(at) {
+                    return at - from;
+                }
+            }
+            unreachable!()
+        };
+
+        // No node, and a contact that isn't tried. Carol's node, which hers
+        // worked with, isn't taken meanwhile.
+        let gardeners = subscribed(&db, 1);
+        db.add_contact(&gardeners, &bob, T0).unwrap();
+        db.credit_partner(&gardeners, &carol, &carol, Way::ServedMe, 1_000, T0)
+            .unwrap();
+        assert_eq!(told_after(&gardeners, T0), HOLDS_BACK_MS);
+        let mut at = T0 + HOLDS_BACK_MS;
+        let leads = db.leads(&gardeners, at).unwrap();
+        assert!(!leads.short && leads.knew_a_node);
+        assert_eq!((leads.usable, leads.tried, leads.turns), (0, 0, 0));
+        // Its try comes at last, and nobody answers. She's told all along,
+        // and the next round takes Carol's.
+        failed_try(&db, &gardeners, &bob, at);
+        assert!(db.leads(&gardeners, at).unwrap().told(at));
+        at += ROUND;
+        let turn = took(db.leads_round(&gardeners, at, 0.0).unwrap());
+        assert_eq!((turn.contacts, turn.partners), (vec![], vec![carol]));
+        assert!(db.leads(&gardeners, at).unwrap().told(at));
+
+        // One node. The 2 hours pass, the turn takes two nodes hers worked
+        // with, and neither can be tried: told half an hour after that.
+        let birds = subscribed(&db, 2);
+        peer(&db, &birds, &alice, T0);
+        for former in [&carol, &dave] {
+            db.credit_partner(&birds, former, former, Way::ServedMe, 1_000, T0)
+                .unwrap();
+        }
+        let after = told_after(&birds, T0);
+        assert_eq!(after, TOLD_AFTER_MS + HOLDS_BACK_MS);
+        assert!(after < 3 * HOUR_MS);
+        assert_eq!(db.anchors_taken(&birds).unwrap().len(), 2);
+
+        // A pause isn't time a lead has waited: 6 minutes of the half hour
+        // had passed when it began, and the rest goes on after it.
+        let frogs = subscribed(&db, 3);
+        db.add_contact(&frogs, &bob, T0).unwrap();
+        db.leads_round(&frogs, T0, 0.0).unwrap();
+        let (active, off) = (SubscriptionState::Active, SubscriptionState::Paused);
+        let paused = T0 + 2 * ROUND;
+        db.move_subscription(&frogs, active, off, paused).unwrap();
+        let resumed = paused + 10 * DAY_MS;
+        db.move_subscription(&frogs, off, active, resumed).unwrap();
+        assert_eq!(told_after(&frogs, resumed), HOLDS_BACK_MS - 2 * ROUND);
+
+        // A founder who has been alone for days: the half hour is that of
+        // the first node that turns up, not of her days alone.
+        let toads = subscribed(&db, 4);
+        took(db.leads_round(&toads, T0, 0.0).unwrap());
+        let at = T0 + 5 * DAY_MS;
+        db.add_introduction(&toads, &bob, at).unwrap();
+        let knew = |at: i64| {
+            db.leads_round(&toads, at, 0.0).unwrap();
+            db.leads(&toads, at).unwrap().knew_a_node
+        };
+        assert!(!knew(at) && !knew(at + HOLDS_BACK_MS - 1));
+        assert!(knew(at + HOLDS_BACK_MS));
     }
 
     /// The 30 days after a node answered that it doesn't carry the

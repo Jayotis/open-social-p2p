@@ -92,9 +92,10 @@ impl Core {
     /// node to pull it from, or one (part 5, as decided 2026-12-23): the
     /// words for the command line, and what the node saw.
     /// None while it pulls from 2 nodes or more, though it goes on trying
-    /// under 4; before its first tries have left it short; for the first
-    /// 2 hours with one node; and on the node that founded a community
-    /// nobody else carries yet, until it has tried the first that turns up.
+    /// under 4; before its first tries have left it short, or it has waited
+    /// half an hour for one; for the first 2 hours with one node; and on
+    /// the node that founded a community nobody else carries yet, until it
+    /// has tried the first that turns up, or waited as long to.
     pub(crate) fn short_of_nodes(
         &self,
         community: &CommunityId,

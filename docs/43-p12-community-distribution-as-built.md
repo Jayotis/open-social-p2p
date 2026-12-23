@@ -215,14 +215,11 @@ The bounds are the ones these asks already had: an hour apart, at most 7 unsucce
 
 When it shows:
 - **After the node's first tries.** A round has found it short with nothing to take: the anchors of its turn are tried and didn't help, or it had none. That is minutes with no node, and just after the 2 hours with 1: within 3 hours either way.
+- **Half an hour later at most, if a first try has to wait.** Nothing is said while a node it knows of waits for its first try, which is usually the next round's. It can be hours away. A busy contact is left alone for 3 to 30 minutes, for all of Kim's communities at once, and then only one of them gets its try. And once her node has spent its 256 tries for the day, the others wait for the next. So that wait holds the notice back for half an hour, the longest a busy node is left alone, and no longer. It changes what Kim is told, and nothing her node asks.
 - **With 1 node, once it has had 1 or none for 2 hours.** With none, at once.
 - **Not with 2 or 3.** The notice goes in the round that brings the second node. The node goes on with its turns until it has 4, and says nothing of it.
 - **Steadily.** Once shown it follows the number of nodes, and a lead waiting for its try doesn't take it away. It starts afresh when the node has had 4 again.
-- **Not on the node that founded a community nobody else carries.** When the first other node turns up, its owner is told nothing until her node has tried it.
-
-**What can hold the first notice back.** Nothing is said while a node it knows of waits for its first try, which is usually the next round's. Two things can make that wait longer:
-- **The contact is busy, and Kim's node asks it for another community too.** A busy answer keeps her node from asking that contact for anything for 3 to 30 minutes, and this community's first try waits its turn.
-- **Her node has spent its tries for the day,** the 8 kept for first tries among them. The try waits for the next UTC day.
+- **Not on the node that founded a community nobody else carries.** When the first other node turns up, its owner is told nothing until her node has tried it, or has waited the half hour.
 
 **What it doesn't say.** It names no node, and nothing about why no other node was named: a contact with no peers and one that chooses to name nobody give the same words. The number tried counts the nodes on the list that don't answer or don't carry the community, the anchors taken while short, and any node that answered in the last 30 days that it doesn't carry it.
 
@@ -234,6 +231,7 @@ When it shows:
 - **An owner with no way in is told within 3 hours,** at a built node's pace: rounds 3 minutes apart, and a restart after an hour.
   - With no node, after 3 minutes: her one contact is gone, or doesn't carry the community, or is always busy; or she gave none, and the node hers worked with is gone.
   - With 1 node, after 2 hours or a round more: a contact that names nobody; a way back through one node, with two former ones gone; four nodes, three of which went; and a pair, where both owners are told.
+  - With one contact that's busy all the time, for nine of Kim's communities: she's told of all nine within 30 minutes, and her node asks the contact 4 times in that time. Without the half hour above, she was told of the last after 165 to 174 minutes over 8 runs, and a tenth would have come after the 3 hours.
 - **The notice goes at 2 nodes, and the search goes on until 4.** Kim's node has one node, and five contacts that are gone. They come back one at a time, each once her node has taken a turn. The notice goes in the round that brings the second. With 2, and with 3, her node takes its next turn all the same. With 4 it takes none in three days, though it has two contacts left to try.
 - **A member back after 15 days through a node that names nobody** has 3 peers other than that contact within a day: after 2 hours her node takes 2 nodes it worked with before she left, and 2 more at its next turn.
 - **A node whose peers all go silent** tells its owner within a few rounds, and the notice stays while they're silent.
@@ -545,7 +543,7 @@ The node's own values. Those marked provisional were starting values the runs we
 | Introductions after a resume | For 24 hours, until 4 nodes took it; after any pull, with or without a record |
 | The owner's contacts kept | 8 a community |
 | Short of leads | no usable peer and no lead waiting: at once; 1 to 3 usable peers: after 2 hours of fewer than 4 |
-| The owner told | no usable peer: once its tries are made; 1: after 2 hours of 1 or none; 2 or 3: nothing |
+| The owner told | no usable peer: once its tries are made; 1: after 2 hours of 1 or none; 2 or 3: nothing. A node still waiting for its first try holds it back for 30 minutes at most |
 | Anchors taken | 2 a turn, 6 a community a UTC day; turns 2, 4, 8, 12, then 24 hours apart, each varied by a fifth; from 2 hours again after a day not short |
 | Nodes worked with, as anchors | last work under 90 days ago |
 | A node that answered that it doesn't carry the community | not taken as an anchor for 30 days, or until its owner adds it or it serves |
