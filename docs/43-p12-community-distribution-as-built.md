@@ -60,7 +60,7 @@ As amended on 2026-12-10, and tested by the measured run:
 
 ## Subscriptions
 
-A subscription is a row on Kim's node, made only by her own request. It names the community and at least one node to reach it through.
+A subscription is a row on Kim's node, made only by her own request. It names the community and a node to reach it through. A node that already holds the community's founding record, as a former subscriber's does, needs none (corrected 2026-12-22: this said at least one node, always).
 
 | State | Pulls records | Fetches files | Serves | Keeps its holds |
 | --- | --- | --- | --- | --- |
@@ -69,10 +69,10 @@ A subscription is a row on Kim's node, made only by her own request. It names th
 | Paused | no | no | no | yes |
 | Unsubscribed | no | no | no | released |
 
-- **Checking** ends when the founding record is pulled and passes its checks. If it fails, or no contact answers within 10 minutes, the row goes and nothing is left. Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one.
+- **Checking** ends when the founding record is pulled and passes its checks. If it fails, or no contact answers within 10 minutes, the row goes and nothing is left. A contact that answers without the founding record ends the check at once, whatever another contact added meanwhile might have said, and no message tells the owner which of these happened. One row does stay after a failed check: a note that the owner is rejoining, until a later subscription to that community reads a membership list (added 2026-12-22, from the code; [a proposed amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) would change it). Until stage 9 founds real communities, only a build with the test-only `community-fixtures` feature can make or check one. How the contacts are asked (added 2026-12-22, from the code): the first ask is made inside the subscribe request. After that every contact of every subscription being checked is asked at the start of each pull round, one after another, before any active community is pulled. One that doesn't answer takes up to 20 seconds, and 20 more if it connects and sends nothing. The founding record that passes is credited to the contact that served it, as a record the node lacked ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#51-community-work)); served again later, it is already held and credits nothing.
 - **Pausing** stops all the community's network work at once, serving included, and keeps what's held.
 - **The node pauses a subscription for room** when the community's essential records alone don't fit its share ([below](#records)), and resumes it once room returns. Only the owner's Resume ends her own Pause. One exception, from the migration that added this: on a node that had a subscription paused for room before it, an owner's Pause given on top of that left no trace, so the node resumes it too ([the limitation](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns)).
-- **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers. It keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
+- **Unsubscribing** takes effect at once: the node stops, releases the community's holds, and forgets its peers: reachable and potential, with their exclusions and cursors. The record of working partners isn't a list of peers and stays, as [ADR 0023](decisions/0023-followers-keep-working-together.md) keeps it: it fades by half every 14 days, and a row whose last work is 90 days old is deleted the next time the node credits any partner (added 2026-12-22, from the code). Of the community's records it keeps only the founding record, Kim's own declaration and withdrawal, and her public membership withdrawals and reactivations, for at most 100 former subscriptions and within the budget.
 - **Subscribing is private; leaving recognized membership isn't.** Kim's node signs a participation declaration it shows nobody. If she held recognized membership, unsubscribing also signs a public withdrawal and delivers it until three other nodes hold it ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md#leaving-and-rejoining)).
 - **Viewing or opening never subscribes,** and never makes the viewer anyone's peer.
 
@@ -82,11 +82,11 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 | Kind | What makes it | Bounds |
 | --- | --- | --- |
-| Potential peer | Where Kim subscribed, a contact she added, a referral, or an introduction | 32 a community, 1,024 on the node. 3 tries, a day apart. 256 tries a day on the node. One that never answers is excluded for 30 days; one that was busy is only dropped. |
+| Potential peer | Where Kim subscribed, a contact she added, a referral, or an introduction | 32 a community, 1,024 on the node. 3 tries, a day apart. 256 tries a day on the node. One that never answers, or that answers and serves no checked record, is excluded for 30 days; one that was busy is only dropped (corrected 2026-12-22: this said only one that never answers). |
 | Reachable peer | It served a checked record in the last 14 days | 64 a community, 4,096 on the node. One that didn't answer isn't picked again for an hour. |
 | Partner | Checked work: a record Kim lacked, or a whole checked file | 4 partners and 16 on record a community |
 
-**A round's three places.** Each round, a community is pulled from up to three nodes: one partner, one reachable peer not worked with, and one potential peer due a try. A place with nobody of its kind goes to a reachable peer. A busy or absent node gives its place to the next, up to 3 candidates a place.
+**A round's three places.** Each round, a community is pulled from up to three nodes: one partner, one reachable peer not worked with, and one potential peer due a try. A place with nobody of its kind goes to a reachable peer. A busy or absent node gives its place to the next, up to 3 candidates a place. A node that answers and serves nothing has used the place (added 2026-12-22, from the code).
 
 **Referrals.** Bob answers `peers` with up to 8 of his reachable peers, the same 8 all day, and only to a node that is a reachable peer of his own. Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node.
 
@@ -375,6 +375,15 @@ As of 2026-12-18. None of it changes what's described above. Three kinds, kept a
 - It names a cut-off group as what it can't see.
 
 The fix is to be designed with that amendment, and is handed to review with it, including what viewing endpoints may and mustn't reveal. Nothing is built yet. The [community doors of stage 9](#settled-for-later-stages) are a later way in.
+
+**Read again, and a design accepted (2026-12-22).** The review asked for above was made on the code and the saved results, with nothing run. It changes how this defect is described, and nothing above is rewritten.
+
+- **It is three cases.** A node that never subscribed, because its one contact answered that it doesn't have the community. A node that subscribed through a contact with no peers of its own. And a node that was working and lost every peer.
+- **The circle worlds' newcomers are the first case.** They never held a subscription: the check of the founding record ended at the contact's first answer, nothing was left on the node, and the harness recorded them as joined ([the reading](testing/p12-standing.md#the-circle-worlds-newcomers-read-again-2026-12-22)). Their contacts weren't cut off. So the sentences above that have them take in what the contact has, and go on serving, describe only the two members of seed 701.
+- **Seed 701's two returning members are the second case,** as described above.
+- **The third case** is the node back from 30 days away, which stays in [the resilience record](testing/resilience.md#1-a-node-back-from-30-days-away-takes-no-further-part).
+- **A member who leaves is still asked for 14 days,** as [noted on 2026-12-20](testing/p12-standing.md#batch-1-results-2026-12-20) and left for the backlog. The review counted it again and proposes its rule with the rest.
+- **The design** for all of it is [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask): a subscription checked through several contacts, contacts that last, a node short of leads trying them and its partners of before, the owner told when nothing can be done, and a peer that no longer carries the community left alone. The maintainer accepted it on 2026-12-22. Only the last of these is built; the rest isn't in force.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
