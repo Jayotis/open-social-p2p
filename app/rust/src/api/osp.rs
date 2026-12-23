@@ -1673,15 +1673,28 @@ impl OspApp {
     }
 
     /// A node to reach a subscribed community through, by its media
-    /// endpoint.
+    /// endpoint. The node tries it soon and keeps it among the community's
+    /// contacts. With 8 kept already it tries it and doesn't keep it.
     pub async fn community_add_contact(&self, id: String, endpoint: String) -> Result<()> {
         let community = community_id(&id)?;
-        let endpoint: EndpointId = endpoint
-            .trim()
-            .parse()
-            .map_err(|_| anyhow::anyhow!("that isn't a node's code"))?;
+        let endpoint = node_code(&endpoint)?;
         self.client
             .request(&ClientRequest::CommunityContact {
+                community,
+                endpoint,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Takes a node off a community's contacts, so this one stops turning
+    /// to it when it's short of nodes. One the community is pulled from
+    /// stays in use. An older node refuses it.
+    pub async fn community_remove_contact(&self, id: String, endpoint: String) -> Result<()> {
+        let community = community_id(&id)?;
+        let endpoint = node_code(&endpoint)?;
+        self.client
+            .request(&ClientRequest::CommunityContactRemove {
                 community,
                 endpoint,
             })
@@ -2929,9 +2942,67 @@ mod tests {
             short_of_nodes: None,
         });
         assert!(sub.conditions == [CommunityConditionKind::NoNodeToAsk]);
+        assert!(sub.contacts.is_empty() && sub.short_of_nodes.is_none());
         let again = sub.check.expect("the check");
         assert!(again.after_pause && again.left_ms.is_none());
         assert_eq!(again.asked, 3);
+    }
+
+    /// The notice of part 5 comes as a condition like the others, after
+    /// those the node named, with what the node saw. A subscription without
+    /// it has neither. Her contacts come by their codes, in her order.
+    #[test]
+    fn contacts_and_the_notice_for_too_few_nodes_are_passed_on() {
+        use osp_client::osp_proto::{
+            community::CommunityId,
+            rpc::{CommunitySubscription, ShortOfNodes, SubscriptionCondition, SubscriptionState},
+        };
+        use CommunityConditionKind as Kind;
+
+        let node = |n: u8| SecretKey::from_bytes(&[n; 32]).public();
+        let contacts = vec![node(3), node(1), node(2)];
+        let sub = |conditions, short_of_nodes| {
+            CommunitySub::from(CommunitySubscription {
+                community: CommunityId::from_bytes([30; 32]),
+                state: SubscriptionState::Active,
+                since_ms: 1_000,
+                catch_up: None,
+                held_bytes: 0,
+                records_bytes: 0,
+                share_bytes: 0,
+                limit_mb: None,
+                files: 0,
+                problems: vec![],
+                conditions,
+                name: None,
+                recognized_member: false,
+                check: None,
+                contacts: contacts.clone(),
+                short_of_nodes,
+            })
+        };
+        let short = |nodes, tried| {
+            Some(ShortOfNodes {
+                nodes,
+                for_ms: 7_500_000,
+                tried,
+            })
+        };
+
+        let none = sub(vec![SubscriptionCondition::WantsRoom], short(0, 5));
+        assert!(none.conditions == [Kind::WantsRoom, Kind::NoNodeToPullFrom]);
+        let seen = none.short_of_nodes.expect("what the node saw");
+        assert_eq!((seen.nodes, seen.for_ms, seen.tried), (0, 7_500_000, 5));
+        let codes: Vec<String> = contacts.iter().map(|c| c.to_string()).collect();
+        assert_eq!(none.contacts, codes);
+
+        let one = sub(vec![], short(1, 0));
+        assert!(one.conditions == [Kind::OneNodeToPullFrom]);
+        let seen = one.short_of_nodes.expect("what the node saw");
+        assert_eq!((seen.nodes, seen.tried), (1, 0));
+
+        let enough = sub(vec![], None);
+        assert!(enough.conditions.is_empty() && enough.short_of_nodes.is_none());
     }
 }
 
@@ -2964,6 +3035,13 @@ pub enum CommunityConditionKind {
     EarlierLeavingUnsettled,
     MembershipRecordsNotBack,
     NoNodeToAsk,
+    /// Active, with no node to pull it from. `short_of_nodes` has what the
+    /// node saw, for this one and the next (ADR 0047, amended 2026-12-22,
+    /// part 5).
+    NoNodeToPullFrom,
+    /// Active and arriving, from 1 node: for her to know, and nothing she
+    /// has to act on.
+    OneNodeToPullFrom,
 }
 
 /// A community's code, read: whose it is, and the nodes it names.
@@ -3045,6 +3123,23 @@ pub struct CommunitySub {
     pub recognized_member: bool,
     /// While it's Checking. An older node leaves it out.
     pub check: Option<CommunityCheckState>,
+    /// The codes of the contacts she gave for it, in the order given: 8 at
+    /// most. An older node leaves them out.
+    pub contacts: Vec<String>,
+    /// Set with `NoNodeToPullFrom` or `OneNodeToPullFrom`.
+    pub short_of_nodes: Option<CommunityShortOfNodes>,
+}
+
+/// What a node with no node to pull a community from, or one, saw. How many
+/// nodes, never which.
+pub struct CommunityShortOfNodes {
+    /// Nodes it can pull the community from now: 0 or 1.
+    pub nodes: u32,
+    /// For how long it has had 1 or none, in milliseconds, as the node
+    /// counts it.
+    pub for_ms: i64,
+    /// Nodes it tried and can't pull from.
+    pub tried: u32,
 }
 
 /// The community budget (Doc 44, R3): counted figures, not disk use.
@@ -3091,9 +3186,20 @@ impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
                     C::MembershipRecordsNotBack => CommunityConditionKind::MembershipRecordsNotBack,
                     C::NoNodeToAsk => CommunityConditionKind::NoNodeToAsk,
                 })
+                // The node tells of these two in a field of their own.
+                .chain(s.short_of_nodes.map(|seen| match seen.nodes {
+                    0 => CommunityConditionKind::NoNodeToPullFrom,
+                    _ => CommunityConditionKind::OneNodeToPullFrom,
+                }))
                 .collect(),
             recognized_member: s.recognized_member,
             check: s.check.map(CommunityCheckState::from),
+            contacts: s.contacts.iter().map(EndpointId::to_string).collect(),
+            short_of_nodes: s.short_of_nodes.map(|seen| CommunityShortOfNodes {
+                nodes: seen.nodes,
+                for_ms: seen.for_ms,
+                tried: seen.tried,
+            }),
         }
     }
 }
@@ -3140,6 +3246,13 @@ impl From<osp_client::osp_proto::rpc::CommunityBudgetInfo> for CommunityBudgetSt
             under_floor: b.under_floor,
         }
     }
+}
+
+/// A node's code: its media endpoint.
+fn node_code(code: &str) -> Result<EndpointId> {
+    code.trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("that isn't a node's code"))
 }
 
 /// A community's ID, as the app holds it.

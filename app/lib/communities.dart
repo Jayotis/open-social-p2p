@@ -69,6 +69,20 @@ enum CommunityCondition {
   /// nobody it knows is left to ask. Only a contact she adds can bring it
   /// back.
   noNodeToAsk,
+
+  /// Its node has no node to pull the community from, so nothing of it
+  /// arrives. It goes on trying the ones it knows (ADR 0047, amended
+  /// 2026-12-22, part 5).
+  noNodeToPullFrom,
+
+  /// It arrives, from 1 node, and her node has found no other for 2 hours
+  /// or more. For her to know, and nothing she has to act on: her node goes
+  /// on looking, and in a community of two nodes there is no other.
+  oneNodeToPullFrom;
+
+  /// Nothing of the community arrives. The others are for her to know while
+  /// it does.
+  bool get notReceiving => this == noNodeToAsk || this == noNodeToPullFrom;
 }
 
 /// What a node asked for a community did, as her own node saw it (ADR 0047,
@@ -163,8 +177,22 @@ class CommunityCheck {
   final CheckEnd? ended;
 }
 
-/// Most nodes one check asks in its life.
+/// Most nodes one check asks in its life, and most contacts a node keeps for
+/// one community.
 const maxContacts = 8;
+
+/// What a node with no node to pull a community from, or one, saw. It says
+/// how many nodes, never which.
+@immutable
+class ShortOfNodes {
+  const ShortOfNodes({required this.lasted, this.tried = 0});
+
+  /// For how long it has had one or none, by the node's own clock.
+  final Duration lasted;
+
+  /// Nodes it tried and can't pull from.
+  final int tried;
+}
 
 /// A community's code, read: whose it is, and the nodes to ask for it.
 @immutable
@@ -196,6 +224,8 @@ class CommunitySubscription {
     this.conditions = const [],
     this.recognizedMember = false,
     this.check,
+    this.contacts = const [],
+    this.shortOfNodes,
   });
 
   final String id;
@@ -232,6 +262,16 @@ class CommunitySubscription {
   /// How its check goes, while it's Checking. An older node doesn't say.
   final CommunityCheck? check;
 
+  /// The contacts she gave for it, by their codes, in the order given: the
+  /// node turns to them when it has too few others. It keeps [maxContacts]
+  /// at most, each until she removes it or unsubscribes. An older node
+  /// doesn't say.
+  final List<String> contacts;
+
+  /// What her node saw, with [CommunityCondition.noNodeToPullFrom] and
+  /// [CommunityCondition.oneNodeToPullFrom].
+  final ShortOfNodes? shortOfNodes;
+
   /// It's a new subscription still being checked, so there's nothing to
   /// leave yet: it's cancelled, not unsubscribed from.
   bool get isNew =>
@@ -241,6 +281,13 @@ class CommunitySubscription {
 
   /// Nobody is left to ask for it.
   bool get noNodeToAsk => conditions.contains(CommunityCondition.noNodeToAsk);
+
+  /// Nothing of it arrives, for want of a node to pull it from.
+  bool get notReceiving => conditions.any((c) => c.notReceiving);
+
+  /// It arrives from 1 node.
+  bool get fromOneNode =>
+      conditions.contains(CommunityCondition.oneNodeToPullFrom);
 }
 
 /// Megabytes as the node counts a limit, in bytes.
@@ -305,8 +352,13 @@ abstract class CommunityNode {
   Future<void> resume(String id);
   Future<void> unsubscribe(String id);
 
-  /// A node to reach this community through, by its code.
+  /// A node to reach this community through, by its code. The node tries it,
+  /// and keeps it unless it has [maxContacts] already.
   Future<void> addContact(String id, String code);
+
+  /// Takes a node off the contacts kept for this community. One it's pulled
+  /// from stays in use.
+  Future<void> removeContact(String id, String code);
 
   /// Her cap on one community, in megabytes. Null: none.
   Future<void> setLimit(String id, int? megabytes);
@@ -596,6 +648,8 @@ class Communities extends ChangeNotifier {
       await _node.addContact(id, node);
     }
   });
+  Future<void> removeContact(String id, String node) =>
+      _change(() => _node.removeContact(id, node));
   Future<void> setLimit(String id, int? megabytes) =>
       _change(() => _node.setLimit(id, megabytes));
   Future<void> setBudget(int megabytes) =>
@@ -629,12 +683,13 @@ String stateWord(SubscriptionState state) => switch (state) {
 };
 
 /// The state of one subscription, with why it shows nothing yet, or how
-/// long its check still has: `Checking · About 7 minutes left`. Of one with
-/// nobody left to ask it doesn't say that the node is still trying.
+/// long its check still has: `Checking · About 7 minutes left`. Of one that
+/// isn't received it doesn't say that it's catching up: the notice says how
+/// it is.
 String stateLine(Communities c, CommunitySubscription s) => [
   stateWord(s.state),
   ?(s.isNew ? leftWords(c.timeLeft(s.id)) : null),
-  ?(s.noNodeToAsk ? null : catchUpWords(s.catchUp)),
+  ?(s.notReceiving ? null : catchUpWords(s.catchUp)),
 ].join(' · ');
 
 /// `About 7 minutes left`.
@@ -752,16 +807,36 @@ String conditionWords(CommunityCondition c, CommunitySubscription s) =>
       CommunityCondition.earlierLeavingUnsettled ||
       CommunityCondition.membershipRecordsNotBack =>
         "Your membership here isn't settled on this node yet",
-      // What her node saw, with how many it asked and not which.
-      CommunityCondition.noNodeToAsk => [
-        'Not receiving this community. Your node has no node to pull it from.',
-        ?switch (s.check?.asked ?? 0) {
-          0 => null,
-          1 => "The 1 it tried didn't answer, or isn't serving it.",
-          final n => "The $n it tried didn't answer, or aren't serving it.",
+      CommunityCondition.noNodeToAsk => _notReceivingWords(s.check?.asked),
+      CommunityCondition.noNodeToPullFrom => _notReceivingWords(
+        s.shortOfNodes?.tried,
+      ),
+      CommunityCondition.oneNodeToPullFrom => [
+        'Receiving this community from 1 node only.',
+        ?switch (s.shortOfNodes?.lasted) {
+          null => null,
+          final d => 'Your node has found no other for ${_lastedWords(d)}.',
         },
       ].join(' '),
     };
+
+/// What her node saw when it has no node to pull a community from: how many
+/// it [tried], and not which.
+String _notReceivingWords(int? tried) => [
+  'Not receiving this community. Your node has no node to pull it from.',
+  ?switch (tried ?? 0) {
+    0 => null,
+    1 => "The 1 it tried didn't answer, or isn't serving it.",
+    final n => "The $n it tried didn't answer, or aren't serving it.",
+  },
+].join(' ');
+
+/// `5 hours`, and from two days on `3 days`.
+String _lastedWords(Duration lasted) {
+  final hours = lasted.inHours;
+  if (hours < 2) return '1 hour';
+  return hours < 48 ? '$hours hours' : '${hours ~/ 24} days';
+}
 
 /// What she can do about it.
 String conditionRemedy(CommunityCondition c) => switch (c) {
@@ -777,6 +852,12 @@ String conditionRemedy(CommunityCondition c) => switch (c) {
   CommunityCondition.membershipRecordsNotBack => 'Nothing to do but wait.',
   CommunityCondition.noNodeToAsk =>
     'Add a contact: a node that carries this community.',
+  CommunityCondition.noNodeToPullFrom =>
+    'Add a contact: a node that carries this community. Your node also goes '
+        'on trying by itself.',
+  CommunityCondition.oneNodeToPullFrom =>
+    'Nothing you need to do: your node goes on looking. If you know another '
+        'node that carries this community, you can add it as a contact.',
 };
 
 /// The row under You → Home node: `Communities: 3.1 of 10 GB`.
@@ -811,6 +892,30 @@ const stillCheckingWords =
 const cancelledTooLateWords =
     'Too late to cancel: a node had just sent this community, so you\'re '
     'subscribed. To leave, use Unsubscribe.';
+
+/// What giving another contact does, said where she gives its code.
+String addContactWords(CommunitySubscription s) {
+  final tries = s.noNodeToAsk
+      ? 'asks it at once'
+      : s.state == SubscriptionState.paused
+      ? 'tries it once you resume'
+      : 'tries it soon';
+  final keeps = s.contacts.length < maxContacts
+      ? ', and keeps it to turn to again when it has too few others.'
+      : ". It has $maxContacts contacts for this community already, so it "
+            "doesn't keep another: to keep this one, remove one of those "
+            'first.';
+  return 'The code of a node that carries this community. Your node '
+      '$tries$keeps';
+}
+
+/// What removing a contact does, said before she confirms.
+const removeContactWords =
+    'Your node stops turning to this one when it has too few others. If the '
+    'community comes from it now, it stays in use.';
+
+/// Said with a contact's whole code: elsewhere she sees only its start.
+const contactCodeWords = 'To add it again you need its code:';
 
 /// What pausing does, said before she confirms.
 const pauseWords =

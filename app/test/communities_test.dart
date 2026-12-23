@@ -32,6 +32,8 @@ CommunitySubscription _sub({
   List<CommunityCondition> conditions = const [],
   bool member = false,
   CommunityCheck? check,
+  List<String> contacts = const [],
+  ShortOfNodes? shortOfNodes,
 }) => CommunitySubscription(
   id: id,
   name: name,
@@ -46,6 +48,30 @@ CommunitySubscription _sub({
   conditions: conditions,
   recognizedMember: member,
   check: check,
+  contacts: contacts,
+  shortOfNodes: shortOfNodes,
+);
+
+/// Gardeners on a node with no node to pull it from.
+CommunitySubscription _fromNone({
+  int tried = 3,
+  CatchUp? catchUp,
+  List<String> contacts = const [],
+}) => _sub(
+  catchUp: catchUp,
+  conditions: const [CommunityCondition.noNodeToPullFrom],
+  contacts: contacts,
+  shortOfNodes: ShortOfNodes(lasted: const Duration(hours: 1), tried: tried),
+);
+
+/// Gardeners on a node that pulls it from 1 node, and has for [lasted].
+CommunitySubscription _fromOne({
+  Duration lasted = const Duration(hours: 2, minutes: 5),
+  List<String> contacts = const [],
+}) => _sub(
+  conditions: const [CommunityCondition.oneNodeToPullFrom],
+  contacts: contacts,
+  shortOfNodes: ShortOfNodes(lasted: lasted),
 );
 
 CommunitySubscription _as(
@@ -53,6 +79,7 @@ CommunitySubscription _as(
   SubscriptionState? state,
   int? limitMb,
   bool noLimit = false,
+  List<String>? contacts,
 }) => CommunitySubscription(
   id: s.id,
   name: s.name,
@@ -67,6 +94,8 @@ CommunitySubscription _as(
   conditions: s.conditions,
   recognizedMember: s.recognizedMember,
   check: (state ?? s.state) == SubscriptionState.checking ? s.check : null,
+  contacts: contacts ?? s.contacts,
+  shortOfNodes: s.shortOfNodes,
 );
 
 /// Kim's node, with fixed answers: it keeps what she changes, as the node
@@ -280,7 +309,13 @@ class FakeNode implements CommunityNode {
     _set(
       id,
       (s) => !s.isNew
-          ? s
+          // It keeps 8, and one of those given again is kept once.
+          ? _as(
+              s,
+              contacts: s.contacts.contains(code) || s.contacts.length >= 8
+                  ? s.contacts
+                  : [...s.contacts, code],
+            )
           : _sub(
               id: id,
               state: SubscriptionState.checking,
@@ -294,6 +329,21 @@ class FakeNode implements CommunityNode {
                 ],
               ),
             ),
+    );
+  }
+
+  @override
+  Future<void> removeContact(String id, String code) async {
+    await _take('remove $id $code');
+    _set(
+      id,
+      (s) => _as(
+        s,
+        contacts: [
+          for (final c in s.contacts)
+            if (c != code) c,
+        ],
+      ),
     );
   }
 
@@ -1108,11 +1158,21 @@ void main() {
         CommunityCondition.noNodeToAsk:
             'Not receiving this community. Your node has no node to pull it '
             'from.',
+        CommunityCondition.noNodeToPullFrom:
+            'Not receiving this community. Your node has no node to pull it '
+            "from. The 5 it tried didn't answer, or aren't serving it.",
+        CommunityCondition.oneNodeToPullFrom:
+            'Receiving this community from 1 node only. Your node has found '
+            'no other for 2 hours.',
       };
       node.subs = [
         _sub(
           state: SubscriptionState.paused,
           conditions: CommunityCondition.values,
+          shortOfNodes: const ShortOfNodes(
+            lasted: Duration(hours: 2, minutes: 59),
+            tried: 5,
+          ),
         ),
       ];
       await communities.refresh();
@@ -1181,10 +1241,12 @@ void main() {
       expect(find.text('No answer (asked once)'), findsOne);
       expect(find.text('Not asked yet'), findsOne);
       expect(find.text('About 7 minutes left.'), findsOne);
-      // There's nothing to leave, pause or limit yet.
+      // There's nothing to leave, pause or limit yet, and the nodes asked
+      // aren't taken off one by one: the node refuses that.
       for (final word in ['Unsubscribe', 'Pause', 'Resume', 'Advanced']) {
         expect(find.text(word), findsNothing, reason: word);
       }
+      expect(find.byIcon(Icons.close), findsNothing);
       _expectHonestWords(tester);
 
       // The time left is the node's, counted down by the phone's own clock,
@@ -1337,6 +1399,305 @@ void main() {
       await tap(tester, 'Add');
       expect(node.sent, ['contact gardeners kims']);
     });
+
+    test('the words for no node to pull from, and for one', () {
+      String none(int tried) => conditionWords(
+        CommunityCondition.noNodeToPullFrom,
+        _fromNone(tried: tried),
+      );
+      const start =
+          'Not receiving this community. Your node has no node to pull it '
+          'from.';
+      expect(none(0), start);
+      expect(
+        none(1),
+        "$start The 1 it tried didn't answer, or isn't serving it.",
+      );
+      expect(
+        none(7),
+        "$start The 7 it tried didn't answer, or aren't serving it.",
+      );
+      String one(Duration lasted) => conditionWords(
+        CommunityCondition.oneNodeToPullFrom,
+        _fromOne(lasted: lasted),
+      );
+      const from1 = 'Receiving this community from 1 node only.';
+      const found = 'Your node has found no other for';
+      expect(one(const Duration(hours: 2)), '$from1 $found 2 hours.');
+      expect(one(const Duration(hours: 47)), '$from1 $found 47 hours.');
+      expect(one(const Duration(hours: 50)), '$from1 $found 2 days.');
+      expect(one(const Duration(days: 40)), '$from1 $found 40 days.');
+      // Of these only the first is a fault. The other is for her to know.
+      expect(CommunityCondition.noNodeToPullFrom.notReceiving, isTrue);
+      expect(CommunityCondition.oneNodeToPullFrom.notReceiving, isFalse);
+      expect(
+        conditionRemedy(CommunityCondition.oneNodeToPullFrom),
+        startsWith('Nothing you need to do'),
+      );
+    });
+
+    /// Whether [text] comes under a sign that something is wrong, and not
+    /// one that it's only for her to know.
+    bool warns(WidgetTester tester, String text) {
+      final row = find.ancestor(
+        of: find.text(text),
+        matching: find.byType(ListTile),
+      );
+      bool has(IconData icon) => find
+          .descendant(of: row, matching: find.byIcon(icon))
+          .evaluate()
+          .isNotEmpty;
+      expect(has(Icons.warning_amber), isNot(has(Icons.info_outline)));
+      return has(Icons.warning_amber);
+    }
+
+    double top(WidgetTester tester, String text) =>
+        tester.getTopLeft(find.text(text)).dy;
+
+    testWidgets('with no node to pull it from, it warns that nothing arrives, '
+        'and offers a contact right there', (tester) async {
+      final sub = _fromNone(
+        catchUp: CatchUp.synchronizing,
+        contacts: const ['alices'],
+      );
+      final words = conditionWords(CommunityCondition.noNodeToPullFrom, sub);
+      node.subs = [sub];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      expect(find.textContaining(words), findsOne);
+      // It doesn't say that it's catching up as well.
+      expect(find.textContaining('Catching up'), findsNothing);
+      await tap(tester, 'Gardeners');
+      expect(find.text('Active'), findsOne);
+      expect(warns(tester, words), isTrue);
+      expect(find.text('Catching up'), findsNothing);
+      // The way to help, then the contact that didn't, over all else.
+      expect(top(tester, words), lessThan(top(tester, 'Add a contact')));
+      expect(
+        top(tester, 'Add a contact'),
+        lessThan(top(tester, 'Node alices')),
+      );
+      expect(top(tester, 'Node alices'), lessThan(top(tester, 'Pause')));
+      _expectHonestWords(tester);
+      await tap(tester, 'Add a contact');
+      expect(find.textContaining('Your node tries it soon'), findsOne);
+      await tester.enterText(find.byType(TextField), 'kims');
+      await tester.pump();
+      await tap(tester, 'Add');
+      expect(node.sent, ['contact gardeners kims']);
+      expect(find.text('Node kims'), findsOne);
+    });
+
+    testWidgets('with one node to pull it from, it tells her so and asks '
+        'nothing of her', (tester) async {
+      final sub = _fromOne();
+      final words = conditionWords(CommunityCondition.oneNodeToPullFrom, sub);
+      node.subs = [sub];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      expect(find.textContaining(words), findsOne);
+      await tap(tester, 'Gardeners');
+      expect(warns(tester, words), isFalse);
+      expect(find.byIcon(Icons.warning_amber), findsNothing);
+      expect(find.textContaining('Nothing you need to do'), findsOne);
+      // Adding one is there to be found, after what she'd come for.
+      expect(
+        top(tester, 'Unsubscribe'),
+        lessThan(top(tester, 'Add a contact')),
+      );
+      _expectHonestWords(tester);
+    });
+
+    testWidgets('either notice goes from an open screen by itself, once the '
+        'node has 2 to pull from', (tester) async {
+      Future<void> read() async {
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pump();
+      }
+
+      Finder notice() => find.textContaining('eceiving this community');
+      // What a node with 2 or 3 says: nothing, while it goes on looking.
+      final enough = _sub(contacts: const ['alices', 'kims']);
+      node.subs = [
+        _fromOne(contacts: const ['alices', 'kims']),
+      ];
+      await show(tester, SubscriptionsScreen(communities: communities));
+      expect(notice(), findsOne);
+      node.subs = [enough];
+      await read();
+      expect(notice(), findsNothing);
+
+      // It comes back when they're one again, or none, and goes the same
+      // way from the community's page.
+      await tap(tester, 'Gardeners');
+      for (final short in [
+        _fromOne(contacts: const ['alices', 'kims']),
+        _fromNone(contacts: const ['alices', 'kims']),
+      ]) {
+        node.subs = [short];
+        await read();
+        expect(notice(), findsOne);
+        expect(find.text('Node alices'), findsOne);
+        node.subs = [enough];
+        await read();
+        expect(notice(), findsNothing);
+        expect(find.byIcon(Icons.warning_amber), findsNothing);
+        // Her contacts are back under Advanced.
+        expect(find.text('Add a contact'), findsNothing);
+      }
+      expect(node.sent, isEmpty);
+    });
+
+    testWidgets('lists the contacts she gave, and removes one only once she '
+        'has read what that does', (tester) async {
+      const alices = 'a11ce5a11ce5a11ce5a11ce5';
+      node.subs = [
+        _sub(contacts: const [alices, 'bobs']),
+      ];
+      await show(
+        tester,
+        SubscriptionScreen(communities: communities, id: 'gardeners'),
+      );
+      expect(find.text('Node a11ce5a11c'), findsNothing);
+      await tap(tester, 'Advanced');
+      // In the order she gave them.
+      expect(
+        top(tester, 'Node a11ce5a11c'),
+        lessThan(top(tester, 'Node bobs')),
+      );
+      expect(find.text('A contact you gave'), findsNWidgets(2));
+      _expectHonestWords(tester);
+
+      await tester.tap(find.byTooltip('Remove Node a11ce5a11c'));
+      await turn(tester);
+      expect(find.text('Remove Node a11ce5a11c?'), findsOne);
+      expect(find.text(removeContactWords), findsOne);
+      // The whole code, which nothing else shows her.
+      expect(find.text(alices), findsOne);
+      _expectHonestWords(tester);
+      await tap(tester, 'Cancel');
+      expect(node.sent, isEmpty);
+
+      await tester.tap(find.byTooltip('Remove Node a11ce5a11c'));
+      await turn(tester);
+      node.hold = Completer<void>();
+      await tap(tester, 'Remove');
+      // Not before the node says so.
+      expect(node.sent, ['remove gardeners $alices']);
+      expect(find.text('Waiting for your node…'), findsOne);
+      expect(find.text('Node a11ce5a11c'), findsOne);
+      node.hold!.complete();
+      node.hold = null;
+      await turn(tester);
+      expect(find.text('Node a11ce5a11c'), findsNothing);
+      expect(find.text('Node bobs'), findsOne);
+
+      // One the node refuses to take off stays, with why.
+      node.refuse = "that node isn't one of this community's contacts";
+      await tester.tap(find.byTooltip('Remove Node bobs'));
+      await turn(tester);
+      await tap(tester, 'Remove');
+      expect(find.textContaining('Not changed: '), findsOne);
+      expect(find.text('Node bobs'), findsOne);
+
+      // Nothing is sent, or kept to send, without the node.
+      node.refuse = null;
+      node.sent.clear();
+      await reaches(tester, false);
+      await tester.tap(find.byTooltip('Remove Node bobs'), warnIfMissed: false);
+      await turn(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(node.sent, isEmpty);
+    });
+
+    testWidgets('a contact given again is tried again, and a ninth is said '
+        'not to be kept', (tester) async {
+      final eight = [for (var n = 1; n <= 8; n++) 'node$n'];
+      node.subs = [_sub(contacts: eight.sublist(0, 7))];
+      await show(
+        tester,
+        SubscriptionScreen(communities: communities, id: 'gardeners'),
+      );
+      await tap(tester, 'Advanced');
+      Future<void> give(String code) async {
+        await tap(tester, 'Add a contact');
+        await tester.enterText(find.byType(TextField), code);
+        await tester.pump();
+        await tap(tester, 'Add');
+      }
+
+      // Its machine was off for a week, say, and is back.
+      await give('node3');
+      expect(node.sent, ['contact gardeners node3']);
+      expect(find.text('Node node3'), findsOne);
+
+      await tap(tester, 'Add a contact');
+      expect(find.textContaining('and keeps it'), findsOne);
+      expect(find.textContaining("doesn't keep another"), findsNothing);
+      await tap(tester, 'Cancel');
+      await give('node8');
+      expect(find.text('Node node8'), findsOne);
+
+      // She reads it before she gives the ninth.
+      await tap(tester, 'Add a contact');
+      expect(find.textContaining("doesn't keep another"), findsOne);
+      expect(find.textContaining('and keeps it'), findsNothing);
+      await tester.enterText(find.byType(TextField), 'node9');
+      await tester.pump();
+      await tap(tester, 'Add');
+      expect(node.sent.last, 'contact gardeners node9');
+      expect(find.text('Node node9'), findsNothing);
+      expect(find.text('A contact you gave'), findsNWidgets(8));
+    });
+
+    test('the words for giving a contact say when her node tries it', () {
+      const kept = 'and keeps it to turn to again when it has too few others.';
+      String says(CommunitySubscription s) => addContactWords(s);
+      expect(says(_sub()), endsWith('Your node tries it soon, $kept'));
+      expect(says(_fromOne()), endsWith('Your node tries it soon, $kept'));
+      expect(
+        says(_sub(state: SubscriptionState.paused)),
+        endsWith('Your node tries it once you resume, $kept'),
+      );
+      expect(
+        says(
+          _sub(
+            state: SubscriptionState.checking,
+            conditions: const [CommunityCondition.noNodeToAsk],
+          ),
+        ),
+        endsWith('Your node asks it at once, $kept'),
+      );
+    });
+
+    for (final text in [1.0, 1.6]) {
+      testWidgets('on a phone, no node to pull from is seen with what to do '
+          'about it, and removing a contact fits (text $text)', (tester) async {
+        final code = '1a2b3c4d' * 8;
+        node.subs = [
+          _fromNone(contacts: [code]),
+        ];
+        await communities.refresh();
+        await showOnPhone(
+          tester,
+          SubscriptionScreen(communities: communities, id: 'gardeners'),
+          text: text,
+        );
+        expect(inView(find.textContaining('Not receiving this')), isTrue);
+        // Right under it, so with large text it's a short way down.
+        expect(inView(find.text('Add a contact')), text == 1.0);
+        final remove = find.byTooltip('Remove Node 1a2b3c4d1a');
+        await tester.dragUntilVisible(
+          remove,
+          find.byType(ListView),
+          const Offset(0, -100),
+        );
+        await turn(tester);
+        await tester.tap(remove);
+        await turn(tester);
+        expect(find.text(code), findsOne);
+        expect(inView(find.widgetWithText(TextButton, 'Remove')), isTrue);
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     test('the words for what a node did, and for the time left', () {
       String did(ContactAnswer answer, [int asks = 1]) =>

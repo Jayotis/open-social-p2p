@@ -153,14 +153,19 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     }
   }
 
+  /// Asks her first. With [code], a node's whole code under what's said, to
+  /// copy.
   Future<bool> _confirm({
     required String title,
     required List<String> says,
     required String action,
+    String? code,
   }) async {
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        // With large text it doesn't all fit.
+        scrollable: true,
         title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -171,6 +176,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                 padding: EdgeInsets.only(top: i == 0 ? 0 : Space.m),
                 child: Text(line),
               ),
+            if (code != null) SelectableText(code),
           ],
         ),
         actions: [
@@ -221,17 +227,25 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
 
   Future<void> _addContact(CommunitySubscription s) async {
     final c = widget.communities;
+    // One she gave before may be given again: her node then tries it anew.
     final nodes = await askForContact(
       context,
       c,
       s.id,
-      says: s.noNodeToAsk
-          ? 'The code of a node that carries this community. Your node asks '
-                'it at once.'
-          : 'The code of a node that carries this community. Your node asks '
-                'it for the community when nobody else answers.',
+      says: addContactWords(s),
     );
     if (nodes != null) await _change(() => c.addContacts(s.id, nodes));
+  }
+
+  Future<void> _removeContact(CommunitySubscription s, String node) async {
+    if (await _confirm(
+      title: 'Remove ${nodeName(node)}?',
+      says: const [removeContactWords, contactCodeWords],
+      code: node,
+      action: 'Remove',
+    )) {
+      await _change(() => widget.communities.removeContact(s.id, node));
+    }
   }
 
   Future<void> _limit(CommunitySubscription s) async {
@@ -322,9 +336,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     if (s.isNew) return _beingChecked(c, s);
     final theme = Theme.of(context);
     final can = c.reachable && !_waiting;
-    // With nobody left to ask, it isn't "still trying": the notice says so.
-    final catchUp = s.noNodeToAsk ? null : catchUpWords(s.catchUp);
-    final upFront = s.noNodeToAsk || s.catchUp == CatchUp.unavailable;
+    // With no node to pull it from, the notice says how it is.
+    final catchUp = s.notReceiving ? null : catchUpWords(s.catchUp);
+    // With one node, or none that answers, her contacts aren't left to be
+    // looked for under Advanced.
+    final upFront =
+        s.notReceiving || s.fromOneNode || s.catchUp == CatchUp.unavailable;
     final served = c.servedCheck(s.id);
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: Space.s),
@@ -351,14 +368,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             ],
           ),
         ),
-        for (final condition in s.conditions)
-          ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: Text(conditionWords(condition, s)),
-            subtitle: Text(conditionRemedy(condition)),
-          ),
+        for (final condition in s.conditions) _notice(context, condition, s),
         // Right under the notice that asks for it.
-        if (s.noNodeToAsk) _contactTile(s, can),
+        if (s.notReceiving) ..._contacts(s, can),
         const Divider(),
         if (s.state == SubscriptionState.paused)
           ListTile(
@@ -387,7 +399,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           enabled: can,
           onTap: _unsubscribe,
         ),
-        if (upFront && !s.noNodeToAsk) _contactTile(s, can),
+        if (upFront && !s.notReceiving) ..._contacts(s, can),
         if (served != null)
           Padding(
             padding: const EdgeInsets.all(Space.m),
@@ -411,22 +423,50 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
               enabled: can,
               onTap: () => _limit(s),
             ),
-            if (!upFront) _contactTile(s, can),
+            if (!upFront) ..._contacts(s, can),
           ],
         ),
       ],
     );
   }
 
-  Widget _contactTile(CommunitySubscription s, bool can) => ListTile(
-    leading: const Icon(Icons.add_link),
-    title: const Text('Add a contact'),
-    subtitle: const Text(
-      'A node to reach this community through, by its code.',
-    ),
-    enabled: can,
-    onTap: () => _addContact(s),
+  /// One thing she should know, with what she can do about it. That nothing
+  /// arrives stands out from what's only for her to know.
+  Widget _notice(
+    BuildContext context,
+    CommunityCondition condition,
+    CommunitySubscription s,
+  ) => ListTile(
+    leading: condition.notReceiving
+        ? Icon(Icons.warning_amber, color: Theme.of(context).colorScheme.error)
+        : const Icon(Icons.info_outline),
+    title: Text(conditionWords(condition, s)),
+    subtitle: Text(conditionRemedy(condition)),
   );
+
+  /// *Add a contact*, and under it those she gave, each hers to remove.
+  List<Widget> _contacts(CommunitySubscription s, bool can) => [
+    ListTile(
+      leading: const Icon(Icons.add_link),
+      title: const Text('Add a contact'),
+      subtitle: const Text(
+        'A node to reach this community through, by its code.',
+      ),
+      enabled: can,
+      onTap: () => _addContact(s),
+    ),
+    for (final node in s.contacts)
+      ListTile(
+        leading: const Icon(Icons.dns_outlined),
+        title: Text(nodeName(node)),
+        subtitle: const Text('A contact you gave'),
+        trailing: IconButton(
+          icon: const Icon(Icons.close),
+          tooltip: 'Remove ${nodeName(node)}',
+          onPressed: can ? () => _removeContact(s, node) : null,
+        ),
+      ),
+  ];
 }
 
 /// The line over a state that isn't current.
