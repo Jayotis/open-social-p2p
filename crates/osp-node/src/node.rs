@@ -431,6 +431,9 @@ pub(crate) struct Core {
     pub sync_now: Notify,
     /// Number of prefetch jobs still downloading, so `Sync` can wait for them.
     pub prefetch_jobs: watch::Sender<usize>,
+    /// How many times the background sync has run since the node started
+    /// (`sync::run_loop`).
+    pub sync_rounds: watch::Sender<u64>,
     /// Prefetches put off, for `sync::later_loop`.
     pub prefetch_later: mpsc::Sender<sync::Later>,
     /// Posts held back from the feed while their media is on its way.
@@ -957,6 +960,7 @@ impl Node {
             sync_lock: tokio::sync::Mutex::new(()),
             sync_now: Notify::new(),
             prefetch_jobs: watch::Sender::new(0),
+            sync_rounds: watch::Sender::new(0),
             prefetch_later,
             holds: Mutex::new(HashMap::new()),
             pairings,
@@ -1253,6 +1257,26 @@ impl Node {
 
     pub fn viewing_endpoints_made(&self) -> usize {
         self.core.viewing.made()
+    }
+
+    /// Waits until the background sync has run `rounds` times since this
+    /// node started. It runs once at the start, and once more each time
+    /// it's woken, as a new follow wakes it. For tests, which then know
+    /// that none is still to come.
+    #[cfg(feature = "sim")]
+    pub async fn background_synced(&self, rounds: u64) {
+        let mut seen = self.core.sync_rounds.subscribe();
+        let _ = seen.wait_for(|n| *n >= rounds).await;
+    }
+
+    /// Waits until every connection this node's endpoints have now, made
+    /// or taken, has closed, as when the nodes at their other ends stop. A
+    /// connection closed from its other end sends nothing more. For tests.
+    #[cfg(feature = "sim")]
+    pub async fn connections_closed(&self) {
+        for conn in self.core.tracker.live() {
+            conn.closed().await;
+        }
     }
 
     /// How many throwaway keys this node has made since it started, to ask

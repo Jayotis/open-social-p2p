@@ -102,6 +102,7 @@ pub(crate) async fn run_loop(core: Arc<Core>) {
         if let Err(e) = core.sync_all(false).await {
             warn!("sync failed: {e:#}");
         }
+        core.sync_rounds.send_modify(|n| *n += 1);
         tokio::select! {
             _ = tokio::time::sleep(interval) => {}
             _ = core.sync_now.notified() => {}
