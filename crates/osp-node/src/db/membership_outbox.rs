@@ -1280,15 +1280,20 @@ mod tests {
         assert_eq!(note(&kims, &kim, 6), [earned.clone()]);
         assert_eq!(note(&kims, &kim, 7), [earned.clone()]);
         kims.forget_activity(&earned).unwrap();
-        // Lapsed on day 33, and a member again from day 36.
+        // Lapsed on day 33. Jimmy and Lee, Readers by then, vouch for her
+        // on day 35, and she's a member again.
         assert!(note(&kims, &kim, 34).is_empty());
         let status = |t| kims.owner_view(&c, &kim.public(), t).unwrap().status;
         assert!(matches!(status(day(34)), MembershipStatus::Lapsed { .. }));
-        for v in [
-            voucher(&alice, c, &kim, &[], 35),
-            voucher(&bob, c, &kim, &[], 36),
-        ] {
-            receive(&kims, &v).unwrap();
+        for reader in [&key(4), &key(5)] {
+            let theirs = [
+                voucher(&alice, c, reader, &[], 20),
+                voucher(&bob, c, reader, &[], 21),
+            ];
+            let hers = voucher(reader, c, &kim, &[&theirs[0], &theirs[1]], 35);
+            for v in theirs.iter().chain([&hers]) {
+                receive(&kims, v).unwrap();
+            }
         }
         walk_all(&kims, &c);
         assert_eq!(status(day(37)), MembershipStatus::Member);

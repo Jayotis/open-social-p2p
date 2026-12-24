@@ -245,9 +245,14 @@ fn a_second_contact_is_asked_and_a_cancel_never_unsubscribes() {
     let said = bob.says(&["community", "check", &birds]);
     assert!(said.contains("the check was cancelled"), "{said}");
 
-    // Leaving is the other command, and it does.
+    // Leaving is the other command, and it does. He's a member, so it's
+    // public, and he's told of it until 3 others hold it: Kim's node alone
+    // is on.
     bob.says(&["community", "unsubscribe", &gardeners]);
     let list = bob.says(&["community", "list"]);
-    assert!(!list.contains(&gardeners), "{list}");
+    let lines: Vec<&str> = list.lines().collect();
+    let left =
+        format!("{gardeners}  Gardeners  left: your leaving hasn't reached other members yet");
+    assert_eq!(lines, ["No subscriptions.", left.as_str()]);
     drop(server);
 }
