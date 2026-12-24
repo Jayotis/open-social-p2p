@@ -159,6 +159,30 @@ pub struct Anchors {
     pub day_spent: u64,
 }
 
+/// What became of the kept places of full lists of peers (ADR 0047,
+/// amended 2026-12-21, part 1; `db::community_places`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptPlaces {
+    /// Peers that moved from an open place to a kept one.
+    pub kept: u64,
+    /// Kept places given up: by a peer that wasn't carrying the community,
+    /// and by one that hadn't answered for 3 days.
+    pub not_carrying: u64,
+    pub silent: u64,
+    /// The day's first change, drawn at random.
+    pub drawn: u64,
+    /// The day's second: a peer that sent nothing new in 7 days while
+    /// others did, one that leaves transfers unfinished, the slow one of
+    /// two drawn, and the first of two drawn.
+    pub nothing_new: u64,
+    pub unfinished: u64,
+    pub slow: u64,
+    pub drawn_of_two: u64,
+    /// Rounds in which leads were due a try and none was tried, no open
+    /// place being free.
+    pub leads_held: u64,
+}
+
 /// One place of a round: the pulls that went to it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
@@ -1176,6 +1200,8 @@ pub struct CommunityDiag {
     pub not_carrying: NotCarrying,
     #[serde(default)]
     pub anchors: Anchors,
+    #[serde(default)]
+    pub kept_places: KeptPlaces,
 }
 
 /// Why one try of a potential peer failed.
@@ -1282,6 +1308,8 @@ pub(crate) struct Diag {
     not_carrying: [AtomicU64; 7],
     /// `Anchors`' counts, in its order.
     anchors: [AtomicU64; 6],
+    /// `KeptPlaces`' counts, in its order.
+    kept_places: [AtomicU64; 9],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1675,6 +1703,30 @@ impl Diag {
     /// A peer that wasn't carrying the community served its founding record.
     pub(crate) fn returned(&self) {
         bump(&self.not_carrying[3]);
+    }
+
+    /// What a round's look at a community's places made of them.
+    pub(crate) fn places(&self, settled: &crate::db::community_places::Settled) {
+        use crate::db::community_places::Change;
+        self.kept_places[0].fetch_add(settled.kept.len() as u64, Relaxed);
+        for (_, why) in &settled.gave_up {
+            bump(
+                &self.kept_places[match why {
+                    Change::NotCarrying => 1,
+                    Change::Silent => 2,
+                    Change::Drawn => 3,
+                    Change::NothingNew => 4,
+                    Change::Unfinished => 5,
+                    Change::Slow => 6,
+                    Change::DrawnOfTwo => 7,
+                }],
+            );
+        }
+    }
+
+    /// Leads were due a try and none was tried: no open place was free.
+    pub(crate) fn leads_held(&self) {
+        bump(&self.kept_places[8]);
     }
 
     /// What a round made of a community's leads.
@@ -2694,6 +2746,20 @@ impl Diag {
                     day_spent: n[5],
                 }
             },
+            kept_places: {
+                let n = load(&self.kept_places);
+                KeptPlaces {
+                    kept: n[0],
+                    not_carrying: n[1],
+                    silent: n[2],
+                    drawn: n[3],
+                    nothing_new: n[4],
+                    unfinished: n[5],
+                    slow: n[6],
+                    drawn_of_two: n[7],
+                    leads_held: n[8],
+                }
+            },
         }
     }
 }
@@ -2791,6 +2857,9 @@ tally!(Announcements { queued, queued_author, queue_full, files_announced, messa
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
 tally!(NotCarrying { signs, rechecks, counted, returned, left, leads, forward } max {});
 tally!(Anchors { short_rounds, turns, turns_empty, contacts, partners, day_spent } max {});
+tally!(KeptPlaces {
+    kept, not_carrying, silent, drawn, nothing_new, unfinished, slow, drawn_of_two, leads_held
+} max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
@@ -2949,7 +3018,8 @@ tally_of!(CommunityDiag {
     announcements,
     route,
     not_carrying,
-    anchors
+    anchors,
+    kept_places
 });
 
 impl CommunityDiag {

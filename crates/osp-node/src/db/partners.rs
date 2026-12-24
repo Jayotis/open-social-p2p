@@ -114,7 +114,13 @@ impl Db {
             }
         };
         match way {
-            Way::ServedMe => me += bytes as f64,
+            Way::ServedMe => {
+                me += bytes as f64;
+                // Something asked for, lacked and checked: what a place on
+                // a community's list of peers asks of whoever holds it. It
+                // reads nothing of this record, and adds nothing to it.
+                super::community_places::useful(&tx, &swarm, &id, &endpoint.to_string(), now)?;
+            }
             Way::ServedIt => it += bytes as f64,
         }
         tx.execute(
@@ -168,6 +174,8 @@ impl Db {
             "DELETE FROM partner_days WHERE swarm = ?1 AND node = ?2",
             params![swarm, id],
         )?;
+        // Nor does it hold a kept place on the community's list of peers.
+        super::community_places::bad_data(&tx, &swarm, &id, &endpoint.to_string(), now)?;
         tx.commit()?;
         Ok(())
     }

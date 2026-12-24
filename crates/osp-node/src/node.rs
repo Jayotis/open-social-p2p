@@ -275,6 +275,15 @@ pub struct SimSettings {
     /// §5.6, part 7): the circle's newcomers and Sam, who post. It gives
     /// them no standing, as being named there does. Empty, as built.
     pub fixture_posters: Vec<iroh::PublicKey>,
+    /// A full list of community peers keeps places (ADR 0047, amended
+    /// 2026-12-21, part 1; `db::community_places`): at most 48 of its 64
+    /// are held by peers that proved themselves and the rest are open for
+    /// a day each, referrals name up to 4 peers from open places, and an
+    /// introduction that finds the places for leads full takes the newest
+    /// waiting referral's. Off, a full list lets go of whoever served
+    /// longest ago, as before that amendment: the comparison's variants A
+    /// and C.
+    pub kept_places: bool,
     /// Answer `ids`, `get` and `have` with the owner's own records only,
     /// and nothing else of a community (§5.6, part 7: Sam, who serves only
     /// her own posts).
@@ -359,6 +368,7 @@ impl Default for SimSettings {
             ignore_sponsoring_limits: false,
             send_unasked: false,
             fixture_posters: Vec::new(),
+            kept_places: true,
             serve_own_only: false,
             #[cfg(feature = "sim")]
             serve_only_to: None,
@@ -785,6 +795,7 @@ impl Node {
         let db = Arc::new(Db::open(&home.db())?);
         db.standing_log().set(sim.record_standing_events);
         db.set_fixture_posters(sim.fixture_posters.clone());
+        db.set_kept_places(sim.kept_places);
         // Posts held back from the feed waited for prefetches the last run
         // planned, which are forgotten now: show them.
         db.show_all_held()?;

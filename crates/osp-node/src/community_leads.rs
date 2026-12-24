@@ -63,6 +63,24 @@ impl Core {
         Ok(())
     }
 
+    /// One round's look at `community`'s places, before its peers are
+    /// pulled: on a full list, who moves to a kept place and which kept
+    /// places change hands (ADR 0047, amended 2026-12-21, part 1;
+    /// `db::community_places`).
+    pub(crate) fn places_round(&self, community: &CommunityId) -> Result<()> {
+        let mut pick = |under: usize| (crate::sync::random_fraction() * under as f64) as usize;
+        let settled = self.db.places_round(community, now_ms(), &mut pick)?;
+        self.community_diag.places(&settled);
+        for (peer, why) in &settled.gave_up {
+            debug!(
+                "community {}: {} gave up a kept place ({why:?})",
+                community.fmt_short(),
+                &peer[..peer.len().min(10)]
+            );
+        }
+        Ok(())
+    }
+
     /// The owner takes `endpoint` off `community`'s contacts (part 4). A
     /// node the community is pulled from stays on that list.
     pub(crate) fn remove_community_contact(

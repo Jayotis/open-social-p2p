@@ -542,6 +542,12 @@ impl ContentStore {
         tally.failure = Some(DownloadFailure::NoRoom);
         let _room = self.reserve(class, declared).await?;
         tally.failure = None;
+        if route.pool.is_none()
+            && class == BlobClass::Community
+            && let Some(founding) = hold.post
+        {
+            tally.community = Some(osp_proto::CommunityId::from_bytes(*founding.as_bytes()));
+        }
         // Keeps the collector off the partial blob until it has its tag.
         let _downloading = self.store.tags().temp_tag(h).await?;
         debug!(%hash, ?sources, "downloading");
@@ -1164,6 +1170,40 @@ impl ContentStore {
                 first_byte: attempt.first_byte,
             },
         );
+        // A community's file: what the attempt showed of the peer, for the
+        // place it holds on the community's list (ADR 0047, amended
+        // 2026-12-21, part 1). A busy answer, and an attempt that says
+        // nothing about the node, are no measurement.
+        if let Some(community) = &tally.community {
+            use crate::db::community_places::Measure;
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            let mut measured = Vec::new();
+            if matches!(
+                attempt.outcome,
+                Outcome::Completed | Outcome::Failed | Outcome::HandedOn
+            ) {
+                measured.push(Measure::Begun);
+                measured.extend(attempt.first_byte.map(|d| Measure::FirstByte(ms(d))));
+            }
+            if attempt.outcome == Outcome::Completed {
+                measured.push(Measure::Done {
+                    bytes: attempt.bytes,
+                    ms: ms(attempt.took),
+                });
+            }
+            let source = attempt.source;
+            for peer in [
+                Some(source.endpoint),
+                (source.node != source.endpoint).then_some(source.node),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Err(e) = self.db.note_quality(community, &peer, &measured, now_ms()) {
+                    debug!("noting a peer's quality: {e:#}");
+                }
+            }
+        }
         // Bad data ends a partner, whatever the fetch was for (ADR 0023).
         if attempt.outcome == Outcome::BadData {
             let source = attempt.source;
@@ -2019,6 +2059,10 @@ struct Tally {
     partial: Vec<EndpointId>,
     /// Why the download failed, set where it does.
     failure: Option<DownloadFailure>,
+    /// The community whose file it is, if the node fetches it by itself:
+    /// each attempt is then a measurement of the peer asked
+    /// (`db::community_places`).
+    community: Option<osp_proto::CommunityId>,
 }
 
 /// A download's attempts, one an endpoint asked, by how each ended

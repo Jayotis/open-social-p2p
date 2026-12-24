@@ -425,6 +425,8 @@ pub(super) fn back_from_pause(tx: &rusqlite::Transaction, community: &str, now: 
     )?;
     // Nor do they count toward being short of leads (part 4).
     super::community_leads::back_from_pause(tx, community, away, now)?;
+    // Nor against the places its peers hold (`community_places`).
+    super::community_places::back_from_pause(tx, community, away, now)?;
     Ok(())
 }
 
@@ -439,6 +441,7 @@ pub(super) fn forget_peers(tx: &rusqlite::Transaction, community: &str) -> Resul
         "community_contacts",
         "community_leads",
         "community_anchors",
+        "community_places",
         "community_excluded",
         "community_referred",
         "community_referral_asks",

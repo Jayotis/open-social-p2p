@@ -37,6 +37,7 @@ pub(crate) mod community_holds;
 pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
 pub(crate) mod community_peers;
+pub(crate) mod community_places;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
 pub(crate) mod community_vouching;
@@ -2034,6 +2035,31 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, peer)
     );
     ALTER TABLE community_peers ADD COLUMN joined_ms INTEGER;",
+    // Kept places and open places (ADR 0047, amended 2026-12-21, part 1;
+    // `db::community_places`). On a reachable peer: `place` is 'kept' or,
+    // for an open place, NULL; `placed_ms` is since when it has had it;
+    // `pulls` and `answers` are the pulls tried of it since then and those
+    // it answered to the end, the latest at `answered_ms`, and `missed`
+    // those it left unanswered in a row since; `useful_ms` is
+    // when it last sent something asked for, lacked and checked; `quality`
+    // is what was measured of it, as JSON, with no address, relay or
+    // region. A row from before holds nothing in any of them: no pull
+    // counted, and an open place since it came to serve. `community_places`
+    // is the UTC day a community's kept places
+    // last changed hands in, and how many of the day's 2 did.
+    "ALTER TABLE community_peers ADD COLUMN place TEXT CHECK (place IN ('kept'));
+    ALTER TABLE community_peers ADD COLUMN placed_ms INTEGER;
+    ALTER TABLE community_peers ADD COLUMN pulls INTEGER;
+    ALTER TABLE community_peers ADD COLUMN answers INTEGER;
+    ALTER TABLE community_peers ADD COLUMN missed INTEGER;
+    ALTER TABLE community_peers ADD COLUMN answered_ms INTEGER;
+    ALTER TABLE community_peers ADD COLUMN useful_ms INTEGER;
+    ALTER TABLE community_peers ADD COLUMN quality TEXT;
+    CREATE TABLE community_places (
+        community TEXT PRIMARY KEY,
+        day INTEGER NOT NULL,
+        changes INTEGER NOT NULL
+    );",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2485,6 +2511,8 @@ pub struct Db {
     events: crate::standing_events::EventLog,
     /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
     fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
+    /// `SimSettings::kept_places`: on, but where a test turns it off.
+    kept_places: std::sync::atomic::AtomicBool,
     /// What each statement cost, while a test or `osp-sim` has it counted.
     #[cfg(feature = "sim")]
     statements: statements::Statements,
@@ -2559,6 +2587,7 @@ impl Db {
             conn: Mutex::new(conn),
             events: Default::default(),
             fixture_posters: Default::default(),
+            kept_places: true.into(),
             #[cfg(feature = "sim")]
             statements: Default::default(),
         })
@@ -9726,7 +9755,7 @@ pub(crate) mod tests {
                      DROP TABLE community_busy_wait_ends;
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
                      DROP TABLE community_contacts; DROP TABLE community_leads;
-                     DROP TABLE community_anchors;
+                     DROP TABLE community_anchors; DROP TABLE community_places;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
