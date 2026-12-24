@@ -1716,7 +1716,8 @@ pub enum ActivityWhat {
         /// A moderator has recognized them since: nothing's left to do.
         recognized: bool,
     },
-    /// The owner became a recognized member. Said once; renewing is silent.
+    /// The owner became a recognized member. Said once, and only while they
+    /// are one; renewing is silent.
     MembershipEarned {
         community: crate::community::CommunityId,
         #[serde(default)]

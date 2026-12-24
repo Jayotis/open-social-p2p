@@ -1285,6 +1285,9 @@ mod tests {
         assert!(note(&kims, &kim, 34).is_empty());
         let status = |t| kims.owner_view(&c, &kim.public(), t).unwrap().status;
         assert!(matches!(status(day(34)), MembershipStatus::Lapsed { .. }));
+        // What she was told isn't said while it isn't so.
+        let member = || kims.owner_is_member(&c, &kim.public()).unwrap();
+        assert!(!member());
         for reader in [&key(4), &key(5)] {
             let theirs = [
                 voucher(&alice, c, reader, &[], 20),
@@ -1298,6 +1301,7 @@ mod tests {
         walk_all(&kims, &c);
         assert_eq!(status(day(37)), MembershipStatus::Member);
         assert!(note(&kims, &kim, 37).is_empty());
+        assert!(member());
     }
 
     /// A reactivation is due only once the subscription is active, caught

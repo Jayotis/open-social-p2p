@@ -9,7 +9,7 @@ use anyhow::Result;
 use iroh::PublicKey;
 use osp_proto::{
     community::CommunityId,
-    standing::{DAY_MS, Level},
+    standing::{DAY_MS, Level, Status},
     writer,
 };
 use rusqlite::params;
@@ -57,6 +57,18 @@ impl Db {
             self.note_activity(&key, false, false, now)?;
         }
         Ok(())
+    }
+
+    /// Whether `owner` is a member of `community`, by their standing as last
+    /// brought up to date. That they became one is said only while it's so:
+    /// not once it has lapsed, nor after they left.
+    pub(crate) fn owner_is_member(
+        &self,
+        community: &CommunityId,
+        owner: &PublicKey,
+    ) -> Result<bool> {
+        let standing = community_standing::read(&self.conn(), community, owner)?;
+        Ok(matches!(standing.status, Status::Member { .. }))
     }
 
     /// `subject` was suggested as a Writer in `community`, by a nomination
