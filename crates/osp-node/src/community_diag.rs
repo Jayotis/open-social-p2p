@@ -1223,6 +1223,7 @@ pub struct CommunityDiag {
     pub anchors: Anchors,
     #[serde(default)]
     pub kept_places: KeptPlaces,
+    #[serde(default)]
     pub overlooked: Overlooked,
 }
 

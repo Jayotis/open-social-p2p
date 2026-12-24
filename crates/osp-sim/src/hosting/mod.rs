@@ -10,6 +10,9 @@
 //!   run as is, with a troll, and with the author's outage.
 //! - `founders`: parts 3, 5 and 7: the founders away, subscribers telling
 //!   lies, and leaving and coming back.
+//! - `places`: the comparison of ADR 0047's amendment of 2026-12-21, kept
+//!   places and an overlooked node, in part 8's world as is with late
+//!   joiners, slower lines and notes.
 //!
 //! Each run writes its headline numbers to `key.json`; `compare` sets the
 //! runs under a directory side by side.
@@ -25,6 +28,7 @@ pub mod founders;
 pub mod graph;
 pub mod growth;
 pub mod late;
+pub mod places;
 pub mod selection;
 
 use std::{
@@ -160,6 +164,32 @@ impl Peer {
     ) -> Result<Self> {
         let (home, config) = Self::new_home(root, name, quota_mb, 0);
         Node::init_with_words(&home, &config, words)?;
+        Self::spawned(home, net, link, name, settings).await
+    }
+
+    /// The same as `start_with`, on a line of its own that needn't be an
+    /// ordinary one, and for the identity `words` stand for if any are
+    /// given (the comparison of ADR 0047's amendment of 2026-12-21, whose
+    /// world has 50 slower lines and 50 nodes that post a note).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_placed(
+        root: &Path,
+        net: &SimNet,
+        line: Link,
+        name: &str,
+        quota_mb: u64,
+        upload_mbps: u64,
+        words: Option<&str>,
+        settings: SimSettings,
+    ) -> Result<Self> {
+        let link = net.link(line);
+        let (home, config) = Self::new_home(root, name, quota_mb, upload_mbps);
+        match words {
+            Some(words) => Node::init_with_words(&home, &config, words)?,
+            None => {
+                Node::init(&home, &config)?;
+            }
+        };
         Self::spawned(home, net, link, name, settings).await
     }
 

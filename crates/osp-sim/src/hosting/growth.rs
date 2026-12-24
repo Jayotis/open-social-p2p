@@ -67,6 +67,7 @@ use super::fails::{self, Case, Seen};
 use super::founders;
 use super::graph::{self, Graph};
 use super::late::{self, Follow, Late};
+use super::places;
 use super::selection::{IntroDay, Introducer, Intros, Saturated, ServedSeen};
 use super::{
     Bits, DAY_MS, HOUR_MS, Key, NETWORK_WAIT, Peer, ROUND_MS, clock_to, cpu_secs, dir_bytes,
@@ -171,6 +172,10 @@ pub struct Settings {
     /// only author, needs nothing from anyone: alone, no subscriber can
     /// become a member. Part 8's members are its authors and Tom.
     pub founding_members: usize,
+    /// The comparison of ADR 0047's amendment of 2026-12-21 (`places`):
+    /// its variant, and the late joiners, slower lines and notes it adds
+    /// to part 8's world as is. Only with `fails` as is.
+    pub places: Option<places::Plan>,
 }
 
 /// The founding members of a world that measures membership: ADR 0050's
@@ -415,8 +420,12 @@ impl Settings {
         if self.trial_hours.is_some() {
             return self.subscribers;
         }
-        let late = match self.founders {
-            Some(_) if hour >= founders::LATE_HOUR => self.subscribers - self.early(),
+        let late = match (self.founders, self.places) {
+            (Some(_), _) if hour >= founders::LATE_HOUR => self.subscribers - self.early(),
+            // The comparison's late joiners, spread over their day's hours.
+            (None, Some(plan)) if hour >= plan.late_day * 24 => {
+                plan.late * (hour - plan.late_day * 24 + 1).min(24) as usize / 24
+            }
             _ => 0,
         };
         let (d, hh) = (hour / 24, hour % 24);
@@ -430,9 +439,10 @@ impl Settings {
     /// Subscribers who join from the start: in part 3's world, all but
     /// day 5's.
     fn early(&self) -> usize {
-        match self.founders {
-            Some(_) => self.subscribers.saturating_sub(founders::LATE),
-            None => self.subscribers,
+        match (self.founders, self.places) {
+            (Some(_), _) => self.subscribers.saturating_sub(founders::LATE),
+            (None, Some(plan)) => self.subscribers.saturating_sub(plan.late),
+            (None, None) => self.subscribers,
         }
     }
 }
@@ -1090,6 +1100,10 @@ pub struct Saved {
     /// Part 3's world's case and what it saw (`founders`).
     #[serde(default)]
     pub founders: Option<founders::Seen>,
+    /// The comparison of 2026-12-21: its variant, its settings and what
+    /// it saw (`places`).
+    #[serde(default)]
+    pub places: Option<places::Seen>,
 }
 
 /// Stage 5 as the nodes had it (ADR 0048), read from their tables, which
@@ -1188,6 +1202,10 @@ pub async fn run(s: &Settings) -> Result<String> {
         s.fails.is_none() || s.founders.is_none(),
         "part 8's world and part 3's are apart"
     );
+    anyhow::ensure!(
+        s.places.is_none() || (s.fails == Some(Case::AsIs) && s.trial_hours.is_none()),
+        "the comparison of 2026-12-21 runs in part 8's world as is"
+    );
     let started = Instant::now();
     osp_proto::clock::reset();
     if let Some(ms) = s.clock_start {
@@ -1202,6 +1220,16 @@ pub async fn run(s: &Settings) -> Result<String> {
         record_passed: s.trace,
         own_community_rounds: false,
         ..s.waits.apply(SimSettings::default())
+    };
+    // The comparison's side of the run: every node's settings are its
+    // variant's from here on, the sampling nodes' among them.
+    let mut compared = match s.places {
+        Some(plan) => Some(places::World::new(plan, s.seed, s.subscribers, &s.dir)?),
+        None => None,
+    };
+    let settings = match &compared {
+        Some(c) => c.settings(settings),
+        None => settings,
     };
     let homes = s.dir.join("homes");
     let (quota_mb, upload) = (s.media.quota_mb(), s.media.upload_mbps);
@@ -1252,6 +1280,9 @@ pub async fn run(s: &Settings) -> Result<String> {
     let members: Vec<_> = ready.values().map(|p| p.node.identity()).collect();
     let gardeners = found_with(&peers[ALICE].node, "Gardeners", &members).await?;
     let community = gardeners.id;
+    if let Some(c) = compared.as_mut() {
+        c.founded(&peers, &ready, &community, upload)?;
+    }
     let scratch = s.dir.join("files");
     std::fs::create_dir_all(&scratch)?;
     let mut saved = Saved {
@@ -1566,6 +1597,9 @@ pub async fn run(s: &Settings) -> Result<String> {
             }
         }
 
+        if let Some(c) = compared.as_mut() {
+            c.files_posted(&saved.files, s.media.file_bytes)?;
+        }
         let mut rounds = 0;
         for r in 0..ROUNDS_AN_HOUR {
             // Newcomers join at the round's start, each through a contact:
@@ -1606,9 +1640,23 @@ pub async fn run(s: &Settings) -> Result<String> {
                 } else {
                     from[rng.below(from.len())]
                 };
-                let peer = match ready.remove(&n) {
-                    Some(peer) => peer,
-                    None => Peer::start_with(
+                let peer = match (ready.remove(&n), &compared) {
+                    (Some(peer), _) => peer,
+                    // The comparison: on its line, slow or not, and with
+                    // the identity made for it if it's to post a note.
+                    (None, Some(c)) => Peer::start_placed(
+                        &homes,
+                        &net,
+                        c.line(n),
+                        &name(n),
+                        node_quota(n),
+                        upload,
+                        c.words(n),
+                        node_settings(n),
+                    )
+                    .await
+                    .with_context(|| format!("starting {}", name(n)))?,
+                    (None, None) => Peer::start_with(
                         &homes,
                         &net,
                         &name(n),
@@ -1628,6 +1676,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                     warn!("{} didn't subscribe: {e:#}", name(n));
                 }
                 peers.push(peer);
+                if let Some(c) = compared.as_mut() {
+                    c.joined(n, &peers[n], contact, hour)?;
+                }
                 saved.newcomers.insert(
                     n,
                     Newcomer {
@@ -1638,6 +1689,10 @@ pub async fn run(s: &Settings) -> Result<String> {
                     },
                 );
                 joined += 1;
+            }
+            // The comparison: the notes due are published.
+            if let Some(c) = compared.as_mut() {
+                c.round_start(hour, r, now, &peers, &community)?;
             }
             if joined > 0 {
                 debug!(
@@ -1782,6 +1837,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                     let (Some(&n), Some(&f)) = (index.get(&s.server), by_blob.get(&s.blob)) else {
                         continue;
                     };
+                    if let Some(c) = compared.as_mut() {
+                        c.served(by, n);
+                    }
                     // Its author's copies, by half hour since posting.
                     let file = &saved.files[f];
                     let age_ms = osp_proto::clock::now_ms() - file.posted_ms;
@@ -1844,6 +1902,9 @@ pub async fn run(s: &Settings) -> Result<String> {
             // Part 3's world: who tried only founders, and the leaver back.
             if let Some(w) = world.as_mut() {
                 w.round_end(hour, &peers, &last_reachable, &saved.files, &community)?;
+            }
+            if let Some(c) = compared.as_mut() {
+                c.round_end(now + ROUND_MS, &peers)?;
             }
             // Part 8 and part 3's world: which of the authors' files each
             // subscriber online holds at the round's end.
@@ -1983,6 +2044,9 @@ pub async fn run(s: &Settings) -> Result<String> {
                 &saved.newcomers,
                 &community,
             )?;
+        }
+        if let Some(c) = compared.as_mut() {
+            c.hour_end(hour, hour + 1 == total_hours, &peers, &community, &index)?;
         }
         // The midnight stall's diagnostics and the introductions (run E):
         // each node online's check allowance, its estimate of each file it
@@ -2244,13 +2308,32 @@ pub async fn run(s: &Settings) -> Result<String> {
     saved.wall_secs = started.elapsed().as_secs();
     saved.intro_days = intros.days.into_values().collect();
     saved.saturated = intros.saturated;
+    if let Some(c) = compared.as_mut() {
+        saved.places = Some(c.finish()?);
+    }
     std::fs::write(s.dir.join("saved.json"), serde_json::to_string(&saved)?)?;
     std::fs::remove_dir_all(&scratch).ok();
-    for p in peers {
-        p.shutdown().await.ok();
+    let comparing = compared.is_some();
+    match compared {
+        // The comparison: each node's log is closed as it stops, for the
+        // judge of crediting.
+        Some(c) => c.stop(peers).await?,
+        None => {
+            for p in peers {
+                p.shutdown().await.ok();
+            }
+        }
     }
     let hours = read_hours(&s.dir)?;
-    let text = report(&saved, &hours);
+    let mut text = report(&saved, &hours);
+    if comparing {
+        // The run's own files are whole by now: what the comparison adds
+        // is read from them, and can be read again (`places-judge`).
+        match places::after_run(&s.dir) {
+            Ok(more) => text.push_str(&more),
+            Err(e) => warn!("the comparison's figures weren't written: {e:#}"),
+        }
+    }
     std::fs::write(s.dir.join("report.md"), &text)?;
     key(&saved, &hours).write(&s.dir)?;
     Ok(text)
@@ -4459,6 +4542,9 @@ fn key(saved: &Saved, hours: &[Hour]) -> Key {
     if saved.file_copies != 0 {
         label.push_str(&format!(", {} copies of a file an hour", saved.file_copies));
     }
+    if let Some(p) = &saved.places {
+        label.push_str(&format!(", variant {}", p.plan.variant));
+    }
     if !saved.counting {
         label.push_str(", no counting");
         let s = saved.spread;
@@ -4703,6 +4789,7 @@ fn trial_report(out: &mut String, saved: &Saved, hours: &[Hour]) {
         waits: saved.waits.unwrap_or_default(),
         media: saved.media,
         founding_members: saved.founding_members,
+        places: None,
     };
     // Every node counted online: an upper bound.
     let node_hours: f64 = (0..6 * 24).map(|h| (s.joined_by(h) + 1) as f64).sum();
@@ -4737,6 +4824,7 @@ mod tests {
             waits: Waits::default(),
             media: Media::default(),
             founding_members: 1,
+            places: None,
         }
     }
 

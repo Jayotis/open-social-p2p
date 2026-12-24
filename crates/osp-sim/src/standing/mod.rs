@@ -549,6 +549,21 @@ impl Lines {
         )))
     }
 
+    /// Opens `path` to add lines to what it holds, making it if it isn't
+    /// there.
+    pub fn append(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(Self(BufWriter::new(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .with_context(|| path.display().to_string())?,
+        )))
+    }
+
     /// Writes `value` as one line, and returns its bytes.
     pub fn put(&mut self, value: &impl Serialize) -> Result<u64> {
         let mut line = serde_json::to_vec(value)?;
