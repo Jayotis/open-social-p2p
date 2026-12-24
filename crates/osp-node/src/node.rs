@@ -284,6 +284,15 @@ pub struct SimSettings {
     /// longest ago, as before that amendment: the comparison's variants A
     /// and C.
     pub kept_places: bool,
+    /// A node that too few of its peers count introduces itself again
+    /// (ADR 0047, amended 2026-12-21, part 2; `db::community_overlooked`):
+    /// it reads who counts it from what its peers do, and when overlooked
+    /// introduces itself to a few of those that don't, with growing waits.
+    /// A day's last 4 introductions are kept for nodes that had no place on
+    /// the list in a week. Back from a pause, it takes every peer as not
+    /// counting it, in place of the day and the count of 4 of 2026-12-22.
+    /// Off, none of that: the comparison's variants A and B.
+    pub reintroduce: bool,
     /// Answer `ids`, `get` and `have` with the owner's own records only,
     /// and nothing else of a community (§5.6, part 7: Sam, who serves only
     /// her own posts).
@@ -369,6 +378,7 @@ impl Default for SimSettings {
             send_unasked: false,
             fixture_posters: Vec::new(),
             kept_places: true,
+            reintroduce: true,
             serve_own_only: false,
             #[cfg(feature = "sim")]
             serve_only_to: None,
@@ -796,6 +806,7 @@ impl Node {
         db.standing_log().set(sim.record_standing_events);
         db.set_fixture_posters(sim.fixture_posters.clone());
         db.set_kept_places(sim.kept_places);
+        db.set_reintroduce(sim.reintroduce);
         // Posts held back from the feed waited for prefetches the last run
         // planned, which are forgotten now: show them.
         db.show_all_held()?;

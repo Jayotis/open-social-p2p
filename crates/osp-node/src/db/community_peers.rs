@@ -49,7 +49,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use super::{
     Db,
     community_leads::{carries_again, is_contact, keep_contact, seen_not_carrying, short_now},
-    community_places, day_of,
+    community_overlooked, community_places, day_of,
 };
 use crate::db::carriers::DAY_MS;
 
@@ -291,6 +291,17 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
+        // The day's last 4 are for nodes that had no place on the list in
+        // the last 7 days (amended 2026-12-21, item 9): a few that keep
+        // coming back can't use up the way in. One that is a peer, or a
+        // referral still waiting, isn't new either way and is answered as
+        // before.
+        if self.reintroduce() && kind_of(&tx, &c, &p)?.is_none() {
+            let taken = given_today(&tx, &c, INTRODUCTIONS, now)?;
+            if community_overlooked::held_back(&tx, &c, &p, taken, now)? {
+                return Ok(Referral::TooMany);
+            }
+        }
         let mut taken = take_potential(&tx, &c, &p, INTRODUCTIONS, MAX_INTRODUCED_A_DAY, now)?;
         // With kept places a full list tries few leads a day, so the places
         // for leads stay full of referrals: within the day's 8, an
@@ -539,6 +550,14 @@ impl Db {
                 )?;
             }
         }
+        // What it said of this node while it wasn't carrying the community
+        // says nothing of its list (amended 2026-12-22, correction F).
+        if sign == Sign::First {
+            community_overlooked::not_carrying(&tx, &c, &p)?;
+        }
+        if sign == Sign::Left {
+            community_overlooked::let_go(&tx, &c, &p, now)?;
+        }
         if sign == Sign::Lead {
             exclude(&tx, &c, &p, (day_of(now) + 1) * DAY_MS, now)?;
         }
@@ -782,7 +801,7 @@ impl Db {
                 if self.kept_places() {
                     community_places::make_room(&tx, &c, &p, source == "contact", now)?;
                 } else {
-                    drop_oldest_reachable(&tx, Some(&c))?;
+                    drop_oldest_reachable(&tx, Some(&c), now)?;
                 }
             }
             let all: i64 = tx.query_row(
@@ -791,7 +810,7 @@ impl Db {
                 |r| r.get(0),
             )?;
             if all > MAX_REACHABLE_ON_NODE {
-                drop_oldest_reachable(&tx, None)?;
+                drop_oldest_reachable(&tx, None, now)?;
             }
         }
         tx.commit()?;
@@ -804,12 +823,30 @@ impl Db {
     /// it, and the days of the pause don't count against them (amended
     /// 2026-12-22, part 2, item 8; `back_from_pause`).
     pub(crate) fn forget_quiet_peers(&self, now: i64) -> Result<usize> {
-        Ok(self.conn().execute(
-            "DELETE FROM community_peers WHERE kind = 'reachable' AND served_ms <= ?1
-               AND community NOT IN (
-                   SELECT community FROM community_subscriptions WHERE paused_ms IS NOT NULL)",
-            params![now - REACHABLE_FOR_MS],
-        )?)
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let quiet: Vec<(String, String)> = tx
+            .prepare(
+                "SELECT community, peer FROM community_peers
+                 WHERE kind = 'reachable' AND served_ms <= ?1
+                   AND community NOT IN (
+                       SELECT community FROM community_subscriptions
+                       WHERE paused_ms IS NOT NULL)",
+            )?
+            .query_map(params![now - REACHABLE_FOR_MS], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (c, p) in &quiet {
+            tx.execute(
+                "DELETE FROM community_peers WHERE community = ?1 AND peer = ?2",
+                params![c, p],
+            )?;
+            // Remembered as let go (`community_overlooked`).
+            community_overlooked::let_go(&tx, c, p, now)?;
+        }
+        tx.commit()?;
+        Ok(quiet.len())
     }
 
     /// Whether `peer`'s founding record is to be checked before pulling:
@@ -1200,16 +1237,22 @@ fn drop_waiting_referral(tx: &Transaction, community: &str) -> Result<bool> {
 /// Makes room on a full list of reachable peers: one that isn't carrying its
 /// community goes first, then one in an open place before one in a kept
 /// place (`community_places`), and of those the one whose checked answer is
-/// oldest.
-fn drop_oldest_reachable(tx: &Transaction, community: Option<&str>) -> Result<()> {
-    tx.execute(
-        "DELETE FROM community_peers WHERE rowid = (
-             SELECT rowid FROM community_peers
+/// oldest. It's remembered as let go (`community_overlooked`).
+fn drop_oldest_reachable(tx: &Transaction, community: Option<&str>, now: i64) -> Result<()> {
+    let goes: Option<(i64, String, String)> = tx
+        .query_row(
+            "SELECT rowid, community, peer FROM community_peers
              WHERE kind = 'reachable' AND (?1 IS NULL OR community = ?1)
-             ORDER BY recheck_ms IS NULL, place IS NOT NULL, served_ms, rowid LIMIT 1)",
-        params![community],
-    )?;
-    Ok(())
+             ORDER BY recheck_ms IS NULL, place IS NOT NULL, served_ms, rowid LIMIT 1",
+            params![community],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((row, of, peer)) = goes else {
+        return Ok(());
+    };
+    tx.execute("DELETE FROM community_peers WHERE rowid = ?1", params![row])?;
+    community_overlooked::let_go(tx, &of, &peer, now)
 }
 
 /// Keeps `peer` from being taken as a potential peer of `community` until

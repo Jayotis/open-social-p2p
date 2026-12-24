@@ -837,6 +837,9 @@ pub(super) fn make_room(
         "DELETE FROM community_peers WHERE community = ?1 AND peer = ?2",
         params![community, list[i].peer],
     )?;
+    // Remembered as let go, as when a full list drops its oldest
+    // (`community_overlooked`).
+    super::community_overlooked::let_go(tx, community, &list[i].peer, now)?;
     Ok(Some(why))
 }
 

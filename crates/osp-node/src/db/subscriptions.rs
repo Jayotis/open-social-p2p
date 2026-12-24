@@ -427,6 +427,9 @@ pub(super) fn back_from_pause(tx: &rusqlite::Transaction, community: &str, now: 
     super::community_leads::back_from_pause(tx, community, away, now)?;
     // Nor against the places its peers hold (`community_places`).
     super::community_places::back_from_pause(tx, community, away, now)?;
+    // And none of its peers is taken to count it, until a sign since says
+    // so (amended 2026-12-21, part 2, with correction G).
+    super::community_overlooked::back_from_pause(tx, community, now)?;
     Ok(())
 }
 
@@ -442,6 +445,9 @@ pub(super) fn forget_peers(tx: &rusqlite::Transaction, community: &str) -> Resul
         "community_leads",
         "community_anchors",
         "community_places",
+        "community_counted",
+        "community_overlooked",
+        "community_let_go",
         "community_excluded",
         "community_referred",
         "community_referral_asks",

@@ -143,7 +143,7 @@ impl Core {
 
 /// How far this turn's wait is varied, as a part of it: a fifth either
 /// way, so nodes that ran short together don't all try again together.
-fn varied() -> f64 {
+pub(crate) fn varied() -> f64 {
     let mut bytes = [0; 8];
     let _ = getrandom::fill(&mut bytes);
     let unit = u64::from_le_bytes(bytes) as f64 / u64::MAX as f64;

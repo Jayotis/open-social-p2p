@@ -24,10 +24,22 @@
 //! Which three peers a round pulls from is drawn at random, so the test
 //! asserts only what holds whichever they are.
 //!
+//! That is today's rule (item 8, rule c). The test runs a second time
+//! with the amendment of 2026-12-21's part 2, which replaces it
+//! (correction G). There his node's turns don't follow its pulls, so a
+//! quiet community needs no exception: it tells the three peers its first
+//! round pulled from, and again after 1, 2, 4 and 8 hours, 12 times in
+//! the UTC day at most. Each is put off until the day turns. The turn
+//! after that is taken, and his note is held by all four within 8 hours
+//! of midnight, where today's rule takes 3: the price of waits that grow.
+//! A day later every node has him on its list, and his node sends nothing
+//! more.
+//!
 //! This file moves the test clock, so it holds one test.
 
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -58,6 +70,12 @@ const NAMES: [&str; 5] = ["Alice", "Bob", "Carol", "Dave", "Kim"];
 const BOB: usize = 1;
 /// How long after the UTC day turns his note may take.
 const WATCH_HOURS: usize = 3;
+/// And with part 2 of 2026-12-21: his fifth turn is due 8 hours after the
+/// fourth, give or take a fifth, and the fourth can't come before 17:00.
+const WATCH_HOURS_BY_TURNS: usize = 8;
+/// Whether the nodes run the amendment of 2026-12-21's part 2
+/// (`SimSettings::reintroduce`).
+static REINTRODUCE: AtomicBool = AtomicBool::new(true);
 
 fn home(root: &Path, name: &str) -> PathBuf {
     root.join(name.to_lowercase())
@@ -69,6 +87,7 @@ async fn start(root: &Path, net: &SimNet, name: &str) -> Node {
     Node::init(&home(root, name), &config).unwrap();
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
+        reintroduce: REINTRODUCE.load(Ordering::Relaxed),
         ..SimSettings::default()
     };
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
@@ -203,6 +222,13 @@ async fn introduce(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_post_reaches_a_quiet_community_once_the_introductions_are_taken() {
+    for reintroduce in [false, true] {
+        REINTRODUCE.store(reintroduce, Ordering::Relaxed);
+        back_in_a_quiet_community(reintroduce).await;
+    }
+}
+
+async fn back_in_a_quiet_community(reintroduce: bool) {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
     let dir = tempfile::tempdir().unwrap();
@@ -351,14 +377,17 @@ async fn a_post_reaches_a_quiet_community_once_the_introductions_are_taken() {
             now.deferred - before.deferred,
         )
     };
+    // With part 2 of 2026-12-21 the three his first round pulled from
+    // are his first turn, and the next is an hour off.
+    let first = if reintroduce { 3 } else { 4 };
     let mut rounds = 0;
-    while sent(&nodes).0 < 4 {
+    while sent(&nodes).0 < first {
         rounds += 1;
         assert!(rounds < 10, "{:?}", sent(&nodes));
         round(&nodes[BOB]).await;
         pass(3 * MINUTE);
     }
-    assert_eq!(sent(&nodes), (4, 0, 4));
+    assert_eq!(sent(&nodes), (first, 0, first));
     assert!(
         !nodes[BOB].community_introducing(&id),
         "not for being short of peers: he has 4"
@@ -383,6 +412,13 @@ async fn a_post_reaches_a_quiet_community_once_the_introductions_are_taken() {
     assert_eq!(holders(&nodes, &back), 0, "{:?}", sent(&nodes));
     let (told, taken, put_off) = sent(&nodes);
     assert_eq!((taken, told), (0, put_off));
+    if reintroduce {
+        // Four turns, within the day's 12.
+        let overlooked = nodes[BOB].community_diag().overlooked;
+        assert_eq!(overlooked.told, told, "{overlooked:?}");
+        assert!((3..=4).contains(&overlooked.turns), "{overlooked:?}");
+        assert!(told <= 12, "{overlooked:?}");
+    }
     for (i, node) in nodes.iter().enumerate() {
         for (from, by) in node.take_community_introductions() {
             if i != BOB && from == bobs {
@@ -403,7 +439,12 @@ async fn a_post_reaches_a_quiet_community_once_the_introductions_are_taken() {
     while holders(&nodes, &back) < 4 {
         hours += 1;
         assert!(
-            hours <= WATCH_HOURS,
+            hours
+                <= if reintroduce {
+                    WATCH_HOURS_BY_TURNS
+                } else {
+                    WATCH_HOURS
+                },
             "{} hold his note {hours} hours into the day; he sent {:?}",
             holders(&nodes, &back),
             sent(&nodes)
@@ -418,7 +459,15 @@ async fn a_post_reaches_a_quiet_community_once_the_introductions_are_taken() {
     // By the end of his 24 hours each of the four has him on its list
     // again, and he told each once more, no more: one that took him, or
     // knew him by then through another's referral, isn't told again.
-    while now_ms() < resumed_at + DAY {
+    // With part 2 there are no 24 hours: a day after the note got out
+    // each has him on its list, through him or another's referral, and
+    // those he told since midnight took him or knew him, none twice.
+    let until = if reintroduce {
+        now_ms() + DAY
+    } else {
+        resumed_at + DAY
+    };
+    while now_ms() < until {
         pass(HOUR);
         for node in &nodes {
             round(node).await;
@@ -426,17 +475,33 @@ async fn a_post_reaches_a_quiet_community_once_the_introductions_are_taken() {
     }
     assert_eq!(lists(&nodes, &id, bobs), 4);
     let by_then = sent(&nodes);
-    assert_eq!((by_then.0, by_then.1), (put_off + 4, 4), "{by_then:?}");
+    if reintroduce {
+        let since = (by_then.0 - put_off, by_then.1);
+        assert!(
+            (1..=4).contains(&since.0) && since.0 == since.1,
+            "{by_then:?}"
+        );
+        let of = nodes[BOB].community_counted_by(&id).unwrap();
+        assert!(of.judged && !of.overlooked, "{of:?}");
+    } else {
+        assert_eq!((by_then.0, by_then.1), (put_off + 4, 4), "{by_then:?}");
+    }
     for (i, node) in nodes.iter().enumerate() {
         for (from, by) in node.take_community_introductions() {
             if i != BOB && from == bobs {
-                assert_eq!(by.taken + by.known, 1, "{}: {by:?}", NAMES[i]);
+                let taken = by.taken + by.known;
+                assert!(
+                    taken == 1 || (reintroduce && taken == 0),
+                    "{}: {by:?}",
+                    NAMES[i]
+                );
                 assert_eq!(by.too_many, 0, "{}: {by:?}", NAMES[i]);
             }
         }
     }
 
-    // Once his 24 hours end he tells nobody, through the day after.
+    // Once his 24 hours end he tells nobody, through the day after. Nor
+    // does a node that is counted again.
     for _ in 0..26 {
         pass(HOUR);
         for node in &nodes {

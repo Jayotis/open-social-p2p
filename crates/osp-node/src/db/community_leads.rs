@@ -2168,7 +2168,9 @@ mod tests {
                  ALTER TABLE community_peers DROP COLUMN missed;
                  ALTER TABLE community_peers DROP COLUMN answered_ms;
                  ALTER TABLE community_peers DROP COLUMN useful_ms;
-                 ALTER TABLE community_peers DROP COLUMN quality;",
+                 ALTER TABLE community_peers DROP COLUMN quality;
+                 DROP TABLE community_counted; DROP TABLE community_overlooked;
+                 DROP TABLE community_let_go;",
             )
             .unwrap();
             let before = crate::db::MIGRATIONS
