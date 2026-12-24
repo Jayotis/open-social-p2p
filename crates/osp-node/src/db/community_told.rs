@@ -114,7 +114,7 @@ mod tests {
 
     use super::*;
     use crate::db::{
-        community_standing::tests::{accept, gardeners, recognize},
+        community_standing::tests::{accept, gardeners, leave, recognize, rejoin},
         community_walk::tests::{T0, key, open, receive, subscribed, voucher, walk_all},
     };
 
@@ -179,6 +179,42 @@ mod tests {
         assert!(round(day(10)).is_empty(), "she's a Writer already");
         assert_eq!(told(&offer, day(25)), Some((alice.public(), day(19), true)));
         assert_eq!(told(&again, day(10)), None);
+    }
+
+    /// Alice offers Kim Writer on day 5, and Kim leaves on day 6. That ended
+    /// the offer (ADR 0048 §5.4). Back on day 8, a Reader again by the same
+    /// vouchers, she has nothing to accept and isn't told of any, and Alice
+    /// can offer again at once.
+    #[test]
+    fn an_offer_ends_when_the_one_it_was_made_to_leaves() {
+        let (_dir, db, c, [alice, _, kim]) = with_a_reader();
+        let offers = |t: i64| {
+            db.refresh_standing(&c, t).unwrap();
+            let open = db.writer_offers(&c, &kim.public(), t).unwrap();
+            open.into_iter().map(|o| o.recognition).collect::<Vec<_>>()
+        };
+        let can_offer = |t: i64| db.check_recognize(&c, &alice.public(), &kim.public(), t);
+        let first = recognize(&alice, c, &kim, day(5));
+        receive(&db, &first).unwrap();
+        assert_eq!(offers(day(5)), [first.id()]);
+        let why = can_offer(day(5)).unwrap_err().to_string();
+        assert!(why.contains("already offered"), "{why}");
+
+        let left = leave(&kim, c, None, day(6));
+        receive(&db, &left).unwrap();
+        receive(&db, &rejoin(&kim, c, &left, day(8))).unwrap();
+        assert!(offers(day(8)).is_empty());
+        let me = kim.public();
+        assert!(db.check_accept(&c, &me, &first.id(), day(8)).is_err());
+        assert_eq!(
+            db.writer_offer_told(&c, &me, &first.id(), day(8)).unwrap(),
+            None
+        );
+        can_offer(day(8)).unwrap();
+        let again = recognize(&alice, c, &kim, day(9));
+        receive(&db, &again).unwrap();
+        assert_eq!(offers(day(9)), [again.id()]);
+        assert!(db.check_accept(&c, &me, &again.id(), day(9)).is_ok());
     }
 
     /// Alice, who holds an office, is told that Kim was suggested as a

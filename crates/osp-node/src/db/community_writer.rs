@@ -83,7 +83,8 @@ pub(super) fn answers_by(
 }
 
 /// The recognitions of `subject` they haven't answered and can still accept
-/// at `now`: open offers.
+/// at `now`: open offers. Not one from before they last left: leaving ended
+/// it, so accepting it would make them nothing.
 fn open_offers(
     tx: &Transaction,
     community: &CommunityId,
@@ -99,7 +100,8 @@ fn open_offers(
         .into_iter()
         .map(|a| a.recognition)
         .collect();
-    made.retain(|r| !answered.contains(&r.id));
+    let left = community_standing::last_left(tx, community, subject, now)?;
+    made.retain(|r| !answered.contains(&r.id) && left.is_none_or(|left| r.published_ms > left));
     Ok(made)
 }
 
@@ -193,12 +195,10 @@ impl Db {
             "{} is already a Writer there",
             subject.fmt_short()
         );
-        let open = recognitions_of(&tx, community, subject)?
-            .into_iter()
-            .filter(|r| r.moderator == *owner && now - r.published_ms <= writer::ACCEPT_WITHIN_MS)
-            .count();
         ensure!(
-            open == 0,
+            open_offers(&tx, community, subject, now)?
+                .iter()
+                .all(|r| r.moderator != *owner),
             "you've already offered {} Writer there: they have 14 days to accept",
             subject.fmt_short()
         );
@@ -303,7 +303,7 @@ impl Db {
         ensure!(
             offers.iter().any(|o| o.recognition == *recognition),
             "there's no open Writer offer to you with that ID: it may have been answered, \
-             run out after 14 days, or not reached this node"
+             run out after 14 days, ended when you left, or not reached this node"
         );
         Ok(())
     }

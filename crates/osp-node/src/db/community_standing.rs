@@ -389,6 +389,49 @@ fn writer_terms(
     Ok(terms)
 }
 
+/// `identity`'s withdrawals and reactivations in `community` held here: at
+/// most a pair a day, as rejoining takes 24 hours.
+fn links_of(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+) -> Result<Vec<LinkFacts>> {
+    tx.prepare(
+        "SELECT id, signed FROM community_records
+         WHERE community = ?1 AND actor = ?2
+           AND kind IN ('membership_withdrawal', 'membership_reactivation')",
+    )?
+    .query_map(params![community.to_string(), identity.to_string()], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?
+    .collect::<rusqlite::Result<Vec<_>>>()?
+    .into_iter()
+    .filter_map(|(id, signed)| link_of(&id, &signed).transpose())
+    .collect()
+}
+
+/// When `identity` last left `community` publicly, at or before `t`, by the
+/// links held here. A Writer recognition dated by then ended with it for
+/// good, accepted or not (ADR 0048 §5.4).
+pub(super) fn last_left(
+    tx: &Transaction,
+    community: &CommunityId,
+    identity: &PublicKey,
+    t: i64,
+) -> Result<Option<i64>> {
+    let chain = standing::chain(identity, &links_of(tx, community, identity)?);
+    Ok(last_withdrawal(&chain, t))
+}
+
+/// The latest withdrawal of `chain` dated at or before `t`.
+fn last_withdrawal(chain: &[LinkFacts], t: i64) -> Option<i64> {
+    chain
+        .iter()
+        .rev()
+        .find(|l| l.kind == standing::LinkKind::Withdrawal && l.published_ms <= t)
+        .map(|l| l.published_ms)
+}
+
 /// Everything the records and the walk say of `identity` in `c`.
 fn known(tx: &Transaction, c: &Community, identity: &PublicKey) -> Result<Known> {
     let mut k = known_but_writer(tx, c, identity)?;
@@ -426,19 +469,7 @@ fn known_but_writer(tx: &Transaction, c: &Community, identity: &PublicKey) -> Re
             }
         }
     }
-    let links: Vec<LinkFacts> = tx
-        .prepare(
-            "SELECT id, signed FROM community_records
-             WHERE community = ?1 AND actor = ?2
-               AND kind IN ('membership_withdrawal', 'membership_reactivation')",
-        )?
-        .query_map(params![community, who], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .filter_map(|(id, signed)| link_of(&id, &signed).transpose())
-        .collect::<Result<_>>()?;
+    let links = links_of(tx, &c.id, identity)?;
     // Founding standing, and a fixture's roles, are its members', from
     // activation.
     let since = match c.activation {
@@ -548,12 +579,8 @@ fn leave(
         link_pending: false,
         ..k.facts()
     };
-    let last_left = chain
-        .iter()
-        .rev()
-        .find(|l| l.kind == standing::LinkKind::Withdrawal && l.published_ms <= t)
-        .map(|l| l.published_ms);
-    let noted = held_ms(tx, community)?.is_some_and(|h| h <= t && last_left.is_none_or(|w| h > w));
+    let left = last_withdrawal(&chain, t);
+    let noted = held_ms(tx, community)?.is_some_and(|h| h <= t && left.is_none_or(|w| h > w));
     Ok(
         if noted || standing::held_since_last_withdrawal(owner, t, &facts) {
             Leave::Public {
@@ -1029,7 +1056,7 @@ pub(super) mod tests {
         T0 + d * DAY_MS
     }
 
-    fn leave(
+    pub(in crate::db) fn leave(
         by: &SecretKey,
         c: CommunityId,
         after: Option<&SignedObject>,
@@ -1041,7 +1068,12 @@ pub(super) mod tests {
         sign_at(by, Some(c), body, at)
     }
 
-    fn rejoin(by: &SecretKey, c: CommunityId, withdrawal: &SignedObject, at: i64) -> SignedObject {
+    pub(in crate::db) fn rejoin(
+        by: &SecretKey,
+        c: CommunityId,
+        withdrawal: &SignedObject,
+        at: i64,
+    ) -> SignedObject {
         let body = CommunityBody::MembershipReactivation(MembershipReactivation {
             withdrawal: withdrawal.id(),
         });
