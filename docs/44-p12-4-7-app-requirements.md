@@ -235,7 +235,7 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 **What acceptance rests on.** The checks above, made on 2026-12-23 on two Android phones (Pixel 3 XL and 4 XL) against temporary nodes, with the node's own answers read back. The first round found two faults: after *Subscribe* the check was below the edge of the screen, and an open page didn't follow the node. #607 corrected both, and a second round confirmed the corrections on both phones, with a separate test copy of the app. The app's tests cover each state and message from fixed answers.
 
-**Still to be seen on a device.** These don't wait for a later stage. The first two need a test community with more than 1 MB of essential records:
+**Still to be seen on a device.** These don't wait for a later stage. The first two need a test community with more than 1 MB of essential records. (**Corrected 2026-12-24:** they don't. 1 MB is the smallest budget, and a community's own limit may be 0, which pauses it for room. The steps for each row but the iPhone's are in [stage 5.7's device checklist](testing/p12-5-7-device-checklist.md), with those for [the notices added after](#contacts-and-the-two-notices-added-2026-12-23).)
 
 | What | Why it wasn't seen | What covers it now |
 | --- | --- | --- |
@@ -250,9 +250,9 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 | Condition | Waits for |
 | --- | --- |
-| "Out of date: it needs more room to stay up to date" | Real essential records of some size (stages 5.7 and 9) |
+| "Out of date: it needs more room to stay up to date" | A deletion that finds no room, so stage 6.3, which brings deleting to the screens (corrected 2026-12-24; this said real essential records of some size, stages 5.7 and 9) |
 | "Keeps only recent membership history" | Real membership history (stages 5.7 and 9) |
-| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7: built on 2026-12-24, and still to be seen |
+| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7: built on 2026-12-24. One is on [the checklist](testing/p12-5-7-device-checklist.md). The other needs a record she signed on a second machine, and an identity lives on one node today |
 
 **Also to verify later:** an older app has no cancel of its own ([Doc 43](43-p12-community-distribution-as-built.md#how-a-subscription-is-checked)).
 

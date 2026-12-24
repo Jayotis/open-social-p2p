@@ -1,6 +1,6 @@
 # P12 stage 5.7: membership in the app
 
-**Status:** Built on 2026-12-24 in two draft pull requests, the node's part ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)) and the app's ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)), and waiting for the maintainer's review. Nothing of it has been [seen on a device](#still-to-be-seen-on-a-device) yet. It carries out [ADR 0048 §5.7](decisions/0048-community-standing-and-sponsorship.md#57-app) and what [Doc 44](44-p12-4-7-app-requirements.md#not-in-47) left for this stage. This document says what was built, how the open points of the design were read, and what the end of stage 5 looks like.
+**Status:** Built on 2026-12-24 in two draft pull requests, the node's part ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)) and the app's ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)). On the same day the maintainer accepted [how the open points were read](#read-this-way-accepted-2026-12-24) and decided [the question about names](#names-decided-2026-12-24). Both stay drafts until it has been [seen on a device](#still-to-be-seen-on-a-device). It carries out [ADR 0048 §5.7](decisions/0048-community-standing-and-sponsorship.md#57-app) and what [Doc 44](44-p12-4-7-app-requirements.md#not-in-47) left for this stage. This document says what was built, how the open points of the design were read, and what the end of stage 5 looks like.
 
 ## What it is
 
@@ -84,15 +84,19 @@ What was missing is in the last column. The app and its node are the same projec
 
 ## For the maintainer
 
-### One decision: names
+### Names, decided 2026-12-24
 
 A name travels in a person's signed profile, which also names their node. By the rule of 2026-12-10, posting in a community is consent to have one's profile passed on there, and to nobody else. So if Bob moderates Gardeners and has never posted in it, his offer reaches Kim as "A moderator recognized you as a Writer". A Reader who never posted is "No name (8a88e3dd74)" in Bob's list. Nobody is guessed at.
 
-**Is recognizing somebody as a Writer, or holding an office, also consent to have one's profile passed on in that community?** Recommended: yes. Both are public acts there, under the person's own identity, and whoever is offered something should see who offers it. Somebody who was only suggested has done nothing to consent, and would stay without a name until they post.
+**The maintainer decided:** "Holding public office, including being a Founder, should require consent to distribute the officeholder's profile within that community, explicitly disclosed before accepting office. Recognizing a Writer is covered by that office. Ordinary membership, nomination and vouching confer no such consent."
 
-It has the same root as a prerequisite recorded for [stage 7.2](42-p12-build-plan.md#stage-7--governance-history-and-certification-docs-32-33-adr-0050): votes need the profile of a member who never posted. One answer may settle both.
+- **It's for the governance stages,** which bring the offices one accepts: [ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-24-holding-a-public-office-is-consent-to-have-ones-profile-passed-on-there).
+- **Stage 5.7 keeps its words for somebody without a name.** Nobody has accepted an office yet: a test community's founders are named by whoever makes it, and were told nothing.
+- **[Stage 7.2](42-p12-build-plan.md#stage-7--governance-history-and-certification-docs-32-33-adr-0050)'s prerequisite stays open for ordinary members.** Votes need the profile of a member who never posted, and membership isn't consent to pass it on.
 
-### Read this way, to confirm
+### Read this way, accepted 2026-12-24
+
+The maintainer accepted all six for the prototype.
 
 - **"Activity entries for subscriptions"** (Doc 44) wasn't defined. It was read as the last two entries above: what stops without her doing, and needs her.
 - **Suggestions are told to the moderators,** not to the person suggested. §5.7 says only that nominations appear in Activity.
@@ -113,21 +117,12 @@ It has the same root as a prerequisite recorded for [stage 7.2](42-p12-build-pla
 
 ## Still to be seen on a device
 
-The app's tests cover each state and message from fixed answers, also at a phone's size with large text. The node's tests cover what it answers and when it tells her. On phones, against test builds:
+The app's tests cover each state and message from fixed answers, also at a phone's size with large text. The node's tests cover what it answers and when it tells her. **None of it has been seen on a phone yet.** [The checklist](testing/p12-5-7-device-checklist.md) has the steps, each with what to do and what should show, and with them the conditions stage 4.7 left open that can be caused now:
 
-| What | How to cause it |
-| --- | --- |
-| A member, a Founder, and the vouching switch | `osp community fixture` with `--member` and `--founder`: the people it names are members at once |
-| Never a member, and "Checking your membership…" | Subscribe as somebody the test community doesn't name |
-| An offer, in Activity, as a notification and on the page; accepting it, and giving it up | Bob a founder and Kim a member, on two nodes |
-| A suggestion, and *Suggested Writers* | `osp community nominate` on a third |
-| Left, with the hour | Unsubscribe as a member and subscribe again |
-| A leaving that hasn't reached the others | Unsubscribe while their nodes are off |
-| "Gardeners isn't arriving any more" | Turn off the other nodes. It comes within 3 hours |
-| "You're a member of Gardeners now" | Help two members' nodes, on 3 days each |
-| Lapsed, and a leaving given up | 30 days and more, or a lab node with its clock set ahead |
-| Restricted | Waits for stage 10: no test build makes it from the command line |
-| Any of it on an iPhone | The app's tests cover it until then |
+- **On the first day:** everything under [what she reads](#what-she-reads) but lapsing, and her offers, suggestions and leaving in Activity.
+- **On later days:** a membership that comes back after 24 hours, a community that isn't arriving any more, and "You're a member of Gardeners now", which takes 3 days of help.
+- **With the lab's clock set ahead:** a lapse, and a leaving given up after 30 days.
+- **Not yet:** a restricted membership (stage 10), and any of it on an iPhone.
 
 ## Stage 5's exit
 
