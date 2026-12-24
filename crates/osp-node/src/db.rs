@@ -28,6 +28,8 @@ pub(crate) mod community;
 pub(crate) mod community_announce;
 pub(crate) mod community_authors;
 pub(crate) mod community_budget;
+#[cfg(feature = "sim")]
+pub(crate) mod community_comparison;
 pub(crate) mod community_copies;
 pub(crate) mod community_distribution;
 pub(crate) mod community_failed;

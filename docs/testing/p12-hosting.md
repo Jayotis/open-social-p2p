@@ -2615,3 +2615,84 @@ Before, Quinn's node got none of the 36 posts written after her return. After, i
 - **The pair's return that nobody announces.** Nodes stay online, so [its 27 and 51 hours](../43-p12-community-distribution-as-built.md#a-pair-that-knows-only-each-other-an-accepted-limitation) aren't measured again.
 
 **Kept:** both saved runs, with every node's database and logs. The harness is on two branches that aren't merged: `experiment/small-world-parts-4-5` on main, and `experiment/small-world-parts-4-5-on-609`.
+
+### The four variants: the harness, before anything is measured (2026-12-23)
+
+On 2026-12-23 the maintainer accepted the five choices of the amendment proposed that day ([#612](https://github.com/Jayotis/open-social-p2p/pull/612)) and the readings of both parts as built, for the measured comparison, and authorized the harness for it: the four variants, the 50 notes and the three more marks. **No measured run is authorized yet, and none was made.** This is what the harness is, how it was checked, and what a run needs.
+
+**In short:**
+- **One binary runs all four variants, and each run sets both switches at every node** and records what the nodes told back. Nothing is left to a default.
+- **A note gives its author nothing.** A subscriber who publishes one gets no credited work, no voucher and no membership from it, at any node, with the mechanisms off and on.
+- **The marks' definitions reproduce the amendment's figures** from the two saved runs it quotes.
+- **One variant of 8 days needs about a day of wall time, 50 to 80 GB of disk while it runs and under 8 GiB of memory,** by a sizing trial of 2 test days and what the saved runs took on disk. The slow lines set the pace: their transfers pass in real time.
+
+**One run.** Part 8's world as is, as the cleanup's validation ran it: seed 7, 250 subscribers, Alice, four more authors and Tom, every node online, 20 Mbit/s of upload a node, files of 4 MiB, the test clock from 2026-12-07T13:47:48Z, for 8 days. Three additions, drawn by the seed alone and so the same in every variant:
+
+- **25 late joiners** during day 3, spread over its hours, each through a subscriber picked at random.
+- **50 slower lines** among the subscribers of day 0, none an author's: 5 Mbit/s each way and 150 ms more delay each way. They stay online like everyone.
+- **50 notes,** text only: each late joiner publishes one 48 hours after joining, and 25 subscribers of day 0 each publish one at hour 144.
+
+**The four variants,** as each run sets them:
+
+| Variant | Kept and open places (part 1) | An overlooked node introduces itself again (part 2) | The asker rule of 2026-12-23 |
+| --- | --- | --- | --- |
+| **A,** today's rules | off | off | not in the binary |
+| **B,** retention alone | on | off | not in the binary |
+| **C,** reintroduction alone | off | on | not in the binary |
+| **D,** both | on | on | not in the binary |
+
+Every other setting is the same in all four and spelled out on the command line: the seed, the subscribers, the days, the clock, the upload cap, the file size, the late joiners and their day, the slow lines' speed and delay, the notes and their hour, and the cap on a wait for a peer that doesn't answer. Both parts' numbers are the amendment's starting values. Each node, on starting, tells the harness the switches and numbers it runs with. The run saves them, says how many nodes told them and names any that told otherwise, and its report opens with them. The comparison checks that each variant's world is A's: the seed, the size, the clock, who joined when and through whom, who is late, slow or writes a note, and every number. A variant whose world differs is named in the report and can't qualify.
+
+**What a run records, besides part 8's own files:**
+- At each day's end, every node's list: each peer, the kind of place it holds, whether it's usable, what the node's signs say of it, and whether the list finds it slow. And how many lists each node is on.
+- Every post and note, with the round in which each node came to hold it.
+- Who found whom slow, and when first.
+- The files served, by the kind of place their sender held.
+- Everything stage 5.6's judge of crediting reads, so every credited day is checked as that harness checks it: was the work asked for, lacked, and checked.
+
+**The marks** are those fixed on 2026-12-21 and 2026-12-23, read from the files: B, C and D each against A. A mark that can't be read is inconclusive, and an inconclusive mark doesn't count as met. The order of choice among variants that qualify is C, then B, then D.
+
+**A note gives no standing.** Checked by a test of its own, with the mechanisms off (A) and on (D). Sam subscribes to Alice's community after everything is distributed, and is no member. The next day Sam publishes a note. Alice's node takes it from Sam's, the only node that holds it, and that earns Sam no day of work: a node's own post is never work. Sam's node then goes offline. Jimmy's and Kim's nodes take the note from Alice's, and Jimmy's node credits Alice's with a day for it. The members' nodes then issue their vouchers. None names Sam, and at all four nodes Sam's standing is what it was before the note: never a member. In the comparison's own runs the judge also counts every credited day that rests on a note alone.
+
+**Checked against saved runs.** The harness's figures were made from the two saved runs the amendment quotes, which lasted 5 days and have none of the additions:
+
+| | The amendment's figures for the two | The harness: the validation's run, after | The harness: step 1's run, before |
+| --- | --- | --- | --- |
+| Peers taken in from outside, a node a day | 117 and 122 | 117 | 122 |
+| Subscribers on 5 lists or fewer at the end | 41 and 42% | 102 of 250 (41%) | 105 of 250 (42%) |
+| Members at hour 120, of those who joined on day 0 | 48 and 52% | 117 of 245 (48%) | 127 of 245 (52%) |
+| Alice's share of the file bytes, last day | 18 to 19% | 18.3% | 18.7% |
+| Minutes for a post to reach 95%, median | 36 and 36 | 36 | 36 |
+| The same, 90th percentile | – | 36 | 39 |
+| Connections, a subscriber a day | 1,930 to 1,980 | 1,946 | 1,960 |
+| Failed asks, a subscriber a day | 52 to 53 | 53 | 52 |
+| File bytes sent by the busiest tenth | 23 to 26% | 24.5% | 25.0% |
+
+**Tests.** A world of 12 subscribers for 2 days runs variants A and D: 13 nodes told the switches as set and none otherwise, every role is the same in both, every note reached every node, every credited day was judged with none wrong and no event unread, and A's counters of kept places, leads and overlooked nodes stay at zero. The world is too small to fill a list, so it says nothing of what the mechanisms do.
+
+**Readings of mine, accepted by the maintainer on 2026-12-24:**
+1. **Waits are capped at 3 seconds, not the validation's 1.** A round trip between two slow lines takes 0.6 s on the network alone, and connecting takes one and asking another. At 1 s a slow node would look silent for the harness's reason and not its line's. The same in every variant, so A isn't the validation's run to the letter.
+2. **"150 ms more delay" is each way,** and a slow node's own upload cap stays 20 Mbit/s as everyone's: its line is what's slower.
+3. **"Connections"** are the community protocol's. Those for downloads are reported beside them. This is the reading that reproduces the amendment's 1,930 to 1,980.
+4. **The busiest tenth** is taken day by day and averaged over the last two days, authors and Tom apart.
+5. **"Credited with work on 3 days"**, for the slow nodes: at least one other node credits it on 3 UTC days or more.
+6. **Quality is measured only where kept places are on.** In A and C no node measures its peers, so no node is "found slow" there, and the requirement for slower nodes compares what became of them.
+
+**A defect found in the comparison build.** Putting both parts in one binary had dropped a default from the nodes' saved counters, so no run saved before part 2 could be read by it. Restored on the harness's branch. Part 2's own branch was right.
+
+**What a run needs.** One sizing trial, read for sizes and for the harness's own working, and for nothing else: variant D, the whole world for 2 test days, with the late joiners on day 1 and day 0's notes at hour 30, alone on 16 hardware threads.
+
+| | The trial, 2 test days | One variant of 8 days, estimated |
+| --- | --- | --- |
+| Wall time | 5.2 hours: 2.6 a test day | 21 to 26 hours |
+| Peak memory | 3.4 GiB | 6 to 8 GiB |
+| Disk while it runs | 42 GB, the nodes' homes | 50 to 80 GB |
+| Disk kept afterwards | 0.17 GB | about 0.7 GB |
+
+- **The slow lines set the pace.** The simulated network passes bytes in real time: 4 MiB over 5 Mbit/s takes about 7 seconds, and a round waits for it. The trial's test days took 2.6 hours each where the saved run's first two, without slow lines, took 51 and 74 minutes, and its processor time was no higher. So a second world beside it on cores of its own should cost little. That wasn't measured.
+- **How the 8 days are estimated.** Wall time: the trial's day at full size, with the few per cent the saved run's later days added, and room for A, which turns its lists over more. Memory: the trial's, plus what the saved run grew by a day (0.25 to 0.3 GiB) and the judge reading about 2.5 million events at the end. Disk: see the next point.
+- **Files stop growing after about a day, and databases don't.** Eleven saved worlds of this size took 42 to 44 GB of homes at the end of 5 days, and 46 GB at most while they ran: by then every node's room is full. A node's database still grows, by 7 to 10 KiB for each membership voucher it holds. That was about 1,500 vouchers at the end of day 5. By day 8 it could be 4,000, or 16,000 if every node vouched for 64 others. No run of this size went past 5 days, so this is the uncertain part, and why the estimate is wide.
+- **A subscriber's home is its room and about a tenth more.** At day 4 of a saved run that was about 175 MiB, for a room of 161. The rest is mostly the database, which the room doesn't count.
+- **Corrected on 2026-12-24.** This section first said that a home is about twice its room, and that a variant needs 100 to 125 GB. Both came from the reports' "mean home on disk", which averages three homes. One of them is Alice's, and her node keeps every file, as [the runs at 50 subscribers had already shown](#the-trial-with-32-mib-files-2026-12-18).
+- **What the trial showed of the harness.** 251 nodes told the switches as set and none otherwise. The judge read 559,654 events with none unread and checked 8,655 credited days: none wrong and no disagreement. The 25 notes of day 0 were published. Their records were taken 139 times from their author's own node, which is never work, and 6,111 times from another node, which is that node's work as any record is. No credited day rested on a note alone. 48 of the 50 slow nodes were found slow by some peer's list, so the requirement for slower nodes can be tested.
+- **One correction from it.** The trial ended before the late joiners' 48 hours had passed, and the harness read them as on too few lists. One whose time hasn't come is now left out and the mark is inconclusive. The same goes for a newcomer still in its first day at the end. An 8-day run isn't touched by it: everyone has joined by day 3.

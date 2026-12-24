@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use osp_sim::hosting::{self, fails, founders, growth};
+use osp_sim::hosting::{self, fails, founders, growth, places};
 
 #[derive(Parser)]
 #[command(version)]
@@ -228,6 +228,75 @@ enum Part {
         #[arg(long)]
         dir: PathBuf,
     },
+    /// One variant of the comparison of ADR 0047's amendment of 2026-12-21
+    /// (kept places, and an overlooked node introducing itself again), in
+    /// `--dir/<variant>`: part 8's world as is with 25 late joiners, 50
+    /// slower lines and 50 notes. Every node's two switches are set as the
+    /// variant has them and recorded. The defaults are the comparison as
+    /// approved; anything else is to try the harness, and is recorded too.
+    Places {
+        #[arg(long)]
+        dir: PathBuf,
+        /// a (today's rules), b (retention alone), c (reintroduction
+        /// alone) or d (both).
+        #[arg(long)]
+        variant: places::Variant,
+        #[arg(long, default_value_t = places::SEED)]
+        seed: u64,
+        #[arg(long, default_value_t = places::SUBSCRIBERS)]
+        subscribers: usize,
+        #[arg(long, default_value_t = places::DAYS)]
+        days: i64,
+        /// The cap on every wait for a peer that doesn't answer, in
+        /// seconds: 3, so that a round trip between two slower lines
+        /// (0.6 s) isn't read as no answer.
+        #[arg(long, default_value_t = places::WAIT_SECS)]
+        wait_secs: f64,
+        /// When the test clock starts, as an RFC 3339 UTC time.
+        #[arg(long, value_parser = clock_start, default_value = places::CLOCK_START)]
+        clock_start: i64,
+        /// Every node's upload cap in Mbit/s, and each file's size in MiB.
+        #[arg(long, default_value_t = places::UPLOAD_MBPS)]
+        upload_mbps: u64,
+        #[arg(long, default_value_t = places::FILE_MIB)]
+        file_mib: usize,
+        /// Fewer late joiners, slower lines or notes of day 0, another
+        /// day for the late joiners or hour for the notes, or a slower
+        /// line: to try the harness.
+        #[arg(long)]
+        late: Option<usize>,
+        #[arg(long)]
+        late_day: Option<i64>,
+        #[arg(long)]
+        slow: Option<usize>,
+        #[arg(long)]
+        slow_mbps: Option<u64>,
+        #[arg(long)]
+        slow_delay_ms: Option<u64>,
+        #[arg(long)]
+        notes_each: Option<usize>,
+        #[arg(long)]
+        notes_hour: Option<i64>,
+    },
+    /// The comparison's report from the variants run under `--dir` (`a`,
+    /// `b`, `c`, `d`): each one's settings as it recorded them, B, C and D
+    /// judged against A by the marks fixed on 2026-12-21 and 2026-12-23,
+    /// and the variant the fixed order chooses.
+    PlacesTable {
+        #[arg(long)]
+        dir: PathBuf,
+        /// A new or empty directory to write the report in. Without it the
+        /// report is only printed.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// One run's figures for the marks, from its files under `--dir`:
+    /// printed as JSON, nothing written. Also for a run of part 8 as is
+    /// saved before the comparison, which has the figures growth kept.
+    PlacesFigures {
+        #[arg(long)]
+        dir: PathBuf,
+    },
 }
 
 fn empty(dir: &Path) -> Result<()> {
@@ -306,6 +375,7 @@ async fn main() -> Result<()> {
                 waits: growth::Waits::default(),
                 media: media.media(),
                 founding_members,
+                places: None,
             };
             println!("{}", growth::run(&s).await?);
         }
@@ -349,6 +419,7 @@ async fn main() -> Result<()> {
                     waits,
                     media,
                     founding_members: 1,
+                    places: None,
                 };
                 growth::run(&s).await?;
             }
@@ -391,6 +462,7 @@ async fn main() -> Result<()> {
                     waits: growth::Waits::default(),
                     media,
                     founding_members: 1,
+                    places: None,
                 };
                 growth::run(&s).await?;
             }
@@ -405,6 +477,69 @@ async fn main() -> Result<()> {
             let text = hosting::compare(&dir)?;
             std::fs::write(dir.join("compare.md"), &text)?;
             println!("{text}");
+        }
+        Part::Places {
+            dir,
+            variant,
+            seed,
+            subscribers,
+            days,
+            wait_secs,
+            clock_start,
+            upload_mbps,
+            file_mib,
+            late,
+            late_day,
+            slow,
+            slow_mbps,
+            slow_delay_ms,
+            notes_each,
+            notes_hour,
+        } => {
+            let approved = places::Plan::approved(variant);
+            let plan = places::Plan {
+                late: late.unwrap_or(approved.late),
+                late_day: late_day.unwrap_or(approved.late_day),
+                slow: slow.unwrap_or(approved.slow),
+                slow_mbps: slow_mbps.unwrap_or(approved.slow_mbps),
+                slow_delay_ms: slow_delay_ms.unwrap_or(approved.slow_delay_ms),
+                notes_each: notes_each.unwrap_or(approved.notes_each),
+                notes_hour: notes_hour.unwrap_or(approved.notes_hour),
+                ..approved
+            };
+            std::fs::create_dir_all(&dir)?;
+            let d = dir.join(variant.to_string());
+            empty(&d)?;
+            let s = growth::Settings {
+                dir: d,
+                seed,
+                subscribers,
+                days,
+                trial_hours: None,
+                wait: std::time::Duration::from_secs_f64(wait_secs),
+                decision_record: true,
+                perf_hours: Vec::new(),
+                clock_start: Some(clock_start),
+                join_days: fails::JOIN_DAYS,
+                opens: true,
+                fails: Some(fails::Case::AsIs),
+                founders: None,
+                trace: false,
+                waits: growth::Waits::default(),
+                media: growth::Media {
+                    file_bytes: file_mib << 20,
+                    upload_mbps,
+                },
+                founding_members: 1,
+                places: Some(plan),
+            };
+            println!("{}", growth::run(&s).await?);
+        }
+        Part::PlacesTable { dir, out } => {
+            regenerated(&dir, out.as_deref(), &places::compare(&dir)?, None)?;
+        }
+        Part::PlacesFigures { dir } => {
+            println!("{}", serde_json::to_string_pretty(&places::figures(&dir)?)?);
         }
     }
     Ok(())

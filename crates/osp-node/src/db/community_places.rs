@@ -769,7 +769,7 @@ impl Db {
 }
 
 /// `community`'s reachable peers, by peer.
-fn load(conn: &rusqlite::Connection, community: &str) -> Result<Vec<Held>> {
+pub(super) fn load(conn: &rusqlite::Connection, community: &str) -> Result<Vec<Held>> {
     let mut stmt = conn.prepare_cached(
         "SELECT peer, place IS NOT NULL, COALESCE(placed_ms, joined_ms, added_ms),
                 COALESCE(pulls, 0), COALESCE(answers, 0), answered_ms, useful_ms,

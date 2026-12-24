@@ -3582,6 +3582,26 @@ impl Node {
         self.core.db.counted(community, now_ms())
     }
 
+    /// Each of `community`'s reachable peers as this node's rules see it
+    /// now: usable or not, its place, what its signs say, and whether the
+    /// list finds it slow. For `osp-sim`'s comparison of the amendment of
+    /// 2026-12-21, which reads and changes nothing.
+    #[cfg(feature = "sim")]
+    pub fn community_peers_seen(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<crate::db::community_comparison::PeerSeen>> {
+        self.core.db.peers_seen(community, now_ms())
+    }
+
+    /// The numbers of the amendment of 2026-12-21 as this build has them,
+    /// and its two switches as this node was started. For `osp-sim`, which
+    /// writes them into a run's record.
+    #[cfg(feature = "sim")]
+    pub fn comparison_numbers(&self) -> crate::db::community_comparison::ComparisonNumbers {
+        self.core.db.comparison_numbers()
+    }
+
     /// Takes `peer` off this node's list for `community`, as a full list
     /// lets a peer go. For tests: a small world's lists never fill.
     #[cfg(feature = "sim")]

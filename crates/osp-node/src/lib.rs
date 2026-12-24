@@ -92,6 +92,8 @@ pub use config::{
     SeedCarrier,
 };
 pub use db::BlobClass;
+#[cfg(feature = "sim")]
+pub use db::community_comparison::{ComparisonNumbers, PeerSeen};
 pub use db::community_overlooked::CountedBy;
 pub use db::community_places::PeerPlace;
 /// Each cut a trim of the kept evidence makes, for the measured run.

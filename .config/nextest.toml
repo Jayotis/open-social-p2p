@@ -31,6 +31,7 @@ test(=vouching::tests::a_small_run_goes_through)
 | test(=a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_the_conflict)
 | test(=a_small_part_5_copies_the_world_and_runs_each_copy_with_questions_and_without)
 | test(=a_small_way_6_tells_each_asking_node_one_identity_a_day)
+| test(=a_small_comparison_sets_and_records_each_variants_settings)
 """
 
 # 40 to 100 s.
