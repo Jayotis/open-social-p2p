@@ -27,9 +27,10 @@ pub(crate) fn stopped_key(community: &CommunityId) -> String {
     format!("{ABOUT_COMMUNITIES}stopped:{community}")
 }
 
-/// The owner's leaving of `community` couldn't be delivered.
-pub(crate) fn undelivered_key(community: &CommunityId) -> String {
-    format!("{ABOUT_COMMUNITIES}undelivered:{community}")
+/// The node stopped sending the owner's leaving of `community`, with fewer
+/// than 3 nodes having confirmed it.
+pub(crate) fn given_up_key(community: &CommunityId) -> String {
+    format!("{ABOUT_COMMUNITIES}given_up:{community}")
 }
 
 /// A Writer offer to the owner: what the key begins with, and then the

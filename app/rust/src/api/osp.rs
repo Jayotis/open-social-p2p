@@ -2536,9 +2536,10 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
             .into();
             item.community = about(community, community_name);
         }
-        ActivityWhat::LeavingUndelivered {
+        ActivityWhat::LeavingGivenUp {
             community,
             community_name,
+            ..
         } => {
             item.kind = "leaving_undelivered".into();
             item.community = about(community, community_name);
@@ -3752,9 +3753,10 @@ mod tests {
             (stopped(StoppedBy::NoRoom), "community_no_room"),
             (stopped(StoppedBy::Unknown), "community_stopped"),
             (
-                ActivityWhat::LeavingUndelivered {
+                ActivityWhat::LeavingGivenUp {
                     community,
                     community_name: None,
+                    confirmed: 0,
                 },
                 "leaving_undelivered",
             ),

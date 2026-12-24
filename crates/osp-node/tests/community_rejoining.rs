@@ -100,11 +100,12 @@ async fn unsubscribe(node: &Node, community: CommunityId) {
 }
 
 /// Where `node`'s owner is told they stand in `community` (ADR 0048 §5.7),
-/// if subscribed, and the leavings they're told of.
+/// if subscribed, and the leavings they're told of, with how many nodes
+/// confirmed each.
 async fn told(
     node: &Node,
     community: &CommunityId,
-) -> (Option<CommunityMembership>, Vec<LeavingState>) {
+) -> (Option<CommunityMembership>, Vec<(LeavingState, u32)>) {
     match node.handle(ClientRequest::CommunitySubscriptions).await {
         ClientResponse::Subscriptions {
             subscriptions,
@@ -114,7 +115,7 @@ async fn told(
                 .iter()
                 .find(|s| s.community == *community)
                 .and_then(|s| s.membership.clone()),
-            leavings.iter().map(|l| l.state).collect(),
+            leavings.iter().map(|l| (l.state, l.confirmed)).collect(),
         ),
         other => panic!("{other:?}"),
     }
@@ -156,7 +157,7 @@ async fn rejoining_signs_the_reactivation_after_catch_up_and_24_hours() {
     assert_eq!(kim.membership_leaving().unwrap()[0].held, 1);
     assert_eq!(
         told(&kim, &gardeners).await,
-        (None, vec![LeavingState::Delivering])
+        (None, vec![(LeavingState::Delivering, 1)])
     );
 
     // Back: caught up and its membership read, but not 24 hours yet.

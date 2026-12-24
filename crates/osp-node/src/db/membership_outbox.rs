@@ -63,7 +63,7 @@ pub(crate) enum Outcome {
 /// Where delivering a withdrawal stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
-    /// Still being pushed: "Your leaving hasn't reached other members yet".
+    /// Still being pushed: fewer than 3 nodes hold it.
     Delivering,
     /// 3 nodes hold it.
     Delivered,
@@ -485,14 +485,14 @@ impl Db {
         let gone: Vec<CommunityId> = gone.iter().map(|c| c.parse()).collect::<Result<_, _>>()?;
         for c in &gone {
             end_delivery(&tx, &c.to_string(), "gave_up")?;
-            activity::note(&tx, &activity::undelivered_key(c), true, false, now)?;
+            activity::note(&tx, &activity::given_up_key(c), true, false, now)?;
         }
         tx.commit()?;
         Ok(gone)
     }
 
     /// Every withdrawal of the owner's in the outbox, as delivery stands:
-    /// the owner is told while it's undelivered, and if it gave up.
+    /// the owner is told while it's going out, and if it gave up.
     pub(crate) fn leaving(&self) -> Result<Vec<Leaving>> {
         let rows: Vec<(String, i64, i64, String)> = self
             .conn()
@@ -945,10 +945,10 @@ mod tests {
         assert_eq!(own, [w.id()], "the owner's copy stays");
     }
 
-    /// Undelivered for 30 days: given up, the owner told, the delivery list
-    /// gone and how many held it kept. The withdrawal stays among the
-    /// owner's links, to go out on subscribing again. A reactivation empties
-    /// the outbox and keeps the withdrawal.
+    /// 30 days with fewer than 3 holding it: given up, the owner told, the
+    /// delivery list gone and how many held it kept. The withdrawal stays
+    /// among the owner's links, to go out on subscribing again. A
+    /// reactivation empties the outbox and keeps the withdrawal.
     #[test]
     fn after_30_days_it_gives_up_drops_the_list_and_keeps_the_withdrawal() {
         let (_dir, db) = open();
@@ -968,7 +968,7 @@ mod tests {
         );
         let told = db.activity_rows(None, 10).unwrap();
         assert_eq!(told.len(), 1, "{told:?}");
-        assert_eq!(told[0].key, activity::undelivered_key(&c));
+        assert_eq!(told[0].key, activity::given_up_key(&c));
         assert_eq!((told[0].last_ms, told[0].read), (day(35), false));
         let left = &db.leaving().unwrap()[0];
         assert_eq!(

@@ -203,8 +203,8 @@ async fn a_members_leaving_reaches_the_node_online_and_spreads_by_pull() {
     let told = leavings(&kim).await;
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(
-        (told[0].community, told[0].state),
-        (gardeners, LeavingState::Delivering)
+        (told[0].community, told[0].state, told[0].confirmed),
+        (gardeners, LeavingState::Delivering, 0)
     );
     let leaving = kim.membership_leaving().unwrap();
     assert_eq!(leaving.len(), 1);
@@ -222,6 +222,12 @@ async fn a_members_leaving_reaches_the_node_online_and_spreads_by_pull() {
         (1, 3, Delivery::Delivering)
     );
     assert_eq!(withdrawals(&alice, &gardeners), [kim.identity()]);
+    // She's told that it got to a node, and is still going out.
+    let told = leavings(&kim).await;
+    assert_eq!(
+        (told[0].state, told[0].confirmed),
+        (LeavingState::Delivering, 1)
+    );
     // Nothing more is due this hour.
     kim.deliver_withdrawals_now().await.unwrap();
     assert_eq!(kim.membership_leaving().unwrap()[0].held, 1);

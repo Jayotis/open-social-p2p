@@ -1,7 +1,6 @@
-//! What an owner is told of their own membership, from earning it to a
-//! leaving that went nowhere (ADR 0048 §5.7), on the simulated network, as
-//! an app reads it. It moves the clock 61 days, so it's a test file of its
-//! own.
+//! What an owner is told of their own membership, from earning it to what
+//! came of leaving (ADR 0048 §5.7), on the simulated network, as an app
+//! reads it. It moves the clock 61 days, so it's a test file of its own.
 
 use std::{
     path::{Path, PathBuf},
@@ -49,14 +48,14 @@ fn advance_days(days: i64) {
     osp_proto::clock::advance(Duration::from_millis((days * DAY_MS) as u64));
 }
 
-/// Where `node`'s owner stands in each community they subscribe to, and how
-/// each they left stands.
-async fn stands(
-    node: &Node,
-) -> (
+/// Where an owner stands in each community they subscribe to, and how each
+/// they left stands, with how many nodes confirmed it.
+type Stands = (
     Vec<(MembershipStatus, Option<MemberRole>)>,
-    Vec<LeavingState>,
-) {
+    Vec<(LeavingState, u32)>,
+);
+
+async fn stands(node: &Node) -> Stands {
     match node.handle(ClientRequest::CommunitySubscriptions).await {
         ClientResponse::Subscriptions {
             subscriptions,
@@ -67,7 +66,7 @@ async fn stands(
                 .map(|s| s.membership.expect("the owner's own answer"))
                 .map(|m| (m.status, m.role))
                 .collect(),
-            leavings.iter().map(|l| l.state).collect(),
+            leavings.iter().map(|l| (l.state, l.confirmed)).collect(),
         ),
         other => panic!("{other:?}"),
     }
@@ -95,9 +94,14 @@ async fn told(node: &Node) -> Vec<String> {
             ActivityWhat::MembershipEarned { community_name, .. } => {
                 Some(format!("a member of {}", community_name?))
             }
-            ActivityWhat::LeavingUndelivered { community_name, .. } => {
-                Some(format!("leaving {} went nowhere", community_name?))
-            }
+            ActivityWhat::LeavingGivenUp {
+                community_name,
+                confirmed,
+                ..
+            } => Some(format!(
+                "leaving {}, confirmed by {confirmed}",
+                community_name?
+            )),
             ActivityWhat::SubscriptionStopped { .. } => None,
             other => panic!("{other:?}"),
         })
@@ -110,7 +114,10 @@ async fn told(node: &Node) -> Vec<String> {
 /// she's a Reader: her page says so, and her Activity, once. Nobody's node
 /// needs hers for a month and her membership lapses, and her Activity no
 /// longer says she's a member. She leaves while the other nodes are off,
-/// and 30 days later she's told that it couldn't be delivered.
+/// and 30 days later she's told that nobody confirmed it: it couldn't be
+/// delivered. Bob, who left a month before her, had his confirmed by one
+/// node. That's fewer than 3, so his node stops after 30 days too, and he's
+/// told that one did.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_is_told_of_a_membership_earned_lapsed_and_left() {
     osp_proto::clock::to_next_midday();
@@ -170,7 +177,19 @@ async fn an_owner_is_told_of_a_membership_earned_lapsed_and_left() {
     }
     assert!(told(&alice).await.is_empty(), "a founding member");
 
+    // Bob leaves, and a round of his node sends it to one of the other two.
+    ok(&bob, ClientRequest::CommunityUnsubscribe { community }).await;
+    let going_out = |confirmed| (Vec::new(), vec![(LeavingState::Delivering, confirmed)]);
+    assert_eq!(stands(&bob).await, going_out(0));
+    bob.deliver_withdrawals_now().await.unwrap();
+    assert_eq!(stands(&bob).await, going_out(1));
+    assert!(told(&bob).await.is_empty(), "it's still going out");
+
     advance_days(31);
+    let given_up = |confirmed| (Vec::new(), vec![(LeavingState::GaveUp, confirmed)]);
+    bob.deliver_withdrawals_now().await.unwrap();
+    assert_eq!(stands(&bob).await, given_up(1));
+    assert_eq!(told(&bob).await, ["leaving Gardeners, confirmed by 1"]);
     kim.pull_communities().await.unwrap();
     let (now, _) = stands(&kim).await;
     assert!(
@@ -183,15 +202,12 @@ async fn an_owner_is_told_of_a_membership_earned_lapsed_and_left() {
         assert!(net.set_online(node, false));
     }
     ok(&kim, ClientRequest::CommunityUnsubscribe { community }).await;
-    assert_eq!(
-        stands(&kim).await,
-        (Vec::new(), vec![LeavingState::Delivering])
-    );
+    assert_eq!(stands(&kim).await, going_out(0));
     assert!(told(&kim).await.is_empty());
     advance_days(30);
     kim.deliver_withdrawals_now().await.unwrap();
-    assert_eq!(stands(&kim).await, (Vec::new(), vec![LeavingState::GaveUp]));
-    assert_eq!(told(&kim).await, ["leaving Gardeners went nowhere"]);
+    assert_eq!(stands(&kim).await, given_up(0));
+    assert_eq!(told(&kim).await, ["leaving Gardeners, confirmed by 0"]);
 
     for node in [alice, bob, kim] {
         node.shutdown().await.unwrap();
