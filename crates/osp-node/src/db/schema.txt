@@ -117,6 +117,8 @@ table community_contacts on community_contacts: CREATE TABLE community_contacts 
   index sqlite_autoindex_community_contacts_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
 table community_copies on community_copies: CREATE TABLE community_copies ( community TEXT NOT NULL, blob TEXT NOT NULL, peer TEXT NOT NULL, claimed_ms INTEGER NOT NULL, confirmed_ms INTEGER, PRIMARY KEY (community, blob, peer) )
   index sqlite_autoindex_community_copies_1 unique=1 origin=pk partial=0: community asc BINARY, blob asc BINARY, peer asc BINARY
+table community_counted on community_counted: CREATE TABLE community_counted ( community TEXT NOT NULL, peer TEXT NOT NULL, counts INTEGER, sign_ms INTEGER, empty_ms INTEGER, introduced_ms INTEGER, told_ms INTEGER, acknowledged_ms INTEGER, PRIMARY KEY (community, peer) )
+  index sqlite_autoindex_community_counted_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
 table community_cursors on community_cursors: CREATE TABLE community_cursors ( peer TEXT NOT NULL, community TEXT NOT NULL, scope TEXT NOT NULL, after_seq INTEGER NOT NULL, epoch TEXT NOT NULL, PRIMARY KEY (peer, community, scope) )
   index sqlite_autoindex_community_cursors_1 unique=1 origin=pk partial=0: peer asc BINARY, community asc BINARY, scope asc BINARY
 table community_day_workers on community_day_workers: CREATE TABLE community_day_workers ( community TEXT NOT NULL, day INTEGER NOT NULL, identity TEXT NOT NULL, PRIMARY KEY (community, day) )
@@ -143,12 +145,16 @@ table community_founding on community_founding: CREATE TABLE community_founding 
   index sqlite_autoindex_community_founding_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_leads on community_leads: CREATE TABLE community_leads ( community TEXT PRIMARY KEY, few_since_ms INTEGER, one_since_ms INTEGER, well_since_ms INTEGER, turns INTEGER NOT NULL DEFAULT 0, next_ms INTEGER, told INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, day_taken INTEGER NOT NULL DEFAULT 0 )
   index sqlite_autoindex_community_leads_1 unique=1 origin=pk partial=0: community asc BINARY
+table community_let_go on community_let_go: CREATE TABLE community_let_go ( community TEXT NOT NULL, peer TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, peer) )
+  index sqlite_autoindex_community_let_go_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
 table community_live on community_live: CREATE TABLE community_live ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, actor TEXT NOT NULL, published_ms INTEGER NOT NULL, seq INTEGER NOT NULL )
   index sqlite_autoindex_community_live_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_media on community_media: CREATE TABLE community_media ( record TEXT NOT NULL, community TEXT NOT NULL, blob TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (record, blob) )
   index sqlite_autoindex_community_media_1 unique=1 origin=pk partial=0: record asc BINARY, blob asc BINARY
 table community_members on community_members: CREATE TABLE community_members ( community TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (community, member) )
   index sqlite_autoindex_community_members_1 unique=1 origin=pk partial=0: community asc BINARY, member asc BINARY
+table community_overlooked on community_overlooked: CREATE TABLE community_overlooked ( community TEXT PRIMARY KEY, turns INTEGER NOT NULL DEFAULT 0, next_ms INTEGER, well_since_ms INTEGER, day INTEGER NOT NULL DEFAULT 0, day_sent INTEGER NOT NULL DEFAULT 0, last_ms INTEGER )
+  index sqlite_autoindex_community_overlooked_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_peers on community_peers: CREATE TABLE community_peers ( community TEXT NOT NULL, peer TEXT NOT NULL, added_ms INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'potential' CHECK (kind IN ('potential', 'reachable')), source TEXT NOT NULL DEFAULT 'contact' CHECK (source IN ('contact', 'referral', 'introduction')), referrer TEXT, tries INTEGER NOT NULL DEFAULT 0, tried_ms INTEGER, served_ms INTEGER, asked_ms INTEGER, failed_ms INTEGER, have_ms INTEGER, busy_tries INTEGER NOT NULL DEFAULT 0, recheck_ms INTEGER, rechecks INTEGER, joined_ms INTEGER, PRIMARY KEY (community, peer) )
   index sqlite_autoindex_community_peers_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
 table community_pending on community_pending: CREATE TABLE community_pending ( id TEXT PRIMARY KEY, community TEXT NOT NULL, from_node TEXT, arrived_ms INTEGER NOT NULL, signed TEXT NOT NULL , bytes INTEGER NOT NULL DEFAULT 0, essential INTEGER NOT NULL DEFAULT 0)

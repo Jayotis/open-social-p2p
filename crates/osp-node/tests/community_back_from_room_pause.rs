@@ -26,10 +26,17 @@
 //! asserts only what holds whichever they are. The waits before the return
 //! run until what they wait for has happened.
 //!
+//! It runs twice: with today's rule for a node back from a pause (item 8,
+//! rule c), and with the amendment of 2026-12-21's part 2, which replaces
+//! that rule (correction G). There his node's restart tells nobody again:
+//! its turn and the wait after it are in the database (correction E).
+//! Every other assertion holds for both.
+//!
 //! This file moves the test clock, so it holds one test.
 
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -52,6 +59,9 @@ const DAY: i64 = 24 * HOUR;
 const MB: u64 = 1 << 20;
 const NAMES: [&str; 5] = ["Alice", "Bob", "Carol", "Dave", "Kim"];
 const BOB: usize = 1;
+/// Whether the nodes run the amendment of 2026-12-21's part 2
+/// (`SimSettings::reintroduce`).
+static REINTRODUCE: AtomicBool = AtomicBool::new(true);
 
 fn home(root: &Path, name: &str) -> PathBuf {
     root.join(name.to_lowercase())
@@ -62,6 +72,7 @@ async fn spawn(root: &Path, net: &SimNet, name: &str) -> Node {
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
         record_standing_events: true,
+        reintroduce: REINTRODUCE.load(Ordering::Relaxed),
         ..SimSettings::default()
     };
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
@@ -135,6 +146,13 @@ async fn restart(nodes: &mut Vec<Node>, i: usize, root: &Path, net: &SimNet) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_post_after_a_pause_for_room_reaches_every_node() {
+    for reintroduce in [false, true] {
+        REINTRODUCE.store(reintroduce, Ordering::Relaxed);
+        back_after_a_pause_for_room(reintroduce).await;
+    }
+}
+
+async fn back_after_a_pause_for_room(reintroduce: bool) {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
     let dir = tempfile::tempdir().unwrap();
@@ -282,10 +300,17 @@ async fn a_post_after_a_pause_for_room_reaches_every_node() {
     let back = note_at(&nodes[BOB], &jimmy, id, "Bob is back");
     round(&nodes[BOB]).await;
     let again = nodes[BOB].community_diag().intros_sent;
-    assert!(
-        (1..=3).contains(&again.sent) && again.known == again.sent,
-        "{again:?}"
-    );
+    if reintroduce {
+        // With part 2 of 2026-12-21 the turn it took and the hour's wait
+        // after it are in the database too (correction E): nobody is told
+        // twice.
+        assert_eq!(again.sent, 0, "{again:?}");
+    } else {
+        assert!(
+            (1..=3).contains(&again.sent) && again.known == again.sent,
+            "{again:?}"
+        );
+    }
     for (i, was) in others.iter().zip(&before) {
         let now = nodes[*i].community_not_carrying(&id).unwrap();
         assert_eq!((now.len(), now[0].0, now[0].1), (1, bobs, 1));

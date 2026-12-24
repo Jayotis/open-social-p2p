@@ -2153,15 +2153,22 @@ mod tests {
             db.note_served(&gardeners, &node(3), T0 + 50).unwrap();
             db.add_referral(&gardeners, &node(90), &node(3), T0)
                 .unwrap();
-            // Back to the migration before, as that build left it.
+            // Back to the migration before, as that build left it: without
+            // what the contacts' migration made, or any after it.
             let conn = db.conn();
             conn.execute_batch(
                 "DROP TABLE community_contacts; DROP TABLE community_leads;
                  DROP TABLE community_anchors;
-                 ALTER TABLE community_peers DROP COLUMN joined_ms;",
+                 ALTER TABLE community_peers DROP COLUMN joined_ms;
+                 DROP TABLE community_counted; DROP TABLE community_overlooked;
+                 DROP TABLE community_let_go;",
             )
             .unwrap();
-            conn.pragma_update(None, "user_version", crate::db::MIGRATIONS.len() as i64 - 1)
+            let before = crate::db::MIGRATIONS
+                .iter()
+                .position(|step| step.contains("CREATE TABLE community_contacts"))
+                .unwrap();
+            conn.pragma_update(None, "user_version", before as i64)
                 .unwrap();
         }
         let db = Db::open(&path).unwrap();

@@ -36,6 +36,7 @@ pub(crate) mod community_fill;
 pub(crate) mod community_holds;
 pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
+pub(crate) mod community_overlooked;
 pub(crate) mod community_peers;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
@@ -2034,6 +2035,46 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, peer)
     );
     ALTER TABLE community_peers ADD COLUMN joined_ms INTEGER;",
+    // Who counts this node, and what it does when too few do (ADR 0047,
+    // amended 2026-12-21, part 2; `db::community_overlooked`).
+    // `community_counted` is what a peer's signs say: `counts` is 1 if it
+    // counts this node and 0 if it's confirmed not to, as of `sign_ms`;
+    // `empty_ms` is the first of a run of empty answers to asks for
+    // referrals; `introduced_ms` is when it last introduced itself here;
+    // `told_ms` is when this node last introduced itself to it for being
+    // overlooked, and `acknowledged_ms` when it last took such an
+    // introduction or knew the node already. `community_overlooked` is a community's turns at that:
+    // how many since the waits started over, when the next is due, since
+    // when it isn't overlooked, the UTC day's count of introductions, and
+    // when the last turn was. `community_let_go` is the nodes that left a
+    // community's list of reachable peers in the last 7 days, 256 at most:
+    // their introductions aren't among a day's last 4.
+    "CREATE TABLE community_counted (
+        community TEXT NOT NULL,
+        peer TEXT NOT NULL,
+        counts INTEGER,
+        sign_ms INTEGER,
+        empty_ms INTEGER,
+        introduced_ms INTEGER,
+        told_ms INTEGER,
+        acknowledged_ms INTEGER,
+        PRIMARY KEY (community, peer)
+    );
+    CREATE TABLE community_overlooked (
+        community TEXT PRIMARY KEY,
+        turns INTEGER NOT NULL DEFAULT 0,
+        next_ms INTEGER,
+        well_since_ms INTEGER,
+        day INTEGER NOT NULL DEFAULT 0,
+        day_sent INTEGER NOT NULL DEFAULT 0,
+        last_ms INTEGER
+    );
+    CREATE TABLE community_let_go (
+        community TEXT NOT NULL,
+        peer TEXT NOT NULL,
+        at_ms INTEGER NOT NULL,
+        PRIMARY KEY (community, peer)
+    );",
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -2485,6 +2526,8 @@ pub struct Db {
     events: crate::standing_events::EventLog,
     /// `SimSettings::fixture_posters`: empty but in `osp-sim`.
     fixture_posters: std::sync::RwLock<Vec<iroh::PublicKey>>,
+    /// `SimSettings::reintroduce`: on, but where a test turns it off.
+    reintroduce: std::sync::atomic::AtomicBool,
     /// What each statement cost, while a test or `osp-sim` has it counted.
     #[cfg(feature = "sim")]
     statements: statements::Statements,
@@ -2559,6 +2602,7 @@ impl Db {
             conn: Mutex::new(conn),
             events: Default::default(),
             fixture_posters: Default::default(),
+            reintroduce: true.into(),
             #[cfg(feature = "sim")]
             statements: Default::default(),
         })
@@ -9727,6 +9771,8 @@ pub(crate) mod tests {
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
                      DROP TABLE community_contacts; DROP TABLE community_leads;
                      DROP TABLE community_anchors;
+                     DROP TABLE community_counted; DROP TABLE community_overlooked;
+                     DROP TABLE community_let_go;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

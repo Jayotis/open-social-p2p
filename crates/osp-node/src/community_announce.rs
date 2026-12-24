@@ -404,6 +404,9 @@ impl Core {
             diag.announce(A::UnknownSender, 1);
             return Ok(CommunityResponse::Announced);
         }
+        // It announces to peers on its own list: it counts this node
+        // (amended 2026-12-21, part 2).
+        self.db.sign_counts(community, asker, now)?;
         let mut unseen = false;
         let mut taken = Vec::new();
         for blob in blobs.iter().take(MAX_ANNOUNCED) {

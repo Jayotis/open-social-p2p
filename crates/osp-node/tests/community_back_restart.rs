@@ -22,10 +22,23 @@
 //! Which three peers a round pulls from is drawn at random, so the test
 //! asserts only what holds whichever they are.
 //!
+//! That is today's rule (item 8, rule c). The test runs a second time
+//! with the amendment of 2026-12-21's part 2, which replaces it
+//! (correction G), and there the count of 4 doesn't exist:
+//!
+//! - **His node tells the three peers its first round pulled from, and
+//!   the other three a turn later,** about an hour on. All six take him.
+//!   The others run no round meanwhile, so nothing tells his node that
+//!   anyone counts it.
+//! - **A restart tells nobody again.** Its turns and the wait after the
+//!   last are in its database (correction E).
+//! - **No node takes him twice,** as before.
+//!
 //! This file moves the test clock, so it holds one test.
 
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -47,6 +60,9 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 const NAMES: [&str; 7] = ["Alice", "Bob", "Carol", "Dave", "Erin", "Frank", "Kim"];
 const BOB: usize = 1;
+/// Whether the nodes run the amendment of 2026-12-21's part 2
+/// (`SimSettings::reintroduce`).
+static REINTRODUCE: AtomicBool = AtomicBool::new(true);
 
 fn home(root: &Path, name: &str) -> PathBuf {
     root.join(name.to_lowercase())
@@ -56,6 +72,7 @@ fn home(root: &Path, name: &str) -> PathBuf {
 async fn spawn(root: &Path, net: &SimNet, name: &str) -> Node {
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
+        reintroduce: REINTRODUCE.load(Ordering::Relaxed),
         ..SimSettings::default()
     };
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
@@ -155,6 +172,13 @@ fn by_all(by: &osp_node::community::ByReferral) -> u64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_starts_the_count_of_4_again_and_no_node_takes_him_twice() {
+    for reintroduce in [false, true] {
+        REINTRODUCE.store(reintroduce, Ordering::Relaxed);
+        back_with_restarts(reintroduce).await;
+    }
+}
+
+async fn back_with_restarts(reintroduce: bool) {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
     let dir = tempfile::tempdir().unwrap();
@@ -245,6 +269,11 @@ async fn a_restart_starts_the_count_of_4_again_and_no_node_takes_him_twice() {
         pass(3 * MINUTE);
     }
     let sent = nodes[BOB].community_diag().intros_sent;
+    if reintroduce {
+        let sent = sent.sent - before.sent;
+        back_with_restarts_and_turns(nodes, (id, bobs), sent, &back, root, &net).await;
+        return;
+    }
     assert_eq!(
         (sent.sent - before.sent, sent.accepted - before.accepted),
         (4, 4),
@@ -319,5 +348,63 @@ async fn a_restart_starts_the_count_of_4_again_and_no_node_takes_him_twice() {
     tally(&nodes, bobs, &mut took, &mut knew);
     assert_eq!(took.iter().sum::<u64>(), 6, "{took:?}");
     assert!(took.iter().all(|n| *n <= 1), "{took:?}");
+    osp_proto::clock::reset();
+}
+
+/// The rest of it with part 2 of 2026-12-21: `sent` introductions went in
+/// the two hours since Bob resumed, in two turns.
+async fn back_with_restarts_and_turns(
+    mut nodes: Vec<Node>,
+    (id, bobs): (CommunityId, EndpointId),
+    sent: u64,
+    back: &ObjectId,
+    root: &Path,
+    net: &SimNet,
+) {
+    let (mut took, mut knew) = ([0; 7], [0; 7]);
+    let overlooked = nodes[BOB].community_diag().overlooked;
+    assert_eq!(sent, 6, "{overlooked:?}");
+    assert_eq!(
+        (overlooked.turns, overlooked.told, overlooked.accepted),
+        (2, 6, 6),
+        "{overlooked:?}"
+    );
+    tally(&nodes, bobs, &mut took, &mut knew);
+    assert_eq!(took.iter().sum::<u64>(), 6, "{took:?}");
+    assert_eq!(knew.iter().sum::<u64>(), 0, "{knew:?}");
+    assert!(took.iter().all(|n| *n <= 1), "{took:?}");
+
+    // His node restarts twice. Nobody is told again: a third turn falls
+    // due in these hours, and every peer took him within the last day.
+    for _ in 0..2 {
+        restart_bob(&mut nodes, root, net).await;
+        for _ in 0..40 {
+            round(&nodes[BOB]).await;
+            pass(3 * MINUTE);
+        }
+        let sent = nodes[BOB].community_diag().intros_sent;
+        assert_eq!(sent.sent, 0, "{sent:?}");
+    }
+    tally(&nodes, bobs, &mut took, &mut knew);
+    assert_eq!(took.iter().sum::<u64>(), 6, "{took:?}");
+    assert_eq!(knew.iter().sum::<u64>(), 0, "{knew:?}");
+
+    // Each of the six tries him ahead of any other lead, and has his note.
+    assert_eq!(holders(&nodes, back), 0);
+    others_round(&nodes).await;
+    assert_eq!(holders(&nodes, back), 6, "his note reached every node");
+    assert_eq!(lists(&nodes, &id, bobs), 6, "and he's on every list again");
+
+    // They pull from him and ask him for referrals: his node finds itself
+    // counted, and sends nothing more through the next day.
+    for _ in 0..26 {
+        pass(HOUR);
+        for node in &nodes {
+            round(node).await;
+        }
+    }
+    let of = nodes[BOB].community_counted_by(&id).unwrap();
+    assert!(of.judged && !of.overlooked, "{of:?}");
+    assert_eq!(nodes[BOB].community_diag().intros_sent.sent, 0);
     osp_proto::clock::reset();
 }

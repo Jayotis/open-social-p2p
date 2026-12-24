@@ -85,7 +85,7 @@ impl From<Option<IntroductionOutcome>> for Answer {
 
 impl Answer {
     /// Whether it stops repeats for `ACKNOWLEDGED_FOR_MS`.
-    fn acknowledged(self) -> bool {
+    pub(crate) fn acknowledged(self) -> bool {
         matches!(self, Self::Accepted | Self::Known)
     }
 }
