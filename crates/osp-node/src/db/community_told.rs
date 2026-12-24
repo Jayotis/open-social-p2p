@@ -14,7 +14,10 @@ use osp_proto::{
 };
 use rusqlite::params;
 
-use super::{Db, activity, community_standing};
+use super::{
+    Db, activity,
+    community_standing::{self, StandingAt},
+};
 
 impl Db {
     /// Notes each Writer offer to `owner` in `community` that's open at
@@ -59,15 +62,19 @@ impl Db {
         Ok(())
     }
 
-    /// Whether `owner` is a member of `community`, by their standing as last
-    /// brought up to date. That they became one is said only while it's so:
-    /// not once it has lapsed, nor after they left.
+    /// Whether `owner` is a member of `community` at `now`, as its page has
+    /// it (`Db::owner_view`). That they became one is said only while it's
+    /// so: not once it has lapsed, nor after they left. Read from their own
+    /// records: the table stands still while a community is paused.
     pub(crate) fn owner_is_member(
         &self,
         community: &CommunityId,
         owner: &PublicKey,
+        now: i64,
     ) -> Result<bool> {
-        let standing = community_standing::read(&self.conn(), community, owner)?;
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let standing = StandingAt::load(&tx, community)?.of(&tx, owner, now)?;
         Ok(matches!(standing.status, Status::Member { .. }))
     }
 

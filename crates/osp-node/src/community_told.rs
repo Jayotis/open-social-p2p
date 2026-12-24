@@ -118,7 +118,7 @@ impl Core {
         let owner = self.signer.identity();
         let community_name = self.community_name(&community)?;
         Ok(match kind {
-            "member" if !self.db.owner_is_member(&community, &owner)? => Shown::Quiet,
+            "member" if !self.db.owner_is_member(&community, &owner, now)? => Shown::Quiet,
             "member" => Shown::Says(ActivityWhat::MembershipEarned {
                 community,
                 community_name,
