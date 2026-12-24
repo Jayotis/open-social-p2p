@@ -103,19 +103,9 @@ async fn suggestions(node: &Node, community: CommunityId) -> Vec<WriterSuggestio
     }
 }
 
-async fn offers(node: &Node, community: CommunityId) -> Vec<WriterOffer> {
-    match node
-        .handle(ClientRequest::CommunityWriterOffers { community })
-        .await
-    {
-        ClientResponse::WriterOffers { offers } => offers,
-        other => panic!("{other:?}"),
-    }
-}
-
-/// The offers `node`'s list of subscriptions gives with its owner's
-/// membership, which the app shows on the community's page.
-async fn offers_with_membership(node: &Node) -> Vec<WriterOffer> {
+/// The offers `node`'s owner can accept, as its list of subscriptions gives
+/// them with their membership.
+async fn offers(node: &Node) -> Vec<WriterOffer> {
     match node.handle(ClientRequest::CommunitySubscriptions).await {
         ClientResponse::Subscriptions { subscriptions, .. } => {
             subscriptions[0].membership.clone().unwrap().offers
@@ -312,12 +302,11 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
 
     // Jimmy's node pulls the offer; he accepts, and everyone sees a Writer.
     pull(&[&jimmy]).await;
-    let open = offers(&jimmy, community).await;
+    let open = offers(&jimmy).await;
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(open[0].moderator, a);
     assert_eq!(listed[0].offered_until_ms, Some(open[0].open_until_ms));
-    assert_eq!(offers_with_membership(&jimmy).await, open);
-    assert!(offers_with_membership(&alice).await.is_empty());
+    assert!(offers(&alice).await.is_empty());
     let offered = |entries: &[ActivityEntry]| match entries {
         [
             ActivityEntry {
@@ -351,7 +340,7 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
         "{blocked:?}"
     );
     assert_eq!(activity(&jimmy).await.0.len(), 0);
-    assert_eq!(offers(&jimmy, community).await, open);
+    assert_eq!(offers(&jimmy).await, open);
     ok(&jimmy, ClientRequest::Unblock { target }).await;
     assert!(!offered(&activity(&jimmy).await.0));
     refused(
@@ -371,8 +360,7 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
         },
     )
     .await;
-    assert!(offers(&jimmy, community).await.is_empty());
-    assert!(offers_with_membership(&jimmy).await.is_empty());
+    assert!(offers(&jimmy).await.is_empty());
     let (entries, unread) = activity(&jimmy).await;
     assert!(offered(&entries), "accepted");
     assert_eq!(unread, 0);

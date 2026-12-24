@@ -606,9 +606,7 @@ enum CommunityCommand {
         community: osp_proto::CommunityId,
         subject: PublicKey,
     },
-    /// Writer offers made to you that you can still accept
-    Offers { community: osp_proto::CommunityId },
-    /// Accept an offer to be a Writer, by the ID `osp community offers` shows
+    /// Accept an offer to be a Writer, by the ID `osp community list` shows
     Accept {
         community: osp_proto::CommunityId,
         recognition: osp_proto::ObjectId,
@@ -1133,10 +1131,6 @@ async fn main() -> Result<()> {
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Recognize { community, subject }) => {
             ClientRequest::CommunityRecognizeWriter { community, subject }
-        }
-        #[cfg(feature = "community-fixtures")]
-        Command::Community(CommunityCommand::Offers { community }) => {
-            ClientRequest::CommunityWriterOffers { community }
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Accept {
@@ -2760,22 +2754,6 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 println!("{}", leaving_line(left));
             }
         }
-        ClientResponse::WriterOffers { offers } => {
-            if offers.is_empty() {
-                println!("No Writer offers to answer.");
-            }
-            for o in &offers {
-                println!(
-                    "{}  from {}, open until {}",
-                    o.recognition,
-                    match &o.moderator_name {
-                        Some(name) => format!("{name} ({})", o.moderator.fmt_short()),
-                        None => o.moderator.fmt_short().to_string(),
-                    },
-                    osp_proto::rfc3339_from_ms(o.open_until_ms as u64)
-                );
-            }
-        }
         ClientResponse::WriterSuggestions { suggestions } => {
             if suggestions.is_empty() {
                 println!("Nobody to suggest yet.");
@@ -3361,7 +3339,7 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
         line.push_str(&format!(", limit {limit} MB"));
     }
     if let Some(membership) = &sub.membership {
-        line.push_str(&format!("\n    {}", membership_line(membership)));
+        line.push_str(&membership_lines(membership));
     }
     if sub.recognized_member {
         line.push_str("\n    you're a recognized member: unsubscribing signs a public withdrawal");
@@ -3386,8 +3364,9 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
 }
 
 /// The owner's membership of a community, and whether their node vouches
-/// there: where they stand and why, never how far along.
-fn membership_line(m: &osp_proto::rpc::CommunityMembership) -> String {
+/// there: where they stand and why, never how far along. Then a line for each
+/// offer to be a Writer they can accept, with the ID that takes it.
+fn membership_lines(m: &osp_proto::rpc::CommunityMembership) -> String {
     use osp_proto::rpc::{MemberRole, MembershipStatus};
     let when = |ms: i64| osp_proto::rfc3339_from_ms(ms as u64);
     let role = match m.role {
@@ -3420,7 +3399,19 @@ fn membership_line(m: &osp_proto::rpc::CommunityMembership) -> String {
         MembershipStatus::Unknown => "something this osp doesn't know; update it".to_string(),
     };
     let vouching = if m.vouching { "on" } else { "off" };
-    format!("membership: {status}; vouching {vouching}")
+    let mut lines = format!("\n    membership: {status}; vouching {vouching}");
+    for o in &m.offers {
+        let from = match &o.moderator_name {
+            Some(name) => format!("{name} ({})", o.moderator.fmt_short()),
+            None => o.moderator.fmt_short().to_string(),
+        };
+        lines.push_str(&format!(
+            "\n    offer to be a Writer from {from}, open until {}: {}",
+            when(o.open_until_ms),
+            o.recognition
+        ));
+    }
+    lines
 }
 
 /// A community the owner left whose other members may not know yet (ADR
@@ -4395,10 +4386,10 @@ mod tests {
     fn a_subscription_says_where_its_owner_stands() {
         use osp_proto::rpc::{
             CommunityLeaving, CommunityMembership, LeavingState, MemberRole,
-            MembershipStatus as Status,
+            MembershipStatus as Status, WriterOffer,
         };
         let said = |status, role| {
-            membership_line(&CommunityMembership {
+            membership_lines(&CommunityMembership {
                 status,
                 role,
                 vouching: true,
@@ -4442,9 +4433,38 @@ mod tests {
         ] {
             assert_eq!(
                 said(status, role),
-                format!("membership: {words}; vouching on")
+                format!("\n    membership: {words}; vouching on")
             );
         }
+
+        // An offer to be a Writer comes with the ID that accepts it, from
+        // Bob, or from a moderator whose name isn't known here.
+        let bob = osp_proto::SecretKey::from_bytes(&[2; 32]).public();
+        let recognition = osp_proto::ObjectId::from_bytes([48; 32]);
+        let offered = |moderator_name| WriterOffer {
+            recognition,
+            moderator: bob,
+            moderator_name,
+            published_ms: 5_000,
+            open_until_ms: 9_000,
+        };
+        let lines = membership_lines(&CommunityMembership {
+            status: Status::Member,
+            role: Some(MemberRole::Reader),
+            vouching: false,
+            offers: vec![offered(Some("Bob".into())), offered(None)],
+        });
+        let short = bob.fmt_short();
+        assert_eq!(
+            lines.lines().skip(1).map(str::trim).collect::<Vec<_>>(),
+            [
+                "membership: Reader; it renews while your node keeps helping; vouching off",
+                &format!(
+                    "offer to be a Writer from Bob ({short}), open until {later}: {recognition}"
+                ),
+                &format!("offer to be a Writer from {short}, open until {later}: {recognition}"),
+            ]
+        );
 
         let community = osp_proto::CommunityId::from_bytes([30; 32]);
         let line = leaving_line(&CommunityLeaving {

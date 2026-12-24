@@ -187,9 +187,6 @@ impl Core {
                 self.recognize_writer(&community, subject)?;
                 ClientResponse::Ok
             }
-            ClientRequest::CommunityWriterOffers { community } => ClientResponse::WriterOffers {
-                offers: self.writer_offers(&community)?,
-            },
             ClientRequest::CommunityAcceptWriter {
                 community,
                 recognition,

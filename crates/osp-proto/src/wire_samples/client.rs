@@ -486,10 +486,6 @@ fn requests() -> Vec<Sample> {
             },
         ),
         sent(
-            "App CommunityWriterOffers",
-            &Q::CommunityWriterOffers { community: c },
-        ),
-        sent(
             "App CommunityAcceptWriter",
             &Q::CommunityAcceptWriter {
                 community: c,
@@ -1066,12 +1062,6 @@ fn answers() -> Vec<Sample> {
                 counted_bytes: 5_000,
                 under_floor: true,
             }),
-        ),
-        sent(
-            "App answer WriterOffers",
-            &A::WriterOffers {
-                offers: vec![offer()],
-            },
         ),
         sent(
             "App answer WriterSuggestions",

@@ -3025,15 +3025,13 @@ impl World {
                 continue;
             }
             let node = self.members[m].peer.node.clone();
-            let asked = call(
-                &node,
-                ClientRequest::CommunityWriterOffers { community: id },
-            )
-            .await;
+            let asked = call(&node, ClientRequest::CommunitySubscriptions).await;
             let recognition = match asked {
-                Ok(ClientResponse::WriterOffers { offers }) => {
-                    offers.first().map(|o| o.recognition)
-                }
+                Ok(ClientResponse::Subscriptions { subscriptions, .. }) => subscriptions
+                    .into_iter()
+                    .find(|s| s.community == id)
+                    .and_then(|s| s.membership)
+                    .and_then(|m| m.offers.first().map(|o| o.recognition)),
                 _ => None,
             };
             let Some(recognition) = recognition else {

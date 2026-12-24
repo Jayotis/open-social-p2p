@@ -192,12 +192,8 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         subject: PublicKey,
     },
-    /// The Writer offers to the owner not yet answered and still open.
-    /// Answered with `WriterOffers`.
-    CommunityWriterOffers {
-        community: crate::community::CommunityId,
-    },
-    /// Accepts a Writer offer, within 14 days of it.
+    /// Accepts a Writer offer, within 14 days of it. The open ones come with
+    /// the owner's membership (`CommunityMembership::offers`).
     CommunityAcceptWriter {
         community: crate::community::CommunityId,
         recognition: ObjectId,
@@ -893,9 +889,6 @@ pub enum ClientResponse {
         leavings: Vec<CommunityLeaving>,
     },
     CommunityBudget(CommunityBudgetInfo),
-    WriterOffers {
-        offers: Vec<WriterOffer>,
-    },
     WriterSuggestions {
         suggestions: Vec<WriterSuggestion>,
     },
@@ -2154,9 +2147,9 @@ pub struct CommunityMembership {
     /// Their node vouches for members whose nodes help it
     /// (`CommunityVouching`).
     pub vouching: bool,
-    /// The offers to be a Writer they can accept now, as `WriterOffers` gives
-    /// them. None if they're a Writer or above already, or until their own
-    /// membership is settled here, as accepting one waits for that.
+    /// The offers to be a Writer they can accept now. None if they're a Writer
+    /// or above already, or until their own membership is settled here, as
+    /// accepting one waits for that.
     #[serde(default)]
     pub offers: Vec<WriterOffer>,
 }
