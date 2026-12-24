@@ -2738,6 +2738,262 @@ fn block_target(kind: &str, id: &str) -> Result<BlockTarget> {
     })
 }
 
+/// What a subscription's node does for its community (ADR 0047 §4.1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityState {
+    Checking,
+    Active,
+    Paused,
+}
+
+/// Why a subscription shows nothing yet (ADR 0047 §4.5).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityCatchUp {
+    Synchronizing,
+    Unavailable,
+    OutOfDate,
+}
+
+/// Something the owner should know about a subscription, as the node names
+/// it; the app writes the words (Doc 44, R2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityConditionKind {
+    RecordsNeedRoom,
+    OutOfDate,
+    WantsRoom,
+    RecentHistoryOnly,
+    OwnPostNoRoom,
+    DiskNearlyFull,
+    EarlierLeavingUnsettled,
+    MembershipRecordsNotBack,
+    NoNodeToAsk,
+    /// Active, with no node to pull it from. `short_of_nodes` has what the
+    /// node saw, for this one and the next (ADR 0047, amended 2026-12-22,
+    /// part 5).
+    NoNodeToPullFrom,
+    /// Active and arriving, from 1 node: for her to know, and nothing she
+    /// has to act on.
+    OneNodeToPullFrom,
+}
+
+/// A community's code, read: whose it is, and the nodes it names.
+pub struct CommunityCode {
+    pub id: String,
+    pub nodes: Vec<String>,
+}
+
+/// What a node asked for a community's founding record did so far (ADR
+/// 0047, amended 2026-12-22, part 3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityContactAnswer {
+    NotAsked,
+    NoAnswer,
+    Busy,
+    /// It answered, and isn't serving this community.
+    NotServing,
+    /// It sent a founding record that failed its checks.
+    BadRecord,
+    Served,
+}
+
+/// How a check ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityCheckEnd {
+    Subscribed,
+    /// Its 10 minutes passed.
+    TimedOut,
+    Cancelled,
+    /// The founding record passed, and found no room in the budget.
+    NoRoom,
+}
+
+/// One node a new subscription's check asks.
+pub struct CommunityContact {
+    /// Its code: its media endpoint.
+    pub code: String,
+    pub answer: CommunityContactAnswer,
+    /// How often it was asked.
+    pub asks: u32,
+}
+
+/// The node's check of a community's founding record.
+pub struct CommunityCheckState {
+    /// The community's ID.
+    pub id: String,
+    /// The time left as the node answered, in milliseconds. None once it
+    /// ended, and for one after a pause for room, which has no end.
+    pub left_ms: Option<i64>,
+    /// It's of a subscription she had, whose records went with a pause for
+    /// room: the node asks the nodes it kept, and names none of them.
+    pub after_pause: bool,
+    /// In the order they're asked.
+    pub contacts: Vec<CommunityContact>,
+    /// How many nodes it has asked.
+    pub asked: u32,
+    /// None while it goes on.
+    pub ended: Option<CommunityCheckEnd>,
+}
+
+/// One community subscribed to. Every figure is the node's.
+pub struct CommunitySub {
+    pub id: String,
+    pub name: Option<String>,
+    pub state: CommunityState,
+    pub catch_up: Option<CommunityCatchUp>,
+    /// When she subscribed, in Unix milliseconds.
+    pub since_ms: i64,
+    /// Bytes of its files held for it, and how many files.
+    pub held_bytes: i64,
+    pub files: i64,
+    /// Bytes of its records kept.
+    pub records_bytes: i64,
+    /// Its share of the community budget now.
+    pub share_bytes: i64,
+    pub limit_mb: Option<u32>,
+    pub conditions: Vec<CommunityConditionKind>,
+    /// Unsubscribing would sign a public withdrawal.
+    pub recognized_member: bool,
+    /// While it's Checking. An older node leaves it out.
+    pub check: Option<CommunityCheckState>,
+    /// The codes of the contacts she gave for it, in the order given: 8 at
+    /// most. An older node leaves them out.
+    pub contacts: Vec<String>,
+    /// Set with `NoNodeToPullFrom` or `OneNodeToPullFrom`.
+    pub short_of_nodes: Option<CommunityShortOfNodes>,
+}
+
+/// What a node with no node to pull a community from, or one, saw. How many
+/// nodes, never which.
+pub struct CommunityShortOfNodes {
+    /// Nodes it can pull the community from now: 0 or 1.
+    pub nodes: u32,
+    /// For how long it has had 1 or none, in milliseconds, as the node
+    /// counts it.
+    pub for_ms: i64,
+    /// Nodes it tried and can't pull from.
+    pub tried: u32,
+}
+
+/// The community budget (Doc 44, R3): counted figures, not disk use.
+pub struct CommunityBudgetState {
+    pub budget_mb: u32,
+    pub counted_bytes: i64,
+    /// Free disk is under the node's floor.
+    pub under_floor: bool,
+}
+
+impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
+    fn from(s: osp_client::osp_proto::rpc::CommunitySubscription) -> Self {
+        use osp_client::osp_proto::rpc::{CatchUp, SubscriptionCondition as C, SubscriptionState};
+        Self {
+            id: s.community.to_string(),
+            name: s.name,
+            state: match s.state {
+                SubscriptionState::Checking => CommunityState::Checking,
+                SubscriptionState::Active => CommunityState::Active,
+                SubscriptionState::Paused => CommunityState::Paused,
+            },
+            catch_up: s.catch_up.map(|c| match c {
+                CatchUp::Synchronizing => CommunityCatchUp::Synchronizing,
+                CatchUp::Unavailable => CommunityCatchUp::Unavailable,
+                CatchUp::OutOfDate => CommunityCatchUp::OutOfDate,
+            }),
+            since_ms: s.since_ms,
+            held_bytes: s.held_bytes as i64,
+            files: s.files as i64,
+            records_bytes: s.records_bytes as i64,
+            share_bytes: s.share_bytes as i64,
+            limit_mb: s.limit_mb.map(|mb| u32::try_from(mb).unwrap_or(u32::MAX)),
+            conditions: s
+                .conditions
+                .into_iter()
+                .map(|c| match c {
+                    C::RecordsNeedRoom => CommunityConditionKind::RecordsNeedRoom,
+                    C::OutOfDate => CommunityConditionKind::OutOfDate,
+                    C::WantsRoom => CommunityConditionKind::WantsRoom,
+                    C::RecentHistoryOnly => CommunityConditionKind::RecentHistoryOnly,
+                    C::OwnPostNoRoom => CommunityConditionKind::OwnPostNoRoom,
+                    C::DiskNearlyFull => CommunityConditionKind::DiskNearlyFull,
+                    C::EarlierLeavingUnsettled => CommunityConditionKind::EarlierLeavingUnsettled,
+                    C::MembershipRecordsNotBack => CommunityConditionKind::MembershipRecordsNotBack,
+                    C::NoNodeToAsk => CommunityConditionKind::NoNodeToAsk,
+                })
+                // The node tells of these two in a field of their own.
+                .chain(s.short_of_nodes.map(|seen| match seen.nodes {
+                    0 => CommunityConditionKind::NoNodeToPullFrom,
+                    _ => CommunityConditionKind::OneNodeToPullFrom,
+                }))
+                .collect(),
+            recognized_member: s.recognized_member,
+            check: s.check.map(CommunityCheckState::from),
+            contacts: s.contacts.iter().map(EndpointId::to_string).collect(),
+            short_of_nodes: s.short_of_nodes.map(|seen| CommunityShortOfNodes {
+                nodes: seen.nodes,
+                for_ms: seen.for_ms,
+                tried: seen.tried,
+            }),
+        }
+    }
+}
+
+impl From<osp_client::osp_proto::rpc::CommunityCheck> for CommunityCheckState {
+    fn from(c: osp_client::osp_proto::rpc::CommunityCheck) -> Self {
+        use osp_client::osp_proto::rpc::{CheckEnd, ContactAnswer as A};
+        Self {
+            id: c.community.to_string(),
+            left_ms: c.left_ms,
+            after_pause: c.ends_ms.is_none(),
+            contacts: c
+                .contacts
+                .into_iter()
+                .map(|contact| CommunityContact {
+                    code: contact.endpoint.to_string(),
+                    answer: match contact.answer {
+                        A::NotAsked => CommunityContactAnswer::NotAsked,
+                        A::NoAnswer => CommunityContactAnswer::NoAnswer,
+                        A::Busy => CommunityContactAnswer::Busy,
+                        A::NotServing => CommunityContactAnswer::NotServing,
+                        A::BadRecord => CommunityContactAnswer::BadRecord,
+                        A::Served => CommunityContactAnswer::Served,
+                    },
+                    asks: u32::from(contact.asks),
+                })
+                .collect(),
+            asked: c.asked,
+            ended: c.ended.map(|end| match end {
+                CheckEnd::Subscribed => CommunityCheckEnd::Subscribed,
+                CheckEnd::TimedOut => CommunityCheckEnd::TimedOut,
+                CheckEnd::Cancelled => CommunityCheckEnd::Cancelled,
+                CheckEnd::NoRoom => CommunityCheckEnd::NoRoom,
+            }),
+        }
+    }
+}
+
+impl From<osp_client::osp_proto::rpc::CommunityBudgetInfo> for CommunityBudgetState {
+    fn from(b: osp_client::osp_proto::rpc::CommunityBudgetInfo) -> Self {
+        Self {
+            budget_mb: u32::try_from(b.budget_mb).unwrap_or(u32::MAX),
+            counted_bytes: b.counted_bytes as i64,
+            under_floor: b.under_floor,
+        }
+    }
+}
+
+/// A node's code: its media endpoint.
+fn node_code(code: &str) -> Result<EndpointId> {
+    code.trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("that isn't a node's code"))
+}
+
+/// A community's ID, as the app holds it.
+fn community_id(id: &str) -> Result<CommunityId> {
+    id.trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("that isn't a community's code"))
+}
+
 #[cfg(test)]
 mod tests {
     use osp_client::SecretKey;
@@ -3005,260 +3261,4 @@ mod tests {
         let enough = sub(vec![], None);
         assert!(enough.conditions.is_empty() && enough.short_of_nodes.is_none());
     }
-}
-
-/// What a subscription's node does for its community (ADR 0047 §4.1).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CommunityState {
-    Checking,
-    Active,
-    Paused,
-}
-
-/// Why a subscription shows nothing yet (ADR 0047 §4.5).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CommunityCatchUp {
-    Synchronizing,
-    Unavailable,
-    OutOfDate,
-}
-
-/// Something the owner should know about a subscription, as the node names
-/// it; the app writes the words (Doc 44, R2).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CommunityConditionKind {
-    RecordsNeedRoom,
-    OutOfDate,
-    WantsRoom,
-    RecentHistoryOnly,
-    OwnPostNoRoom,
-    DiskNearlyFull,
-    EarlierLeavingUnsettled,
-    MembershipRecordsNotBack,
-    NoNodeToAsk,
-    /// Active, with no node to pull it from. `short_of_nodes` has what the
-    /// node saw, for this one and the next (ADR 0047, amended 2026-12-22,
-    /// part 5).
-    NoNodeToPullFrom,
-    /// Active and arriving, from 1 node: for her to know, and nothing she
-    /// has to act on.
-    OneNodeToPullFrom,
-}
-
-/// A community's code, read: whose it is, and the nodes it names.
-pub struct CommunityCode {
-    pub id: String,
-    pub nodes: Vec<String>,
-}
-
-/// What a node asked for a community's founding record did so far (ADR
-/// 0047, amended 2026-12-22, part 3).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CommunityContactAnswer {
-    NotAsked,
-    NoAnswer,
-    Busy,
-    /// It answered, and isn't serving this community.
-    NotServing,
-    /// It sent a founding record that failed its checks.
-    BadRecord,
-    Served,
-}
-
-/// How a check ended.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CommunityCheckEnd {
-    Subscribed,
-    /// Its 10 minutes passed.
-    TimedOut,
-    Cancelled,
-    /// The founding record passed, and found no room in the budget.
-    NoRoom,
-}
-
-/// One node a new subscription's check asks.
-pub struct CommunityContact {
-    /// Its code: its media endpoint.
-    pub code: String,
-    pub answer: CommunityContactAnswer,
-    /// How often it was asked.
-    pub asks: u32,
-}
-
-/// The node's check of a community's founding record.
-pub struct CommunityCheckState {
-    /// The community's ID.
-    pub id: String,
-    /// The time left as the node answered, in milliseconds. None once it
-    /// ended, and for one after a pause for room, which has no end.
-    pub left_ms: Option<i64>,
-    /// It's of a subscription she had, whose records went with a pause for
-    /// room: the node asks the nodes it kept, and names none of them.
-    pub after_pause: bool,
-    /// In the order they're asked.
-    pub contacts: Vec<CommunityContact>,
-    /// How many nodes it has asked.
-    pub asked: u32,
-    /// None while it goes on.
-    pub ended: Option<CommunityCheckEnd>,
-}
-
-/// One community subscribed to. Every figure is the node's.
-pub struct CommunitySub {
-    pub id: String,
-    pub name: Option<String>,
-    pub state: CommunityState,
-    pub catch_up: Option<CommunityCatchUp>,
-    /// When she subscribed, in Unix milliseconds.
-    pub since_ms: i64,
-    /// Bytes of its files held for it, and how many files.
-    pub held_bytes: i64,
-    pub files: i64,
-    /// Bytes of its records kept.
-    pub records_bytes: i64,
-    /// Its share of the community budget now.
-    pub share_bytes: i64,
-    pub limit_mb: Option<u32>,
-    pub conditions: Vec<CommunityConditionKind>,
-    /// Unsubscribing would sign a public withdrawal.
-    pub recognized_member: bool,
-    /// While it's Checking. An older node leaves it out.
-    pub check: Option<CommunityCheckState>,
-    /// The codes of the contacts she gave for it, in the order given: 8 at
-    /// most. An older node leaves them out.
-    pub contacts: Vec<String>,
-    /// Set with `NoNodeToPullFrom` or `OneNodeToPullFrom`.
-    pub short_of_nodes: Option<CommunityShortOfNodes>,
-}
-
-/// What a node with no node to pull a community from, or one, saw. How many
-/// nodes, never which.
-pub struct CommunityShortOfNodes {
-    /// Nodes it can pull the community from now: 0 or 1.
-    pub nodes: u32,
-    /// For how long it has had 1 or none, in milliseconds, as the node
-    /// counts it.
-    pub for_ms: i64,
-    /// Nodes it tried and can't pull from.
-    pub tried: u32,
-}
-
-/// The community budget (Doc 44, R3): counted figures, not disk use.
-pub struct CommunityBudgetState {
-    pub budget_mb: u32,
-    pub counted_bytes: i64,
-    /// Free disk is under the node's floor.
-    pub under_floor: bool,
-}
-
-impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
-    fn from(s: osp_client::osp_proto::rpc::CommunitySubscription) -> Self {
-        use osp_client::osp_proto::rpc::{CatchUp, SubscriptionCondition as C, SubscriptionState};
-        Self {
-            id: s.community.to_string(),
-            name: s.name,
-            state: match s.state {
-                SubscriptionState::Checking => CommunityState::Checking,
-                SubscriptionState::Active => CommunityState::Active,
-                SubscriptionState::Paused => CommunityState::Paused,
-            },
-            catch_up: s.catch_up.map(|c| match c {
-                CatchUp::Synchronizing => CommunityCatchUp::Synchronizing,
-                CatchUp::Unavailable => CommunityCatchUp::Unavailable,
-                CatchUp::OutOfDate => CommunityCatchUp::OutOfDate,
-            }),
-            since_ms: s.since_ms,
-            held_bytes: s.held_bytes as i64,
-            files: s.files as i64,
-            records_bytes: s.records_bytes as i64,
-            share_bytes: s.share_bytes as i64,
-            limit_mb: s.limit_mb.map(|mb| u32::try_from(mb).unwrap_or(u32::MAX)),
-            conditions: s
-                .conditions
-                .into_iter()
-                .map(|c| match c {
-                    C::RecordsNeedRoom => CommunityConditionKind::RecordsNeedRoom,
-                    C::OutOfDate => CommunityConditionKind::OutOfDate,
-                    C::WantsRoom => CommunityConditionKind::WantsRoom,
-                    C::RecentHistoryOnly => CommunityConditionKind::RecentHistoryOnly,
-                    C::OwnPostNoRoom => CommunityConditionKind::OwnPostNoRoom,
-                    C::DiskNearlyFull => CommunityConditionKind::DiskNearlyFull,
-                    C::EarlierLeavingUnsettled => CommunityConditionKind::EarlierLeavingUnsettled,
-                    C::MembershipRecordsNotBack => CommunityConditionKind::MembershipRecordsNotBack,
-                    C::NoNodeToAsk => CommunityConditionKind::NoNodeToAsk,
-                })
-                // The node tells of these two in a field of their own.
-                .chain(s.short_of_nodes.map(|seen| match seen.nodes {
-                    0 => CommunityConditionKind::NoNodeToPullFrom,
-                    _ => CommunityConditionKind::OneNodeToPullFrom,
-                }))
-                .collect(),
-            recognized_member: s.recognized_member,
-            check: s.check.map(CommunityCheckState::from),
-            contacts: s.contacts.iter().map(EndpointId::to_string).collect(),
-            short_of_nodes: s.short_of_nodes.map(|seen| CommunityShortOfNodes {
-                nodes: seen.nodes,
-                for_ms: seen.for_ms,
-                tried: seen.tried,
-            }),
-        }
-    }
-}
-
-impl From<osp_client::osp_proto::rpc::CommunityCheck> for CommunityCheckState {
-    fn from(c: osp_client::osp_proto::rpc::CommunityCheck) -> Self {
-        use osp_client::osp_proto::rpc::{CheckEnd, ContactAnswer as A};
-        Self {
-            id: c.community.to_string(),
-            left_ms: c.left_ms,
-            after_pause: c.ends_ms.is_none(),
-            contacts: c
-                .contacts
-                .into_iter()
-                .map(|contact| CommunityContact {
-                    code: contact.endpoint.to_string(),
-                    answer: match contact.answer {
-                        A::NotAsked => CommunityContactAnswer::NotAsked,
-                        A::NoAnswer => CommunityContactAnswer::NoAnswer,
-                        A::Busy => CommunityContactAnswer::Busy,
-                        A::NotServing => CommunityContactAnswer::NotServing,
-                        A::BadRecord => CommunityContactAnswer::BadRecord,
-                        A::Served => CommunityContactAnswer::Served,
-                    },
-                    asks: u32::from(contact.asks),
-                })
-                .collect(),
-            asked: c.asked,
-            ended: c.ended.map(|end| match end {
-                CheckEnd::Subscribed => CommunityCheckEnd::Subscribed,
-                CheckEnd::TimedOut => CommunityCheckEnd::TimedOut,
-                CheckEnd::Cancelled => CommunityCheckEnd::Cancelled,
-                CheckEnd::NoRoom => CommunityCheckEnd::NoRoom,
-            }),
-        }
-    }
-}
-
-impl From<osp_client::osp_proto::rpc::CommunityBudgetInfo> for CommunityBudgetState {
-    fn from(b: osp_client::osp_proto::rpc::CommunityBudgetInfo) -> Self {
-        Self {
-            budget_mb: u32::try_from(b.budget_mb).unwrap_or(u32::MAX),
-            counted_bytes: b.counted_bytes as i64,
-            under_floor: b.under_floor,
-        }
-    }
-}
-
-/// A node's code: its media endpoint.
-fn node_code(code: &str) -> Result<EndpointId> {
-    code.trim()
-        .parse()
-        .map_err(|_| anyhow::anyhow!("that isn't a node's code"))
-}
-
-/// A community's ID, as the app holds it.
-fn community_id(id: &str) -> Result<CommunityId> {
-    id.trim()
-        .parse()
-        .map_err(|_| anyhow::anyhow!("that isn't a community's code"))
 }
