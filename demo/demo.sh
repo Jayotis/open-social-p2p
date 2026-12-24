@@ -9,7 +9,14 @@ ROOT=$PWD
 TABLE=$OUT/table.md
 printf '| What ran | Passed | Failed | Failing with |\n| --- | --- | --- | --- |\n' > "$TABLE"
 
-bin() { find "$ROOT/target/debug/deps" -maxdepth 1 -type f -perm -u+x -name "$1-*" -printf '%T@ %p\n' | sort -rn | head -1 | cut -d' ' -f2; }
+# Where cargo puts a built test: target/debug/deps, and since Rust 1.101 a
+# directory of its own under target/debug/build.
+bin() { find "$ROOT/target/debug" -type f -perm -u+x -name "$1-*" ! -name '*.*' -printf '%T@ %p\n' | sort -rn | head -1 | cut -d' ' -f2; }
+for p in "before_$T" "$T"; do
+  b=$(bin "$p")
+  [ -n "$b" ] || { echo "no program for $p"; exit 1; }
+  echo "$p: $b"
+done
 
 # many LABEL PROGRAM TEST COPIES AT_ONCE CPUS [VARIABLE=VALUE...]
 # Runs COPIES copies of one test, AT_ONCE at a time, on those CPUs only.
