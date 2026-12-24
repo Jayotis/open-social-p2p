@@ -190,7 +190,7 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 - **5.4 Writer.** Recognized by one moderator, with nominations and suggested candidates. Writer status comes back automatically after a lapse (decision 28).
 - **5.5 Sponsorship.** A record tied to one exact post, author and community.
 - **5.6 Measured run.** New identities vouching for each other in a circle, a quiet text-only community, issuers coming and going, and 120 accelerated days of renewal. Report: `docs/testing/p12-standing.md`. **Accepted for the prototype by the maintainer on 2026-12-22.** Its outstanding findings are recorded, and every inconclusive result, historical exception and case deliberately not run stays as written ([the acceptance](testing/p12-standing.md#stage-56-accepted-for-the-prototype-2026-12-22)). One finding is an ordinary defect of peer discovery: [a node held to an isolated contact](43-p12-community-distribution-as-built.md#a-node-held-to-an-isolated-contact-a-peer-discovery-defect-2026-12-22).
-- **5.7 App.** Membership status in plain words, with no score or progress bar. Writer nominations appear in Activity.
+- **5.7 App.** Membership status in plain words, with no score or progress bar. Writer nominations appear in Activity. Built on 2026-12-24 and waiting for review: [Doc 45](45-p12-5-7-membership-interface.md), with [how stage 5's exit stands](45-p12-5-7-membership-interface.md#stage-5s-exit).
 
 **Exit:** the rows of Doc 24's table that don't need elections.
 

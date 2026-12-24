@@ -827,7 +827,7 @@ Stage 4.6 closes with a smaller implementation, not another investigation. The m
 | Hosting notifications | **Removed** with the author's help (the maintainer, 2026-12-17). They weren't kept for stage 9b's sake. The piece check itself stays in the node; nothing in community distribution makes one now ([above](#removed)). | Settled |
 | Short waits | **Kept** (the maintainer, 2026-12-18). The last runs didn't confirm that none ever begins: 488 began in the run at 1,000 ([below](#what-settles-each-conditional-removal)). They stay as built, with their settings of 15 minutes and 3 a file, and so do the [four waits](#waits-after-a-failed-ask). | Settled |
 | Counters kept for finished experiments | Removed. Detailed instrumentation for simulations moves behind a test-only feature. A node keeps small, local diagnostics for troubleshooting: connectivity, synchronization, storage pressure, busy conditions, invalid data, transfers and failed background tasks. No telemetry, no public rankings, no reading histories. | Each with the removal it follows |
-| Test settings that nothing sets | Become constants where what they govern stays. One, written for standing's measured run (stage 5.6), stays until that run. | The first removal |
+| Test settings that nothing sets | Become constants where what they govern stays. One, written for standing's measured run (stage 5.6), stays until that run. (Kept after it, with that run's other settings: [stage 5's closing review](45-p12-5-7-membership-interface.md#stage-5s-closing-review).) | The first removal |
 
 The plan is settled but for the conditional rows, and its scope isn't widened.
 

@@ -196,8 +196,8 @@ The app–node interface is the project's own and versioned with the app. None o
 | --- | --- |
 | Finding a community to subscribe to; the community page | Stages 6 and 9: until then a subscription starts from a code or a test fixture |
 | Joined and New views, reading and opening posts | Stage 6 |
-| Membership status, in plain words with no score or progress bar; the vouching switch | Stage 5.7 |
-| Activity entries for subscriptions | With stage 5.7's |
+| Membership status, in plain words with no score or progress bar; the vouching switch | Stage 5.7: [built on 2026-12-24](45-p12-5-7-membership-interface.md) |
+| Activity entries for subscriptions | With stage 5.7's: [built on 2026-12-24](45-p12-5-7-membership-interface.md#what-activity-tells-her) |
 | Offering preservation storage | Stage 9b |
 | Priorities between communities beyond a limit | Not built on the node; Doc 28 lists it as optional |
 | Any measure of how much a node is on | Not planned. The node is meant to stay on |
@@ -252,7 +252,7 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 | --- | --- |
 | "Out of date: it needs more room to stay up to date" | Real essential records of some size (stages 5.7 and 9) |
 | "Keeps only recent membership history" | Real membership history (stages 5.7 and 9) |
-| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7 |
+| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7: built on 2026-12-24, and still to be seen |
 
 **Also to verify later:** an older app has no cancel of its own ([Doc 43](43-p12-community-distribution-as-built.md#how-a-subscription-is-checked)).
 
@@ -260,7 +260,7 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 - "No room for your post" says to raise the budget, also when the community's own limit is the cause.
 - A file of her own post counts in the number of files and not in the size, so a page can say "0 B in 2 files".
-- The Front Page switch's text says it shows only groups.
+- The Front Page switch's text says it shows only groups. (Corrected with stage 5.7.)
 - A community's disk warning waits for the node's next round. The node's general warning shows at once.
 - The app takes the budget in whole gigabytes only.
 - The app learns that the node is gone when a request fails, which took 24 and 29 seconds on the phones.
