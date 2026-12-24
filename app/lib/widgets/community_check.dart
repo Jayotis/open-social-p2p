@@ -149,6 +149,21 @@ class _KeepCurrentState extends State<KeepCurrent> with WidgetsBindingObserver {
   Widget build(BuildContext context) => widget.child;
 }
 
+/// The line over a state that isn't current.
+class LastRead extends StatelessWidget {
+  const LastRead(this.communities, {super.key});
+
+  final Communities communities;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.cloud_off),
+      title: Text(lastReadWords(communities)),
+    );
+  }
+}
+
 /// What she can do on a screen, kept in reach under what scrolls.
 class ActionBar extends StatelessWidget {
   const ActionBar({super.key, required this.actions, this.says});

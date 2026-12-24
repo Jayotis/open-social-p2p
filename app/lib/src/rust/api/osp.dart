@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_code`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`, `from`, `from`
 
 /// A new device key, as 64 hex digits, for the app to keep in the phone's
 /// secure storage.
@@ -35,14 +35,21 @@ SharedCode? findOspCode({required String text}) =>
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<OspApp>>
 abstract class OspApp implements RustOpaqueInterface {
   /// A page of the owner's Activity, the latest change first: before the
-  /// entry `before` (its `seq`), or from the top.
-  Future<ActivityPage> activity({PlatformInt64? before, required int limit});
+  /// entry `before` (its `seq`), or from the top. With `communities`, the
+  /// entries about them are in it, and in its count of unread.
+  Future<ActivityPage> activity({
+    PlatformInt64? before,
+    required int limit,
+    required bool communities,
+  });
 
   /// Marks Activity entries read on the node, so every device agrees: those
-  /// named, and every one up to `through` (a `seq`).
+  /// named, and every one up to `through` (a `seq`), those about
+  /// communities only with `communities`, as for a page that had them.
   Future<void> activityRead({
     required List<String> keys,
     PlatformInt64? through,
+    required bool communities,
   });
 
   /// The owner's answer to the emerging group `handle`, or none to take
@@ -75,6 +82,13 @@ abstract class OspApp implements RustOpaqueInterface {
   /// An OSP code for a post, with its author's invite code in it.
   Future<String> codeForPost({required String postId, required String author});
 
+  /// Accepts an offer to be a Writer, within 14 days of it (ADR 0048
+  /// §5.4). It's public: the app says so before it asks.
+  Future<void> communityAcceptWriter({
+    required String id,
+    required String recognition,
+  });
+
   /// A node to reach a subscribed community through, by its media
   /// endpoint. The node tries it soon and keeps it among the community's
   /// contacts. With 8 kept already it tries it and doesn't keep it.
@@ -103,6 +117,13 @@ abstract class OspApp implements RustOpaqueInterface {
 
   Future<void> communityPause({required String id});
 
+  /// Offers `identity`, a Reader, to be a Writer. It's public and can't be
+  /// taken back: the app says so before it asks.
+  Future<void> communityRecognizeWriter({
+    required String id,
+    required String identity,
+  });
+
   /// Takes a node off a community's contacts. One the community is pulled
   /// from stays in use, and one this node worked with in the last 90 days
   /// may be tried again when it's short of nodes. An older node refuses
@@ -111,6 +132,10 @@ abstract class OspApp implements RustOpaqueInterface {
     required String id,
     required String endpoint,
   });
+
+  /// Gives up being a Writer there. Only another offer she accepts makes
+  /// her one again.
+  Future<void> communityResignWriter({required String id});
 
   Future<void> communityResume({required String id});
 
@@ -121,6 +146,10 @@ abstract class OspApp implements RustOpaqueInterface {
   /// The owner's cap on one community, in megabytes; none takes it away.
   Future<void> communitySetLimit({required String id, int? mb});
 
+  /// Whether her node vouches for members of this community whose nodes
+  /// help it (ADR 0048 §5.2). An older node refuses it.
+  Future<void> communitySetVouching({required String id, required bool vouch});
+
   /// Subscribes from a community's code, as `community_code` reads it. The
   /// node asks the nodes it names for the founding record in that order.
   /// The answer is the subscription as it is once each has been asked, or
@@ -128,12 +157,19 @@ abstract class OspApp implements RustOpaqueInterface {
   Future<CommunitySub> communitySubscribe({required String code});
 
   /// The communities the node subscribes to, as it answers for its owner
-  /// (Doc 44, R2).
-  Future<List<CommunitySub>> communitySubscriptions();
+  /// (Doc 44, R2), and those she left that aren't done with.
+  Future<CommunityList> communitySubscriptions();
 
   /// Ends a subscription at once. As a recognized member, the node signs
   /// a public withdrawal: the app says so before it asks.
   Future<void> communityUnsubscribe({required String id});
+
+  /// For a moderator: the Readers members suggested as Writers, and those
+  /// whose nodes served hers. The list is her node's own, and goes to
+  /// nobody else.
+  Future<List<CommunityWriterSuggestion>> communityWriterSuggestions({
+    required String id,
+  });
 
   /// Carries on sending the pending post where it stopped.
   Stream<PostProgress> continuePost();
@@ -415,6 +451,41 @@ abstract class OspApp implements RustOpaqueInterface {
 /// Recent machine-protocol interaction with the node, in bands.
 enum ActivityBand { none, some, aLot }
 
+/// What an entry about a community says of it (ADR 0048 §5.7).
+class ActivityCommunity {
+  final String id;
+  final String? name;
+
+  /// For `writer_offer`: the last moment it can be accepted, in Unix
+  /// milliseconds.
+  final PlatformInt64? openUntilMs;
+
+  /// Nothing's left to do about it: the owner accepted the offer, or a
+  /// moderator has recognized the one members suggested.
+  final bool done;
+
+  const ActivityCommunity({
+    required this.id,
+    this.name,
+    this.openUntilMs,
+    required this.done,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ name.hashCode ^ openUntilMs.hashCode ^ done.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ActivityCommunity &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          openUntilMs == other.openUntilMs &&
+          done == other.done;
+}
+
 /// One entry in the owner's Activity (ADR 0038 §3). The app says it in
 /// words; each opens what it's about.
 class ActivityItem {
@@ -429,10 +500,14 @@ class ActivityItem {
   final bool read;
 
   /// `reply`, `liked`, `reshared`, `followed`, `knows_you` or
-  /// `reply_published`.
+  /// `reply_published`. About a community: `writer_offer`,
+  /// `writer_suggested`, `membership_earned`, `community_no_node`,
+  /// `community_no_room`, `community_stopped` or `leaving_undelivered`.
+  /// `unknown` for one from a later node.
   final String kind;
 
-  /// The post it's about, for all but `followed` and `knows_you`.
+  /// The post it's about, for all but `followed`, `knows_you` and those
+  /// about a community.
   final String? post;
 
   /// The start of the owner's post's text (`reply`, `liked`, `reshared`).
@@ -444,6 +519,8 @@ class ActivityItem {
   /// Who: the replier, the latest likers or resharers, the follower if
   /// their node is known for sure (else none), the person who says they
   /// know the owner, or the creator whose thread has the owner's reply.
+  /// About a community: the moderator who made the offer, or whom members
+  /// suggested.
   final List<ActivityName> people;
 
   /// How many like or reshared it; 1 for the rest.
@@ -457,6 +534,9 @@ class ActivityItem {
 
   /// The node, for `followed` and `knows_you`.
   final String? node;
+
+  /// For those about a community.
+  final ActivityCommunity? community;
 
   const ActivityItem({
     required this.key,
@@ -472,6 +552,7 @@ class ActivityItem {
     required this.text,
     required this.waiting,
     this.node,
+    this.community,
   });
 
   @override
@@ -488,7 +569,8 @@ class ActivityItem {
       count.hashCode ^
       text.hashCode ^
       waiting.hashCode ^
-      node.hashCode;
+      node.hashCode ^
+      community.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -507,7 +589,8 @@ class ActivityItem {
           count == other.count &&
           text == other.text &&
           waiting == other.waiting &&
-          node == other.node;
+          node == other.node &&
+          community == other.community;
 }
 
 /// Someone named in an Activity entry.
@@ -955,6 +1038,125 @@ enum CommunityContactAnswer {
   served,
 }
 
+/// Where a leaving stands.
+enum CommunityLeavingState {
+  /// Still going out to other members' nodes.
+  delivering,
+
+  /// It couldn't be delivered in 30 days. It goes out again if she
+  /// subscribes again.
+  gaveUp,
+
+  /// A membership record signed on another of her devices hasn't reached
+  /// this node, so whether leaving was public isn't known.
+  unsettled,
+
+  /// Something a later node says.
+  unknown,
+}
+
+/// A community she left, and where her leaving stands (ADR 0048, "Delivering
+/// the withdrawal").
+class CommunityLeft {
+  final String id;
+
+  /// While the node still holds its founding record.
+  final String? name;
+  final CommunityLeavingState state;
+
+  const CommunityLeft({required this.id, this.name, required this.state});
+
+  @override
+  int get hashCode => id.hashCode ^ name.hashCode ^ state.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityLeft &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          state == other.state;
+}
+
+/// Her communities, as one answer gives them.
+class CommunityList {
+  final List<CommunitySub> subscriptions;
+
+  /// Those she left whose other members may not know yet. None from an
+  /// older node.
+  final List<CommunityLeft> leavings;
+
+  const CommunityList({required this.subscriptions, required this.leavings});
+
+  @override
+  int get hashCode => subscriptions.hashCode ^ leavings.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityList &&
+          runtimeType == other.runtimeType &&
+          subscriptions == other.subscriptions &&
+          leavings == other.leavings;
+}
+
+/// Her membership of a community (ADR 0048 §5.7), which the app says in
+/// plain words. It has no score, no count and nothing of how far along she
+/// is.
+class CommunityMembershipState {
+  final CommunityStanding standing;
+
+  /// When it lapsed, or when she left, in Unix milliseconds.
+  final PlatformInt64? sinceMs;
+
+  /// When she's a member again after leaving, in Unix milliseconds. None
+  /// if she won't be one then, by what her node holds now.
+  final PlatformInt64? againMs;
+
+  /// What she may do as a member: now, or once her membership is back.
+  final CommunityRole? role;
+
+  /// Her node vouches for members whose nodes help it.
+  final bool vouching;
+
+  /// The offers to be a Writer she can accept now.
+  final List<CommunityWriterOffer> offers;
+
+  const CommunityMembershipState({
+    required this.standing,
+    this.sinceMs,
+    this.againMs,
+    this.role,
+    required this.vouching,
+    required this.offers,
+  });
+
+  @override
+  int get hashCode =>
+      standing.hashCode ^
+      sinceMs.hashCode ^
+      againMs.hashCode ^
+      role.hashCode ^
+      vouching.hashCode ^
+      offers.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityMembershipState &&
+          runtimeType == other.runtimeType &&
+          standing == other.standing &&
+          sinceMs == other.sinceMs &&
+          againMs == other.againMs &&
+          role == other.role &&
+          vouching == other.vouching &&
+          offers == other.offers;
+}
+
+/// What a member may do, each including those before it (ADR 0048 §5.3).
+enum CommunityRole { reader, writer, moderator, founder }
+
 /// What a node with no node to pull a community from, or one, saw. How many
 /// nodes, never which.
 class CommunityShortOfNodes {
@@ -985,6 +1187,30 @@ class CommunityShortOfNodes {
           nodes == other.nodes &&
           forMs == other.forMs &&
           tried == other.tried;
+}
+
+/// Whether she's a recognized member now, and if not, why not.
+enum CommunityStanding {
+  member,
+
+  /// It ran out. It comes back by itself once her node has helped other
+  /// members again.
+  lapsed,
+
+  /// She left, publicly, and has subscribed again.
+  withdrawn,
+
+  /// Under the community's discipline.
+  restricted,
+
+  /// Not known yet.
+  pending,
+
+  /// Never a member, by the records her node holds.
+  never,
+
+  /// Something a later node says.
+  unknown,
 }
 
 /// What a subscription's node does for its community (ADR 0047 §4.1).
@@ -1025,6 +1251,9 @@ class CommunitySub {
   /// Set with `NoNodeToPullFrom` or `OneNodeToPullFrom`.
   final CommunityShortOfNodes? shortOfNodes;
 
+  /// Where she stands there. An older node leaves it out.
+  final CommunityMembershipState? membership;
+
   const CommunitySub({
     required this.id,
     this.name,
@@ -1041,6 +1270,7 @@ class CommunitySub {
     this.check,
     required this.contacts,
     this.shortOfNodes,
+    this.membership,
   });
 
   @override
@@ -1059,7 +1289,8 @@ class CommunitySub {
       recognizedMember.hashCode ^
       check.hashCode ^
       contacts.hashCode ^
-      shortOfNodes.hashCode;
+      shortOfNodes.hashCode ^
+      membership.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1080,7 +1311,92 @@ class CommunitySub {
           recognizedMember == other.recognizedMember &&
           check == other.check &&
           contacts == other.contacts &&
-          shortOfNodes == other.shortOfNodes;
+          shortOfNodes == other.shortOfNodes &&
+          membership == other.membership;
+}
+
+/// A moderator's offer to her to be a Writer (ADR 0048 §5.4).
+class CommunityWriterOffer {
+  /// For `community_accept_writer`.
+  final String recognition;
+
+  /// The moderator's identity.
+  final String moderator;
+
+  /// The name they give themselves, where her node has it. Not checked.
+  final String? moderatorName;
+
+  /// The last moment it can be accepted, in Unix milliseconds.
+  final PlatformInt64 openUntilMs;
+
+  const CommunityWriterOffer({
+    required this.recognition,
+    required this.moderator,
+    this.moderatorName,
+    required this.openUntilMs,
+  });
+
+  @override
+  int get hashCode =>
+      recognition.hashCode ^
+      moderator.hashCode ^
+      moderatorName.hashCode ^
+      openUntilMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityWriterOffer &&
+          runtimeType == other.runtimeType &&
+          recognition == other.recognition &&
+          moderator == other.moderator &&
+          moderatorName == other.moderatorName &&
+          openUntilMs == other.openUntilMs;
+}
+
+/// A Reader a moderator might make a Writer (ADR 0048 §5.4).
+class CommunityWriterSuggestion {
+  final String identity;
+
+  /// The name they give themselves, where her node has it. Not checked.
+  final String? name;
+
+  /// Members who suggested them. The app says whether there's one or more,
+  /// and never how many: it's no tally of votes.
+  final int nominators;
+
+  /// Their node has served hers in the last 30 days.
+  final bool servedHere;
+
+  /// Until when an offer made to them is open, in Unix milliseconds.
+  final PlatformInt64? offeredUntilMs;
+
+  const CommunityWriterSuggestion({
+    required this.identity,
+    this.name,
+    required this.nominators,
+    required this.servedHere,
+    this.offeredUntilMs,
+  });
+
+  @override
+  int get hashCode =>
+      identity.hashCode ^
+      name.hashCode ^
+      nominators.hashCode ^
+      servedHere.hashCode ^
+      offeredUntilMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityWriterSuggestion &&
+          runtimeType == other.runtimeType &&
+          identity == other.identity &&
+          name == other.name &&
+          nominators == other.nominators &&
+          servedHere == other.servedHere &&
+          offeredUntilMs == other.offeredUntilMs;
 }
 
 class ConnectedPerson {
@@ -1683,8 +1999,13 @@ class NodeStatus {
   /// Replies to the owner's posts waiting for an answer (ADR 0028).
   final int replyRequests;
 
-  /// Activity entries the owner hasn't read (ADR 0038).
+  /// Activity entries the owner hasn't read (ADR 0038), but for those
+  /// about communities.
   final int activityUnread;
+
+  /// Those about communities (ADR 0048 §5.7), which show only with the
+  /// Front Page.
+  final int communityActivityUnread;
 
   /// Messages between nodes go through Tor, so they take seconds, and a
   /// first contact up to a few minutes.
@@ -1730,6 +2051,7 @@ class NodeStatus {
     required this.trustRequests,
     required this.replyRequests,
     required this.activityUnread,
+    required this.communityActivityUnread,
     required this.overTor,
     required this.torStarting,
     required this.hostedPosts,
@@ -1756,6 +2078,7 @@ class NodeStatus {
       trustRequests.hashCode ^
       replyRequests.hashCode ^
       activityUnread.hashCode ^
+      communityActivityUnread.hashCode ^
       overTor.hashCode ^
       torStarting.hashCode ^
       hostedPosts.hashCode ^
@@ -1784,6 +2107,7 @@ class NodeStatus {
           trustRequests == other.trustRequests &&
           replyRequests == other.replyRequests &&
           activityUnread == other.activityUnread &&
+          communityActivityUnread == other.communityActivityUnread &&
           overTor == other.overTor &&
           torStarting == other.torStarting &&
           hostedPosts == other.hostedPosts &&

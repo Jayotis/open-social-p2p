@@ -56,6 +56,47 @@ String formatClock(DateTime time) {
   return '${_two(local.hour)}:${_two(local.minute)}';
 }
 
+const _months = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+/// `3 March`, and with its year when that isn't this one: `3 March 2025`.
+String formatDay(DateTime time, {DateTime? now}) {
+  final local = time.toLocal();
+  final day = '${local.day} ${_months[local.month - 1]}';
+  final thisYear = (now ?? DateTime.now()).toLocal().year;
+  return local.year == thisYear ? day : '$day ${local.year}';
+}
+
+/// A moment to come, to say after "from" or "until": `09:00 today`,
+/// `09:00 tomorrow`, `09:00 on 3 March`.
+String formatWhen(DateTime time, {DateTime? now}) {
+  final local = time.toLocal();
+  final today = (now ?? DateTime.now()).toLocal();
+  bool isIn(int days) {
+    final day = DateTime(today.year, today.month, today.day + days);
+    return local.year == day.year &&
+        local.month == day.month &&
+        local.day == day.day;
+  }
+
+  final clock = formatClock(local);
+  if (isIn(0)) return '$clock today';
+  if (isIn(1)) return '$clock tomorrow';
+  return '$clock on ${formatDay(local, now: today)}';
+}
+
 /// `3 h 12 min`, `2 d 4 h`.
 String formatUptime(int secs) {
   if (secs >= 86400) return '${secs ~/ 86400} d ${secs % 86400 ~/ 3600} h';

@@ -85,11 +85,18 @@ class FakeApp implements OspApp {
   final posts = <String, Post>{};
 
   @override
-  Future<ActivityPage> activity({int? before, required int limit}) async =>
-      ActivityPage(entries: activityEntries, unread: 0, more: false);
+  Future<ActivityPage> activity({
+    int? before,
+    required int limit,
+    required bool communities,
+  }) async => ActivityPage(entries: activityEntries, unread: 0, more: false);
 
   @override
-  Future<void> activityRead({required List<String> keys, int? through}) async {}
+  Future<void> activityRead({
+    required List<String> keys,
+    int? through,
+    required bool communities,
+  }) async {}
 
   @override
   Future<Post> showPost({required String id}) async =>
@@ -131,6 +138,7 @@ class FakeApp implements OspApp {
     trustRequests: 0,
     replyRequests: requests.length,
     activityUnread: 0,
+    communityActivityUnread: 0,
     overTor: false,
     torStarting: false,
     hostedPosts: 0,

@@ -3,6 +3,7 @@
 library;
 
 import 'communities.dart';
+import 'community_membership.dart';
 import 'node.dart';
 import 'src/rust/api/osp.dart' as osp;
 
@@ -14,8 +15,13 @@ class BridgeCommunityNode implements CommunityNode {
   osp.OspApp get _app => _node.app;
 
   @override
-  Future<List<CommunitySubscription>> subscriptions() async =>
-      (await _app.communitySubscriptions()).map(_subscription).toList();
+  Future<CommunityList> list() async {
+    final list = await _app.communitySubscriptions();
+    return CommunityList(
+      [for (final s in list.subscriptions) _subscription(s)],
+      [for (final left in list.leavings) _leaving(left)],
+    );
+  }
 
   @override
   Future<CommunityCode> readCode(String text) async {
@@ -57,6 +63,33 @@ class BridgeCommunityNode implements CommunityNode {
       _app.communitySetLimit(id: id, mb: megabytes);
 
   @override
+  Future<void> setVouching(String id, bool on) =>
+      _app.communitySetVouching(id: id, vouch: on);
+
+  @override
+  Future<void> acceptWriter(String id, String recognition) =>
+      _app.communityAcceptWriter(id: id, recognition: recognition);
+
+  @override
+  Future<void> resignWriter(String id) => _app.communityResignWriter(id: id);
+
+  @override
+  Future<List<WriterSuggestion>> writerSuggestions(String id) async => [
+    for (final s in await _app.communityWriterSuggestions(id: id))
+      WriterSuggestion(
+        identity: s.identity,
+        name: s.name,
+        nominators: s.nominators,
+        servedHere: s.servedHere,
+        offeredUntil: _time(s.offeredUntilMs),
+      ),
+  ];
+
+  @override
+  Future<void> recognizeWriter(String id, String identity) =>
+      _app.communityRecognizeWriter(id: id, identity: identity);
+
+  @override
   Future<CommunityBudget> budget() async =>
       _budget(await _app.communityBudget());
 
@@ -74,12 +107,14 @@ class BridgeCommunityNode implements CommunityNode {
   );
 }
 
+DateTime? _time(num? ms) =>
+    ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms.toInt());
+
 CommunitySubscription _subscription(
   osp.CommunitySub s,
 ) => CommunitySubscription(
   id: s.id,
-  // Until its founding record is held, the code's start stands in.
-  name: s.name ?? s.id.substring(0, 10),
+  name: communityName(s.id, s.name),
   state: switch (s.state) {
     osp.CommunityState.checking => SubscriptionState.checking,
     osp.CommunityState.active => SubscriptionState.active,
@@ -131,6 +166,52 @@ CommunitySubscription _subscription(
       lasted: Duration(milliseconds: seen.forMs.toInt()),
       tried: seen.tried,
     ),
+  },
+  membership: switch (s.membership) {
+    null => null,
+    final m => _membership(m),
+  },
+);
+
+CommunityMembership _membership(osp.CommunityMembershipState m) =>
+    CommunityMembership(
+      standing: switch (m.standing) {
+        osp.CommunityStanding.member => MembershipStanding.member,
+        osp.CommunityStanding.lapsed => MembershipStanding.lapsed,
+        osp.CommunityStanding.withdrawn => MembershipStanding.withdrawn,
+        osp.CommunityStanding.restricted => MembershipStanding.restricted,
+        osp.CommunityStanding.pending => MembershipStanding.pending,
+        osp.CommunityStanding.never => MembershipStanding.never,
+        osp.CommunityStanding.unknown => MembershipStanding.unknown,
+      },
+      since: _time(m.sinceMs),
+      again: _time(m.againMs),
+      role: switch (m.role) {
+        null => null,
+        osp.CommunityRole.reader => MemberRole.reader,
+        osp.CommunityRole.writer => MemberRole.writer,
+        osp.CommunityRole.moderator => MemberRole.moderator,
+        osp.CommunityRole.founder => MemberRole.founder,
+      },
+      vouching: m.vouching,
+      offers: [
+        for (final o in m.offers)
+          WriterOffer(
+            recognition: o.recognition,
+            openUntil: _time(o.openUntilMs)!,
+            moderatorName: o.moderatorName,
+          ),
+      ],
+    );
+
+CommunityLeaving _leaving(osp.CommunityLeft left) => CommunityLeaving(
+  id: left.id,
+  name: communityName(left.id, left.name),
+  state: switch (left.state) {
+    osp.CommunityLeavingState.delivering => LeavingState.delivering,
+    osp.CommunityLeavingState.gaveUp => LeavingState.gaveUp,
+    osp.CommunityLeavingState.unsettled => LeavingState.unsettled,
+    osp.CommunityLeavingState.unknown => LeavingState.unknown,
   },
 );
 

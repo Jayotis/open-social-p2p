@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'activity_notifications.dart';
 import 'format.dart';
 import 'node.dart';
 import 'osp_codes.dart';
@@ -94,7 +95,10 @@ class _AppShellState extends State<AppShell> {
       });
     }
     final online = node.reachability == Reachability.online;
-    final waiting = node.status?.activityUnread ?? 0;
+    final waiting = switch (node.status) {
+      null => 0,
+      final s => unreadActivity(s, communities: node.frontPage),
+    };
     // The Front Page turned off while it was open.
     if (_place == Place.frontPage && !node.frontPage) _place = Place.home;
     final places = [

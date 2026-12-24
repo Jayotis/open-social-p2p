@@ -245,11 +245,16 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  /// Whether the Front Page tab shows (ADR 0031's revision): off until
-  /// P12's core is done, turned on in Advanced (Doc 42). Kept on this
-  /// phone as a file; the node isn't told.
+  /// Whether the Front Page tab shows, and whatever else tells of
+  /// communities (ADR 0031's revision): off until P12's core is done,
+  /// turned on in Advanced (Doc 42). Kept on this phone as a file; the node
+  /// isn't told.
   bool frontPage = false;
   File? _frontPageFile;
+
+  /// The file in the app's own directory [dir] that's there while the Front
+  /// Page is on, for the check in the background too.
+  static File frontPageSwitch(String dir) => File('$dir/front-page');
 
   void setFrontPage(bool on) {
     frontPage = on;
@@ -383,7 +388,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     node._termsFile = File('$dir/terms-agreed');
     node._hideListFile = File('$dir/hide-list-answer');
     node._hideListTold = node._hideListFile!.existsSync();
-    node._frontPageFile = File('$dir/front-page');
+    node._frontPageFile = frontPageSwitch(dir);
     node.frontPage = node._frontPageFile!.existsSync();
     try {
       node._termsAgreed =

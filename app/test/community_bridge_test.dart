@@ -2,8 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:osp_app/communities.dart' hide CommunityCode, CommunityContact;
+import 'package:osp_app/communities.dart'
+    hide CommunityCode, CommunityContact, CommunityList;
 import 'package:osp_app/community_bridge.dart';
+import 'package:osp_app/community_membership.dart';
 import 'package:osp_app/node.dart';
 import 'package:osp_app/screens/community_budget_screen.dart';
 import 'package:osp_app/screens/front_page_tab.dart';
@@ -25,6 +27,8 @@ const _birds =
 /// its own figures and keeps what she changes.
 class FakeApp implements OspApp {
   List<CommunitySub> subs = [];
+  List<CommunityLeft> leavings = [];
+  List<CommunityWriterSuggestion> suggested = [];
   int budgetMb = 10 * 1024;
   int countedBytes = 3328599654;
   bool underFloor = false;
@@ -50,6 +54,7 @@ class FakeApp implements OspApp {
           trustRequests: 0,
           replyRequests: 0,
           activityUnread: 0,
+          communityActivityUnread: 0,
           overTor: false,
           torStarting: false,
           hostedPosts: 0,
@@ -59,8 +64,39 @@ class FakeApp implements OspApp {
         );
 
   @override
-  Future<List<CommunitySub>> communitySubscriptions() async =>
-      offline ? throw Exception('the node is out of reach') : subs;
+  Future<CommunityList> communitySubscriptions() async => offline
+      ? throw Exception('the node is out of reach')
+      : CommunityList(subscriptions: subs, leavings: leavings);
+
+  @override
+  Future<void> communitySetVouching({
+    required String id,
+    required bool vouch,
+  }) async => sent.add('vouching $id $vouch');
+
+  @override
+  Future<void> communityAcceptWriter({
+    required String id,
+    required String recognition,
+  }) async => sent.add('accept $id $recognition');
+
+  @override
+  Future<void> communityResignWriter({required String id}) async =>
+      sent.add('resign $id');
+
+  @override
+  Future<List<CommunityWriterSuggestion>> communityWriterSuggestions({
+    required String id,
+  }) async {
+    sent.add('suggestions $id');
+    return suggested;
+  }
+
+  @override
+  Future<void> communityRecognizeWriter({
+    required String id,
+    required String identity,
+  }) async => sent.add('recognize $id $identity');
 
   @override
   Future<CommunityBudgetState> communityBudget() async => CommunityBudgetState(
@@ -156,6 +192,7 @@ CommunitySub _sub({
   CommunityCheckState? check,
   List<String> contacts = const [],
   CommunityShortOfNodes? shortOfNodes,
+  CommunityMembershipState? membership,
 }) => CommunitySub(
   id: id,
   name: name,
@@ -172,6 +209,7 @@ CommunitySub _sub({
   check: check,
   contacts: contacts,
   shortOfNodes: shortOfNodes,
+  membership: membership,
 );
 
 void main() {
@@ -220,7 +258,7 @@ void main() {
       _sub(id: _birds, name: null, state: CommunityState.checking),
     ];
     final bridge = BridgeCommunityNode(node);
-    final [gardeners, birds] = await bridge.subscriptions();
+    final [gardeners, birds] = (await bridge.list()).subscriptions;
     expect(gardeners.id, _gardeners);
     expect(gardeners.name, 'Gardeners');
     expect(gardeners.state, SubscriptionState.active);
@@ -283,7 +321,7 @@ void main() {
       ),
     ];
     final bridge = BridgeCommunityNode(node);
-    final [birds, gardeners] = await bridge.subscriptions();
+    final [birds, gardeners] = (await bridge.list()).subscriptions;
     expect(birds.isNew, isTrue);
     expect(birds.check!.left, const Duration(minutes: 7));
     expect(birds.check!.asked, 5);
@@ -345,7 +383,7 @@ void main() {
       ),
     ];
     final bridge = BridgeCommunityNode(node);
-    final [gardeners, birds] = await bridge.subscriptions();
+    final [gardeners, birds] = (await bridge.list()).subscriptions;
     expect(gardeners.contacts, ['alices', 'kims']);
     expect(gardeners.conditions, [CommunityCondition.noNodeToPullFrom]);
     expect(gardeners.notReceiving, isTrue);
@@ -359,9 +397,142 @@ void main() {
     expect(birds.shortOfNodes!.lasted, const Duration(hours: 50));
     // With enough nodes, or from an older node, there's neither.
     app.subs = [_sub()];
-    final [enough] = await bridge.subscriptions();
+    final [enough] = (await bridge.list()).subscriptions;
     expect(enough.shortOfNodes, isNull);
     expect(enough.notReceiving || enough.fromOneNode, isFalse);
+  });
+
+  test('where she stands, and what she left, come over as the node says '
+      'them', () async {
+    const standings = {
+      CommunityStanding.member: MembershipStanding.member,
+      CommunityStanding.lapsed: MembershipStanding.lapsed,
+      CommunityStanding.withdrawn: MembershipStanding.withdrawn,
+      CommunityStanding.restricted: MembershipStanding.restricted,
+      CommunityStanding.pending: MembershipStanding.pending,
+      CommunityStanding.never: MembershipStanding.never,
+      CommunityStanding.unknown: MembershipStanding.unknown,
+    };
+    expect(standings, hasLength(CommunityStanding.values.length));
+    const roles = {
+      null: null,
+      CommunityRole.reader: MemberRole.reader,
+      CommunityRole.writer: MemberRole.writer,
+      CommunityRole.moderator: MemberRole.moderator,
+      CommunityRole.founder: MemberRole.founder,
+    };
+    expect(roles, hasLength(CommunityRole.values.length + 1));
+    final bridge = BridgeCommunityNode(node);
+    Future<CommunityMembership?> reads(CommunityMembershipState? says) async {
+      app.subs = [_sub(membership: says)];
+      return (await bridge.list()).subscriptions.single.membership;
+    }
+
+    for (final MapEntry(key: from, value: to) in standings.entries) {
+      final m = await reads(
+        CommunityMembershipState(
+          standing: from,
+          vouching: true,
+          offers: const [],
+        ),
+      );
+      expect(m!.standing, to);
+      expect((m.since, m.again, m.role, m.vouching), (null, null, null, true));
+      expect(m.offers, isEmpty);
+    }
+    for (final MapEntry(key: from, value: to) in roles.entries) {
+      final m = await reads(
+        CommunityMembershipState(
+          standing: CommunityStanding.withdrawn,
+          sinceMs: 1796904000000,
+          againMs: 1796990400000,
+          role: from,
+          vouching: false,
+          offers: const [
+            CommunityWriterOffer(
+              recognition: 'bobs-offer',
+              moderator: 'bobs',
+              moderatorName: 'Bob',
+              openUntilMs: 1798113600000,
+            ),
+          ],
+        ),
+      );
+      expect(m!.role, to);
+      expect(m.since!.toUtc(), DateTime.utc(2026, 12, 10, 12));
+      expect(m.again!.toUtc(), DateTime.utc(2026, 12, 11, 12));
+      expect(m.vouching, isFalse);
+      final offer = m.offers.single;
+      expect(offer.recognition, 'bobs-offer');
+      expect(offer.moderatorName, 'Bob');
+      expect(offer.openUntil.toUtc(), DateTime.utc(2026, 12, 24, 12));
+    }
+    // An older node doesn't say.
+    expect(await reads(null), isNull);
+
+    const states = {
+      CommunityLeavingState.delivering: LeavingState.delivering,
+      CommunityLeavingState.gaveUp: LeavingState.gaveUp,
+      CommunityLeavingState.unsettled: LeavingState.unsettled,
+      CommunityLeavingState.unknown: LeavingState.unknown,
+    };
+    expect(states, hasLength(CommunityLeavingState.values.length));
+    app.leavings = [
+      for (final state in states.keys)
+        CommunityLeft(id: _birds, name: 'Birds', state: state),
+      // Its founding record is gone from the node already.
+      const CommunityLeft(id: _birds, state: CommunityLeavingState.gaveUp),
+    ];
+    final left = (await bridge.list()).leavings;
+    expect(
+      [for (final l in left) l.state],
+      [...states.values, LeavingState.gaveUp],
+    );
+    expect(left.first.id, _birds);
+    expect(left.first.name, 'Birds');
+    expect(left.last.name, '2f2f2f2f2f');
+  });
+
+  test('what she does as a member goes to the node as she asked it', () async {
+    final bridge = BridgeCommunityNode(node);
+    await bridge.setVouching(_gardeners, false);
+    await bridge.setVouching(_gardeners, true);
+    await bridge.acceptWriter(_gardeners, 'bobs-offer');
+    await bridge.resignWriter(_gardeners);
+    app.suggested = const [
+      CommunityWriterSuggestion(
+        identity: 'alices',
+        name: 'Alice',
+        nominators: 2,
+        servedHere: true,
+        offeredUntilMs: 1798113600000,
+      ),
+      CommunityWriterSuggestion(
+        identity: 'kims',
+        nominators: 0,
+        servedHere: false,
+      ),
+    ];
+    final [alice, kim] = await bridge.writerSuggestions(_gardeners);
+    expect(
+      (alice.identity, alice.name, alice.nominators, alice.servedHere),
+      ('alices', 'Alice', 2, true),
+    );
+    expect(alice.offeredUntil!.toUtc(), DateTime.utc(2026, 12, 24, 12));
+    expect(
+      (kim.identity, kim.name, kim.nominators, kim.servedHere),
+      ('kims', null, 0, false),
+    );
+    expect(kim.offeredUntil, isNull);
+    await bridge.recognizeWriter(_gardeners, 'kims');
+    expect(app.sent, [
+      'vouching $_gardeners false',
+      'vouching $_gardeners true',
+      'accept $_gardeners bobs-offer',
+      'resign $_gardeners',
+      'suggestions $_gardeners',
+      'recognize $_gardeners kims',
+    ]);
   });
 
   test('each change goes to the node as she asked it', () async {

@@ -527,6 +527,7 @@ NodeStatus nodeStatus({required int? maxVideoSecs}) => NodeStatus(
   trustRequests: 0,
   replyRequests: 0,
   activityUnread: 0,
+  communityActivityUnread: 0,
   overTor: false,
   torStarting: false,
   hostedPosts: 0,
