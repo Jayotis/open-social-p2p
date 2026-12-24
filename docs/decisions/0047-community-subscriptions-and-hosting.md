@@ -17,7 +17,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
-| [2026-12-24: holding a public office is consent to have one's profile passed on there](#amendment-2026-12-24-holding-a-public-office-is-consent-to-have-ones-profile-passed-on-there) | A Founder's or Moderator's profile may be passed on in their community, as an author's is. They're told so before they accept the office | Decided. **Not built:** stages 7.4, 8.6 and 9.4 bring the offices one accepts |
+| [2026-12-24: holding a public office is consent to have one's profile passed on there](#amendment-2026-12-24-holding-a-public-office-is-consent-to-have-ones-profile-passed-on-there) | A Founder's or Moderator's profile may be passed on in their community for as long as they hold the office, as an author's is. They're told so before they accept it. Being a Writer isn't an office | Decided. **Not built:** stages 7.4, 8.6 and 9.4 bring the offices one accepts |
 | [2026-12-23: a node asked for names may take the asker as a lead, and what the comparison must also count](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count) | A node short of leads takes a node that asks it for names as an ordinary lead, counted in the 8 strangers a day, with no answer changed. Five points settled for building the amendment of 2026-12-21. Three more things its comparison counts: nodes with nobody to pull from, posts received, posts heard | **Accepted.** The rule for the prototype on 2026-12-24, after its small world ([the acceptance](#the-asker-rule-accepted-for-the-prototype-2026-12-24)), and in force since [#611](https://github.com/Jayotis/open-social-p2p/pull/611). The five points and the three counts on 2026-12-23, for the comparison, which hasn't run |
 | [2026-12-22: a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) | Seven corrections to the amendment of 2026-12-21. A peer that answers without the founding record is left alone and dropped after three more checks. A subscriber back from a pause keeps its peers and introduces itself for a day. A subscription is checked through several contacts. The owner's contacts last, and a node short of leads tries them and its partners of before. The owner is told when nothing can be done | **Accepted 2026-12-22,** with its starting values as proposed. Part 2 is built ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)), part 3 with its contact scheduler ([at the node](#part-3-built-at-the-node-2026-12-22), [in the app](#part-3-built-in-the-app-2026-12-22)), and parts 4 and 5 ([at the node](#parts-4-and-5-built-at-the-node-2026-12-23), [in the app](#parts-4-and-5-built-in-the-app-2026-12-23)), accepted for the prototype on 2026-12-23 ([the acceptance](#parts-4-and-5-accepted-for-the-prototype-2026-12-23)). Nothing else |
 | [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Nothing of it is built. It takes effect only if its measured comparison supports it, and its numbers are starting values until then |
@@ -65,24 +65,26 @@ The table says what holds today of each part. *In force* means the code on main 
 | What somebody does in a community | May their profile be passed on there? |
 | --- | --- |
 | Posts | Yes, since 2026-12-10 |
-| Holds a public office: Founder or Moderator | Yes. The office requires it, and they're told before they accept |
+| Holds a public office: Founder or Moderator | Yes, for as long as they hold it. The office requires it, and they're told before they accept |
 | Recognizes somebody as a Writer | Yes, by the office that lets them. Nothing more is asked |
-| Is a member, nominates somebody, vouches | No |
+| Is a Writer, is a member, nominates somebody, vouches | No |
 
 - **To whom hasn't changed:** the community's participating nodes, and nobody else. `discoverable` still governs directories and listings alone.
 - **Told before accepting.** Whatever asks Bob to accept an office says first that his profile, which names his node, will be passed on to the community's nodes, and that the office requires it. He can then accept or decline. That holds for every way into an office: a promotion to Moderator ([ADR 0050, 7.4](0050-governance-revisions-and-certification.md#74-first-use-promoting-a-moderator)), a founder's election (stage 8.6) and the founding itself (stage 9.4).
 
-**Read so, unless the maintainer says otherwise:**
+**Completed the same day,** again in the maintainer's words: "Confirm that Writer status is not public office. Profile-sharing consent is required while holding office and ends when that office ends, including resignation, removal or expiry, subject to any independent basis for sharing."
 
-- **It can't be kept back while holding the office,** since the office requires it. Resigning is the way out.
 - **Being a Writer isn't an office.** These records use the word for Founders and Moderators, and a Writer is recognized by one. So a Writer who never posted is as any other member here.
+- **It can't be kept back while holding the office,** since the office requires it.
+- **It ends when the office does,** whichever way: Bob resigns, he's removed, or his office expires. Leaving the community ends it too, as that ends any office ([ADR 0048, "Rejoining"](0048-community-standing-and-sponsorship.md#53-derived-standing)). A lapse of his membership doesn't: he keeps the office meanwhile ("Office while lapsed", in the same section).
+- **Another reason to pass it on stands by itself.** If Bob has posted in Gardeners, his profile goes on being passed on there as any author's is.
 
 **Until then.** Nobody has accepted an office yet. A test community's founders are named by whoever makes it, and were told nothing. So stage 5.7 keeps its words for somebody without a name: "A moderator", and "No name" with the start of their key.
 
 **For those stages' specs, and not decided here:**
 
 - How a node knows that somebody holds an office and accepted it on these terms. The acceptance that a certified revision binds would show both.
-- Whether passing it on ends with the office. An author's profile goes with their last post in the community, which suggests that it does.
+- How it learns that the office has ended, and what it does with the copy it has. An author's profile goes once no post of theirs is live in the community, and the same would do here.
 
 **What it doesn't settle.** Stage 7.2's votes go to the nodes of ordinary members too, and some of them never posted. How their nodes are found [stays open](../42-p12-build-plan.md#stage-7--governance-history-and-certification-docs-32-33-adr-0050).
 

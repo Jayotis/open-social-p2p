@@ -9,13 +9,15 @@
 - **A test build** of `osp` with `--features osp-cli/community-fixtures`, and of the app, both from the head of the app's pull request ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)). On the phones, a copy beside the everyday app.
 - **Four temporary nodes:** Kim's, Bob's, Cora's and Lee's. Never an everyday node: a release can't read a test community's records.
 - **Two phones:** one paired with Kim's node, one with Bob's. The Front Page switched on under You → Advanced details, and notifications allowed.
-- **Three communities,** two made on Bob's node and one on Lee's. `osp --json status` shows each node's identity and media endpoint in full. A phone's code for a community is its ID, a space, and the media endpoint of a node that carries it.
+- **Four communities,** three made on Bob's node and one on Lee's. `osp --json status` shows each node's identity and media endpoint in full. A phone's code for a community is its ID, a space, and the media endpoint of a node that carries it.
 
 ```sh
 # Gardeners: all four are members, and Bob is its founder
 osp community fixture --name Gardeners --member BOB --member KIM --member CORA --member LEE --founder BOB
 # Birds: Kim isn't named
 osp community fixture --name Birds --member BOB --member CORA --member LEE --founder BOB
+# Walks, for step 34: Bob and Kim alone, so her leaving can't be confirmed by 3
+osp community fixture --name Walks --member BOB --member KIM
 # On Cora's and Lee's nodes:
 osp community subscribe GARDENERS --from BOBS_MEDIA_ENDPOINT
 # Bees, on Lee's node: Lee alone. Nobody posts in it, so on the first day the nodes that carry it don't introduce themselves
@@ -34,7 +36,7 @@ After each step, compare the phone with `osp community list` on the same node. A
 | --- | --- | --- |
 | 1 | Kim's phone: subscribe to Gardeners with Bob's code | "Checking your membership…" for up to a round. Then "You're a Reader in Gardeners. Your membership renews on its own while your node keeps helping." In the list, "You're a Reader" |
 | 2 | Bob's phone: open Gardeners | "You're a Founder in Gardeners…", and *Suggested Writers* |
-| 3 | Kim's phone: subscribe to Birds with Bob's code | "You're not a member of Birds yet. Membership comes on its own, when your node has helped other members and they've vouched for you." |
+| 3 | Kim's phone: subscribe to Birds with Bob's code. To Walks too, for step 34 | "You're not a member of Birds yet. Membership comes on its own, when your node has helped other members and they've vouched for you." In Walks she's a Reader |
 | 4 | Kim's phone, Gardeners: turn vouching off, then on. Open *How membership works* | Off, it adds "Off: your node's earlier vouches count until they run out." `osp community list` says vouching off, then on |
 
 ### An offer to be a Writer
@@ -71,8 +73,8 @@ After each step, compare the phone with `osp community list` on the same node. A
 
 | # | Do | See |
 | --- | --- | --- |
-| 20 | Stop Bob's, Cora's and Lee's nodes. Kim: *Unsubscribe* from Gardeners | The question says it's public. Then, under *Communities you left*: "Your leaving hasn't reached other members yet. Your node goes on sending it." |
-| 21 | Start the three nodes. Wait until that line is gone, about an hour: her node tries again then, one node a round, until all 3 hold it. Then subscribe again with Bob's code | "You left on 24 December, and coming back takes at least 24 hours. You'll be a member again from 14:05 tomorrow." The offer of step 13 is gone, from Activity too |
+| 20 | Stop Bob's, Cora's and Lee's nodes. Kim: *Unsubscribe* from Gardeners | The question says it's public. Then, under *Communities you left*: "No other node has confirmed your leaving yet. Your node goes on sending it." |
+| 21 | Start the three nodes, and wait about an hour: her node tries again then, one node a round. Once Gardeners is gone from *Communities you left*, subscribe again with Bob's code | From the first confirmation to the third, a few minutes: "Your leaving has reached the community. Your node goes on sending it until 3 nodes have confirmed it, for 30 days at most." Subscribed again: "You left on 24 December, and coming back takes at least 24 hours. You'll be a member again from 14:05 tomorrow." The offer of step 13 is gone, from Activity too |
 | 22 | Limit 0 | Beside "Paused": "Your own membership records aren't all back on this node", and that there's nothing to do but wait. (From 4.7: one of the two conditions for membership records.) |
 | 23 | *No limit*, *Resume* | Both go, within a round or two |
 
@@ -104,7 +106,7 @@ These take a month or more. All four nodes have to run with their clocks ahead b
 | # | Do | See |
 | --- | --- | --- |
 | 33 | By the nodes' clocks, 45 days after the communities were made | "Your membership lapsed on …. It comes back on its own when your node has helped other members again." To a Writer: "You'll be a Writer again when it does." To Bob: "You're still a Founder, and can act as one again when it does." |
-| 34 | Kim leaves with the other nodes off, and 30 days pass | Activity: "Your leaving of Gardeners couldn't be delivered", "It'll go out if you subscribe again." The same stays on the list of communities she left |
+| 34 | Kim leaves Walks, and Bob's node, the only other one there, confirms it. She leaves Gardeners with the three other nodes off. 30 days pass | Activity, of Walks: "Fewer than 3 nodes confirmed your leaving of Walks", "It did reach the community. There's nothing you need to do." Of Gardeners: "Your leaving of Gardeners couldn't be delivered", "No other node confirmed it in 30 days. It'll go out if you subscribe again." The list of communities she left says the same of each |
 
 ## On every screen
 

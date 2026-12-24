@@ -1,6 +1,6 @@
 # P12 stage 5.7: membership in the app
 
-**Status:** Built on 2026-12-24 in two draft pull requests, the node's part ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)) and the app's ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)). On the same day the maintainer accepted [how the open points were read](#read-this-way-accepted-2026-12-24) and decided [the question about names](#names-decided-2026-12-24). Both stay drafts until it has been [seen on a device](#still-to-be-seen-on-a-device). It carries out [ADR 0048 §5.7](decisions/0048-community-standing-and-sponsorship.md#57-app) and what [Doc 44](44-p12-4-7-app-requirements.md#not-in-47) left for this stage. This document says what was built, how the open points of the design were read, and what the end of stage 5 looks like.
+**Status:** Built on 2026-12-24 in two draft pull requests, the node's part ([#618](https://github.com/Jayotis/open-social-p2p/pull/618)) and the app's ([#619](https://github.com/Jayotis/open-social-p2p/pull/619)). On the same day the maintainer accepted [how the open points were read](#read-this-way-accepted-2026-12-24) and decided [the question about names](#names-decided-2026-12-24) and [what's said of a small community's leaving](#a-small-communitys-leaving-decided-2026-12-24). Both stay drafts until it has been [seen on a device](#still-to-be-seen-on-a-device). It carries out [ADR 0048 §5.7](decisions/0048-community-standing-and-sponsorship.md#57-app) and what [Doc 44](44-p12-4-7-app-requirements.md#not-in-47) left for this stage. This document says what was built, how the open points of the design were read, and what the end of stage 5 looks like.
 
 ## What it is
 
@@ -41,7 +41,12 @@ It sits behind the Front Page switch in Advanced, with the rest of communities. 
 
 ***Suggested Writers*,** for a moderator or founder: Readers whom members suggested, and Readers whose nodes helped hers, each with why. *Recognize* asks first, and says that it's public and can't be taken back. The list is her own node's and goes to nobody.
 
-**Leaving.** The question before she unsubscribes adds that it also ends her being a Writer, Moderator or Founder, if she is one. A community she left stays on the list until 3 other nodes hold her leaving: "Your leaving hasn't reached other members yet. Your node goes on sending it." After 30 days it says that it couldn't be delivered, and will go out if she subscribes again.
+**Leaving.** The question before she unsubscribes adds that it also ends her being a Writer, Moderator or Founder, if she is one. A community she left stays on the list until 3 other nodes have confirmed her leaving. Her node sends it for 30 days at most, and a small community may not have 3 others. So the list tells a leaving nobody confirmed from one that somebody did:
+
+| Confirmed by | While her node sends it | After 30 days |
+| --- | --- | --- |
+| No other node | "No other node has confirmed your leaving yet. Your node goes on sending it." | "Your leaving couldn't be delivered: no other node confirmed it in 30 days. It'll go out if you subscribe again." |
+| 1 or 2 nodes | "Your leaving has reached the community. Your node goes on sending it until 3 nodes have confirmed it, for 30 days at most." | "Your leaving reached the community, though fewer than 3 nodes confirmed it in 30 days. There's nothing you need to do." |
 
 ## What Activity tells her
 
@@ -53,7 +58,8 @@ Each once, in Activity and in the phone's notification, in the same words. Tappi
 | "Lee was suggested as a Writer in Gardeners" | Somebody with an office there, once in 30 days for each person suggested. It says when a moderator has recognized them |
 | "You're a member of Gardeners now" | Kim, the first time. Not a founding member, and not when a membership comes back. It isn't shown while she isn't a member |
 | "Gardeners isn't arriving any more", and why | Kim, when her node has no node to pull it from, or no room for it, and she hadn't paused it. Once a day at most, and it goes when it's over |
-| "Your leaving of Gardeners couldn't be delivered" | Kim, when her node gives up after 30 days |
+| "Your leaving of Gardeners couldn't be delivered" | Kim, when no other node confirmed it in 30 days |
+| "Fewer than 3 nodes confirmed your leaving of Gardeners" | Kim, when 1 or 2 did in 30 days. It adds that it did reach the community |
 
 Renewing, lapsing, coming back, vouching, hosting and syncing are silent. They show where she looks for them. Someone she has blocked isn't named in Activity, and the community's page still has what they did there. With the Front Page switched off, none of these entries shows or counts in the bell.
 
@@ -88,11 +94,17 @@ What was missing is in the last column. The app and its node are the same projec
 
 A name travels in a person's signed profile, which also names their node. By the rule of 2026-12-10, posting in a community is consent to have one's profile passed on there, and to nobody else. So if Bob moderates Gardeners and has never posted in it, his offer reaches Kim as "A moderator recognized you as a Writer". A Reader who never posted is "No name (8a88e3dd74)" in Bob's list. Nobody is guessed at.
 
-**The maintainer decided:** "Holding public office, including being a Founder, should require consent to distribute the officeholder's profile within that community, explicitly disclosed before accepting office. Recognizing a Writer is covered by that office. Ordinary membership, nomination and vouching confer no such consent."
+**The maintainer decided:** "Holding public office, including being a Founder, should require consent to distribute the officeholder's profile within that community, explicitly disclosed before accepting office. Recognizing a Writer is covered by that office. Ordinary membership, nomination and vouching confer no such consent." And then: "Confirm that Writer status is not public office. Profile-sharing consent is required while holding office and ends when that office ends, including resignation, removal or expiry, subject to any independent basis for sharing."
 
 - **It's for the governance stages,** which bring the offices one accepts: [ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-24-holding-a-public-office-is-consent-to-have-ones-profile-passed-on-there).
 - **Stage 5.7 keeps its words for somebody without a name.** Nobody has accepted an office yet: a test community's founders are named by whoever makes it, and were told nothing.
 - **[Stage 7.2](42-p12-build-plan.md#stage-7--governance-history-and-certification-docs-32-33-adr-0050)'s prerequisite stays open for ordinary members.** Votes need the profile of a member who never posted, and membership isn't consent to pass it on.
+
+### A small community's leaving, decided 2026-12-24
+
+Preparing the device checklist showed it. Kim leaves a community of three people. Bob's and Cora's nodes both confirm it, so everyone there knows. Her node asks for 3 confirmations, and after 30 days it would have told her that her leaving couldn't be delivered.
+
+**The maintainer decided:** "For small-community withdrawals, retain the existing delivery objective. Correct the wording to distinguish incomplete confirmation from failed delivery. Do not change the network rules." Her node does as before, and she reads [the words above](#what-she-reads).
 
 ### Read this way, accepted 2026-12-24
 
@@ -103,7 +115,7 @@ The maintainer accepted all six for the prototype.
 - **Lapsing and coming back** show on the page and the list, not in Activity.
 - ***Stop being a Writer*** isn't in §5.7. The node could do it since 5.4b, and an offer that says she can stop needs somewhere to.
 - **If her own node loses its connection for hours,** each community she subscribes to gets an entry that it isn't arriving.
-- **A leaving that couldn't be delivered** stays on the list until she subscribes to that community again.
+- **A leaving her node gave up on** stays on the list until she subscribes to that community again, whichever of the two it says.
 
 ## Not in 5.7
 
