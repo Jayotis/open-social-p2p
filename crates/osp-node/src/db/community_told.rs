@@ -241,7 +241,7 @@ mod tests {
         assert!(suggested(&bob, &kim, day(6)).is_empty());
         assert!(suggested(&alice, &alice, day(6)).is_empty());
         let entry = activity::suggested_key(&c, &kim.public());
-        assert_eq!(suggested(&alice, &kim, day(6)), [entry.clone()]);
+        assert_eq!(suggested(&alice, &kim, day(6)), [entry.as_str()]);
         assert_eq!(told(&alice, &kim, day(6)), Some(false));
         assert_eq!(told(&bob, &kim, day(6)), None, "no office");
         assert_eq!(told(&alice, &key(9), day(6)), None, "not a member");

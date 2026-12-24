@@ -1277,8 +1277,8 @@ mod tests {
         assert!(note(&kims, &kim, 2).is_empty(), "not a member yet");
         kim_a_reader(&kims, c, &alice, &bob, &kim);
         let earned = activity::earned_key(&c);
-        assert_eq!(note(&kims, &kim, 6), [earned.clone()]);
-        assert_eq!(note(&kims, &kim, 7), [earned.clone()]);
+        assert_eq!(note(&kims, &kim, 6), [earned.as_str()]);
+        assert_eq!(note(&kims, &kim, 7), [earned.as_str()]);
         kims.forget_activity(&earned).unwrap();
         // Lapsed on day 33. Jimmy and Lee, Readers by then, vouch for her
         // on day 35, and she's a member again.
