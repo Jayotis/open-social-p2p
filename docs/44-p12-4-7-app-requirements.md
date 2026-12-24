@@ -269,7 +269,7 @@ No further implementation or simulation is authorized by this acceptance.
 
 ## Contacts and the two notices (added 2026-12-23)
 
-Built after the acceptance above, from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-in-the-app-2026-12-23), parts 4 and 5. The app's tests cover each state and message from fixed answers, also at a phone's size with large text, and the node's tests cover when each comes and goes. **None of it has been seen on a device.** To see there:
+Built after the acceptance above, from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-in-the-app-2026-12-23), parts 4 and 5, and [accepted for the prototype](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-accepted-for-the-prototype-2026-12-23) on 2026-12-23. That doesn't count as checked what this section lists. The app's tests cover each state and message from fixed answers, also at a phone's size with large text, and the node's tests cover when each comes and goes. **None of it has been seen on a device.** To see there:
 
 | What | How to cause it |
 | --- | --- |
