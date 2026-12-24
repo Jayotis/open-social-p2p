@@ -1191,10 +1191,18 @@ pub struct Figures {
     pub taken_in: f64,
     /// Subscribers on 5 lists or fewer at the end.
     pub few_lists: Of,
-    /// Late joiners on more than 5 lists 48 hours after joining.
+    /// Late joiners on more than 5 lists 48 hours after joining, of those
+    /// whose 48 hours had passed when the run ended; and those whose
+    /// hadn't, who are read as nothing.
     pub late_included: Option<Of>,
-    /// Newcomers with 3 reachable peers within a day.
+    #[serde(default)]
+    pub late_not_due: usize,
+    /// Newcomers with 3 reachable peers within a day, of those whose first
+    /// day had ended or who had them; and those still in their first day
+    /// without them when the run ended.
     pub newcomers_with_peers: Of,
+    #[serde(default)]
+    pub newcomers_not_due: usize,
     /// Members at hour 120, of those who joined on day 0 besides the
     /// founding members.
     pub members: Option<Of>,
@@ -1338,19 +1346,28 @@ fn figures_of(run: &Run) -> Figures {
         subscribers.iter().filter(|n| on_few(n)).count(),
         subscribers.len(),
     );
+    // A late joiner is read 48 hours after joining: one the run ended
+    // before is neither on enough lists nor short of them.
     f.late_included = places.filter(|_| !late.is_empty()).map(|p| {
         Of::new(
             p.late_named.values().filter(|&&k| k > FEW_LISTS).count(),
-            late.len(),
+            p.late_named.len(),
         )
     });
+    f.late_not_due = places.map_or(0, |p| late.len().saturating_sub(p.late_named.len()));
+    // The same for a newcomer still in its first day at the end.
+    f.newcomers_not_due = saved
+        .newcomers
+        .values()
+        .filter(|c| c.peers_at_hour.is_none() && c.joined_hour + 24 > saved.days * 24)
+        .count();
     f.newcomers_with_peers = Of::new(
         saved
             .newcomers
             .values()
             .filter(|c| c.peers_at_hour.is_some())
             .count(),
-        saved.newcomers.len(),
+        saved.newcomers.len() - f.newcomers_not_due,
     );
 
     // Membership: those who joined on day 0, the founding members apart.
@@ -1765,6 +1782,15 @@ fn num(v: Option<f64>, digits: usize) -> String {
 }
 
 /// A figure that must be no more than A's plus `more`.
+/// How those a figure couldn't be read for yet are told beside it.
+fn not_due(n: usize) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        format!("; {n} not yet due when the run ended")
+    }
+}
+
 fn at_most(x: Option<f64>, a: Option<f64>, more: f64, what: &str) -> Verdict {
     match (x, a) {
         (Some(x), Some(a)) if a.is_finite() => Verdict::of(x <= a + more),
@@ -1813,9 +1839,13 @@ pub fn marks(x: &Figures, a: &Figures) -> Vec<Mark> {
         "Newcomer inclusion",
         "Late joiners on more than 5 lists 48 hours after joining",
         "at least 22 of 25".into(),
-        shown(x.late_included),
-        Some(shown(a.late_included)),
+        shown(x.late_included) + &not_due(x.late_not_due),
+        Some(shown(a.late_included) + &not_due(a.late_not_due)),
         match x.late_included {
+            _ if x.late_not_due > 0 => Verdict::Inconclusive(format!(
+                "the run ended within 48 hours of {} late joiner(s) joining",
+                x.late_not_due
+            )),
             Some(o) if o.of > 0 => Verdict::of(o.n as f64 >= LATE_INCLUDED * o.of as f64),
             _ => lacking("late joiners"),
         },
@@ -1824,9 +1854,18 @@ pub fn marks(x: &Figures, a: &Figures) -> Vec<Mark> {
         "Newcomer inclusion",
         "Newcomers with 3 peers within a day",
         "every one, as now".into(),
-        x.newcomers_with_peers.show(),
-        Some(a.newcomers_with_peers.show()),
-        Verdict::of(x.newcomers_with_peers.n == x.newcomers_with_peers.of),
+        x.newcomers_with_peers.show() + &not_due(x.newcomers_not_due),
+        Some(a.newcomers_with_peers.show() + &not_due(a.newcomers_not_due)),
+        if x.newcomers_with_peers.n < x.newcomers_with_peers.of {
+            Verdict::Missed
+        } else if x.newcomers_not_due > 0 {
+            Verdict::Inconclusive(format!(
+                "the run ended in the first day of {} newcomer(s) without 3 peers yet",
+                x.newcomers_not_due
+            ))
+        } else {
+            Verdict::Met
+        },
     );
     push(
         "Membership",
@@ -2443,12 +2482,15 @@ pub fn compare(dir: &Path) -> Result<String> {
         );
         return Ok(out);
     };
+    // A variant whose world isn't A's is shown, and can't qualify.
+    let mut other_world = BTreeSet::new();
     for (v, (saved, _)) in &runs {
         let differ = same_world(a_saved, saved);
         if !differ.is_empty() {
+            other_world.insert(*v);
             let _ = writeln!(
                 out,
-                "**Variant {}'s world isn't A's: {} differ. Its marks against A aren't a comparison.**\n",
+                "**Variant {}'s world isn't A's: {} differ. Its marks against A aren't a comparison, and it can't qualify.**\n",
                 v.to_string().to_uppercase(),
                 differ.join(", ")
             );
@@ -2491,12 +2533,18 @@ pub fn compare(dir: &Path) -> Result<String> {
             "\n- The requirement for slower, reliable nodes: {}.",
             requirement.words()
         );
-        let ok = qualifies(&marks, &requirement);
+        let ok = qualifies(&marks, &requirement) && !other_world.contains(v);
         let _ = writeln!(
             out,
             "- **Variant {} {}:** {} of {} marks met, {missed} missed, {open} inconclusive.",
             v.to_string().to_uppercase(),
-            if ok { "qualifies" } else { "doesn't qualify" },
+            if other_world.contains(v) {
+                "doesn't qualify, as its world isn't A's"
+            } else if ok {
+                "qualifies"
+            } else {
+                "doesn't qualify"
+            },
             marks.iter().filter(|m| m.verdict == Verdict::Met).count(),
             marks.len(),
         );
@@ -2591,11 +2639,11 @@ pub fn run_report(dir: &Path) -> Result<String> {
         ),
         (
             "Late joiners on more than 5 lists after 48 hours",
-            shown(f.late_included),
+            shown(f.late_included) + &not_due(f.late_not_due),
         ),
         (
             "Newcomers with 3 peers within a day",
-            f.newcomers_with_peers.show(),
+            f.newcomers_with_peers.show() + &not_due(f.newcomers_not_due),
         ),
         ("Members at hour 120, of day 0's", shown(f.members)),
         (
@@ -2823,6 +2871,36 @@ mod tests {
         );
         edge(
             &|x| x.newcomers_with_peers = Of::new(249, 250),
+            "Newcomers with 3",
+            Verdict::Missed,
+        );
+        // One whose time hadn't come when the run ended is neither: the
+        // mark can't be read.
+        edge(
+            &|x| {
+                x.late_included = Some(Of::new(20, 20));
+                x.late_not_due = 5;
+            },
+            "Late joiners",
+            Verdict::Inconclusive(
+                "the run ended within 48 hours of 5 late joiner(s) joining".into(),
+            ),
+        );
+        edge(
+            &|x| {
+                x.newcomers_with_peers = Of::new(245, 245);
+                x.newcomers_not_due = 5;
+            },
+            "Newcomers with 3",
+            Verdict::Inconclusive(
+                "the run ended in the first day of 5 newcomer(s) without 3 peers yet".into(),
+            ),
+        );
+        edge(
+            &|x| {
+                x.newcomers_with_peers = Of::new(244, 245);
+                x.newcomers_not_due = 5;
+            },
             "Newcomers with 3",
             Verdict::Missed,
         );
