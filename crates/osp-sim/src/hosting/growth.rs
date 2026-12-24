@@ -4195,7 +4195,7 @@ fn spread_table(out: &mut String, saved: &Saved, hours: &[Hour]) {
                     .iter()
                     .filter(|&m| m != author)
                     .count();
-                (online > 0).then(|| held as f64 / online as f64)
+                (online > 0).then_some(held as f64 / online as f64)
             })
             .collect();
         shares.sort_by(f64::total_cmp);
