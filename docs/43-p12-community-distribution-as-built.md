@@ -695,14 +695,14 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - **Its open places would stay empty there.** They fill from introductions and referrals, and neither comes.
 - **Its comparison wouldn't show it.** The mark for who is included counts the lists a node is on, and Iris's is on 18. A run must also count the nodes with nobody to pull from, and the posts each node holds. The small world's harness reads both.
 
-**A rule proposed (2026-12-23), not in force.** The design review made before that amendment is built is [ADR 0047's amendment of 2026-12-23](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count). In short:
+**A rule for it, accepted for the prototype on 2026-12-24.** It is in [ADR 0047's amendment of 2026-12-23](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count). In short:
 - **Iris's node takes a node that asks it for names as a lead,** while it is short of leads. The request comes from the asker's community media endpoint, as an introduction does, so nothing is read from a viewing endpoint. The asker gets the empty answer it gets today.
 - **It is a lead and no more:** counted in the 8 strangers a day, tried as any lead, with no place, credit or standing. Nothing is kept about an asker that isn't taken.
-- **The comparison would also count** the nodes with nobody to pull from, the posts each node receives, and whether a node's own post is heard.
+- **The comparison will also count** the nodes with nobody to pull from, the posts each node receives, and whether a node's own post is heard.
 
-- **Built as a draft that isn't merged,** [#611](https://github.com/Jayotis/open-social-p2p/pull/611). In its node test Iris's node holds a post within the hour in which another node first lists it. Without the rule it holds none 72 hours on, with 6 nodes pulling from it.
+- **Built** in [#611](https://github.com/Jayotis/open-social-p2p/pull/611). In its node test Iris's node holds a post within the hour in which another node first lists it. Without the rule it holds none 72 hours on, with 6 nodes pulling from it.
 
-Nothing here describes what a node does today until that is accepted and merged.
+Until #611 is merged, nothing here describes what a node does today.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
