@@ -1799,7 +1799,7 @@ impl Part {
             Some(first) => {
                 let secs = first.elapsed().as_secs_f64();
                 let sent = self.reached() - self.start;
-                (secs >= RATE_AFTER.as_secs_f64()).then(|| sent as f64 / secs)
+                (secs >= RATE_AFTER.as_secs_f64()).then_some(sent as f64 / secs)
             }
             None => (self.asked.elapsed() >= SLOW_START).then_some(0.0),
         }
@@ -2131,7 +2131,7 @@ impl Attempt {
     /// Bytes a second, if any came.
     fn rate(&self) -> Option<f64> {
         let secs = self.took.as_secs_f64();
-        (self.bytes > 0 && secs > 0.0).then(|| self.bytes as f64 / secs)
+        (self.bytes > 0 && secs > 0.0).then_some(self.bytes as f64 / secs)
     }
 
     fn log(&self, hash: Hash) {
