@@ -156,7 +156,8 @@ class _ActivityScreenState extends State<ActivityScreen> {
         id: id,
       ),
       // She isn't subscribed any more, so it has no page.
-      'leaving_undelivered' => SubscriptionsScreen(communities: communities),
+      'leaving_undelivered' ||
+      'leaving_few_confirmed' => SubscriptionsScreen(communities: communities),
       _ => SubscriptionScreen(communities: communities, id: id),
     };
   }
@@ -239,7 +240,7 @@ IconData _icon(ActivityItem e) => switch (e.kind) {
   'community_no_node' ||
   'community_no_room' ||
   'community_stopped' => Icons.warning_amber,
-  'leaving_undelivered' => Icons.logout,
+  'leaving_undelivered' || 'leaving_few_confirmed' => Icons.logout,
   _ => Icons.notifications_outlined,
 };
 

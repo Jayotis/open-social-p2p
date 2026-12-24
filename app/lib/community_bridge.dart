@@ -213,6 +213,7 @@ CommunityLeaving _leaving(osp.CommunityLeft left) => CommunityLeaving(
     osp.CommunityLeavingState.unsettled => LeavingState.unsettled,
     osp.CommunityLeavingState.unknown => LeavingState.unknown,
   },
+  confirmed: left.confirmed,
 );
 
 CommunityCheck? _check(osp.CommunityCheckState? c) => c == null

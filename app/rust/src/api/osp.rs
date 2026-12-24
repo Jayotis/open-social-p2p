@@ -351,8 +351,9 @@ pub struct ActivityItem {
     /// `reply`, `liked`, `reshared`, `followed`, `knows_you` or
     /// `reply_published`. About a community: `writer_offer`,
     /// `writer_suggested`, `membership_earned`, `community_no_node`,
-    /// `community_no_room`, `community_stopped` or `leaving_undelivered`.
-    /// `unknown` for one from a later node.
+    /// `community_no_room`, `community_stopped`, `leaving_undelivered` (no
+    /// other node confirmed it) or `leaving_few_confirmed` (fewer than 3
+    /// did). `unknown` for one from a later node.
     pub kind: String,
     /// The post it's about, for all but `followed`, `knows_you` and those
     /// about a community.
@@ -2539,9 +2540,13 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
         ActivityWhat::LeavingGivenUp {
             community,
             community_name,
-            ..
+            confirmed,
         } => {
-            item.kind = "leaving_undelivered".into();
+            item.kind = match confirmed {
+                0 => "leaving_undelivered",
+                _ => "leaving_few_confirmed",
+            }
+            .into();
             item.community = about(community, community_name);
         }
         ActivityWhat::Unknown => item.kind = "unknown".into(),
@@ -3027,7 +3032,7 @@ pub struct CommunityCheckState {
 /// Her communities, as one answer gives them.
 pub struct CommunityList {
     pub subscriptions: Vec<CommunitySub>,
-    /// Those she left whose other members may not know yet. None from an
+    /// Those she left whose other members may not all know yet. None from an
     /// older node.
     pub leavings: Vec<CommunityLeft>,
 }
@@ -3039,15 +3044,18 @@ pub struct CommunityLeft {
     /// While the node still holds its founding record.
     pub name: Option<String>,
     pub state: CommunityLeavingState,
+    /// How many other nodes have confirmed it. With one, it has reached the
+    /// community.
+    pub confirmed: u32,
 }
 
 /// Where a leaving stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommunityLeavingState {
-    /// Still going out to other members' nodes.
+    /// Still going out to other members' nodes, until 3 have confirmed it.
     Delivering,
-    /// It couldn't be delivered in 30 days. It goes out again if she
-    /// subscribes again.
+    /// 30 days passed without 3 nodes confirming it. It goes out again if
+    /// she subscribes again.
     GaveUp,
     /// A membership record signed on another of her devices hasn't reached
     /// this node, so whether leaving was public isn't known.
@@ -3281,6 +3289,7 @@ impl From<osp_client::osp_proto::rpc::CommunityLeaving> for CommunityLeft {
         Self {
             id: left.community.to_string(),
             name: left.name,
+            confirmed: left.confirmed,
             state: match left.state {
                 L::Delivering => CommunityLeavingState::Delivering,
                 L::GaveUp => CommunityLeavingState::GaveUp,
@@ -3741,6 +3750,11 @@ mod tests {
             community_name: None,
             why,
         };
+        let given_up = |confirmed| ActivityWhat::LeavingGivenUp {
+            community,
+            community_name: None,
+            confirmed,
+        };
         for (what, kind) in [
             (
                 ActivityWhat::MembershipEarned {
@@ -3752,14 +3766,8 @@ mod tests {
             (stopped(StoppedBy::NoNode), "community_no_node"),
             (stopped(StoppedBy::NoRoom), "community_no_room"),
             (stopped(StoppedBy::Unknown), "community_stopped"),
-            (
-                ActivityWhat::LeavingGivenUp {
-                    community,
-                    community_name: None,
-                    confirmed: 0,
-                },
-                "leaving_undelivered",
-            ),
+            (given_up(0), "leaving_undelivered"),
+            (given_up(1), "leaving_few_confirmed"),
         ] {
             let said = item(what);
             assert_eq!(said.kind, kind);

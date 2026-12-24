@@ -5865,10 +5865,12 @@ impl SseDecode for crate::api::osp::CommunityLeft {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_name = <Option<String>>::sse_decode(deserializer);
         let mut var_state = <crate::api::osp::CommunityLeavingState>::sse_decode(deserializer);
+        let mut var_confirmed = <u32>::sse_decode(deserializer);
         return crate::api::osp::CommunityLeft {
             id: var_id,
             name: var_name,
             state: var_state,
+            confirmed: var_confirmed,
         };
     }
 }
@@ -8398,6 +8400,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::osp::CommunityLeft {
             self.id.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.state.into_into_dart().into_dart(),
+            self.confirmed.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -10036,6 +10039,7 @@ impl SseEncode for crate::api::osp::CommunityLeft {
         <String>::sse_encode(self.id, serializer);
         <Option<String>>::sse_encode(self.name, serializer);
         <crate::api::osp::CommunityLeavingState>::sse_encode(self.state, serializer);
+        <u32>::sse_encode(self.confirmed, serializer);
     }
 }
 

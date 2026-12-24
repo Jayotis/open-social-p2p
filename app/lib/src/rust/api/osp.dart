@@ -502,8 +502,9 @@ class ActivityItem {
   /// `reply`, `liked`, `reshared`, `followed`, `knows_you` or
   /// `reply_published`. About a community: `writer_offer`,
   /// `writer_suggested`, `membership_earned`, `community_no_node`,
-  /// `community_no_room`, `community_stopped` or `leaving_undelivered`.
-  /// `unknown` for one from a later node.
+  /// `community_no_room`, `community_stopped`, `leaving_undelivered` (no
+  /// other node confirmed it) or `leaving_few_confirmed` (fewer than 3
+  /// did). `unknown` for one from a later node.
   final String kind;
 
   /// The post it's about, for all but `followed`, `knows_you` and those
@@ -1040,11 +1041,11 @@ enum CommunityContactAnswer {
 
 /// Where a leaving stands.
 enum CommunityLeavingState {
-  /// Still going out to other members' nodes.
+  /// Still going out to other members' nodes, until 3 have confirmed it.
   delivering,
 
-  /// It couldn't be delivered in 30 days. It goes out again if she
-  /// subscribes again.
+  /// 30 days passed without 3 nodes confirming it. It goes out again if
+  /// she subscribes again.
   gaveUp,
 
   /// A membership record signed on another of her devices hasn't reached
@@ -1064,10 +1065,20 @@ class CommunityLeft {
   final String? name;
   final CommunityLeavingState state;
 
-  const CommunityLeft({required this.id, this.name, required this.state});
+  /// How many other nodes have confirmed it. With one, it has reached the
+  /// community.
+  final int confirmed;
+
+  const CommunityLeft({
+    required this.id,
+    this.name,
+    required this.state,
+    required this.confirmed,
+  });
 
   @override
-  int get hashCode => id.hashCode ^ name.hashCode ^ state.hashCode;
+  int get hashCode =>
+      id.hashCode ^ name.hashCode ^ state.hashCode ^ confirmed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1076,14 +1087,15 @@ class CommunityLeft {
           runtimeType == other.runtimeType &&
           id == other.id &&
           name == other.name &&
-          state == other.state;
+          state == other.state &&
+          confirmed == other.confirmed;
 }
 
 /// Her communities, as one answer gives them.
 class CommunityList {
   final List<CommunitySub> subscriptions;
 
-  /// Those she left whose other members may not know yet. None from an
+  /// Those she left whose other members may not all know yet. None from an
   /// older node.
   final List<CommunityLeft> leavings;
 

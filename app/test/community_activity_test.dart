@@ -171,6 +171,11 @@ void main() {
       line('leaving_undelivered', name: null),
       "Your leaving of 1e1e1e1e1e couldn't be delivered",
     );
+    // One or two nodes confirmed it, so that isn't said of it.
+    expect(
+      line('leaving_few_confirmed'),
+      'Fewer than 3 nodes confirmed your leaving of Gardeners',
+    );
     expect(line('later'), 'Something happened in Gardeners');
   });
 
@@ -203,7 +208,15 @@ void main() {
       'It needs more room than its share of your community budget.',
     );
     expect(more('community_stopped'), isNull);
-    expect(more('leaving_undelivered'), "It'll go out if you subscribe again.");
+    expect(
+      more('leaving_undelivered'),
+      "No other node confirmed it in 30 days. It'll go out if you subscribe "
+      'again.',
+    );
+    expect(
+      more('leaving_few_confirmed'),
+      "It did reach the community. There's nothing you need to do.",
+    );
   });
 
   test('a notification says it in the same words', () {
@@ -299,6 +312,7 @@ void main() {
         _about('membership_earned', seq: 5),
         _about('community_no_node', seq: 4),
         _about('leaving_undelivered', seq: 3),
+        _about('leaving_few_confirmed', seq: 2),
       ];
       await open(tester);
       expectHonestWords(tester);
@@ -321,10 +335,12 @@ void main() {
       expect(suggested, isA<SuggestedWritersScreen>());
       expect((suggested as SuggestedWritersScreen).id, _gardeners);
       // She isn't subscribed any more, so there's no page of it.
-      expect(
-        await opens('Your leaving of Gardeners'),
-        isA<SubscriptionsScreen>(),
-      );
+      for (final line in [
+        'Your leaving of Gardeners',
+        'Fewer than 3 nodes confirmed your leaving of Gardeners',
+      ]) {
+        expect(await opens(line), isA<SubscriptionsScreen>(), reason: line);
+      }
     });
 
     testWidgets("one a newer node sends says it can't be shown, and opens "

@@ -74,6 +74,8 @@ String _communityLine(ActivityItem e, ActivityCommunity about, String who) {
     'community_no_room' ||
     'community_stopped' => "$community isn't arriving any more",
     'leaving_undelivered' => "Your leaving of $community couldn't be delivered",
+    'leaving_few_confirmed' =>
+      'Fewer than 3 nodes confirmed your leaving of $community',
     _ => 'Something happened in $community',
   };
 }
@@ -92,6 +94,10 @@ String? _communityMore(
     'Your node has no node to pull it from. You can add a contact.',
   'community_no_room' =>
     'It needs more room than its share of your community budget.',
-  'leaving_undelivered' => "It'll go out if you subscribe again.",
+  'leaving_undelivered' =>
+    "No other node confirmed it in 30 days. It'll go out if you subscribe "
+        'again.',
+  'leaving_few_confirmed' =>
+    "It did reach the community. There's nothing you need to do.",
   _ => null,
 };

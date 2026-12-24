@@ -4436,12 +4436,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   CommunityLeft dco_decode_community_left(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return CommunityLeft(
       id: dco_decode_String(arr[0]),
       name: dco_decode_opt_String(arr[1]),
       state: dco_decode_community_leaving_state(arr[2]),
+      confirmed: dco_decode_u_32(arr[3]),
     );
   }
 
@@ -6203,7 +6204,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_id = sse_decode_String(deserializer);
     var var_name = sse_decode_opt_String(deserializer);
     var var_state = sse_decode_community_leaving_state(deserializer);
-    return CommunityLeft(id: var_id, name: var_name, state: var_state);
+    var var_confirmed = sse_decode_u_32(deserializer);
+    return CommunityLeft(
+      id: var_id,
+      name: var_name,
+      state: var_state,
+      confirmed: var_confirmed,
+    );
   }
 
   @protected
@@ -8438,6 +8445,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.id, serializer);
     sse_encode_opt_String(self.name, serializer);
     sse_encode_community_leaving_state(self.state, serializer);
+    sse_encode_u_32(self.confirmed, serializer);
   }
 
   @protected

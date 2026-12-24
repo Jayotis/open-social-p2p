@@ -653,6 +653,12 @@ void main() {
   });
 
   group('the list', () {
+    /// What's under the community [name] in the list.
+    String says(WidgetTester tester, String name) {
+      final tile = tester.widget<ListTile>(find.widgetWithText(ListTile, name));
+      return (tile.subtitle! as Text).data!;
+    }
+
     testWidgets('says in a line where she stands in each, and that an offer '
         'waits', (tester) async {
       node.subs = [
@@ -686,64 +692,57 @@ void main() {
         ),
       ];
       await show(tester, SubscriptionsScreen(communities: communities));
-      String says(String name) {
-        final tile = tester.widget<ListTile>(
-          find.widgetWithText(ListTile, name),
-        );
-        return (tile.subtitle! as Text).data!;
-      }
-
-      expect(says('Gardeners').split('\n').sublist(1, 3), [
+      expect(says(tester, 'Gardeners').split('\n').sublist(1, 3), [
         "You're a Reader",
         offerWaitsWords,
       ]);
       expect(
-        says('Birds'),
+        says(tester, 'Birds'),
         contains("You'll be a member again from 09:00 tomorrow"),
       );
-      expect(says('Cooks'), contains('Not a member yet'));
-      expect(says('Old').toLowerCase(), isNot(contains('member')));
-      expect(says('New').toLowerCase(), isNot(contains('member')));
+      expect(says(tester, 'Cooks'), contains('Not a member yet'));
+      expect(says(tester, 'Old').toLowerCase(), isNot(contains('member')));
+      expect(says(tester, 'New').toLowerCase(), isNot(contains('member')));
       expect(find.text('Communities you left'), findsNothing);
       expectHonestWords(tester);
     });
 
-    testWidgets('tells of a leaving the others may not know of, until the '
-        'node is done with it', (tester) async {
-      node.leavings = const [
-        CommunityLeaving(
-          id: 'birds',
-          name: 'Birds',
-          state: LeavingState.delivering,
-        ),
-        CommunityLeaving(
-          id: 'cooks',
-          name: 'Cooks',
-          state: LeavingState.gaveUp,
-        ),
-        CommunityLeaving(
-          id: 'walks',
-          name: 'Walks',
-          state: LeavingState.unsettled,
-        ),
+    testWidgets('tells of a leaving the others may not all know of, and '
+        'whether any node confirmed it, until the node is done with it', (
+      tester,
+    ) async {
+      const said = {
+        ('Birds', LeavingState.delivering, 0):
+            'No other node has confirmed your leaving yet. Your node goes on '
+            'sending it.',
+        ('Cooks', LeavingState.delivering, 2):
+            'Your leaving has reached the community. Your node goes on '
+            'sending it until 3 nodes have confirmed it, for 30 days at most.',
+        ('Walks', LeavingState.gaveUp, 0):
+            "Your leaving couldn't be delivered: no other node confirmed it "
+            "in 30 days. It'll go out if you subscribe again.",
+        ('Chess', LeavingState.gaveUp, 1):
+            'Your leaving reached the community, though fewer than 3 nodes '
+            "confirmed it in 30 days. There's nothing you need to do.",
+        ('Boats', LeavingState.unsettled, 0):
+            "Your leaving isn't settled: a membership record signed on "
+            "another of your devices hasn't reached this node. If you "
+            "subscribe again, it's settled once that record is here.",
+      };
+      node.leavings = [
+        for (final (name, state, confirmed) in said.keys)
+          CommunityLeaving(
+            id: name.toLowerCase(),
+            name: name,
+            state: state,
+            confirmed: confirmed,
+          ),
       ];
       await show(tester, SubscriptionsScreen(communities: communities));
       expect(find.text('Communities you left'), findsOne);
-      expect(
-        find.text(
-          "Your leaving hasn't reached other members yet. Your node goes on "
-          'sending it.',
-        ),
-        findsOne,
-      );
-      expect(
-        find.text(
-          "Your leaving couldn't be delivered; it'll go out if you subscribe "
-          'again.',
-        ),
-        findsOne,
-      );
-      expect(find.text(leavingWords(LeavingState.unsettled)), findsOne);
+      for (final MapEntry(key: (name, _, _), value: words) in said.entries) {
+        expect(says(tester, name), words);
+      }
       expectHonestWords(tester);
 
       node.leavings = [];

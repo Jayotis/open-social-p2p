@@ -96,7 +96,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
             ListTile(
               leading: const Icon(Icons.logout),
               title: Text(left.name),
-              subtitle: Text(leavingWords(left.state)),
+              subtitle: Text(leavingWords(left)),
             ),
         ],
       );

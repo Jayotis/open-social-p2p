@@ -137,10 +137,10 @@ class WriterSuggestion {
 
 /// Where her leaving of a community stands.
 enum LeavingState {
-  /// Still going out to other members' nodes.
+  /// Still going out to other members' nodes, until 3 have confirmed it.
   delivering,
 
-  /// It couldn't be delivered in 30 days.
+  /// 30 days passed without 3 nodes confirming it.
   gaveUp,
 
   /// A membership record signed on another of her devices hasn't reached
@@ -151,18 +151,23 @@ enum LeavingState {
   unknown,
 }
 
-/// A community she left whose other members may not know yet.
+/// A community she left whose other members may not all know yet.
 @immutable
 class CommunityLeaving {
   const CommunityLeaving({
     required this.id,
     required this.name,
     required this.state,
+    this.confirmed = 0,
   });
 
   final String id;
   final String name;
   final LeavingState state;
+
+  /// How many other nodes have confirmed it. The rest get it from those, so
+  /// with one it has reached the community.
+  final int confirmed;
 }
 
 /// Her membership in one line, for the list. Null when only the community's
@@ -366,14 +371,22 @@ const recognizeWords = [
   "It's public, and you can't take it back.",
 ];
 
-/// How her leaving of a community stands.
-String leavingWords(LeavingState state) => switch (state) {
-  LeavingState.delivering =>
-    "Your leaving hasn't reached other members yet. Your node goes on "
+/// How her leaving of a community stands. Her node asks for 3 confirmations,
+/// and a small community may not have 3 other nodes: with 1 or 2 it isn't
+/// called undelivered (the maintainer, 2026-12-24).
+String leavingWords(CommunityLeaving left) => switch (left.state) {
+  LeavingState.delivering when left.confirmed == 0 =>
+    'No other node has confirmed your leaving yet. Your node goes on '
         'sending it.',
+  LeavingState.delivering =>
+    'Your leaving has reached the community. Your node goes on sending it '
+        'until 3 nodes have confirmed it, for 30 days at most.',
+  LeavingState.gaveUp when left.confirmed == 0 =>
+    "Your leaving couldn't be delivered: no other node confirmed it in 30 "
+        "days. It'll go out if you subscribe again.",
   LeavingState.gaveUp =>
-    "Your leaving couldn't be delivered; it'll go out if you subscribe "
-        'again.',
+    'Your leaving reached the community, though fewer than 3 nodes '
+        "confirmed it in 30 days. There's nothing you need to do.",
   LeavingState.unsettled =>
     "Your leaving isn't settled: a membership record signed on another of "
         "your devices hasn't reached this node. If you subscribe again, it's "

@@ -479,9 +479,13 @@ void main() {
     expect(states, hasLength(CommunityLeavingState.values.length));
     app.leavings = [
       for (final state in states.keys)
-        CommunityLeft(id: _birds, name: 'Birds', state: state),
+        CommunityLeft(id: _birds, name: 'Birds', state: state, confirmed: 0),
       // Its founding record is gone from the node already.
-      const CommunityLeft(id: _birds, state: CommunityLeavingState.gaveUp),
+      const CommunityLeft(
+        id: _birds,
+        state: CommunityLeavingState.gaveUp,
+        confirmed: 2,
+      ),
     ];
     final left = (await bridge.list()).leavings;
     expect(
@@ -491,6 +495,7 @@ void main() {
     expect(left.first.id, _birds);
     expect(left.first.name, 'Birds');
     expect(left.last.name, '2f2f2f2f2f');
+    expect((left.first.confirmed, left.last.confirmed), (0, 2));
   });
 
   test('what she does as a member goes to the node as she asked it', () async {
