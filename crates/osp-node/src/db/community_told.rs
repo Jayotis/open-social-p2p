@@ -7,10 +7,14 @@
 
 use anyhow::Result;
 use iroh::PublicKey;
-use osp_proto::{community::CommunityId, standing::Level, writer};
+use osp_proto::{
+    community::CommunityId,
+    standing::{DAY_MS, Level},
+    writer,
+};
 use rusqlite::params;
 
-use super::{Db, activity, carriers::DAY_MS, community_standing};
+use super::{Db, activity, community_standing};
 
 impl Db {
     /// Notes each Writer offer to `owner` in `community` that's open at
