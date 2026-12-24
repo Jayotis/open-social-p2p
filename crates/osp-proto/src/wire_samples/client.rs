@@ -1042,15 +1042,16 @@ fn answers() -> Vec<Sample> {
                     membership(MembershipStatus::Member, Some(MemberRole::Founder)),
                 ],
                 leavings: [
-                    LeavingState::Delivering,
-                    LeavingState::GaveUp,
-                    LeavingState::Unsettled,
+                    (LeavingState::Delivering, 0),
+                    (LeavingState::GaveUp, 2),
+                    (LeavingState::Unsettled, 0),
                 ]
                 .into_iter()
-                .map(|state| CommunityLeaving {
+                .map(|(state, confirmed)| CommunityLeaving {
                     community: c,
                     name: (state != LeavingState::Unsettled).then(|| "Gardeners".into()),
                     state,
+                    confirmed,
                 })
                 .collect(),
             },
@@ -1454,9 +1455,10 @@ fn answers() -> Vec<Sample> {
                         community_name: Some("Gardeners".into()),
                         why: StoppedBy::NoRoom,
                     },
-                    ActivityWhat::LeavingUndelivered {
+                    ActivityWhat::LeavingGivenUp {
                         community: c,
                         community_name: Some("Gardeners".into()),
+                        confirmed: 2,
                     },
                 ]
                 .into_iter()

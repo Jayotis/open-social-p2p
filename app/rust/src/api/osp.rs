@@ -2362,7 +2362,7 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
         | ActivityWhat::WriterSuggested { .. }
         | ActivityWhat::MembershipEarned { .. }
         | ActivityWhat::SubscriptionStopped { .. }
-        | ActivityWhat::LeavingUndelivered { .. }
+        | ActivityWhat::LeavingGivenUp { .. }
         | ActivityWhat::Unknown => item.kind = "unknown".into(),
     }
     item

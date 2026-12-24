@@ -883,8 +883,8 @@ pub enum ClientResponse {
     Subscriptions {
         subscriptions: Vec<CommunitySubscription>,
         /// Communities the owner left as a recognized member and isn't
-        /// subscribed to, whose other members may not know yet (ADR 0048,
-        /// "Delivering the withdrawal").
+        /// subscribed to, whose other members may not all know yet (ADR
+        /// 0048, "Delivering the withdrawal").
         #[serde(default)]
         leavings: Vec<CommunityLeaving>,
     },
@@ -1731,12 +1731,14 @@ pub enum ActivityWhat {
         community_name: Option<String>,
         why: StoppedBy,
     },
-    /// The owner's leaving of a community couldn't be delivered to its other
-    /// members in 30 days.
-    LeavingUndelivered {
+    /// The owner's node stopped sending their leaving of a community: 30
+    /// days passed and fewer than 3 other nodes confirmed it.
+    LeavingGivenUp {
         community: crate::community::CommunityId,
         #[serde(default)]
         community_name: Option<String>,
+        /// How many did (`CommunityLeaving::confirmed`).
+        confirmed: u32,
     },
     /// An entry from a later version, which a reader passes over. A node
     /// never sends it.
@@ -2208,16 +2210,19 @@ pub struct CommunityLeaving {
     #[serde(default)]
     pub name: Option<String>,
     pub state: LeavingState,
+    /// How many other nodes have confirmed that they hold it. The rest get
+    /// it from those: with one, it has reached the community.
+    pub confirmed: u32,
 }
 
 /// Where an owner's leaving stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LeavingState {
-    /// Still going out to other members' nodes.
+    /// Still going out to other members' nodes, until 3 have confirmed it.
     Delivering,
-    /// 30 days passed without 3 nodes holding it. It goes out again if the
-    /// owner subscribes again.
+    /// 30 days passed without 3 nodes confirming it. It goes out again if
+    /// the owner subscribes again.
     GaveUp,
     /// A membership record signed on another of the owner's devices hasn't
     /// reached this node, so whether leaving was public isn't known. It's
@@ -2507,7 +2512,7 @@ mod tests {
         assert_eq!(membership.status, MembershipStatus::Unknown);
         assert_eq!(membership.role, Some(MemberRole::Unknown));
         assert!(membership.offers.is_empty());
-        let leaving = format!(r#"{{"community":"{GARDENERS}","state":"forwarded"}}"#);
+        let leaving = format!(r#"{{"community":"{GARDENERS}","state":"forwarded","confirmed":1}}"#);
         let leaving: CommunityLeaving = serde_json::from_str(&leaving).unwrap();
         assert_eq!(leaving.state, LeavingState::Unknown);
     }

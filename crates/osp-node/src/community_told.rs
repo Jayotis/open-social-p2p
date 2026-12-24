@@ -5,7 +5,8 @@
 //! - Bob, a moderator, recognizes her as a Writer: an offer she can accept.
 //! - She's become a member of Gardeners, by what her node did there.
 //! - Gardeners stopped arriving, and she hadn't paused it.
-//! - Her leaving of Gardeners couldn't be delivered.
+//! - Her node stopped sending her leaving of Gardeners: nobody confirmed
+//!   it, or 1 or 2 nodes did.
 //!
 //! And Bob, that members suggested Lee as a Writer. Hosting, syncing,
 //! vouching, and a membership that renews by itself are silent: they show
@@ -108,9 +109,9 @@ impl Core {
         };
         let about = parts.next().unwrap_or_default();
         let Some(sub) = self.db.subscription(&community)? else {
-            // Left: only that its leaving went nowhere is still hers to know.
+            // Left: only what came of her leaving is still hers to know.
             return match kind {
-                "undelivered" => self.undelivered_entry(community),
+                "given_up" => self.given_up_entry(community),
                 _ => Ok(Shown::Gone),
             };
         };
@@ -180,26 +181,26 @@ impl Core {
         self.db.is_blocked(&BlockTarget::Account { actor })
     }
 
-    fn undelivered_entry(&self, community: CommunityId) -> Result<Shown> {
-        let gave_up = self
+    fn given_up_entry(&self, community: CommunityId) -> Result<Shown> {
+        let left = self
             .db
             .leaving()?
-            .iter()
-            .any(|l| l.community == community && l.state == Delivery::GaveUp);
-        Ok(if gave_up {
-            Shown::Says(ActivityWhat::LeavingUndelivered {
+            .into_iter()
+            .find(|l| l.community == community && l.state == Delivery::GaveUp);
+        Ok(match left {
+            Some(left) => Shown::Says(ActivityWhat::LeavingGivenUp {
                 community,
                 community_name: self.community_name(&community)?,
-            })
-        } else {
-            Shown::Gone
+                confirmed: left.held as u32,
+            }),
+            None => Shown::Gone,
         })
     }
 
-    /// The communities the owner left that aren't done with: other members
-    /// may still take them for a member. Not one they've subscribed to
-    /// again, whose page says where they stand, nor one whose leaving
-    /// reached the community.
+    /// The communities the owner left that aren't done with: some of the
+    /// other members may still take them for a member. Not one they've
+    /// subscribed to again, whose page says where they stand, nor one whose
+    /// leaving 3 nodes have confirmed.
     pub(crate) fn community_leavings(&self) -> Result<Vec<CommunityLeaving>> {
         let mut leavings = Vec::new();
         for left in self.db.leaving()? {
@@ -214,6 +215,7 @@ impl Core {
                     community: left.community,
                     name: self.community_name(&left.community)?,
                     state,
+                    confirmed: left.held as u32,
                 });
             }
         }

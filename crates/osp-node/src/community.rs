@@ -2359,7 +2359,8 @@ impl Core {
         for community in self.db.give_up_deliveries(now_ms())? {
             info!(
                 %community,
-                "your leaving couldn't be delivered; it'll go out if you subscribe again"
+                "fewer than 3 nodes confirmed your leaving in 30 days, so it's no longer sent; \
+                 it'll go out again if you subscribe again"
             );
         }
         for due in self.db.deliveries_due(now_ms())? {
@@ -3722,9 +3723,8 @@ impl Node {
         self.core.vouch(now_ms())
     }
 
-    /// The owner's withdrawals still being delivered, or given up on: the
-    /// owner is told "Your leaving hasn't reached other members yet", or
-    /// that it couldn't be delivered and goes out on subscribing again
+    /// The owner's withdrawals, with how many nodes hold each and whether
+    /// it's still going out. The owner is told of those fewer than 3 hold
     /// (ADR 0048; `Core::community_leavings`).
     pub fn membership_leaving(&self) -> Result<Vec<crate::Leaving>> {
         self.core.db.leaving()

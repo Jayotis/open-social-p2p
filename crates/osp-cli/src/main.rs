@@ -3414,24 +3414,45 @@ fn membership_lines(m: &osp_proto::rpc::CommunityMembership) -> String {
     lines
 }
 
-/// A community the owner left whose other members may not know yet (ADR
+/// A community the owner left whose other members may not all know yet (ADR
 /// 0048, "Delivering the withdrawal").
 fn leaving_line(left: &osp_proto::rpc::CommunityLeaving) -> String {
     use osp_proto::rpc::LeavingState;
-    let said = match left.state {
-        LeavingState::Delivering => "your leaving hasn't reached other members yet",
-        LeavingState::GaveUp => {
-            "your leaving couldn't be delivered; it'll go out if you subscribe again"
+    let said = match (left.state, left.confirmed) {
+        (LeavingState::Delivering, 0) => {
+            "no other node has confirmed your leaving yet; yours goes on sending it".to_string()
         }
-        LeavingState::Unsettled => {
-            "your leaving isn't settled: a membership record signed on another of your devices \
-             hasn't reached this node; subscribe again to settle it"
+        (LeavingState::Delivering, n) => format!(
+            "your leaving has reached the community; yours goes on sending it until 3 nodes \
+             have confirmed it, for 30 days at most ({n} so far)"
+        ),
+        (LeavingState::GaveUp, n) => given_up_words(n),
+        (LeavingState::Unsettled, _) => "your leaving isn't settled: a membership record signed \
+             on another of your devices hasn't reached this node; subscribe again to settle it"
+            .to_string(),
+        (LeavingState::Unknown, _) => {
+            "something this osp doesn't know of your leaving; update it".to_string()
         }
-        LeavingState::Unknown => "something this osp doesn't know of your leaving; update it",
     };
     match &left.name {
         Some(name) => format!("{}  {name}  left: {said}", left.community),
         None => format!("{}  left: {said}", left.community),
+    }
+}
+
+/// What came of a leaving the node no longer sends, `confirmed` nodes having
+/// confirmed it: with none it couldn't be delivered, and with 1 or 2 the
+/// community has it.
+fn given_up_words(confirmed: u32) -> String {
+    match confirmed {
+        0 => "your leaving couldn't be delivered: no other node confirmed it in 30 days; it'll \
+              go out if you subscribe again"
+            .to_string(),
+        n => format!(
+            "your leaving reached the community, though only {n} node{} confirmed it in 30 \
+             days; there's nothing you need to do",
+            plural(n as usize)
+        ),
     }
 }
 
@@ -3908,12 +3929,14 @@ fn print_activity(entry: &ActivityEntry) {
             };
             format!("{} stopped arriving{why}", place(community, community_name))
         }
-        ActivityWhat::LeavingUndelivered {
+        ActivityWhat::LeavingGivenUp {
             community,
             community_name,
+            confirmed,
         } => format!(
-            "Your leaving of {} couldn't be delivered to its other members",
-            place(community, community_name)
+            "You left {}: {}",
+            place(community, community_name),
+            given_up_words(*confirmed)
         ),
         ActivityWhat::Unknown => "Something this osp can't show; update it".to_string(),
     };
@@ -4466,16 +4489,42 @@ mod tests {
             ]
         );
 
+        // A leaving nobody has confirmed is told apart from one that 1 or 2
+        // nodes have, while it's sent and once it isn't any more.
         let community = osp_proto::CommunityId::from_bytes([30; 32]);
-        let line = leaving_line(&CommunityLeaving {
-            community,
-            name: Some("Gardeners".into()),
-            state: LeavingState::Delivering,
-        });
-        assert_eq!(
-            line,
-            format!("{community}  Gardeners  left: your leaving hasn't reached other members yet")
-        );
+        for (state, confirmed, words) in [
+            (
+                LeavingState::Delivering,
+                0,
+                "no other node has confirmed your leaving yet; yours goes on sending it",
+            ),
+            (
+                LeavingState::Delivering,
+                2,
+                "your leaving has reached the community; yours goes on sending it until 3 nodes \
+                 have confirmed it, for 30 days at most (2 so far)",
+            ),
+            (
+                LeavingState::GaveUp,
+                0,
+                "your leaving couldn't be delivered: no other node confirmed it in 30 days; \
+                 it'll go out if you subscribe again",
+            ),
+            (
+                LeavingState::GaveUp,
+                1,
+                "your leaving reached the community, though only 1 node confirmed it in 30 \
+                 days; there's nothing you need to do",
+            ),
+        ] {
+            let line = leaving_line(&CommunityLeaving {
+                community,
+                name: Some("Gardeners".into()),
+                state,
+                confirmed,
+            });
+            assert_eq!(line, format!("{community}  Gardeners  left: {words}"));
+        }
     }
 
     #[test]
