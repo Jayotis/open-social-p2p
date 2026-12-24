@@ -36,7 +36,7 @@
 //! potential peer: Kim's node must reach it, and it must serve checked
 //! records, before it's reachable.
 //!
-//! **An asker as a lead** (ADR 0047, amended 2026-12-23, proposed). A
+//! **An asker as a lead** (ADR 0047, amended 2026-12-23). A
 //! request for referrals comes from the asker's community media endpoint,
 //! as an introduction does. While Kim's node is short of leads
 //! (`community_leads`), it takes an asker that isn't on its list as a
@@ -342,7 +342,7 @@ impl Db {
     }
 
     /// `asker` asked this node for referrals in `community`, from its
-    /// community media endpoint (ADR 0047, amended 2026-12-23, proposed).
+    /// community media endpoint (ADR 0047, amended 2026-12-23).
     /// If this node is short of leads at `now` it takes the asker as a
     /// potential peer, by the checks an introduction passes and out of the
     /// same 8 a UTC day: the subscription is active, the asker isn't a peer

@@ -2176,7 +2176,7 @@ mod tests {
     }
 
     /// A node with nobody to pull from takes a node that asks it for
-    /// referrals as a lead (ADR 0047, amended 2026-12-23, proposed): one
+    /// referrals as a lead (ADR 0047, amended 2026-12-23): one
     /// at a time, as a referral nobody gave, and the asker is named nobody.
     #[test]
     fn a_node_with_no_peer_takes_an_asker_as_a_lead_one_at_a_time() {

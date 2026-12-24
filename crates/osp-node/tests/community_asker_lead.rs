@@ -1,6 +1,6 @@
 //! A node that others pull from, and that has nobody to pull from, takes a
 //! node that asks it for referrals as a lead (ADR 0047, amended
-//! 2026-12-23, proposed), with real nodes on the simulated network. The
+//! 2026-12-23), with real nodes on the simulated network. The
 //! same world is run again without the rule.
 //!
 //! Alice's node founded Gardeners, and Bob's, Carol's, Dave's and Erin's

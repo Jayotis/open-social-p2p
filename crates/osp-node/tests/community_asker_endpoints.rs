@@ -1,6 +1,6 @@
 //! Only a request for referrals makes a lead of the node that sent it, and
 //! of that only what an introduction would make (ADR 0047, amended
-//! 2026-12-23, proposed). The asker here is an endpoint the test runs,
+//! 2026-12-23). The asker here is an endpoint the test runs,
 //! which sends a real node whatever it's told to.
 //!
 //! Iris's node founded Gardeners and nobody else carries it yet: it has

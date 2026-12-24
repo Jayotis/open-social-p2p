@@ -158,7 +158,7 @@ pub struct Anchors {
     /// Turns put off to the next UTC day: the day's 6 were taken.
     pub day_spent: u64,
     /// Nodes that asked for referrals while the community was short of
-    /// leads, taken as leads (ADR 0047, amended 2026-12-23, proposed), and
+    /// leads, taken as leads (ADR 0047, amended 2026-12-23), and
     /// those turned away: the day's 8 strangers were taken, the places for
     /// leads were full, or the asker was shut out. An asker already on the
     /// list is neither.

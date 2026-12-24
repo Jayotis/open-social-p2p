@@ -1,6 +1,6 @@
 //! In a community whose nodes all know each other, no node that asks for
-//! referrals is ever taken as a lead (ADR 0047, amended 2026-12-23,
-//! proposed), with real nodes on the simulated network.
+//! referrals is ever taken as a lead (ADR 0047, amended 2026-12-23),
+//! with real nodes on the simulated network.
 //!
 //! Communities of 3, 4 and 10 nodes, each node on every other's list, and
 //! nothing published for 14 days. With 3 or 4 nodes every node is short of

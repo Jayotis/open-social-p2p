@@ -558,7 +558,7 @@ impl Core {
                 let now = now_ms();
                 let peers = self.db.referrals_for(community, asker, now)?;
                 // A node short of leads takes the asker as one (amended
-                // 2026-12-23, proposed). The answer is the one it had:
+                // 2026-12-23). The answer is the one it had:
                 // a lead is named nobody.
                 if self.sim.take_askers
                     && let Err(e) = self.take_asker(community, asker, now)
