@@ -76,7 +76,8 @@ async fn the_budget_applies_at_once_and_holds_after_a_restart() {
     let founded = sign(
         &founder,
         CommunityBody::FixtureFounding(FixtureFounding {
-            name: "Gardeners".into(),
+            // What a terminal or a screen would act on isn't in her answer.
+            name: "Gardeners\u{202e}\u{7}".into(),
             members: vec![founder.public(), kim.identity()],
             rules: String::new(),
             founders: Vec::new(),

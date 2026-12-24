@@ -839,8 +839,9 @@ impl Core {
         Ok(sub)
     }
 
-    /// `community`'s name, from its founding record if this node holds it.
-    /// Only fixtures found communities so far: a release build names none.
+    /// `community`'s name, from its founding record if this node holds it, as
+    /// `plain` text: whoever founded it wrote it. Only fixtures found
+    /// communities so far: a release build names none.
     #[cfg(not(feature = "community-fixtures"))]
     pub(crate) fn community_name(&self, _community: &CommunityId) -> Result<Option<String>> {
         Ok(None)
@@ -853,7 +854,9 @@ impl Core {
         };
         Ok(match founding.stored_payload() {
             Ok(Payload::Community(record)) => match record.body {
-                osp_proto::CommunityBody::FixtureFounding(f) => Some(f.name),
+                osp_proto::CommunityBody::FixtureFounding(f) => {
+                    Some(crate::trust::plain(&f.name)).filter(|name| !name.is_empty())
+                }
                 _ => None,
             },
             _ => None,
