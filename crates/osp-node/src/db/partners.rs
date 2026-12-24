@@ -190,6 +190,48 @@ impl Db {
             .take(MAX_PARTNERS)
             .collect())
     }
+
+    /// The nodes on record for `swarm` that may be tried as anchors at
+    /// `now`, the most work first (`worked_with`). For tests.
+    pub(crate) fn worked_with(&self, swarm: &impl Swarm, now: i64) -> Result<Vec<EndpointId>> {
+        let nodes = worked_with(&self.conn(), &swarm.swarm_key(), now)?;
+        Ok(nodes.iter().filter_map(|n| n.parse().ok()).collect())
+    }
+
+    /// Forgets the nodes on record whose last work is 90 days old, of
+    /// every swarm, but one that sent bad data and is still marked for it.
+    /// A round does it, so the 90 days are a bound whether or not this
+    /// node credits anyone again (ADR 0047, amended 2026-12-22, "what is
+    /// kept"). Before, they went only when the node next credited a
+    /// partner.
+    pub(crate) fn forget_old_partners(&self, now: i64) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM partners WHERE faded_ms < ?1 AND bad_until_ms < ?2",
+            params![now - FORGET_AFTER.as_millis() as i64, now],
+        )?)
+    }
+}
+
+/// The nodes on record for `swarm` that may be tried as anchors at `now`
+/// (ADR 0047, amended 2026-12-22, part 4): each did work with this node
+/// under 90 days ago and sent no bad data lately. The most work first, all
+/// that are kept and not only the partners of a round.
+pub(super) fn worked_with(
+    conn: &rusqlite::Connection,
+    swarm: &str,
+    now: i64,
+) -> Result<Vec<String>> {
+    let recent: Vec<String> = conn
+        .prepare_cached("SELECT node FROM partners WHERE swarm = ?1 AND faded_ms >= ?2")?
+        .query_map(
+            params![swarm, now - FORGET_AFTER.as_millis() as i64],
+            |row| row.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = rows(conn, swarm, now)?;
+    rows.retain(|row| !row.bad && row.work > 0.0 && recent.contains(&row.node));
+    rows.sort_by(|a, b| b.work.total_cmp(&a.work).then_with(|| a.node.cmp(&b.node)));
+    Ok(rows.into_iter().map(|row| row.node).collect())
 }
 
 fn rows(conn: &rusqlite::Connection, swarm: &str, now: i64) -> Result<Vec<Row>> {

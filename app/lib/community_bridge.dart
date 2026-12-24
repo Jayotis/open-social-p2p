@@ -49,6 +49,10 @@ class BridgeCommunityNode implements CommunityNode {
       _app.communityAddContact(id: id, endpoint: code);
 
   @override
+  Future<void> removeContact(String id, String code) =>
+      _app.communityRemoveContact(id: id, endpoint: code);
+
+  @override
   Future<void> setLimit(String id, int? megabytes) =>
       _app.communitySetLimit(id: id, mb: megabytes);
 
@@ -112,10 +116,22 @@ CommunitySubscription _subscription(
           CommunityCondition.membershipRecordsNotBack,
         osp.CommunityConditionKind.noNodeToAsk =>
           CommunityCondition.noNodeToAsk,
+        osp.CommunityConditionKind.noNodeToPullFrom =>
+          CommunityCondition.noNodeToPullFrom,
+        osp.CommunityConditionKind.oneNodeToPullFrom =>
+          CommunityCondition.oneNodeToPullFrom,
       },
   ],
   recognizedMember: s.recognizedMember,
   check: _check(s.check),
+  contacts: s.contacts,
+  shortOfNodes: switch (s.shortOfNodes) {
+    null => null,
+    final seen => ShortOfNodes(
+      lasted: Duration(milliseconds: seen.forMs.toInt()),
+      tried: seen.tried,
+    ),
+  },
 );
 
 CommunityCheck? _check(osp.CommunityCheckState? c) => c == null

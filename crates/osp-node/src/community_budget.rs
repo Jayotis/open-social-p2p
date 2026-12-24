@@ -284,21 +284,6 @@ impl Gate {
     }
 }
 
-/// What the owner is told of a subscription whose founding record went
-/// with a pause for room when its node has nobody left to ask for it, with
-/// how many it `tried` (ADR 0047, amended 2026-12-22, part 5's words). It
-/// says what this node saw, and nothing about any other node.
-fn no_node_to_ask(tried: u32) -> String {
-    let start = "Not receiving this community. Your node has no node to pull it from.";
-    match tried {
-        0 => format!("{start} Add a contact."),
-        1 => format!("{start} The 1 it tried didn't answer, or isn't serving it. Add a contact."),
-        n => {
-            format!("{start} The {n} it tried didn't answer, or aren't serving it. Add a contact.")
-        }
-    }
-}
-
 /// What the owner is told of a community whose oldest membership vouchers
 /// went for room (ADR 0048, "Keeping the chain").
 const PARTIAL_HISTORY: &str = "keeps only recent membership history: \
@@ -764,9 +749,20 @@ impl Core {
         if sub.state == SubscriptionState::Checking {
             check = self.checks.open(&c);
             if let Some(tried) = self.nobody_to_ask(&c)? {
-                problems.push(no_node_to_ask(tried));
+                problems.push(crate::community_leads::no_node(tried));
                 conditions.push(SubscriptionCondition::NoNodeToAsk);
             }
+        }
+        // Active, and its node found too few nodes to pull it from: what
+        // the node saw, and nothing about any other node (part 5). In a
+        // field of its own and not a condition, so an app from before can
+        // still read the list (`CommunitySubscription::short_of_nodes`).
+        let mut short_of_nodes = None;
+        if sub.state == SubscriptionState::Active
+            && let Some((words, seen)) = self.short_of_nodes(&c)?
+        {
+            problems.push(words);
+            short_of_nodes = Some(seen);
         }
         Ok(CommunitySubscription {
             community: c,
@@ -784,6 +780,8 @@ impl Core {
             // Read only for the owner's answers: `for_owner`.
             recognized_member: false,
             check,
+            contacts: self.db.contacts(&c)?,
+            short_of_nodes,
         })
     }
 

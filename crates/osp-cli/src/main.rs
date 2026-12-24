@@ -559,10 +559,14 @@ enum CommunityCommand {
     Unsubscribe { community: osp_proto::CommunityId },
     /// Add a node to reach a subscribed community through, by its media
     /// endpoint: tried whatever a referral said of it. For one being
-    /// checked, it's asked next
+    /// checked, it's asked next. Your node keeps 8 a community, and tries
+    /// them again when it finds too few nodes to pull the community from.
+    /// With --remove, take it off those kept
     Contact {
         community: osp_proto::CommunityId,
         endpoint: EndpointId,
+        #[arg(long)]
+        remove: bool,
     },
     /// Your subscriptions
     List,
@@ -1073,10 +1077,8 @@ async fn main() -> Result<()> {
         Command::Community(CommunityCommand::Contact {
             community,
             endpoint,
-        }) => ClientRequest::CommunityContact {
-            community,
-            endpoint,
-        },
+            remove,
+        }) => return change_contact(&home, community, endpoint, remove, cli.json).await,
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::List) => ClientRequest::CommunitySubscriptions,
         #[cfg(feature = "community-fixtures")]
@@ -3212,6 +3214,59 @@ async fn cancel_check(home: &Path, community: osp_proto::CommunityId, json: bool
     }
 }
 
+/// `osp community contact`: adds a contact or takes one off, then says what
+/// came of it. The node takes a ninth without a word and doesn't keep it, so
+/// after adding one its list is read.
+#[cfg(feature = "community-fixtures")]
+async fn change_contact(
+    home: &Path,
+    community: osp_proto::CommunityId,
+    endpoint: EndpointId,
+    remove: bool,
+    json: bool,
+) -> Result<()> {
+    let change = if remove {
+        ClientRequest::CommunityContactRemove {
+            community,
+            endpoint,
+        }
+    } else {
+        ClientRequest::CommunityContact {
+            community,
+            endpoint,
+        }
+    };
+    let answer = send(home, change).await?;
+    if json || !matches!(answer, ClientResponse::Ok) {
+        return print(answer, json);
+    }
+    if remove {
+        println!(
+            "Taken off this community's contacts. If the community comes from it now, it stays \
+             in use. If the two exchanged something here in the last 90 days, your node may try \
+             it again."
+        );
+        return Ok(());
+    }
+    let subscriptions = match send(home, ClientRequest::CommunitySubscriptions).await? {
+        ClientResponse::Subscriptions { subscriptions } => subscriptions,
+        other => return done(other),
+    };
+    let kept = subscriptions
+        .iter()
+        .any(|s| s.community == community && s.contacts.contains(&endpoint));
+    if kept {
+        println!("Added: your node tries it soon, and keeps it among this community's contacts.");
+    } else {
+        println!(
+            "Your node tries it soon, and doesn't keep it: it has {} contacts for this community \
+             already. Take one off with --remove to keep another.",
+            osp_proto::community::MAX_CODE_NODES
+        );
+    }
+    Ok(())
+}
+
 /// A subscription in one line: the community and its state.
 fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     use osp_proto::rpc::{CatchUp, SubscriptionState};
@@ -3246,6 +3301,16 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     }
     for p in &sub.problems {
         line.push_str(&format!("\n    {p}"));
+    }
+    // The check of a new subscription has a line for each of them.
+    let in_check = sub.check.as_ref().is_some_and(|c| !c.contacts.is_empty());
+    if !in_check {
+        for (n, contact) in sub.contacts.iter().enumerate() {
+            match n {
+                0 => line.push_str(&format!("\n    contacts: {contact}")),
+                _ => line.push_str(&format!("\n              {contact}")),
+            }
+        }
     }
     if let Some(check) = &sub.check {
         line.push_str(&check_lines(check));
@@ -4055,6 +4120,73 @@ mod tests {
             parsed.err().unwrap().kind(),
             clap::error::ErrorKind::InvalidSubcommand
         );
+    }
+
+    /// What `osp community list` says of one: a notice as the node words
+    /// it, then her contacts by their whole IDs in the order given, to take
+    /// one off by. While it's being checked, the check has them, once each.
+    #[test]
+    fn a_subscription_lists_its_notice_and_its_contacts() {
+        use osp_proto::rpc::{
+            CommunityCheck, CommunitySubscription, ContactAnswer, ContactStatus, SubscriptionState,
+        };
+        let node = |n: u8| osp_proto::SecretKey::from_bytes(&[n; 32]).public();
+        let community = osp_proto::CommunityId::from_bytes([30; 32]);
+        let notice = "Receiving this community from 1 node only.";
+        let sub = CommunitySubscription {
+            community,
+            state: SubscriptionState::Active,
+            since_ms: 0,
+            catch_up: None,
+            held_bytes: 0,
+            records_bytes: 0,
+            share_bytes: 0,
+            limit_mb: None,
+            files: 0,
+            problems: vec![notice.into()],
+            conditions: vec![],
+            name: Some("Gardeners".into()),
+            recognized_member: false,
+            check: None,
+            contacts: vec![node(3), node(1)],
+            short_of_nodes: None,
+        };
+        let said = subscription_line(&sub);
+        let lines: Vec<&str> = said.lines().map(str::trim).collect();
+        assert_eq!(
+            lines[2..],
+            [
+                notice,
+                &format!("contacts: {}", node(3)),
+                &node(1).to_string(),
+            ],
+            "{said}"
+        );
+
+        let asked = |endpoint| ContactStatus {
+            endpoint,
+            answer: ContactAnswer::NotAsked,
+            asks: 0,
+        };
+        let said = subscription_line(&CommunitySubscription {
+            state: SubscriptionState::Checking,
+            problems: vec![],
+            check: Some(CommunityCheck {
+                community,
+                began_ms: 0,
+                ends_ms: Some(600_000),
+                left_ms: Some(600_000),
+                contacts: vec![asked(node(3)), asked(node(1))],
+                asked: 0,
+                ended: None,
+            }),
+            ..sub
+        });
+        for contact in [node(3), node(1)] {
+            let start = contact.fmt_short().to_string();
+            assert_eq!(said.matches(&start).count(), 1, "{said}");
+        }
+        assert!(!said.contains("contacts:"), "{said}");
     }
 
     #[test]

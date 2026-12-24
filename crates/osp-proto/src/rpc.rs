@@ -137,7 +137,28 @@ pub enum ClientRequest {
     /// For a subscription being checked it's asked next, ahead of any
     /// contact waiting to be asked again; a new subscription's check takes
     /// 8 contacts at most in its life.
+    ///
+    /// The node keeps it among the community's contacts, 8 at most, until
+    /// `CommunityContactRemove` or `CommunityUnsubscribe` (amended
+    /// 2026-12-22, part 4): from there it may be tried again when the node
+    /// is short of nodes to pull the community from. With 8 kept, another
+    /// is tried now all the same and not kept. `CommunitySubscription`
+    /// lists those kept.
     CommunityContact {
+        community: crate::community::CommunityId,
+        endpoint: EndpointId,
+    },
+    /// Takes a node off a subscribed community's contacts (ADR 0047,
+    /// amended 2026-12-22, part 4). If it still waits to be tried as the
+    /// owner's contact, that goes too. A node the community is pulled from
+    /// stays one: it's on that list by what it served. What this node did
+    /// with it and saw of it stays too, and holds as for any other: one
+    /// that answered that it doesn't carry the community is left alone for
+    /// the rest of its 30 days, and one this node worked with in the last
+    /// 90 days may be tried again as that. Not for a new subscription still
+    /// being checked, which `CommunityCancelCheck` cancels. An error if it
+    /// isn't one of the contacts.
+    CommunityContactRemove {
         community: crate::community::CommunityId,
         endpoint: EndpointId,
     },
@@ -2001,6 +2022,39 @@ pub struct CommunitySubscription {
     /// record and what each did (ADR 0047, amended 2026-12-22, part 3).
     #[serde(default)]
     pub check: Option<CommunityCheck>,
+    /// The contacts the owner gave for it, by media endpoint, in the order
+    /// given: 8 at most, kept until she removes one or unsubscribes (ADR
+    /// 0047, amended 2026-12-22, part 4). Read for the owner's requests
+    /// only, and sent to no other node.
+    #[serde(default)]
+    pub contacts: Vec<EndpointId>,
+    /// Set when the owner is told that her node has no node to pull it
+    /// from, or 1: what it saw, for the notice's words (part 5). It isn't
+    /// one of `conditions`: an app from before it was added can't read a
+    /// list with a condition it doesn't know, and passes over a field.
+    #[serde(default)]
+    pub short_of_nodes: Option<ShortOfNodes>,
+}
+
+/// What a node with no node to pull a community from, or one, saw (ADR
+/// 0047, amended 2026-12-22, part 5). With none it isn't receiving the
+/// community, and the owner can add a contact. With 1 it is, has found no
+/// other for 2 hours or more, and goes on looking. It says how many nodes,
+/// never which, and nothing of why no other was named to it: that it can't
+/// know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShortOfNodes {
+    /// Nodes it can pull the community from now: 0 or 1. A node with 2 or
+    /// 3 goes on looking for more and tells its owner nothing.
+    pub nodes: u32,
+    /// For how long it has had that few, in milliseconds, as the node
+    /// counts it: for a phone, whose clock may not be the node's.
+    pub for_ms: i64,
+    /// Nodes it tried and can't pull from: those on its list that didn't
+    /// answer or aren't serving the community, the contacts and former
+    /// partners it tried since it ran short, and those that answered in the
+    /// last 30 days that they don't carry the community.
+    pub tried: u32,
 }
 
 /// The check of a community's founding record (ADR 0047, amended

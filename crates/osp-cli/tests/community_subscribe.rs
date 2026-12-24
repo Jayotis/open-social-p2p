@@ -1,13 +1,16 @@
-//! Subscribing to a community from the command line, with real `osp` nodes
-//! on this machine and a relay on loopback (ADR 0047, amended 2026-12-22,
-//! part 3).
+//! Subscribing to a community from the command line, and the contacts kept
+//! for it, with real `osp` nodes on this machine and a relay on loopback
+//! (ADR 0047, amended 2026-12-22, parts 3 and 4).
 //!
 //! Kim's node founded two communities. Bob subscribes to Gardeners through
 //! two contacts, the first of them Alice's node, which is off. It doesn't
 //! answer, Kim's is asked after it, and he's subscribed. His cancel then
-//! comes too late and changes nothing: `unsubscribe` is what leaves. He
-//! subscribes to Birds through a node nobody can find. That one stays
-//! being checked, and the cancel ends it with nothing left.
+//! comes too late and changes nothing: `unsubscribe` is what leaves. Both
+//! are his contacts for it, in the order he named them. He takes Alice's
+//! off and gives it again, and a ninth contact is one he's told isn't kept.
+//! He subscribes to Birds through a node nobody can find. That one stays
+//! being checked: its contact isn't taken off, and the cancel ends it with
+//! nothing left.
 //!
 //! The nodes run as their owners run them, with no simulated network and
 //! no test clock, so Alice's node is waited for as long as a built node
@@ -179,13 +182,60 @@ fn a_second_contact_is_asked_and_a_cancel_never_unsubscribes() {
     let list = bob.says(&["community", "list"]);
     assert!(list.contains("Gardeners  active"), "{list}");
 
+    // Both are his contacts for it, by their whole IDs, in his order.
+    let contacts = || -> Vec<String> {
+        let list = bob.says(&["community", "list"]);
+        let from = list.lines().skip_while(|l| !l.contains("contacts: "));
+        from.map(|l| l.trim().trim_start_matches("contacts: ").to_string())
+            .collect()
+    };
+    let contact = |args: &[&str]| {
+        let mut all = vec!["community", "contact", &gardeners];
+        all.extend(args);
+        bob.says(&all)
+    };
+    assert_eq!(contacts(), [alices.as_str(), &kims]);
+    let said = contact(&[&alices, "--remove"]);
+    assert!(said.starts_with("Taken off"), "{said}");
+    assert_eq!(contacts(), [kims.as_str()]);
+    // It's off already: he's told so, and nothing changes.
+    let off = ["community", "contact", &gardeners, &alices, "--remove"];
+    let why = bob.refuses(&off);
+    assert!(
+        why.contains("isn't one of this community's contacts"),
+        "{why}"
+    );
+    // Given again it comes last.
+    let said = contact(&[&alices]);
+    assert!(said.starts_with("Added: your node tries it soon"), "{said}");
+    assert_eq!(contacts(), [kims.as_str(), &alices]);
+    // With 8 kept, a ninth isn't, and he reads that.
+    let id = || osp_proto::SecretKey::generate().public().to_string();
+    for _ in 0..6 {
+        let said = contact(&[&id()]);
+        assert!(said.starts_with("Added"), "{said}");
+    }
+    let eight = contacts();
+    assert_eq!(eight.len(), 8);
+    let said = contact(&[&id()]);
+    assert!(
+        said.contains("doesn't keep it: it has 8 contacts"),
+        "{said}"
+    );
+    assert_eq!(contacts(), eight);
+
     // Birds, through a node there is no way to: being checked, and what
     // the contact did and the time left are shown.
-    let nobody = osp_proto::SecretKey::generate().public().to_string();
+    let nobody = id();
     let said = bob.says(&["community", "subscribe", &birds, "--from", &nobody]);
     assert!(said.contains("checking"), "{said}");
     assert!(said.contains("no answer in 1 ask"), "{said}");
     assert!(said.contains("s left"), "{said}");
+    // The check asks the contacts it was given. To name others he cancels
+    // it and subscribes again.
+    let off = ["community", "contact", &birds, &nobody, "--remove"];
+    let why = bob.refuses(&off);
+    assert!(why.contains("still being checked"), "{why}");
     // Cancelled, and nothing is left. Gardeners is as it was.
     let said = bob.says(&["community", "cancel", &birds]);
     assert!(said.contains("not subscribed"), "{said}");

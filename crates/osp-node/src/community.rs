@@ -747,6 +747,13 @@ impl Core {
         if forgotten > 0 {
             debug!("{forgotten} community peers served nothing checked for 14 days");
         }
+        // Nodes worked with 90 days ago or more, so the record that a node
+        // short of leads tries from is bounded whether or not it credits
+        // anyone again (amended 2026-12-22, "what is kept").
+        self.db.forget_old_partners(now_ms())?;
+        // And what's kept of the anchors a node took or left alone, 30 days
+        // on, whether or not it ever takes one again.
+        self.db.forget_old_anchors(now_ms())?;
         timer.lap(PhaseKind::ForgetQuiet);
         let mut pulled = Pulled::default();
         let mut active: Vec<CommunityId> = self
@@ -771,6 +778,10 @@ impl Core {
         // other communities or the fetches for long (amended 2026-12-17).
         let mut opened_time = crate::community_opened::OPENED_TIME;
         for community in &active {
+            // Short of leads, it takes a contact its owner gave or a node
+            // it worked with as a lead, for this round to try (amended
+            // 2026-12-22, part 4).
+            self.leads_round(community)?;
             let began = record.is_some().then(Instant::now);
             let answered = self.pull_places(community, &mut pulled).await;
             if let (Some(r), Some(began)) = (record.as_deref_mut(), began) {
@@ -949,6 +960,7 @@ impl Core {
                     Ok(PullAnswer::Stopped) => return Ok(()),
                     Ok(answer) => {
                         self.note_not_busy(&peer);
+                        self.db.note_answered(community, &peer)?;
                         diag.announce(AnnounceCount::PullsForwardAnswered, 1);
                         if answer == PullAnswer::NotCarrying {
                             self.note_not_carrying(community, &peer)?;
@@ -1045,6 +1057,9 @@ impl Core {
                     match done {
                         Ok(answer) => {
                             self.note_not_busy(&peer);
+                            if !is_try {
+                                self.db.note_answered(community, &peer)?;
+                            }
                             match answer {
                                 PullAnswer::NotCarrying => {
                                     self.note_not_carrying(community, &peer)?;
@@ -1543,10 +1558,14 @@ impl Core {
     /// Not `served`: the pull was answered to its end with nothing new, by
     /// a peer that has served the founding record since this node's
     /// subscription came back from a pause. Then only the introduction for
-    /// being back is due, and no referrals are asked (amended 2026-12-22,
-    /// part 2, item 8). In a community where nothing is published no pull
-    /// brings a record for a day, so an introduction a peer put off would
-    /// wait until the day it may be sent in is over.
+    /// being back is due (amended 2026-12-22, part 2, item 8), and of the
+    /// asks for referrals only the repeat of one a peer new to this node
+    /// left unanswered, while the node is short of leads (part 4, as
+    /// decided 2026-12-23; `take_referral_turn`). In a community where
+    /// nothing is published no pull brings a record for a day. An
+    /// introduction a peer put off would wait until the day it may be sent
+    /// in is over, and a new peer's names until the day after it was
+    /// reached.
     ///
     /// `run` is the stretch of being active the pull began in
     /// (`subscription_run`): once a pause has ended it nothing is sent,
@@ -1572,21 +1591,20 @@ impl Core {
             return Ok(());
         }
         let introduce = self.introduction_due(community, &peer, served)?;
-        let turn = if !served {
-            None
-        } else {
-            match self.db.take_referral_turn(community, &peer, now_ms())? {
-                ReferralTurn::Ask { id, retry } => Some((id, retry)),
-                ReferralTurn::NotDue => None,
-                ReferralTurn::Spent => {
-                    self.community_diag.ask(Ask::Spent);
-                    None
-                }
-                ReferralTurn::NoAllowance => {
-                    let new = self.subscribed_lately(community)?;
-                    self.community_diag.ask(Ask::NoAllowance { new });
-                    None
-                }
+        let turn = match self
+            .db
+            .take_referral_turn(community, &peer, !served, now_ms())?
+        {
+            ReferralTurn::Ask { id, retry } => Some((id, retry)),
+            ReferralTurn::NotDue => None,
+            ReferralTurn::Spent => {
+                self.community_diag.ask(Ask::Spent);
+                None
+            }
+            ReferralTurn::NoAllowance => {
+                let new = self.subscribed_lately(community)?;
+                self.community_diag.ask(Ask::NoAllowance { new });
+                None
             }
         };
         if !introduce && turn.is_none() {
@@ -1595,6 +1613,9 @@ impl Core {
         if let Some((_, retry)) = turn {
             let new = retry > 0 && self.subscribed_lately(community)?;
             self.community_diag.ask(Ask::Asked { retry, new });
+            if !served {
+                self.community_diag.ask(Ask::Quiet);
+            }
         }
         let exchange = self
             .ask_referrals_of(community, peer, media, introduce, turn.is_some(), run)
@@ -3377,6 +3398,27 @@ impl Node {
         community: &CommunityId,
     ) -> Result<Vec<(EndpointId, i64, i64)>> {
         self.core.db.rechecks(community)
+    }
+
+    /// The contacts the owner gave for `community`, in the order given
+    /// (ADR 0047, amended 2026-12-22, part 4). For tests and `osp-sim`.
+    pub fn community_contacts(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
+        self.core.db.contacts(community)
+    }
+
+    /// The anchors `community` took as leads while short of them and still
+    /// remembers, with when each was last taken, in Unix milliseconds,
+    /// oldest first: its owner's contacts and nodes it worked with (part
+    /// 4). For tests and `osp-sim`.
+    pub fn community_anchors(&self, community: &CommunityId) -> Result<Vec<(EndpointId, i64)>> {
+        self.core.db.anchors_taken(community)
+    }
+
+    /// The nodes this node worked with in `community`'s swarm under 90
+    /// days ago, the most work first: those it may try as anchors, where
+    /// `community_partners` is a round's 4. For tests.
+    pub fn community_worked_with(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
+        self.core.db.worked_with(community, now_ms())
     }
 
     /// This node's partners for `community`'s swarm, the most work first.

@@ -118,6 +118,12 @@ class FakeApp implements OspApp {
   }) async => sent.add('contact $id $endpoint');
 
   @override
+  Future<void> communityRemoveContact({
+    required String id,
+    required String endpoint,
+  }) async => sent.add('remove $id $endpoint');
+
+  @override
   Future<void> communitySetLimit({required String id, int? mb}) async =>
       sent.add('limit $id $mb');
 
@@ -148,6 +154,8 @@ CommunitySub _sub({
   bool recognizedMember = false,
   int? limitMb,
   CommunityCheckState? check,
+  List<String> contacts = const [],
+  CommunityShortOfNodes? shortOfNodes,
 }) => CommunitySub(
   id: id,
   name: name,
@@ -162,6 +170,8 @@ CommunitySub _sub({
   conditions: conditions,
   recognizedMember: recognizedMember,
   check: check,
+  contacts: contacts,
+  shortOfNodes: shortOfNodes,
 );
 
 void main() {
@@ -313,6 +323,47 @@ void main() {
     expect(app.sent.toSet(), {'check $_birds', 'cancel $_birds'});
   });
 
+  test('contacts and what a node short of nodes saw come over', () async {
+    app.subs = [
+      _sub(
+        contacts: const ['alices', 'kims'],
+        conditions: const [CommunityConditionKind.noNodeToPullFrom],
+        shortOfNodes: const CommunityShortOfNodes(
+          nodes: 0,
+          forMs: 5400000,
+          tried: 5,
+        ),
+      ),
+      _sub(
+        id: _birds,
+        conditions: const [CommunityConditionKind.oneNodeToPullFrom],
+        shortOfNodes: const CommunityShortOfNodes(
+          nodes: 1,
+          forMs: 180000000,
+          tried: 2,
+        ),
+      ),
+    ];
+    final bridge = BridgeCommunityNode(node);
+    final [gardeners, birds] = await bridge.subscriptions();
+    expect(gardeners.contacts, ['alices', 'kims']);
+    expect(gardeners.conditions, [CommunityCondition.noNodeToPullFrom]);
+    expect(gardeners.notReceiving, isTrue);
+    expect(gardeners.fromOneNode, isFalse);
+    expect(gardeners.shortOfNodes!.tried, 5);
+    expect(gardeners.shortOfNodes!.lasted, const Duration(minutes: 90));
+    expect(birds.contacts, isEmpty);
+    expect(birds.conditions, [CommunityCondition.oneNodeToPullFrom]);
+    expect(birds.notReceiving, isFalse);
+    expect(birds.fromOneNode, isTrue);
+    expect(birds.shortOfNodes!.lasted, const Duration(hours: 50));
+    // With enough nodes, or from an older node, there's neither.
+    app.subs = [_sub()];
+    final [enough] = await bridge.subscriptions();
+    expect(enough.shortOfNodes, isNull);
+    expect(enough.notReceiving || enough.fromOneNode, isFalse);
+  });
+
   test('each change goes to the node as she asked it', () async {
     app.subs = [_sub()];
     final bridge = BridgeCommunityNode(node);
@@ -320,6 +371,7 @@ void main() {
     await bridge.pause(_gardeners);
     await bridge.resume(_gardeners);
     await bridge.addContact(_gardeners, 'nodecode');
+    await bridge.removeContact(_gardeners, 'nodecode');
     await bridge.setLimit(_gardeners, 100);
     await bridge.setLimit(_gardeners, null);
     await bridge.setBudget(2048);
@@ -329,6 +381,7 @@ void main() {
       'pause $_gardeners',
       'resume $_gardeners',
       'contact $_gardeners nodecode',
+      'remove $_gardeners nodecode',
       'limit $_gardeners 100',
       'limit $_gardeners null',
       'budget 2048',

@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
+// These functions are ignored because they are not marked as `pub`: `activity_item`, `block_target`, `carrier_state`, `community_id`, `found_person`, `found_resharers`, `hides_reply`, `hides`, `invite_for`, `liker`, `node_code`, `node_info`, `one`, `path_hop`, `post`, `profile_of`, `progress`, `reply_info`, `report_to`, `run_post`, `sent_reply`, `shared_code`, `shown`, `trust_entry`, `universe_event`, `universe`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Hider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `from`, `from`, `from`
 
@@ -76,7 +76,8 @@ abstract class OspApp implements RustOpaqueInterface {
   Future<String> codeForPost({required String postId, required String author});
 
   /// A node to reach a subscribed community through, by its media
-  /// endpoint.
+  /// endpoint. The node tries it soon and keeps it among the community's
+  /// contacts. With 8 kept already it tries it and doesn't keep it.
   Future<void> communityAddContact({
     required String id,
     required String endpoint,
@@ -101,6 +102,15 @@ abstract class OspApp implements RustOpaqueInterface {
   Future<CommunityCode> communityCode({required String code});
 
   Future<void> communityPause({required String id});
+
+  /// Takes a node off a community's contacts. One the community is pulled
+  /// from stays in use, and one this node worked with in the last 90 days
+  /// may be tried again when it's short of nodes. An older node refuses
+  /// it.
+  Future<void> communityRemoveContact({
+    required String id,
+    required String endpoint,
+  });
 
   Future<void> communityResume({required String id});
 
@@ -891,6 +901,15 @@ enum CommunityConditionKind {
   earlierLeavingUnsettled,
   membershipRecordsNotBack,
   noNodeToAsk,
+
+  /// Active, with no node to pull it from. `short_of_nodes` has what the
+  /// node saw, for this one and the next (ADR 0047, amended 2026-12-22,
+  /// part 5).
+  noNodeToPullFrom,
+
+  /// Active and arriving, from 1 node: for her to know, and nothing she
+  /// has to act on.
+  oneNodeToPullFrom,
 }
 
 /// One node a new subscription's check asks.
@@ -936,6 +955,38 @@ enum CommunityContactAnswer {
   served,
 }
 
+/// What a node with no node to pull a community from, or one, saw. How many
+/// nodes, never which.
+class CommunityShortOfNodes {
+  /// Nodes it can pull the community from now: 0 or 1.
+  final int nodes;
+
+  /// For how long it has had 1 or none, in milliseconds, as the node
+  /// counts it.
+  final PlatformInt64 forMs;
+
+  /// Nodes it tried and can't pull from.
+  final int tried;
+
+  const CommunityShortOfNodes({
+    required this.nodes,
+    required this.forMs,
+    required this.tried,
+  });
+
+  @override
+  int get hashCode => nodes.hashCode ^ forMs.hashCode ^ tried.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CommunityShortOfNodes &&
+          runtimeType == other.runtimeType &&
+          nodes == other.nodes &&
+          forMs == other.forMs &&
+          tried == other.tried;
+}
+
 /// What a subscription's node does for its community (ADR 0047 §4.1).
 enum CommunityState { checking, active, paused }
 
@@ -967,6 +1018,13 @@ class CommunitySub {
   /// While it's Checking. An older node leaves it out.
   final CommunityCheckState? check;
 
+  /// The codes of the contacts she gave for it, in the order given: 8 at
+  /// most. An older node leaves them out.
+  final List<String> contacts;
+
+  /// Set with `NoNodeToPullFrom` or `OneNodeToPullFrom`.
+  final CommunityShortOfNodes? shortOfNodes;
+
   const CommunitySub({
     required this.id,
     this.name,
@@ -981,6 +1039,8 @@ class CommunitySub {
     required this.conditions,
     required this.recognizedMember,
     this.check,
+    required this.contacts,
+    this.shortOfNodes,
   });
 
   @override
@@ -997,7 +1057,9 @@ class CommunitySub {
       limitMb.hashCode ^
       conditions.hashCode ^
       recognizedMember.hashCode ^
-      check.hashCode;
+      check.hashCode ^
+      contacts.hashCode ^
+      shortOfNodes.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1016,7 +1078,9 @@ class CommunitySub {
           limitMb == other.limitMb &&
           conditions == other.conditions &&
           recognizedMember == other.recognizedMember &&
-          check == other.check;
+          check == other.check &&
+          contacts == other.contacts &&
+          shortOfNodes == other.shortOfNodes;
 }
 
 class ConnectedPerson {

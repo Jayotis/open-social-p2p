@@ -85,6 +85,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CommunityCheckState dco_decode_box_autoadd_community_check_state(dynamic raw);
 
   @protected
+  CommunityShortOfNodes dco_decode_box_autoadd_community_short_of_nodes(
+    dynamic raw,
+  );
+
+  @protected
   GroupChoice dco_decode_box_autoadd_group_choice(dynamic raw);
 
   @protected
@@ -155,6 +160,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityContactAnswer dco_decode_community_contact_answer(dynamic raw);
+
+  @protected
+  CommunityShortOfNodes dco_decode_community_short_of_nodes(dynamic raw);
 
   @protected
   CommunityState dco_decode_community_state(dynamic raw);
@@ -354,6 +362,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityCheckState? dco_decode_opt_box_autoadd_community_check_state(
+    dynamic raw,
+  );
+
+  @protected
+  CommunityShortOfNodes? dco_decode_opt_box_autoadd_community_short_of_nodes(
     dynamic raw,
   );
 
@@ -569,6 +582,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityShortOfNodes sse_decode_box_autoadd_community_short_of_nodes(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GroupChoice sse_decode_box_autoadd_group_choice(SseDeserializer deserializer);
 
   @protected
@@ -655,6 +673,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CommunityContactAnswer sse_decode_community_contact_answer(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CommunityShortOfNodes sse_decode_community_short_of_nodes(
     SseDeserializer deserializer,
   );
 
@@ -898,6 +921,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  CommunityShortOfNodes? sse_decode_opt_box_autoadd_community_short_of_nodes(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   GroupChoice? sse_decode_opt_box_autoadd_group_choice(
     SseDeserializer deserializer,
   );
@@ -1136,6 +1164,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_community_short_of_nodes(
+    CommunityShortOfNodes self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_group_choice(
     GroupChoice self,
     SseSerializer serializer,
@@ -1255,6 +1289,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_community_contact_answer(
     CommunityContactAnswer self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_community_short_of_nodes(
+    CommunityShortOfNodes self,
     SseSerializer serializer,
   );
 
@@ -1546,6 +1586,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_community_check_state(
     CommunityCheckState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_community_short_of_nodes(
+    CommunityShortOfNodes? self,
     SseSerializer serializer,
   );
 

@@ -1,6 +1,6 @@
 # P12 stage 4.7: app requirements
 
-**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Built after stage 4.6's acceptance and the cleanup, against the interfaces that remain: the node's requests (R4) and the screens, wired behind the Front Page switch, with widget tests. **Accepted for the prototype by the maintainer on 2026-12-23,** after checks on two phones; [the acceptance](#stage-47-accepted-for-the-prototype-2026-12-23) lists what is still to be seen on a device and what waits for later stages. Added 2026-12-22, from [ADR 0047's amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#part-3-subscribing-through-several-contacts), part 3, and marked where it stands: several nodes to ask, what each did, the time left, *Cancel*, and the notice when nobody is left to ask. This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
+**Status:** Accepted by the maintainer on 2026-12-16, with [the answers](#the-maintainers-answers-2026-12-16) recorded below. Built after stage 4.6's acceptance and the cleanup, against the interfaces that remain: the node's requests (R4) and the screens, wired behind the Front Page switch, with widget tests. **Accepted for the prototype by the maintainer on 2026-12-23,** after checks on two phones; [the acceptance](#stage-47-accepted-for-the-prototype-2026-12-23) lists what is still to be seen on a device and what waits for later stages. Added 2026-12-22, from [ADR 0047's amendment of that day](decisions/0047-community-subscriptions-and-hosting.md#part-3-subscribing-through-several-contacts), part 3, and marked where it stands: several nodes to ask, what each did, the time left, *Cancel*, and the notice when nobody is left to ask. Added 2026-12-23, from parts 4 and 5 of the same amendment and marked the same way: the two notices of a node with no node to pull from, or one, and her contacts ([what's still to be seen](#contacts-and-the-two-notices-added-2026-12-23)). This document sets stage 4.7 of the [build plan](42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047) against stage 4 [as built](43-p12-community-distribution-as-built.md), because [ADR 0047 §4.7](decisions/0047-community-subscriptions-and-hosting.md#47-the-app) was written for the design tried first and some of its wording no longer fits. Product scope: [Doc 28](28-p12-8-front-page-interface.md), parts C and H, and [Doc 39](39-p12-technical-front-page-interface.md).
 
 ## What 4.7 is
 
@@ -124,13 +124,18 @@ A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be
 | Free disk is under 2 GiB | "Your node's disk is nearly full: community copies were let go, and nothing is fetched until there's space" | Free space on the node |
 | Her own membership records aren't settled on this node | The two conditions the node has for it, worded with stage 5.7 | Wait |
 | It's checked again after a pause for room, and nobody is left to ask (added 2026-12-22) | "Not receiving this community. Your node has no node to pull it from. The 3 it tried didn't answer, or aren't serving it" (the number tried) | *Add a contact*, right under the notice |
+| Her node has no node to pull it from, and its first tries didn't help (added 2026-12-23) | The same words. "Your node also goes on trying by itself" | The same |
+| Her node has pulled it from 1 node only, or none, for 2 hours, and its first tries didn't help (added 2026-12-23) | "Receiving this community from 1 node only. Your node has found no other for 5 hours" | "Nothing you need to do: your node goes on looking. If you know another node that carries this community, you can add it as a contact" |
+
+**Two kinds of notice** (added 2026-12-23). That nothing arrives is a warning: a warning sign, in the colour the app uses for errors. That it arrives from 1 node is something to know, like the others, with an information sign: in a community of two nodes it's so for good, and nothing is wrong. Both come within 3 hours. The warning gives way to the plain notice once 1 node serves the community, and with 2 both are gone, also from a page she has open. With 2 or 3 nodes her node goes on looking for more, and the app says nothing of it. While nothing arrives, the page and the list don't say "Catching up".
 
 **Actions:**
 
 - **Pause.** Says: "Your node stops fetching and sending for this community, and keeps what it holds." Takes effect at once.
 - **Resume.**
 - **Unsubscribe.** A confirmation that says what happens: the node stops at once, the copies it held for this community go unless another community or her own posts keep them, and her own posts' files stay. **If she's a recognized member,** it also says that leaving is public: her node signs a withdrawal other members' nodes will see, and rejoining takes at least 24 hours. The node knows which case applies; the app asks it before showing the confirmation.
-- **Add a contact:** a node to reach this community through, by its code. For a subscription with nobody answering.
+- **Add a contact:** a node to reach this community through, by its code. Her node tries it soon, and keeps it, to turn to again when it has too few others (revised 2026-12-23). It keeps 8 a community. With 8 kept, the app says before she adds another that it will be tried and not kept.
+- **Her contacts** (added 2026-12-23): each node she gave, by the start of its code, with a button to remove it. Removing asks first. It says that her node no longer keeps that one as her contact, that a node the community comes from stays in use, and that one hers exchanged something with here in the last 90 days may be tried again. It shows the whole code, which she needs to give it again. *Add a contact* and her contacts stand right under the warning when nothing arrives, further down the page with 1 node or with nobody answering, and otherwise in the advanced part of the page.
 - **A new one still being checked** (added 2026-12-22) has only *Add a contact* and *Cancel*, with what each node did. There's nothing to pause, limit or leave yet. One checked again after a pause for room is a subscription she has: it has *Unsubscribe*, with its confirmation, and no *Cancel*.
 - **Limit this community:** an optional cap in the advanced part of its page (R3).
 
@@ -162,11 +167,13 @@ Under You → Home node, a row "Communities: 3.1 of 10 GB" that opens the screen
 | Each subscription's conditions | English sentences from the node | A named value for each condition. The node keeps its sentences for the command line and its log |
 | "Files under the target" | Gone: removed from the node with the design tried first | Nothing |
 | How a check goes, and cancelling it (added 2026-12-22) | Unsubscribing, which would also end a subscription the check had just become | On each subscription being checked: what each node did, and the time left. A request for one check, which tells how it ended. A cancel that ends only a check |
+| Too few nodes to pull from (added 2026-12-23) | Nothing | On each subscription: whether it's 1 node or none, for how long, and how many were tried. In a field of its own and not as a condition: an app can't read a list with a condition it doesn't know, and passes over a field it doesn't know |
+| Her contacts, and taking one off (added 2026-12-23) | Contacts could be given, and neither read back nor removed | On each subscription: its contacts, in the order given. A request to remove one |
 | The subscribe sheet's facts: the community's name, and that its founding record checks | The founding record, once pulled | Enough of it in the answer to subscribe to show a name |
 
 The app–node interface is the project's own and versioned with the app. None of this changes the protocol between nodes.
 
-**Built** (2026-12-19). Each row above as required: the budget's two requests, the named conditions, the recognized-member field and the community's name in the node; a bridge function for each in `app/rust/src/api/osp.rs`; and `app/lib/community_bridge.dart` giving the screens what they need from it. The name comes from the founding record once the node holds it. Until then, and in a release build, where no community can be founded before stage 9, the screens show the start of the community's code. The row added on 2026-12-22 was built that day ([as built](43-p12-community-distribution-as-built.md#how-a-subscription-is-checked)).
+**Built** (2026-12-19). Each row above as required: the budget's two requests, the named conditions, the recognized-member field and the community's name in the node; a bridge function for each in `app/rust/src/api/osp.rs`; and `app/lib/community_bridge.dart` giving the screens what they need from it. The name comes from the founding record once the node holds it. Until then, and in a release build, where no community can be founded before stage 9, the screens show the start of the community's code. The row added on 2026-12-22 was built that day ([as built](43-p12-community-distribution-as-built.md#how-a-subscription-is-checked)), and the two added on 2026-12-23 on that one ([as built](43-p12-community-distribution-as-built.md#a-node-short-of-leads)).
 
 ### R5. Honest state
 
@@ -217,6 +224,7 @@ The draft asked seven questions. The answers, each now written into the requirem
 - No screen calls a counted figure disk use.
 - Unsubscribing as a recognized member shows the public-withdrawal warning; as a plain subscriber it doesn't.
 - Subscribing with a code whose first node is off works through the second, and the sheet shows both answers. A cancel in time leaves nothing on the node, and one that comes too late leaves her subscribed and says so (added 2026-12-22).
+- A node with no way into a community shows its notice within 3 hours: the warning with no node, and the plain one with 1. It goes from the open page once the node has 2. A contact she removes is off the node (added 2026-12-23).
 - With the node out of reach, subscribe and unsubscribe can't be tapped, and say why.
 - Nothing on any screen ranks, scores or compares, or shows a protocol counter, a count of copies or progress toward membership.
 - With the Front Page switch off, nothing of this shows.
@@ -258,3 +266,14 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 - The app learns that the node is gone when a request fails, which took 24 and 29 seconds on the phones.
 
 No further implementation or simulation is authorized by this acceptance.
+
+## Contacts and the two notices (added 2026-12-23)
+
+Built after the acceptance above, from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-in-the-app-2026-12-23), parts 4 and 5. The app's tests cover each state and message from fixed answers, also at a phone's size with large text, and the node's tests cover when each comes and goes. **None of it has been seen on a device.** To see there:
+
+| What | How to cause it |
+| --- | --- |
+| The warning that nothing arrives, with *Add a contact* under it | Subscribe again to a community left before, through a node that is off. It comes within minutes |
+| The notice of 1 node | A community of two nodes. It comes after 2 hours |
+| Each going from an open page once the node has 2 | Give a contact that serves, and one more |
+| Her contacts: listed, one removed, and given again by the code the app showed | Any subscription |

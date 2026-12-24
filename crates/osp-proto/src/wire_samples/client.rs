@@ -12,7 +12,7 @@ use crate::{
         FeedItem, FetchedFile, FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo,
         IconChange, LikeInfo, NatKind, PeerCounts, PeerInfo, PeerRecord, PersonInfo, ProfileInfo,
         ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy,
-        SentReplyInfo, SentStatus, SharedStatus, SideInfo, StatusInfo, StorageInfo,
+        SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes, SideInfo, StatusInfo, StorageInfo,
         SubscriptionCondition, SubscriptionState, TorStatus, TrustInfo, Upload, UploadId,
         UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
     },
@@ -318,6 +318,8 @@ fn subscription(state: SubscriptionState, catch_up: Option<CatchUp>) -> Communit
         name: Some("Gardeners".into()),
         recognized_member: true,
         check: None,
+        contacts: Vec::new(),
+        short_of_nodes: None,
     }
 }
 
@@ -420,6 +422,13 @@ fn requests() -> Vec<Sample> {
         sent(
             "App CommunityContact",
             &Q::CommunityContact {
+                community: c,
+                endpoint: endpoint(14),
+            },
+        ),
+        sent(
+            "App CommunityContactRemove",
+            &Q::CommunityContactRemove {
                 community: c,
                 endpoint: endpoint(14),
             },
@@ -937,6 +946,18 @@ fn answers() -> Vec<Sample> {
             &A::Subscription(CommunitySubscription {
                 check: Some(check(None)),
                 ..subscription(SubscriptionState::Checking, None)
+            }),
+        ),
+        sent(
+            "App answer Subscription short of nodes",
+            &A::Subscription(CommunitySubscription {
+                contacts: vec![endpoint(14), endpoint(15)],
+                short_of_nodes: Some(ShortOfNodes {
+                    nodes: 1,
+                    for_ms: 2 * 60 * 60 * 1000,
+                    tried: 3,
+                }),
+                ..subscription(SubscriptionState::Active, None)
             }),
         ),
         sent(

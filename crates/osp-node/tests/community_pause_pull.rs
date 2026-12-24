@@ -64,8 +64,11 @@ async fn a_pull_that_stored_a_record(then: Then) -> (World, Sent) {
 
 /// A pull that stores nothing, by a node back from a pause. Bob's owner
 /// paused for a minute and resumed; the stand-in served the founding
-/// record and put his introduction off. An hour on nothing is new, and the
-/// stand-in holds the first list of the pull.
+/// record, put his introduction off and named nobody when asked for
+/// referrals. An hour on nothing is new, and the stand-in holds the first
+/// list of the pull. Bob's node has this one peer, a new one, and no lead
+/// to try, so after the quiet pull it would ask for referrals again
+/// (ADR 0047, the decisions of 2026-12-23).
 async fn a_pull_that_stores_nothing(then: Then) -> Sent {
     let w = world(302).await;
     w.bob.pull_communities().await.unwrap();
@@ -146,9 +149,9 @@ async fn a_pause_stops_a_pull_and_what_would_follow_it() {
     assert_eq!(next, only_the_worker_question());
 
     // A pull that stores nothing: the introduction for being back isn't
-    // sent.
+    // sent, nor the ask for referrals a node short of leads repeats.
     let control = a_pull_that_stores_nothing(Then::GoOn).await;
-    assert_eq!(control.media, [Kind::Introduce]);
+    assert_eq!(control.media, [Kind::Introduce, Kind::Peers]);
     let paused = a_pull_that_stores_nothing(Then::Pause).await;
     assert_eq!(paused, only_the_worker_question());
 
