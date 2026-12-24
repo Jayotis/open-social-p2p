@@ -700,6 +700,8 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - **It is a lead and no more:** counted in the 8 strangers a day, tried as any lead, with no place, credit or standing. Nothing is kept about an asker that isn't taken.
 - **The comparison would also count** the nodes with nobody to pull from, the posts each node receives, and whether a node's own post is heard.
 
+- **Built as a draft that isn't merged,** [#611](https://github.com/Jayotis/open-social-p2p/pull/611). In its node test Iris's node holds a post within the hour in which another node first lists it. Without the rule it holds none 72 hours on, with 6 nodes pulling from it.
+
 Nothing here describes what a node does today until that is accepted and merged.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)

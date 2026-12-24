@@ -63,6 +63,8 @@ The table says what holds today of each part. *In force* means the code on main 
 
 Every number here is a starting value. The code stays in PRs that aren't merged. No measured simulation is authorized, and #590 and #602 are untouched. What is asked of the maintainer is listed [at the end](#choices-for-the-maintainer-2026-12-23).
 
+**The rule is built, as a draft that isn't merged:** [#611](https://github.com/Jayotis/open-social-p2p/pull/611), with [its node tests](#tests-at-a-node-askers). They show an isolated contact receiving a post within the hour in which another node first lists it, and receiving nothing in 72 hours without the rule. Nothing of the amendment of 2026-12-21 is built yet.
+
 ### Why (askers)
 
 **Two nodes can be cut off in opposite ways.**
@@ -74,7 +76,7 @@ Every number here is a starting value. The code stays in PRs that aren't merged.
 
 Iris's node holds a community and knows no other node. Vera subscribes through it, finds others by another way, and names Iris's to them. In [the small world of 2026-12-23](../testing/p12-hosting.md#contacts-and-anchors-the-small-world-before-and-after-2026-12-23), 18 nodes ended up pulling from Iris's node, and it held none of the 69 posts written meanwhile. The same came of Igor's and Ida's.
 
-**Each of those 18 tells Iris's node who it is, about once a day, and Iris's node makes nothing of it.** After a pull that brought a record, a node asks the peer for names: other nodes that carry the community. That request goes from its community media endpoint, because the answer depends on who asks. Iris's node answers with an empty list, since the asker isn't on its own list, and notes nothing.
+**Each of those 18 tells Iris's node who it is, about once a day, and Iris's node makes nothing of it.** After a pull that brought a record, a node asks the peer for names: other nodes that carry the community. This is §4.2's request for referrals. It goes from its community media endpoint, because the answer depends on who asks. Iris's node answers with an empty list, since the asker isn't on its own list, and notes nothing.
 
 The amendment of 2026-12-21 doesn't reach this case. Its way back in is for a node that has peers and that few count. Iris's has no peer to introduce itself to, and the 18 each have their peers, so none of them introduces itself to it.
 
@@ -116,14 +118,14 @@ Read on main at c154748.
 
 **5. Nothing is kept about an asker that isn't taken:** no row, no count and no time. An asker that is taken has the row any lead has.
 
-**What follows, by the rules that exist.** Worked out from the code and estimated until a test shows it:
+**What follows, by the rules that exist.** Each step is in the code today, and [a node test](#tests-at-a-node-askers) shows them together:
 
 1. Bob's node lists Iris's, and asks it for names in the same minute. Iris's node, with no peer, is short at once and takes Bob's as a lead.
 2. In its next round, 3 minutes later on a built node, it tries Bob's. Bob's serves the founding record, and the same pull brings every post Bob's node holds.
 3. Having fewer than 4 peers, it introduces itself to Bob's node, which answers "known", and asks it for names. Iris's node is on Bob's list, so Bob's names up to 8.
 4. Those are tried as any leads. With 4 usable peers Iris's node stops introducing itself and takes no more askers.
 
-So one asker is enough, and it is the first one. In a community of up to 65 subscribers, where lists aren't full, each node that lists Iris's asks it about once a day. In a larger one, see [the reading below](#the-amendment-of-2026-12-21-read-against-todays-code), point 2.
+So one asker is enough, and it is the first one. In the test Iris's node took 1 asker in every run, and had 4 peers three rounds later. In a community of up to 65 subscribers, where lists aren't full, each node that lists Iris's asks it about once a day. In a larger one, see [the reading below](#the-amendment-of-2026-12-21-read-against-todays-code), point 2.
 
 ### What an asker gets, and what it doesn't
 
@@ -210,20 +212,40 @@ An anchor needs no exception. A node takes one only with fewer than 4 usable pee
 
 ### Tests at a node (askers)
 
-Written with the code, on the rule alone and on the simulated network, with the test clock.
+Built with the code in [#611](https://github.com/Jayotis/open-social-p2p/pull/611), on the rule alone and on the simulated network with real nodes and the test clock. Rounds are an hour apart in them, where a built node's are 3 minutes.
 
-- **Taken when short:** a node with no usable peer takes an asker that isn't on its list. One with 1 to 3 usable peers takes one after 2 hours, and not before.
-- **Not taken otherwise:** by a node with 4 usable peers; while a lead waits for its first try; while paused; from an asker on the list, shut out, or that answered that day without the founding record; a ninth stranger in a UTC day, with introductions and askers counted together; with the 32 places full.
-- **One at a time:** of 10 askers in a minute, one is taken. The next is taken only after its try.
-- **The answer:** an empty list, the same bytes whether or not the asker was taken.
-- **Nothing kept:** 1,000 asks that aren't taken leave every table as it was.
-- **No priority:** an asker is tried after an introduction and an owner's contact that wait, and not out of the 8 tries kept for them.
-- **Nothing credited:** the try, the ask and being taken credit no work and note no day. A record the new peer then serves, that the node lacked, is credited once.
-- **Viewing endpoints:** a node pulled from 100 times, and asked about files, by nodes that never ask it for names takes no lead.
-- **An isolated contact receives posts.** Iris's node holds the community and knows nobody. Vera subscribes through it and has four other peers. A node that Vera's names lists Iris's and asks it for names. Within three rounds Iris's node has a usable peer and **holds a post published after it was isolated.** Within a day it has 4 usable peers. A note Iris then publishes is held by the others. **It fails without the rule:** Iris's node holds no post, and has no peer, 72 hours on.
-- **A pair:** two nodes that know only each other, each listed by a node that has its peers. Once each has been short for 2 hours it takes the next asker, and both hold a post published since.
-- **A quiet community of 3, 4 and 10 nodes that all list each other,** for 14 days: no asker is taken, and nothing is sent that isn't sent today.
-- **Mallory's 8 endpoints that never answer:** 8 are taken that day and no more, each tried once that day, and an honest asker is taken the next day.
+**An isolated contact receives posts** (`community_asker_lead`). Five nodes carry Gardeners and know each other. Iris's node has nobody: the node she subscribed through has left, and she is told "Not receiving this community". Vera subscribes through Iris's node and is given four of the five as contacts. The same world is run without the rule. Run 12 times, every run gave these results:
+
+| | With the rule | Without it |
+| --- | --- | --- |
+| Nodes pulling from Iris's node at the end | 3 to 5. This side ends once Iris's node has its peers | 6 |
+| Askers it took | 1 | – |
+| Introductions that reached it | None | None |
+| A note written while it was cut off | Held in the hour in which one of the five first listed it | Not held, 72 hours on |
+| Its peers | 4 after 3 hours, 5 or 6 at the end | None |
+| A note put in Iris's node | Held by the five and Vera's 1 to 4 hours on | – |
+| Askers taken by the five, who have their peers | None | None |
+
+**A pair,** in the same test. Ida's node and Iris's know only each other, and each owner is told the community comes from 1 node. With the rule Iris's node, short for more than 2 hours, takes the first asker. Ida's then gets its names from Iris's, by the request for names it sends as any node does. Both hold the note, and both have 4 peers within 4 hours. Without the rule they have each other and no note, 72 hours on.
+
+**Only a request for names makes a lead** (`community_asker_endpoints`). An endpoint that the test runs asks a node that is short of leads.
+- What a pull sends, 100 times over: records, the founding record, whether a file is held. Each is answered, nobody is listed, and every table is as it was.
+- One request for names: the endpoint is a lead. Its answer is the empty list, the same bytes as the answer to an endpoint that isn't taken.
+- Mallory's nine endpoints, which never answer a try. While the first lead waits, none is taken. Then one is taken after each try: 8 strangers that day, and two turned away. The node made 8 tries for it, and none served.
+- The next day an asker is taken again.
+
+**Quiet communities** (`community_asker_quiet`). 3, 4 and 10 nodes that all list each other, with nothing published for 14 days. They answered 84, 168 and 813 requests for names, and no asker was taken or turned away. With 3 or 4 nodes every node is short of leads for good, and it still takes nobody: every asker is on its list. The rule's one effect is a lead, so these nodes send what they sent before.
+
+**On the rule alone** (`db::community_leads`):
+- A node with no usable peer takes an asker. One with 1 to 3 takes one after 2 hours, and not before.
+- A node with 4 usable peers takes none of 1,000 askers over 30 days, and no table changes.
+- One at a time: while a lead waits for its first try, no asker is taken, and none is looked at.
+- Introductions and askers are counted together: 8 a UTC day. A ninth is turned away by either way, and one is taken the next day.
+- Not taken: an asker shut out after its 3 tries, for 30 days; one that answered that day without the founding record; anyone when the 32 places are full; anyone while the subscription is paused, or without one.
+- No priority: an asker isn't among the leads tried first.
+- Nothing credited: no partner is noted, no day of work, and the asker is on no list of anchors.
+
+**Also run with the rule on:** 34 node tests that were there before, on peers, leads, pauses and newcomers, and the node's 598 unit tests. All pass. The whole suite runs in #611's CI.
 
 ### What the comparison must also count
 
@@ -252,7 +274,7 @@ A note has no file, so it adds nothing to the upload that the other marks measur
 
 | | What | Size | Held to |
 | --- | --- | --- | --- |
-| **1** | The node tests above | CI only | Every line of them |
+| **1** | [The node tests](#tests-at-a-node-askers), built | CI only | Every line of them |
 | **2** | **The small world of 2026-12-23 again, before and after:** the same 30 nodes, 10 days and seed, on main and on the rule. Each of Iris's, Igor's and Ida's nodes publishes one note on day 8 | 2 runs of about 5 minutes, on the maintainer's authorization | Each of the three has a usable peer within 24 hours of first being on another node's list, holds at least 90% of the posts written after that, and its note is held by every member's node within 6 hours. No node with 4 usable peers took an asker. No node took more than 8 strangers a community a day. Every case of 2026-12-23 ends as it did |
 
 **In the comparison at 250 the rule is off in all four variants,** so that parts 1 and 2 are judged as they were approved. Its counts of nodes with nobody to pull from say whether the case arises there.
@@ -262,7 +284,7 @@ A note has no file, so it adds nothing to the upload that the other marks measur
 | | What | Merges |
 | --- | --- | --- |
 | **1** | This design review, as a PR of its own | On the maintainer's review |
-| **2** | **The asker as a lead,** with its node tests, in a PR of its own, behind a setting for tests so one binary runs both sides | Not before the small world has run again, as parts 4 and 5 did. It changes nothing for a node that has its peers |
+| **2** | **The asker as a lead,** with its node tests, in a PR of its own, behind a setting for tests so one binary runs both sides. **Built on 2026-12-23,** as draft [#611](https://github.com/Jayotis/open-social-p2p/pull/611) | Not before the small world has run again, as parts 4 and 5 did. It changes nothing for a node that has its peers |
 | **3** | **Part 1 of 2026-12-21,** kept and open places, with corrections A and C and its node tests. **Part 2,** an overlooked node, with corrections B, E, F and G and its node tests. A PR each, each behind a setting | Not before the comparison |
 | **4** | The harness's additions: those of 2026-12-21 and the three above | – |
 | **5** | The small world again, and the comparison, each on the maintainer's separate authorization | – |
