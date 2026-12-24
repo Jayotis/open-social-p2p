@@ -4402,6 +4402,7 @@ mod tests {
                 status,
                 role,
                 vouching: true,
+                offers: Vec::new(),
             })
         };
         let writer = Some(MemberRole::Writer);

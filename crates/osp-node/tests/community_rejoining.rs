@@ -113,7 +113,7 @@ async fn told(
             subscriptions
                 .iter()
                 .find(|s| s.community == *community)
-                .and_then(|s| s.membership),
+                .and_then(|s| s.membership.clone()),
             leavings.iter().map(|l| l.state).collect(),
         ),
         other => panic!("{other:?}"),
@@ -125,6 +125,7 @@ fn stands(status: MembershipStatus, role: Option<MemberRole>) -> Option<Communit
         status,
         role,
         vouching: true,
+        offers: Vec::new(),
     })
 }
 

@@ -113,6 +113,17 @@ async fn offers(node: &Node, community: CommunityId) -> Vec<WriterOffer> {
     }
 }
 
+/// The offers `node`'s list of subscriptions gives with its owner's
+/// membership, which the app shows on the community's page.
+async fn offers_with_membership(node: &Node) -> Vec<WriterOffer> {
+    match node.handle(ClientRequest::CommunitySubscriptions).await {
+        ClientResponse::Subscriptions { subscriptions, .. } => {
+            subscriptions[0].membership.clone().unwrap().offers
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// `node`'s owner's Activity as an app that shows communities reads it, and
 /// how many entries are unread. It checks that an app from before is given
 /// none of them, and that the node's status counts them apart.
@@ -305,6 +316,8 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(open[0].moderator, a);
     assert_eq!(listed[0].offered_until_ms, Some(open[0].open_until_ms));
+    assert_eq!(offers_with_membership(&jimmy).await, open);
+    assert!(offers_with_membership(&alice).await.is_empty());
     let offered = |entries: &[ActivityEntry]| match entries {
         [
             ActivityEntry {
@@ -359,6 +372,7 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
     )
     .await;
     assert!(offers(&jimmy, community).await.is_empty());
+    assert!(offers_with_membership(&jimmy).await.is_empty());
     let (entries, unread) = activity(&jimmy).await;
     assert!(offered(&entries), "accepted");
     assert_eq!(unread, 0);

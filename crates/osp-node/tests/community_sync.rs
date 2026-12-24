@@ -731,7 +731,10 @@ async fn a_founding_members_node_vouches_after_three_days_of_work() {
 
     let set = |community, on| ClientRequest::CommunityVouching { community, on };
     ok(&alices_node, set(gardeners, false)).await;
-    let membership = subscriptions(&alices_node).await[0].membership.unwrap();
+    let membership = subscriptions(&alices_node).await[0]
+        .membership
+        .clone()
+        .unwrap();
     assert!(!membership.vouching);
     assert_eq!(membership.status, MembershipStatus::Member, "as before");
     for d in [2, 1, 0] {
@@ -741,7 +744,10 @@ async fn a_founding_members_node_vouches_after_three_days_of_work() {
     }
     assert_eq!(alices_node.community_vouch_now().unwrap(), 0);
     ok(&alices_node, set(gardeners, true)).await;
-    let membership = subscriptions(&alices_node).await[0].membership.unwrap();
+    let membership = subscriptions(&alices_node).await[0]
+        .membership
+        .clone()
+        .unwrap();
     assert!(membership.vouching);
     assert_eq!(alices_node.community_vouch_now().unwrap(), 1);
     let elsewhere = set(CommunityId::from_bytes([9; 32]), false);

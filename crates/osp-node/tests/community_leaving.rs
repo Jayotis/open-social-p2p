@@ -194,6 +194,7 @@ async fn a_members_leaving_reaches_the_node_online_and_spreads_by_pull() {
             status: MembershipStatus::Pending,
             role: None,
             vouching: true,
+            offers: Vec::new(),
         })
     );
     // Asking signs nothing.

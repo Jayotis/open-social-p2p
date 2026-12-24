@@ -328,15 +328,29 @@ fn subscription(state: SubscriptionState, catch_up: Option<CatchUp>) -> Communit
     }
 }
 
-/// An active subscription whose owner's membership is `status`.
+/// An active subscription whose owner's membership is `status`: with an open
+/// offer to be a Writer for a member who's a Reader.
 fn membership(status: MembershipStatus, role: Option<MemberRole>) -> CommunitySubscription {
+    let offered = (status, role) == (MembershipStatus::Member, Some(MemberRole::Reader));
     CommunitySubscription {
         membership: Some(CommunityMembership {
             status,
             role,
             vouching: true,
+            offers: offered.then(offer).into_iter().collect(),
         }),
         ..subscription(SubscriptionState::Active, None)
+    }
+}
+
+/// Alice's offer to be a Writer.
+fn offer() -> WriterOffer {
+    WriterOffer {
+        recognition: id(48),
+        moderator: key(ALICE).public(),
+        moderator_name: Some("Alice".into()),
+        published_ms: SINCE_MS as i64,
+        open_until_ms: SINCE_MS as i64 + 86_400_000,
     }
 }
 
@@ -1056,13 +1070,7 @@ fn answers() -> Vec<Sample> {
         sent(
             "App answer WriterOffers",
             &A::WriterOffers {
-                offers: vec![WriterOffer {
-                    recognition: id(48),
-                    moderator: alice,
-                    moderator_name: Some("Alice".into()),
-                    published_ms: SINCE_MS as i64,
-                    open_until_ms: SINCE_MS as i64 + 86_400_000,
-                }],
+                offers: vec![offer()],
             },
         ),
         sent(

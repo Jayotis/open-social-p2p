@@ -43,8 +43,8 @@ use osp_proto::{
     Payload, SignedObject,
     community::CommunityId,
     rpc::{
-        CatchUp, CommunityBudgetInfo, CommunityMembership, CommunitySubscription, MembershipStatus,
-        SubscriptionCondition, SubscriptionState,
+        CatchUp, CommunityBudgetInfo, CommunityMembership, CommunitySubscription, MemberRole,
+        MembershipStatus, SubscriptionCondition, SubscriptionState,
     },
 };
 use tracing::{debug, info};
@@ -822,10 +822,19 @@ impl Core {
             }
             status => status,
         };
+        // Nothing in one for someone who's a Writer or above now, as in
+        // their Activity (`Db::writer_offer_told`).
+        let more_than_a_reader = status == MembershipStatus::Member
+            && view.role.is_some_and(|role| role != MemberRole::Reader);
         sub.membership = Some(CommunityMembership {
             status,
             role: view.role.filter(|_| known),
             vouching: kept.vouching,
+            offers: if known && !more_than_a_reader {
+                self.writer_offers(&c)?
+            } else {
+                Vec::new()
+            },
         });
         Ok(sub)
     }

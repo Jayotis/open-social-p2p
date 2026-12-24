@@ -2140,10 +2140,10 @@ pub struct CommunitySubscription {
 }
 
 /// The owner's membership of a community they subscribe to, for plain words
-/// (ADR 0048 §5.7): where they stand and why. Never how far along they are,
-/// nor who vouched for them: there's no score, count or progress here for an
-/// app to show.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// (ADR 0048 §5.7): where they stand and why, and what they're offered.
+/// Never how far along they are, nor who vouched for them: there's no score,
+/// count or progress here for an app to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommunityMembership {
     pub status: MembershipStatus,
     /// What they may do as a member: now if they're one, and once their
@@ -2154,6 +2154,11 @@ pub struct CommunityMembership {
     /// Their node vouches for members whose nodes help it
     /// (`CommunityVouching`).
     pub vouching: bool,
+    /// The offers to be a Writer they can accept now, as `WriterOffers` gives
+    /// them. None if they're a Writer or above already, or until their own
+    /// membership is settled here, as accepting one waits for that.
+    #[serde(default)]
+    pub offers: Vec<WriterOffer>,
 }
 
 /// Whether the owner is a recognized member now, and if not, why not.
@@ -2502,6 +2507,7 @@ mod tests {
             r#"{"status":{"is":"suspended","until_ms":9},"role":"reader","vouching":true}"#;
         let membership: CommunityMembership = serde_json::from_str(membership).unwrap();
         assert_eq!(membership.status, MembershipStatus::Unknown);
+        assert!(membership.offers.is_empty());
         let leaving = format!(r#"{{"community":"{GARDENERS}","state":"forwarded"}}"#);
         let leaving: CommunityLeaving = serde_json::from_str(&leaving).unwrap();
         assert_eq!(leaving.state, LeavingState::Unknown);
