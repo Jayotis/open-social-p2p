@@ -72,7 +72,10 @@ fn quick() -> MeetingTimes {
     MeetingTimes {
         hour: Duration::from_secs(1),
         round: Duration::from_millis(100),
-        try_again_after: Duration::from_millis(300),
+        // DEMONSTRATION ONLY: how long before a fake is dialled again.
+        try_again_after: Duration::from_millis(
+            std::env::var("DEMO_TRY_AGAIN_MS").map_or(300, |ms| ms.parse().unwrap()),
+        ),
         check_in_every: Duration::from_secs(2),
         met_lately: Duration::from_secs(60),
         still_answering: Duration::from_secs(30),
@@ -776,11 +779,32 @@ async fn a_machine_passing_fakes_fills_only_its_share_and_others_still_get_met()
             .filter(|a| a.source == Some(t))
             .count()
     };
+    // Alice gives a fake up after three dials without an answer: it leaves her
+    // table and counts against whoever passed it on. She forgives one, so
+    // until the second the hostile machine can pass for known. How long that
+    // takes depends on how busy this computer is, so it's waited for. The
+    // other's reply with too many counts against it as well, so one is enough.
+    let mut heard_of = HashSet::new();
+    let mut given_up = |node: &Node, from: EndpointId| {
+        let known = node.acquaintances();
+        let theirs = known.iter().filter(|a| a.source == Some(from));
+        let held: HashSet<EndpointId> = theirs.map(|a| a.machine).collect();
+        heard_of.extend(held.iter().map(|fake| (from, *fake)));
+        let all = heard_of.iter().filter(|(source, _)| *source == from);
+        all.count() - held.len()
+    };
     let started = Instant::now();
     let mut most_from_too_many = 0;
-    while started.elapsed() < Duration::from_secs(8) {
+    let mut found_out = false;
+    while started.elapsed() < Duration::from_secs(8) || !found_out {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "never: Alice gave up the fakes"
+        );
         assert!(from_hostile(&alice).len() <= 32);
         most_from_too_many = most_from_too_many.max(from_too_many(&alice));
+        let (hostiles, too_manys) = (given_up(&alice, h), given_up(&alice, t));
+        found_out = hostiles >= 2 && too_manys >= 1;
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(hostile.asked("known") > 1, "it was checked in with");

@@ -1414,6 +1414,10 @@ pub(crate) enum SeenState {
 /// forgiven, as a machine can go for good between being passed on and being
 /// dialled.
 fn checked_out(c: &Counts) -> bool {
+    // DEMONSTRATION ONLY: a node broken on purpose.
+    if std::env::var_os("DEMO_BROKEN_FORGIVES_ALL").is_some() {
+        return true;
+    }
     c.bad <= c.good + 1.0
 }
 

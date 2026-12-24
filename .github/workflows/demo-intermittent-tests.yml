@@ -1,0 +1,52 @@
+# DEMONSTRATION ONLY, never merges: why three of osp-node's tests fail now and
+# then, each shown before its fix (demo/demo.sh).
+name: Demo of three intermittent tests
+
+on:
+  push:
+    branches: ['demo/intermittent-tests']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-intermittent-tests
+  cancel-in-progress: true
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [hostile_peers, endpoints, meeting]
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The test runners' cache, read and never saved here.
+          prefix-key: v1-rust
+          shared-key: rust-test
+          save-if: false
+      - if: matrix.test == 'endpoints'
+        run: |
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - if: matrix.test == 'endpoints'
+        name: iroh, with a pause that can be asked for
+        run: |
+          cargo fetch --locked
+          cp -r ~/.cargo/registry/src/index.crates.io-*/iroh-1.5.0 "$RUNNER_TEMP/iroh"
+          python3 -I demo/iroh.py "$RUNNER_TEMP/iroh"
+          mkdir -p .cargo
+          printf '[patch.crates-io]\niroh = { path = "%s" }\n' "$RUNNER_TEMP/iroh" >> .cargo/config.toml
+      # As the test runners build them, so with the same features.
+      - run: >-
+          cargo test --workspace --features osp-cli/community-fixtures
+          --test before_${{ matrix.test }} --test ${{ matrix.test }} --no-run
+      - run: demo/demo.sh ${{ matrix.test }}

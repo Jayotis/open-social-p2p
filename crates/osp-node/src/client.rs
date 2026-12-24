@@ -83,7 +83,13 @@ impl ClientProtocol {
     pub fn new(core: Arc<Core>) -> Self {
         Self {
             core,
-            unknown_requests: Arc::new(Semaphore::new(MAX_UNKNOWN_REQUESTS)),
+            // DEMONSTRATION ONLY: a node broken on purpose.
+            unknown_requests: Arc::new(Semaphore::new(
+                match std::env::var_os("DEMO_BROKEN_NO_LIMIT") {
+                    Some(_) => 1000,
+                    None => MAX_UNKNOWN_REQUESTS,
+                },
+            )),
         }
     }
 }

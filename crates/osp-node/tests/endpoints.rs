@@ -7,6 +7,7 @@
 //! for an endpoint. An allowed node is told, so the count is known to work.
 
 use std::{
+    collections::HashSet,
     io::Write,
     net::Ipv4Addr,
     path::Path,
@@ -31,7 +32,8 @@ use osp_proto::{
     },
 };
 
-/// Lines of iroh's log saying a node was told of an address.
+/// Lines of iroh's log saying a node was told of an address, or which it has
+/// been told.
 static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 #[derive(Clone)]
@@ -40,7 +42,7 @@ struct Capture;
 impl Write for Capture {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let line = String::from_utf8_lossy(buf);
-        if line.contains("AddressAdded") {
+        if addresses_in(&line).next().is_some() {
             TOLD.lock().unwrap().push(line.into_owned());
         }
         Ok(buf.len())
@@ -54,11 +56,29 @@ fn capture_logs() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
         tracing_subscriber::fmt()
-            .with_env_filter("iroh::socket::remote_map=trace")
+            .with_env_filter("iroh::socket::remote_map=trace,iroh::_events::qnt::init=debug")
             .with_ansi(false)
             .with_writer(|| Capture)
             .init();
     });
+}
+
+/// The addresses a line of iroh's log says a node was told. iroh logs each
+/// one as it comes, in a line of its own, but only once it listens for them,
+/// a moment after the handshake. One that came before that is in no such line.
+/// It's among those iroh then reads off the connection to try them, which it
+/// logs together. On a busy machine all of them can come that early.
+fn addresses_in(line: &str) -> impl Iterator<Item = &str> {
+    let between = |start: &str, end: char| {
+        let (_, rest) = line.split_once(start)?;
+        rest.split_once(end).map(|(found, _)| found)
+    };
+    let came = between("AddressAdded(", ')');
+    let read = between("remote_candidates={", '}');
+    let found = came.into_iter().chain(read);
+    found
+        .flat_map(|list| list.split(", "))
+        .filter(|a| !a.is_empty())
 }
 
 /// How many addresses of `endpoint` a node has been told. Each client's log
@@ -66,7 +86,9 @@ fn capture_logs() {
 fn told_of(endpoint: &EndpointId) -> usize {
     let remote = format!("remote={}", endpoint.fmt_short());
     let told = TOLD.lock().unwrap();
-    told.iter().filter(|line| line.contains(&remote)).count()
+    let lines = told.iter().filter(|line| line.contains(&remote));
+    let addresses: HashSet<&str> = lines.flat_map(|line| addresses_in(line)).collect();
+    addresses.len()
 }
 
 /// Long enough for addresses sent at once to have arrived, on loopback.
@@ -425,7 +447,11 @@ async fn nodes_that_allow_each_other_connect_directly() {
         .await
         .unwrap();
     assert_eq!(fetch_on(conn.clone(), hash).await as u64, size);
-    tokio::time::sleep(SETTLE).await;
+    // They come after the handshake, on a busy machine well after it.
+    let started = Instant::now();
+    while told_of(&addr.id) == 0 && started.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(told_of(&addr.id) > 0, "told of Bea's addresses");
 
     // Taken back, the connection closes. Ada knows Bea's address by now, so
