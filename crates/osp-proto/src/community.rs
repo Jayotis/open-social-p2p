@@ -746,6 +746,43 @@ pub enum CommunityResponse {
     },
 }
 
+/// Most nodes a community's code names, and most contacts a subscribe
+/// request carries (ADR 0047, amended 2026-12-22, part 3).
+pub const MAX_CODE_NODES: usize = 8;
+
+/// Reads a community's code: its ID, then the codes of up to
+/// [`MAX_CODE_NODES`] nodes to reach it through, each a node's media
+/// endpoint, apart by spaces. A node named twice counts once, and the ID
+/// said again names no node: so another code of the same community can
+/// follow it, for the nodes that one names. A code with one node, or none,
+/// reads as it did before 2026-12-22. Until communities can be found
+/// (stages 6 and 9), that's what a code is.
+pub fn parse_code(code: &str) -> Result<(CommunityId, Vec<crate::EndpointId>), String> {
+    let mut parts = code.split_whitespace();
+    let community: CommunityId = parts
+        .next()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(|| "that isn't a community's code".to_string())?;
+    let mut nodes: Vec<crate::EndpointId> = Vec::new();
+    for part in parts {
+        if part.parse().ok() == Some(community) {
+            continue;
+        }
+        let node = part
+            .parse()
+            .map_err(|_| "a node in that code isn't a node's code".to_string())?;
+        if !nodes.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    if nodes.len() > MAX_CODE_NODES {
+        return Err(format!(
+            "a community's code names {MAX_CODE_NODES} nodes at most"
+        ));
+    }
+    Ok((community, nodes))
+}
+
 #[cfg(test)]
 mod tests {
     use iroh_base::SecretKey;
@@ -1146,43 +1183,6 @@ mod tests {
             assert!(SignedObject::sign_raw(&alice, bytes).verify().is_err());
         }
     }
-}
-
-/// Most nodes a community's code names, and most contacts a subscribe
-/// request carries (ADR 0047, amended 2026-12-22, part 3).
-pub const MAX_CODE_NODES: usize = 8;
-
-/// Reads a community's code: its ID, then the codes of up to
-/// [`MAX_CODE_NODES`] nodes to reach it through, each a node's media
-/// endpoint, apart by spaces. A node named twice counts once, and the ID
-/// said again names no node: so another code of the same community can
-/// follow it, for the nodes that one names. A code with one node, or none,
-/// reads as it did before 2026-12-22. Until communities can be found
-/// (stages 6 and 9), that's what a code is.
-pub fn parse_code(code: &str) -> Result<(CommunityId, Vec<crate::EndpointId>), String> {
-    let mut parts = code.split_whitespace();
-    let community: CommunityId = parts
-        .next()
-        .and_then(|id| id.parse().ok())
-        .ok_or_else(|| "that isn't a community's code".to_string())?;
-    let mut nodes: Vec<crate::EndpointId> = Vec::new();
-    for part in parts {
-        if part.parse().ok() == Some(community) {
-            continue;
-        }
-        let node = part
-            .parse()
-            .map_err(|_| "a node in that code isn't a node's code".to_string())?;
-        if !nodes.contains(&node) {
-            nodes.push(node);
-        }
-    }
-    if nodes.len() > MAX_CODE_NODES {
-        return Err(format!(
-            "a community's code names {MAX_CODE_NODES} nodes at most"
-        ));
-    }
-    Ok((community, nodes))
 }
 
 #[cfg(test)]
