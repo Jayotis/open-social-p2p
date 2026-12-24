@@ -13,6 +13,9 @@
 //!   members who leave.
 //! - `marks`: what a run came to, from its files alone, and two runs side
 //!   by side: the same world on two builds of the node.
+//! - `askers`: what the amendment of 2026-12-23 adds to the small world's
+//!   marks: the three nodes with no peer that others come to list, the
+//!   notes they publish, and the askers taken as leads.
 //!
 //! **Everything judged is read from files.** A run writes, under its
 //! directory:
@@ -32,11 +35,14 @@
 //! - `nodes/<name>/days.jsonl`: at each day's end, its rounds, what its
 //!   log cost, and its counters since it started;
 //! - `run.jsonl` and `schedule.jsonl`: each day's and each round's wall
-//!   time.
+//!   time;
+//! - `posts.json`: every post and note, with when each node came to hold
+//!   its record.
 //!
 //! `report.md` and `summary.json` are made from these (`marks::report`),
 //! and can be made again.
 
+pub mod askers;
 pub mod marks;
 pub mod watch;
 pub mod world;
@@ -125,6 +131,15 @@ pub enum Did {
         at_ms: i64,
     },
     Posted {
+        node: String,
+        id: String,
+        text_bytes: usize,
+        at_ms: i64,
+    },
+    /// `node`'s owner, no member, published a note (the amendment of
+    /// 2026-12-23): every node's settings name her a poster. Apart from
+    /// `Posted`, which are the members' posts.
+    Noted {
         node: String,
         id: String,
         text_bytes: usize,
@@ -229,9 +244,31 @@ pub struct Meta {
     /// The node's build keeps anchors (ADR 0047, amended 2026-12-22, part
     /// 4): its database has their table.
     pub anchors_built: bool,
+    /// `SimSettings::take_askers` as the run set it at every node (ADR
+    /// 0047, amended 2026-12-23): none in a run of a build without the
+    /// rule, which had nothing to set.
+    #[serde(default)]
+    pub take_askers: Option<bool>,
+    /// The identities every node's settings named as posters
+    /// (`SimSettings::fixture_posters`), by their nodes' names.
+    #[serde(default)]
+    pub posters: Vec<String>,
     pub readings: u64,
     pub wall_secs: u64,
     /// The bytes of the nodes' homes, and of everything else the run wrote.
     pub homes_bytes: u64,
     pub logs_bytes: u64,
+}
+
+/// A post or a note, as `posts.json` lists it, with when each node came
+/// to hold its record: the end of the round it was first found held in.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PostHeld {
+    pub id: String,
+    pub node: String,
+    pub at_ms: i64,
+    /// A note of one of the three nodes with no peer, and no member's
+    /// post.
+    pub note: bool,
+    pub held_ms: std::collections::BTreeMap<String, i64>,
 }

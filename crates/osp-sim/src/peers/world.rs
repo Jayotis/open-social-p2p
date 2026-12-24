@@ -52,9 +52,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use osp_node::{SimSettings, community::Received, simnet::SimNet};
+use osp_node::{
+    SimSettings,
+    community::Received,
+    simnet::{Link, SimNet},
+};
 use osp_proto::{
-    Payload, SecretKey, SignedObject,
+    ObjectId, Payload, SecretKey, SignedObject,
     community::{CommunityBody, CommunityId, CommunityRecord, FixtureFounding},
     rpc::ClientRequest,
 };
@@ -62,7 +66,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{
-    Case, Counted, Did, Meta, NodeDay, NodeInfo, Objective, Role, Way, marks, watch::Watcher,
+    Case, Counted, Did, Meta, NodeDay, NodeInfo, Objective, PostHeld, Role, Way, askers, marks,
+    watch::Watcher,
 };
 use crate::hosting::{
     DAY_MS, HOUR_MS, NETWORK_WAIT, Peer, ROUND_MS, call, clock_to, cpu_secs, dir_bytes, memory,
@@ -93,6 +98,10 @@ const STAYING: [&str; 12] = [
 const RETURNING: [(&str, &str); 2] = [("Quinn", "Ida"), ("Rosa", "Igor")];
 /// The founding members who unsubscribe for good (case 5).
 const LEAVING: [&str; 3] = ["Mike", "Nina", "Omar"];
+/// The nodes with no peer that each publish a note (the amendment of
+/// 2026-12-23): no member's, so their identities are made before any node
+/// starts and every node's settings name them posters.
+pub const NOTE_WRITERS: [&str; 3] = ["Iris", "Igor", "Ida"];
 
 /// When each thing happens, in hours from day 0's start, and how large the
 /// community is. `Plan::default` is the world as the ADR sets it out; a
@@ -118,6 +127,11 @@ pub struct Plan {
     pub away_h: (i64, i64),
     /// Case 5: Mike, Nina and Omar unsubscribe.
     pub leave_h: [i64; 3],
+    /// Iris's, Igor's and Ida's nodes each publish one note (the
+    /// amendment of 2026-12-23). None: the world as it ran on 2026-12-23,
+    /// whose plans had no such hour.
+    #[serde(default)]
+    pub notes_h: Option<i64>,
 }
 
 impl Default for Plan {
@@ -132,6 +146,8 @@ impl Default for Plan {
             pair_contact_h: 4 * 24 + 12,
             away_h: (2 * 24 + 12, 5 * 24 + 12),
             leave_h: [3 * 24 + 3, 3 * 24 + 11, 3 * 24 + 19],
+            // Day 8, an hour in.
+            notes_h: Some(8 * 24 + 1),
         }
     }
 }
@@ -156,16 +172,23 @@ pub struct Settings {
     pub seed: u64,
     pub days: i64,
     pub plan: Plan,
+    /// `SimSettings::take_askers` at every node: a node short of leads
+    /// takes a node that asks it for names as a lead (ADR 0047, amended
+    /// 2026-12-23). Always set by the run, never left to the build's
+    /// default: off is the side without the rule.
+    pub take_askers: bool,
 }
 
 impl Settings {
-    /// The world as the ADR sets it out: 30 nodes for 10 days.
-    pub fn new(dir: PathBuf, seed: u64) -> Self {
+    /// The world as the ADR sets it out: 30 nodes for 10 days, with the
+    /// asker rule on or off.
+    pub fn new(dir: PathBuf, seed: u64, take_askers: bool) -> Self {
         Self {
             dir,
             seed,
             days: 10,
             plan: Plan::default(),
+            take_askers,
         }
     }
 }
@@ -187,6 +210,8 @@ enum Act {
     Leave(&'static str),
     /// Case 4: both subscribe again.
     Return,
+    /// The three notes.
+    Notes,
 }
 
 struct Member {
@@ -217,10 +242,23 @@ struct World {
     checking: Vec<usize>,
     readings: u64,
     posts: usize,
+    /// The words of the note writers' identities, by name.
+    posters: BTreeMap<&'static str, String>,
+    /// Every post and note, followed to every node.
+    followed: Vec<(ObjectId, PostHeld)>,
+    /// For each node, the posts whose records it doesn't hold yet.
+    lacking: Vec<Vec<usize>>,
 }
 
 impl World {
     fn new(s: &Settings) -> Result<Self> {
+        let mut posters = BTreeMap::new();
+        let mut keys = Vec::new();
+        for name in NOTE_WRITERS {
+            let said = osp_node::backup::new_identity_words().join(" ");
+            keys.push(osp_node::backup::identity_from_words(&said)?.public());
+            posters.insert(name, said);
+        }
         Ok(Self {
             dir: s.dir.clone(),
             members: Vec::new(),
@@ -234,6 +272,10 @@ impl World {
                 community_disk_floor: 0,
                 record_standing_events: true,
                 own_community_rounds: false,
+                // Set for every node of the run, whatever the build's
+                // default.
+                take_askers: s.take_askers,
+                fixture_posters: keys,
                 ..SimSettings::default()
             },
             plan: s.plan.clone(),
@@ -241,6 +283,9 @@ impl World {
             checking: Vec::new(),
             readings: 0,
             posts: 0,
+            posters,
+            followed: Vec::new(),
+            lacking: Vec::new(),
         })
     }
 
@@ -267,9 +312,16 @@ impl World {
     /// Starts `name`'s node.
     async fn start(&mut self, name: &str, role: Role) -> Result<usize> {
         let homes = self.dir.join("homes");
-        let peer = Peer::start(&homes, &self.net, name, QUOTA_MB, self.settings.clone())
-            .await
-            .with_context(|| format!("starting {name}"))?;
+        let settings = self.settings.clone();
+        let peer = match self.posters.get(name) {
+            // A note writer's node, for the identity made for it.
+            Some(words) => {
+                let link = self.net.link(Link::default());
+                Peer::start_as(&homes, &self.net, link, name, QUOTA_MB, words, settings).await
+            }
+            None => Peer::start(&homes, &self.net, name, QUOTA_MB, settings).await,
+        }
+        .with_context(|| format!("starting {name}"))?;
         let now = osp_proto::clock::now_ms();
         let nodes = self.dir.join("nodes").join(name.to_lowercase());
         let info = NodeInfo {
@@ -290,6 +342,8 @@ impl World {
             today: NodeDay::default(),
         });
         let m = self.members.len() - 1;
+        // Every post so far is one it doesn't hold.
+        self.lacking.push((0..self.followed.len()).collect());
         self.by_name.insert(name.into(), m);
         self.log(Did::Started {
             node: name.into(),
@@ -445,14 +499,104 @@ impl World {
             .node
             .post_community_note(&id, &text, Vec::new())
         {
-            Ok(obj) => self.log(Did::Posted {
-                node: name.into(),
-                id: obj.to_string(),
-                text_bytes,
-                at_ms: now,
-            }),
+            Ok(obj) => {
+                self.follow(obj, m, now, false);
+                self.log(Did::Posted {
+                    node: name.into(),
+                    id: obj.to_string(),
+                    text_bytes,
+                    at_ms: now,
+                })
+            }
             Err(e) => self.not_done("post", m, format!("{e:#}")),
         }
+    }
+
+    /// Iris's, Igor's and Ida's nodes each publish a note, as their
+    /// owners'. No draw is taken for them: the world is the same up to
+    /// here with the notes and without.
+    fn notes(&mut self) -> Result<()> {
+        let id = self.id()?;
+        let now = osp_proto::clock::now_ms();
+        for name in NOTE_WRITERS {
+            let Ok(m) = self.named(name) else {
+                warn!("{name}'s node hasn't started: no note");
+                self.log(Did::NotDone {
+                    what: "publish a note".into(),
+                    node: name.into(),
+                    why: "its node hasn't started".into(),
+                    at_ms: now,
+                })?;
+                continue;
+            };
+            let mut text = format!("{name}'s note at {now}: ");
+            while text.len() < TEXT_BYTES.0 {
+                text.push_str("lorem ipsum ");
+            }
+            match self.members[m]
+                .peer
+                .node
+                .post_community_note(&id, &text, Vec::new())
+            {
+                Ok(obj) => {
+                    self.follow(obj, m, now, true);
+                    self.log(Did::Noted {
+                        node: name.into(),
+                        id: obj.to_string(),
+                        text_bytes: text.len(),
+                        at_ms: now,
+                    })?;
+                }
+                Err(e) => self.not_done("publish a note", m, format!("{e:#}"))?,
+            }
+        }
+        Ok(())
+    }
+
+    /// A post to follow: every node started lacks its record, but its
+    /// author's.
+    fn follow(&mut self, id: ObjectId, author: usize, at_ms: i64, note: bool) {
+        let i = self.followed.len();
+        let name = self.name(author);
+        let mut held_ms = BTreeMap::new();
+        held_ms.insert(name.clone(), at_ms);
+        self.followed.push((
+            id,
+            PostHeld {
+                id: id.to_string(),
+                node: name,
+                at_ms,
+                note,
+                held_ms,
+            },
+        ));
+        for (m, lacks) in self.lacking.iter_mut().enumerate() {
+            if m != author {
+                lacks.push(i);
+            }
+        }
+    }
+
+    /// A round's end: which of the records it lacked each node now holds.
+    fn held(&mut self) -> Result<()> {
+        let now = osp_proto::clock::now_ms();
+        for (m, member) in self.members.iter().enumerate() {
+            if self.lacking[m].is_empty() {
+                continue;
+            }
+            let lacks = std::mem::take(&mut self.lacking[m]);
+            let mut still = Vec::with_capacity(lacks.len());
+            for i in lacks {
+                let (id, post) = &mut self.followed[i];
+                if member.peer.node.community_record(id)?.is_some() {
+                    post.held_ms.insert(member.info.name.clone(), now);
+                } else {
+                    still.push(i);
+                }
+            }
+            self.lacking[m] = still;
+        }
+        Ok(())
     }
 
     /// Case 1: Tom subscribes through Zed's node alone, and Tina through
@@ -843,6 +987,9 @@ fn schedule(plan: &Plan, days: i64) -> Vec<(i64, Act)> {
     for (name, hours) in LEAVING.into_iter().zip(plan.leave_h) {
         acts.push((at(hours), Act::Leave(name)));
     }
+    if let Some(hours) = plan.notes_h {
+        acts.push((at(hours), Act::Notes));
+    }
     // Posts evenly through each day, the first half a gap in.
     if plan.posts_a_day > 0 {
         let gap = ROUNDS_A_DAY / plan.posts_a_day;
@@ -960,6 +1107,7 @@ pub async fn run(s: &Settings) -> Result<String> {
                     Act::Pair => w.pair().await?,
                     Act::Leave(name) => w.leave(name).await?,
                     Act::Return => w.back(&mut rng).await?,
+                    Act::Notes => w.notes()?,
                 }
             }
             w.run_checks().await?;
@@ -969,6 +1117,7 @@ pub async fn run(s: &Settings) -> Result<String> {
             clock_to(at + ROUND_MS);
             w.round(at + ROUND_MS).await?;
             w.read(true)?;
+            w.held()?;
             if (r + 1) % ROUNDS_AN_HOUR == 0 {
                 w.take_events()?;
             }
@@ -1000,6 +1149,11 @@ pub async fn run(s: &Settings) -> Result<String> {
         .any(|m| m.watch.as_ref().is_some_and(Watcher::keeps_anchors));
     let cases = std::mem::take(&mut w.cases);
     let readings = w.readings;
+    let posts: Vec<PostHeld> = std::mem::take(&mut w.followed)
+        .into_iter()
+        .map(|(_, post)| post)
+        .collect();
+    write_json(&s.dir.join("posts.json"), &posts)?;
     let infos = w.stop_all().await?;
     drop(w);
     write_json(&s.dir.join("nodes.json"), &infos)?;
@@ -1013,14 +1167,20 @@ pub async fn run(s: &Settings) -> Result<String> {
         plan: s.plan.clone(),
         commit: std::env::var("OSP_COMMIT").ok(),
         anchors_built,
+        take_askers: Some(s.take_askers),
+        posters: NOTE_WRITERS.iter().map(|n| n.to_string()).collect(),
         readings,
         wall_secs: started.elapsed().as_secs(),
         homes_bytes,
         logs_bytes: dir_bytes(&s.dir).saturating_sub(homes_bytes),
     };
     write_json(&s.dir.join("meta.json"), &meta)?;
-    let (summary, report) = marks::report(&s.dir)?;
+    let (summary, mut report) = marks::report(&s.dir)?;
     write_json(&s.dir.join("summary.json"), &summary)?;
+    // What the amendment of 2026-12-23 adds, from the same files.
+    let (added, text) = askers::report(&s.dir, None)?;
+    write_json(&s.dir.join("askers.json"), &added)?;
+    report.push_str(&text);
     std::fs::write(s.dir.join("report.md"), &report)?;
     Ok(report)
 }

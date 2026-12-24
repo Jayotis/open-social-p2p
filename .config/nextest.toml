@@ -31,6 +31,8 @@ test(=vouching::tests::a_small_run_goes_through)
 | test(=a_small_part_4_changes_one_answer_for_one_receiver_and_only_it_finds_the_conflict)
 | test(=a_small_part_5_copies_the_world_and_runs_each_copy_with_questions_and_without)
 | test(=a_small_way_6_tells_each_asking_node_one_identity_a_day)
+| test(=a_short_small_world_runs_its_plan_and_reports_from_its_files)
+| test(=a_short_small_world_with_the_asker_rule_off_takes_no_asker)
 """
 
 # 40 to 100 s.

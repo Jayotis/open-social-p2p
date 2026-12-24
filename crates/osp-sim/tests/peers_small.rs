@@ -6,10 +6,17 @@
 //! on a build with ADR 0047's parts 4 and 5 and on one without, and what
 //! the two builds do is for the measured runs to show.
 //!
+//! The asker rule of the amendment of 2026-12-23 is on here, set at every
+//! node, and Iris's, Igor's and Ida's nodes each publish a note on the
+//! last day: the test checks that the run recorded the setting, published
+//! the notes, followed every post to every node, and that what it reads of
+//! askers from the nodes' lists is what the nodes counted themselves.
+//! `peers_small_off.rs` is the same world with the rule off.
+//!
 //! It moves the test clock, so it's a test file of its own.
 
 use osp_sim::peers::{
-    Case, Did, Meta, NodeInfo, Role, marks,
+    Case, Did, Meta, NodeInfo, PostHeld, Role, askers, marks,
     watch::{Log, PEERS},
     world,
 };
@@ -30,8 +37,10 @@ async fn a_short_small_world_runs_its_plan_and_reports_from_its_files() {
             pair_contact_h: 36,
             away_h: (20, 50),
             leave_h: [24, 26, 28],
+            // The last day, an hour in.
+            notes_h: Some(3 * 24 + 1),
         },
-        ..world::Settings::new(dir.path().to_path_buf(), 611)
+        ..world::Settings::new(dir.path().to_path_buf(), 611, true)
     };
     assert_eq!(s.plan.nodes(), 24);
     let report = world::run(&s).await.unwrap();
@@ -53,6 +62,15 @@ async fn a_short_small_world_runs_its_plan_and_reports_from_its_files() {
     assert_eq!(count(|d| matches!(d, Did::ContactGiven { .. })), 2);
     // 6 a day, and Alice's as she founds the community.
     assert_eq!(count(|d| matches!(d, Did::Posted { .. })), 25);
+    // The three notes, apart from the members' posts.
+    let noted: Vec<&str> = did
+        .iter()
+        .filter_map(|d| match d {
+            Did::Noted { node, .. } => Some(node.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(noted, world::NOTE_WRITERS, "{report}");
     // 11 founding members, 6 newcomers, 6 nodes that carry the community
     // alone, and the 2 who come back.
     assert_eq!(count(|d| matches!(d, Did::Subscribed { .. })), 25);
@@ -174,7 +192,63 @@ async fn a_short_small_world_runs_its_plan_and_reports_from_its_files() {
     // those that subscribed without it, and the anchors read only where
     // the build keeps them.
     let (summary, again) = marks::report(dir.path()).unwrap();
-    assert_eq!(again, report, "the report made again differs");
+    let (added, more) = askers::report(dir.path(), None).unwrap();
+    assert_eq!(again + &more, report, "the report made again differs");
+
+    // The asker rule was set on at every node, and the run says so.
+    assert_eq!(meta.take_askers, Some(true));
+    assert_eq!(meta.posters, world::NOTE_WRITERS);
+    assert_eq!(added.take_askers, Some(true));
+    assert!(
+        report.contains("**The asker rule: on at every node.**"),
+        "{report}"
+    );
+    // Every post and note was followed: each is held by its author's node
+    // from the moment it was written, and each note reached other nodes.
+    let posts: Vec<PostHeld> =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("posts.json")).unwrap())
+            .unwrap();
+    assert_eq!(posts.iter().filter(|p| !p.note).count(), 25);
+    assert_eq!(posts.iter().filter(|p| p.note).count(), 3);
+    for p in &posts {
+        assert_eq!(p.held_ms.get(&p.node), Some(&p.at_ms), "{p:?}");
+        assert!(p.held_ms.values().all(|&at| at >= p.at_ms), "{p:?}");
+    }
+    // The three nodes with no peer: each was read, others came to list
+    // each, and each published its note at the hour planned.
+    let names: Vec<&str> = added.isolated.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, world::NOTE_WRITERS);
+    for i in &added.isolated {
+        assert!(i.listed_h.is_some(), "{i:?}\n{report}");
+        assert!(i.note_h.is_some_and(|h| (73.0..73.1).contains(&h)), "{i:?}");
+        assert!(i.members > 0, "{i:?}");
+    }
+    // What's read of askers from the nodes' lists is what the nodes
+    // counted themselves: the mark is judged, whichever way.
+    assert_eq!(added.taken.len() as u64, added.counted, "{report}");
+    assert!(
+        !matches!(added.taken_with_enough, marks::Verdict::Inconclusive(_)),
+        "{report}"
+    );
+    assert!(
+        !matches!(added.strangers, marks::Verdict::Inconclusive(_)),
+        "{report}"
+    );
+    // Saved, and read back the same; and the cases beside the run's own
+    // end as they did.
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("askers.json")).unwrap())
+            .unwrap();
+    // (Both through the parser: a number written and read back can differ
+    // in its last digit from the one in memory.)
+    let again: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&added).unwrap()).unwrap();
+    assert_eq!(saved, again);
+    let (beside, _) = askers::report(dir.path(), Some(dir.path())).unwrap();
+    assert_eq!(beside.cases.len(), 14);
+    assert_eq!(beside.cases_same, marks::Verdict::Met);
+    let both = askers::compare(dir.path(), dir.path(), None).unwrap();
+    assert!(both.contains("aren't the rule off and on"), "{both}");
     assert_eq!(summary.cases.len(), 14);
     assert_eq!(summary.anchors.built, meta.anchors_built);
     if !summary.anchors.built {
