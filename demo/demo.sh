@@ -52,6 +52,9 @@ idle() { kill "${LOOPS[@]}"; wait "${LOOPS[@]}" 2> /dev/null; LOOPS=(); }
 # With one CPU the first line comes after the test's name, on the same line.
 said() { echo "   what they said:"; grep -ho "DEMO .*" "$LAST"/*.log | grep -v "DEMO   20" | sed -E "$1" | sort | uniq -c | sort -rn | head -"${2:-12}" | sed 's/^/   /'; }
 
+# The copies counted by what each said of itself in one line.
+in_all() { echo "   in all:"; grep -ho "DEMO IN ALL.*" "$LAST"/*.log | sed 's/^DEMO IN ALL: //' | sort | uniq -c | sort -rn | sed 's/^/   /'; }
+
 # whole LABEL PROGRAM [VARIABLE=VALUE...]: the whole file, and which failed.
 whole() {
   local label=$1 prog=$2; shift 2
@@ -88,29 +91,27 @@ hostile_peers)
   many "The sibling, 40 at once on 2 CPUs" $T $Y 200 40 0,1
   ;;
 meeting)
+  # The first two rounds ruled out a busy computer: 0 of 420 copies failed.
+  # This one is about which of the two machines that pass on fakes comes first.
   X=a_machine_passing_fakes_fills_only_its_share_and_others_still_get_met
-  P=DEMO_TRY_AGAIN_MS=4000
-  many "Unchanged, one at a time" before_$T $X 4 1 0-3
-  cat "$LAST"/1.log | grep "^DEMO" | sed 's/^/   /'
-  TIMEFORMAT='   one copy: %R s, of which %U + %S s of a CPU'
-  time (cd crates/osp-node && "$(bin before_$T)" --exact $X > /dev/null 2>&1)
-  many "Unchanged, 4 s between two dials of a fake" before_$T $X 6 3 0-3 $P
-  cat "$LAST"/1.log | grep "^DEMO" | sed 's/^/   /'
-  many "Fixed, 4 s between two dials of a fake" $T $X 6 3 0-3 $P
-  many "Unchanged, 40 at once on 3 CPUs" before_$T $X 80 40 0-2
-  said 's/^DEMO +[0-9.]+ s:/DEMO .. s:/'
-  # A computer busy with something else: 6 loops on the same 3 CPUs, and the
-  # test after them. How far after is tried from little to much.
-  busy 6 0-2
-  for n in 5 10 15; do
-    NICE=$n many "Unchanged, 30 at once on 3 busy CPUs, nice $n" before_$T $X 60 30 0-2
-    said 's/^DEMO +[0-9.]+ s:/DEMO .. s:/'
-    for f in $(grep -Lx 0 "$LAST"/*.exit | head -3); do echo "   one that failed:"; grep -o "DEMO .*" "${f%.exit}.log" | sed 's/^/     /'; done
-    NICE=$n many "Fixed, 30 at once on 3 busy CPUs, nice $n" $T $X 60 30 0-2
-  done
-  idle
+  R=DEMO_MAP_REVERSED=1
+  M=TMPDIR=/dev/shm
+  many "Unchanged, files on disk" before_$T $X 120 40 0-3
+  in_all
+  many "Unchanged, the other machine first in the directory's map" before_$T $X 40 40 0-3 $R
+  in_all
+  echo "   one of them:"; grep -h "^DEMO" "$LAST"/1.log | sed 's/^/     /'
+  many "Fixed, the other machine first in the directory's map" $T $X 40 40 0-3 $R
+  many "Unchanged, all four heard of at the same moment" before_$T $X 120 40 0-3 $M DEMO_CLOCK_STEP_MS=1000
+  in_all
+  many "Fixed, all four heard of at the same moment" $T $X 120 40 0-3 $M DEMO_CLOCK_STEP_MS=1000
+  many "Unchanged, files in memory, nothing forced" before_$T $X 240 40 0-3 $M
+  in_all
+  many "Fixed, files in memory, nothing forced" $T $X 240 40 0-3 $M
   many "Fixed, against a node that forgives every fake (must fail)" $T $X 3 3 0-3 DEMO_BROKEN_FORGIVES_ALL=1
+  many "Fixed, the same with the other machine first (must fail)" $T $X 3 3 0-3 DEMO_BROKEN_FORGIVES_ALL=1 $R
   whole "The whole file fixed" $T
+  whole "The whole file fixed, files in memory" $T $M
   ;;
 endpoints)
   X=nodes_that_allow_each_other_connect_directly

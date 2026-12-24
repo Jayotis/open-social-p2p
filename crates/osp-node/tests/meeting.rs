@@ -758,12 +758,16 @@ async fn a_machine_passing_fakes_fills_only_its_share_and_others_still_get_met()
     let bob = start_knowing(dir.path(), "Bob", &net, &[]).await;
     let (h, o, b) = (hostile.key.public(), old.key.public(), machine_of(&bob));
     let t = too_many.key.public();
-    let map = vec![
+    let mut map = vec![
         record_of(&net, h).await,
         record_of(&net, o).await,
         record_of(&net, b).await,
         record_of(&net, t).await,
     ];
+    // DEMONSTRATION ONLY: the machine with too many first, the hostile one last.
+    if std::env::var_os("DEMO_MAP_REVERSED").is_some() {
+        map.reverse();
+    }
     let (directory, _router) = fake(&net, Kind::Directory(map)).await;
     let alice = start_knowing(dir.path(), "Alice", &net, &[directory.key.public()]).await;
 
@@ -781,9 +785,12 @@ async fn a_machine_passing_fakes_fills_only_its_share_and_others_still_get_met()
     };
     // Alice gives a fake up after three dials without an answer: it leaves her
     // table and counts against whoever passed it on. She forgives one, so
-    // until the second the hostile machine can pass for known. How long that
-    // takes depends on how busy this computer is, so it's waited for. The
-    // other's reply with too many counts against it as well, so one is enough.
+    // until the second the hostile machine can pass for known. She dials the
+    // names she heard first, so that takes some 2 s if she meets the hostile
+    // machine before the other one, and some 12 s if after. Which comes first
+    // is chance: machines heard of in the same millisecond go by their IDs. So
+    // it's waited for. The other's reply with too many counts against it as
+    // well, so one is enough there.
     let mut heard_of = HashSet::new();
     let mut given_up = |node: &Node, from: EndpointId| {
         let known = node.acquaintances();

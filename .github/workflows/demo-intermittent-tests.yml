@@ -20,7 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [hostile_peers, endpoints, meeting]
+        # The other two, hostile_peers and endpoints, were shown in rounds 1 and 2.
+        test: [meeting]
     env:
       CARGO_TERM_COLOR: never
       CARGO_PROFILE_DEV_DEBUG: line-tables-only

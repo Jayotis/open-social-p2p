@@ -1534,7 +1534,14 @@ impl Acquaintances {
 
     /// A directory's map had this machine.
     pub fn on_map(&self, directory: EndpointId, record: &MachineRecord) {
-        if let Err(e) = self.with(|t| t.hear(record, Source::Machine(directory), now_ms())) {
+        let now = now_ms();
+        // DEMONSTRATION ONLY: a clock that moves on in steps this long, so all
+        // of a map's machines are heard of at the same moment.
+        let now = match std::env::var("DEMO_CLOCK_STEP_MS") {
+            Ok(step) => now - now % step.parse::<i64>().unwrap(),
+            Err(_) => now,
+        };
+        if let Err(e) = self.with(|t| t.hear(record, Source::Machine(directory), now)) {
             debug!("not keeping a record from a directory's map: {e:#}");
         }
     }

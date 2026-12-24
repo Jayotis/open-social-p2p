@@ -758,12 +758,16 @@ async fn a_machine_passing_fakes_fills_only_its_share_and_others_still_get_met()
     let bob = start_knowing(dir.path(), "Bob", &net, &[]).await;
     let (h, o, b) = (hostile.key.public(), old.key.public(), machine_of(&bob));
     let t = too_many.key.public();
-    let map = vec![
+    let mut map = vec![
         record_of(&net, h).await,
         record_of(&net, o).await,
         record_of(&net, b).await,
         record_of(&net, t).await,
     ];
+    // DEMONSTRATION ONLY: the machine with too many first, the hostile one last.
+    if std::env::var_os("DEMO_MAP_REVERSED").is_some() {
+        map.reverse();
+    }
     let (directory, _router) = fake(&net, Kind::Directory(map)).await;
     let alice = start_knowing(dir.path(), "Alice", &net, &[directory.key.public()]).await;
 
@@ -794,18 +798,50 @@ async fn a_machine_passing_fakes_fills_only_its_share_and_others_still_get_met()
         last = Some(now);
         now
     };
+    // And from her database: when she heard of the two machines from the map,
+    // and when of the first names each of them passed on.
+    let osp_db = dir.path().join("alice").join("osp.db");
+    let mut heard_at: [[Option<i64>; 2]; 2] = [[None; 2]; 2];
+    let mut note_order = || {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+        if heard_at.iter().flatten().all(Option::is_some) {
+            return heard_at;
+        }
+        let Ok(db) = rusqlite::Connection::open_with_flags(&osp_db, flags) else {
+            return heard_at;
+        };
+        for (by, column) in heard_at.iter_mut().zip(["machine", "source"]) {
+            for (at, id) in by.iter_mut().zip([h, t]) {
+                let sql = format!("SELECT MIN(heard_ms) FROM machines WHERE {column} = ?1");
+                let ms = db.query_row(&sql, [id.to_string()], |row| row.get(0));
+                *at = at.or(ms.unwrap_or(None));
+            }
+        }
+        heard_at
+    };
     let started = Instant::now();
     let mut most_from_too_many = 0;
     while started.elapsed() < Duration::from_secs(8) {
         assert!(from_hostile(&alice).len() <= 32);
         most_from_too_many = most_from_too_many.max(from_too_many(&alice));
         note(&alice, started);
+        note_order();
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let looked = note(&alice, started);
     println!(
         "DEMO the test looks: {:?}, fakes given up: {}",
         looked.0, looked.1
+    );
+    let [from_map, names] = note_order().map(|at| match at {
+        [Some(hostile), Some(other)] if hostile < other => "the hostile one first",
+        [Some(hostile), Some(other)] if hostile > other => "the other one first",
+        [Some(_), Some(_)] => "in the same millisecond",
+        _ => "not seen",
+    });
+    println!(
+        "DEMO IN ALL: the two heard of {from_map}, their names {names}: {:?} when the test looks",
+        looked.0
     );
     if looked.0 == Some(Stage::Known) {
         // It would fail now. What it would have seen, had it waited:
