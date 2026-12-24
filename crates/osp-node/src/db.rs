@@ -21,7 +21,7 @@ use crate::{events, meet, peers, trust};
 
 use opened::NOT_OPENED;
 
-mod activity;
+pub(crate) mod activity;
 mod blocks;
 pub(crate) mod carriers;
 pub(crate) mod community;
@@ -39,6 +39,7 @@ pub(crate) mod community_leads;
 pub(crate) mod community_peers;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
+pub(crate) mod community_told;
 pub(crate) mod community_vouching;
 pub(crate) mod community_walk;
 pub(crate) mod community_work;

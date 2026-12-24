@@ -52,7 +52,7 @@ async fn budget(node: &Node, req: ClientRequest) -> CommunityBudgetInfo {
 
 async fn shown(node: &Node, community: &CommunityId) -> CommunitySubscription {
     match node.handle(ClientRequest::CommunitySubscriptions).await {
-        ClientResponse::Subscriptions { subscriptions } => subscriptions
+        ClientResponse::Subscriptions { subscriptions, .. } => subscriptions
             .into_iter()
             .find(|s| s.community == *community)
             .expect("not subscribed"),

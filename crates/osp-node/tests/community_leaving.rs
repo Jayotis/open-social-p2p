@@ -20,7 +20,10 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey, SignedObject,
     community::{CommunityResponse, FixtureFounding, FixtureNote},
-    rpc::{ClientRequest, ClientResponse, CommunitySubscription},
+    rpc::{
+        ClientRequest, ClientResponse, CommunityLeaving, CommunityMembership,
+        CommunitySubscription, LeavingState, MembershipStatus,
+    },
     standing::MembershipWithdrawal,
 };
 
@@ -96,10 +99,19 @@ fn withdrawals(node: &Node, community: &CommunityId) -> Vec<PublicKey> {
 /// `community`'s subscription as the owner's request gives it.
 async fn owner_view(node: &Node, community: &CommunityId) -> CommunitySubscription {
     match node.handle(ClientRequest::CommunitySubscriptions).await {
-        ClientResponse::Subscriptions { subscriptions } => subscriptions
+        ClientResponse::Subscriptions { subscriptions, .. } => subscriptions
             .into_iter()
             .find(|s| s.community == *community)
             .expect("not subscribed"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The communities `node`'s owner left whose other members may not know
+/// yet, as the owner's request gives them.
+async fn leavings(node: &Node) -> Vec<CommunityLeaving> {
+    match node.handle(ClientRequest::CommunitySubscriptions).await {
+        ClientResponse::Subscriptions { leavings, .. } => leavings,
         other => panic!("{other:?}"),
     }
 }
@@ -154,6 +166,7 @@ async fn a_members_leaving_reaches_the_node_online_and_spreads_by_pull() {
         jimmy.membership_leaving().unwrap().is_empty(),
         "never a member"
     );
+    assert!(leavings(&jimmy).await.is_empty());
 
     // Pausing signs nothing.
     for req in [
@@ -171,11 +184,27 @@ async fn a_members_leaving_reaches_the_node_online_and_spreads_by_pull() {
     for peer in others {
         assert!(net.set_online(peer, false));
     }
+    // Kim's node hasn't read anyone's membership list, so what she is there
+    // isn't known yet (ADR 0048 §5.7): it doesn't say she's no member.
     let shown = owner_view(&kim, &gardeners).await;
     assert!(shown.recognized_member, "{shown:?}");
+    assert_eq!(
+        shown.membership,
+        Some(CommunityMembership {
+            status: MembershipStatus::Pending,
+            role: None,
+            vouching: true,
+        })
+    );
     // Asking signs nothing.
     assert!(kim.membership_leaving().unwrap().is_empty());
     unsubscribe(&kim, gardeners).await;
+    let told = leavings(&kim).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (told[0].community, told[0].state),
+        (gardeners, LeavingState::Delivering)
+    );
     let leaving = kim.membership_leaving().unwrap();
     assert_eq!(leaving.len(), 1);
     assert_eq!((leaving[0].held, leaving[0].peers), (0, 4));

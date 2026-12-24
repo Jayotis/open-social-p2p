@@ -292,6 +292,7 @@ impl Core {
         &self,
         name: String,
         members: Vec<iroh::PublicKey>,
+        founders: Vec<iroh::PublicKey>,
     ) -> Result<CommunityId> {
         use osp_proto::community::FixtureFounding;
         let founding = self.signer.sign(&Payload::Community(CommunityRecord {
@@ -302,7 +303,7 @@ impl Core {
                 name,
                 members,
                 rules: String::new(),
-                founders: Vec::new(),
+                founders,
                 writers: Vec::new(),
                 restricted: Vec::new(),
             }),
@@ -423,6 +424,11 @@ impl Core {
             && let Ok(Payload::Community(record)) = obj.stored_payload()
         {
             self.own_post_files(obj.id(), &record, from, deleted_by_author)?;
+            // Someone suggested as a Writer, for a moderator to look at (ADR
+            // 0048 §5.7).
+            if from.is_some() {
+                self.tell_nomination(obj.id(), &record.community_of(obj.id()), &record)?;
+            }
             // A record of an author's, come from a peer: she's back (part F).
             if from.is_some()
                 && let Some(back) = osp_proto::parse_rfc3339_ms(&record.published)
@@ -869,6 +875,9 @@ impl Core {
         self.vouch_if_due(now_ms())?;
         // The owner's withdrawals from communities it left, pushed.
         self.deliver_withdrawals().await?;
+        // And what the owner should hear of theirs, each thing once (ADR
+        // 0048 §5.7).
+        self.tell_owner(now_ms())?;
         // Shares by what each community wants now; then each community's
         // wanted files in turn.
         let mut budget = self.community_budget(now_ms())?;
@@ -3488,16 +3497,6 @@ impl Node {
         self.core.set_community_limit(community, mb).await
     }
 
-    /// Turns the owner's vouching in `community` on or off (ADR 0048
-    /// §5.2); it's on unless turned off.
-    pub fn set_community_vouching(&self, community: &CommunityId, on: bool) -> Result<()> {
-        ensure!(
-            self.core.db.set_vouching(community, on)?,
-            "not subscribed to that community"
-        );
-        Ok(())
-    }
-
     /// Every subscription, as `CommunitySubscriptions` shows it.
     pub fn community_subscriptions(&self) -> Result<Vec<CommunitySubscription>> {
         self.core.community_subscriptions()
@@ -3726,7 +3725,7 @@ impl Node {
     /// The owner's withdrawals still being delivered, or given up on: the
     /// owner is told "Your leaving hasn't reached other members yet", or
     /// that it couldn't be delivered and goes out on subscribing again
-    /// (ADR 0048). The app shows them from 5.7.
+    /// (ADR 0048; `Core::community_leavings`).
     pub fn membership_leaving(&self) -> Result<Vec<crate::Leaving>> {
         self.core.db.leaving()
     }

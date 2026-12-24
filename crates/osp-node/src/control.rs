@@ -91,7 +91,18 @@ impl Core {
             ClientRequest::CommunityFixture { name, members } => {
                 ensure!(local, "only the node's own `osp` makes a test community");
                 ClientResponse::Community {
-                    id: self.found_fixture(name, members)?,
+                    id: self.found_fixture(name, members, Vec::new())?,
+                }
+            }
+            #[cfg(feature = "community-fixtures")]
+            ClientRequest::CommunityFixtureFounded {
+                name,
+                members,
+                founders,
+            } => {
+                ensure!(local, "only the node's own `osp` makes a test community");
+                ClientResponse::Community {
+                    id: self.found_fixture(name, members, founders)?,
                 }
             }
             #[cfg(feature = "community-fixtures")]
@@ -164,6 +175,10 @@ impl Core {
             ClientRequest::SetCommunityBudget { mb } => {
                 ClientResponse::CommunityBudget(self.set_community_budget(mb).await?)
             }
+            ClientRequest::CommunityVouching { community, on } => {
+                self.set_community_vouching(&community, on)?;
+                ClientResponse::Ok
+            }
             ClientRequest::CommunityNominate { community, subject } => {
                 self.nominate(&community, subject)?;
                 ClientResponse::Ok
@@ -211,6 +226,7 @@ impl Core {
                     .into_iter()
                     .map(|sub| self.for_owner(sub))
                     .collect::<Result<_>>()?,
+                leavings: self.community_leavings()?,
             },
             ClientRequest::PhoneRelays => ClientResponse::PhoneRelays {
                 relays: self.phone_relays(),
@@ -551,9 +567,17 @@ impl Core {
             ClientRequest::Likes { post } => ClientResponse::Likes {
                 likes: self.who_likes(&post)?,
             },
-            ClientRequest::Activity { before, limit } => self.activity(before, limit)?,
-            ClientRequest::ActivityRead { keys, through } => {
-                self.db.mark_activity_read(&keys, through)?;
+            ClientRequest::Activity {
+                before,
+                limit,
+                communities,
+            } => self.activity(before, limit, communities)?,
+            ClientRequest::ActivityRead {
+                keys,
+                through,
+                communities,
+            } => {
+                self.db.mark_activity_read(&keys, through, communities)?;
                 ClientResponse::Ok
             }
             ClientRequest::SentReplies => ClientResponse::SentReplies {
@@ -710,6 +734,7 @@ impl Core {
             .lock()
             .expect("poisoned")
             .map(|at| at.elapsed().as_secs());
+        let unread = self.unread_activity()?;
         Ok(StatusInfo {
             name: self.own_name(),
             identity: self.signer.identity(),
@@ -734,7 +759,8 @@ impl Core {
             upload_measured_mbps,
             trust_requests: self.db.trust_request_count(now_ms())?,
             reply_requests: self.db.reply_request_count(now_ms())?,
-            activity_unread: self.unread_activity()?,
+            activity_unread: unread.others,
+            community_activity_unread: unread.communities,
             tor: self.tor.as_ref().map(|tor| tor.status()),
             endpoints: self.endpoints.as_ref().map(|own| Box::new(own.status())),
             machine: self.machine.is_some(),

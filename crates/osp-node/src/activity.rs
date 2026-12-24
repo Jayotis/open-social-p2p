@@ -5,7 +5,9 @@
 //! taken back, a reply deleted, a follower gone) is dropped then.
 //!
 //! The keys: `reply:<reply>`, `liked:<post>`, `reshared:<post>`,
-//! `followed:<node>`, `knows:<node>`, `published:<reply>`.
+//! `followed:<node>`, `knows:<node>`, `published:<reply>`; and those that
+//! begin with `community:`, about communities, for an app that asks for
+//! them (`community_told`).
 
 use anyhow::Result;
 use iroh::{EndpointId, PublicKey};
@@ -17,18 +19,48 @@ use osp_proto::{
     },
 };
 
-use crate::{db::Held, node::Core, trust::plain};
+use crate::{
+    db::{Held, activity::ABOUT_COMMUNITIES},
+    node::Core,
+    trust::plain,
+};
 
 /// How much of a post's text an entry carries, in characters.
 const POST_TEXT_CHARS: usize = 140;
 
+/// What an entry comes to when it's read.
+pub(crate) enum Shown {
+    Says(ActivityWhat),
+    /// Nothing now, though it may again soon: passed over, and kept.
+    Quiet,
+    /// Its subject is gone: dropped.
+    Gone,
+}
+
+impl From<Option<ActivityWhat>> for Shown {
+    fn from(what: Option<ActivityWhat>) -> Self {
+        what.map_or(Self::Gone, Self::Says)
+    }
+}
+
+/// How many entries the owner hasn't read.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unread {
+    /// About communities, for an app that shows them.
+    pub communities: u64,
+    /// All the rest.
+    pub others: u64,
+}
+
 impl Core {
     /// A page of the owner's Activity, the latest change first, and how many
-    /// entries are unread in all.
+    /// entries are unread in all: those about communities only if the app
+    /// asked for them.
     pub(crate) fn activity(
         &self,
         before: Option<u64>,
         limit: Option<u32>,
+        communities: bool,
     ) -> Result<ClientResponse> {
         let limit = limit
             .unwrap_or(MAX_ACTIVITY_PAGE)
@@ -46,9 +78,16 @@ impl Core {
                     break 'pages true;
                 }
                 cursor = Some(row.seq);
-                let Some(what) = self.activity_what(&row.key)? else {
-                    self.db.forget_activity(&row.key)?;
+                if row.about_a_community() && !communities {
                     continue;
+                }
+                let what = match self.activity_what(&row.key)? {
+                    Shown::Says(what) => what,
+                    Shown::Quiet => continue,
+                    Shown::Gone => {
+                        self.db.forget_activity(&row.key)?;
+                        continue;
+                    }
                 };
                 entries.push(ActivityEntry {
                     key: row.key,
@@ -62,34 +101,43 @@ impl Core {
                 break false;
             }
         };
+        let unread = self.unread_activity()?;
         Ok(ClientResponse::Activity {
             entries,
-            unread: self.unread_activity()?,
+            unread: match communities {
+                true => unread.others + unread.communities,
+                false => unread.others,
+            },
             more,
         })
     }
 
-    /// How many entries are unread, leaving out (and dropping) those whose
-    /// subject is gone.
-    pub(crate) fn unread_activity(&self) -> Result<u64> {
-        let mut unread = 0;
+    /// How many entries are unread, leaving out those with nothing to say
+    /// now, and dropping those whose subject is gone.
+    pub(crate) fn unread_activity(&self) -> Result<Unread> {
+        let mut unread = Unread::default();
         for row in self.db.unread_activity()? {
             match self.activity_what(&row.key)? {
-                Some(_) => unread += 1,
-                None => self.db.forget_activity(&row.key)?,
+                Shown::Says(_) if row.about_a_community() => unread.communities += 1,
+                Shown::Says(_) => unread.others += 1,
+                Shown::Quiet => {}
+                Shown::Gone => self.db.forget_activity(&row.key)?,
             }
         }
         Ok(unread)
     }
 
     /// What the entry `key` says now, if its subject is still there.
-    fn activity_what(&self, key: &str) -> Result<Option<ActivityWhat>> {
+    fn activity_what(&self, key: &str) -> Result<Shown> {
+        if let Some(key) = key.strip_prefix(ABOUT_COMMUNITIES) {
+            return self.community_entry(key);
+        }
         let Some((kind, subject)) = key.split_once(':') else {
-            return Ok(None);
+            return Ok(Shown::Gone);
         };
         let id = || subject.parse::<ObjectId>().ok();
         let node = || subject.parse::<EndpointId>().ok();
-        match kind {
+        let what = match kind {
             "reply" => id().map_or(Ok(None), |id| self.reply_entry(id)),
             "liked" => id().map_or(Ok(None), |id| self.liked_entry(id)),
             "reshared" => id().map_or(Ok(None), |id| self.reshared_entry(id)),
@@ -97,7 +145,8 @@ impl Core {
             "knows" => node().map_or(Ok(None), |n| self.knows_entry(n)),
             "published" => id().map_or(Ok(None), |id| self.published_entry(id)),
             _ => Ok(None),
-        }
+        };
+        Ok(what?.into())
     }
 
     fn reply_entry(&self, id: ObjectId) -> Result<Option<ActivityWhat>> {
@@ -260,7 +309,7 @@ impl Core {
 }
 
 /// The name in a signed profile, made plain; empty if it isn't one.
-fn name_in(profile: &SignedObject) -> String {
+pub(crate) fn name_in(profile: &SignedObject) -> String {
     match profile.verify() {
         Ok(Payload::Person(Person { name, .. })) => plain(&name),
         _ => String::new(),

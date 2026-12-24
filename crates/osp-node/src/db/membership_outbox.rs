@@ -36,11 +36,11 @@ use osp_proto::{
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::{
-    Db, community_standing,
+    Db, activity, community_standing,
     subscriptions::{Subscription, forget_peers},
 };
 
-pub(crate) use community_standing::Leave;
+pub(crate) use community_standing::{Leave, OwnerView};
 
 /// Peers copied into a delivery list, beyond the contact.
 pub(crate) const DELIVERY_PEERS: i64 = 16;
@@ -266,6 +266,8 @@ impl Db {
 
     /// Notes, after a refresh, whether the owner holds recognized
     /// membership of `community` at `now` (`community_standing::note_held`).
+    /// The first time they've earned it, they're told, in the same
+    /// transaction: once, whatever happens between (ADR 0048 §5.7).
     pub(crate) fn note_owner_held(
         &self,
         community: &CommunityId,
@@ -274,7 +276,9 @@ impl Db {
     ) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        community_standing::note_held(&tx, community, owner, now)?;
+        if community_standing::note_held(&tx, community, owner, now)? {
+            activity::note(&tx, &activity::earned_key(community), false, false, now)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -324,21 +328,24 @@ impl Db {
         })
     }
 
-    /// Whether the owner unsubscribing from `community` at `now` would sign
-    /// a public withdrawal (Doc 44, R2): the same reading `unsubscribe`
-    /// makes, in a transaction that's rolled back, so nothing changes.
-    pub(crate) fn leaving_would_be_public(
+    /// What the owner is told of their own place in `community` at `now`:
+    /// whether unsubscribing would sign a public withdrawal (Doc 44, R2), by
+    /// the same reading `unsubscribe` makes, and where their membership
+    /// stands (ADR 0048 §5.7). In a transaction that's rolled back, so
+    /// nothing changes. It reads the owner's own vouchers, links,
+    /// recognitions and answers there, each by its index.
+    pub(crate) fn owner_view(
         &self,
         community: &CommunityId,
         owner: &iroh::PublicKey,
         now: i64,
-    ) -> Result<bool> {
+    ) -> Result<OwnerView> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         community_standing::refresh(&tx, community, now)?;
-        let leave = community_standing::departure(&tx, community, owner, now)?;
+        let view = community_standing::owner_view(&tx, community, owner, now)?;
         tx.rollback()?;
-        Ok(matches!(leave, community_standing::Leave::Public { .. }))
+        Ok(view)
     }
 
     /// An undecided leaving of `community`, decided now that the
@@ -461,10 +468,10 @@ impl Db {
         Ok(done)
     }
 
-    /// Gives up delivering withdrawals queued 30 days ago, and returns
-    /// their communities, for the owner to be told. The delivery list goes;
-    /// the withdrawal stays among the owner's links, to go out again if they
-    /// subscribe again, and how many held it stays.
+    /// Gives up delivering withdrawals queued 30 days ago, tells the owner
+    /// (ADR 0048 §5.7), and returns their communities. The delivery list
+    /// goes; the withdrawal stays among the owner's links, to go out again
+    /// if they subscribe again, and how many held it stays.
     pub(crate) fn give_up_deliveries(&self, now: i64) -> Result<Vec<CommunityId>> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
@@ -475,11 +482,13 @@ impl Db {
             )?
             .query_map(params![now - GIVE_UP_MS], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let gone: Vec<CommunityId> = gone.iter().map(|c| c.parse()).collect::<Result<_, _>>()?;
         for c in &gone {
-            end_delivery(&tx, c, "gave_up")?;
+            end_delivery(&tx, &c.to_string(), "gave_up")?;
+            activity::note(&tx, &activity::undelivered_key(c), true, false, now)?;
         }
         tx.commit()?;
-        gone.into_iter().map(|c| c.parse()).collect()
+        Ok(gone)
     }
 
     /// Every withdrawal of the owner's in the outbox, as delivery stands:
@@ -708,6 +717,7 @@ mod tests {
     use iroh::SecretKey;
     use osp_proto::{
         community::CommunityBody,
+        rpc::MembershipStatus,
         standing::{MembershipReactivation, MembershipWithdrawal},
     };
 
@@ -956,6 +966,10 @@ mod tests {
             db.give_up_deliveries(day(36)).unwrap().is_empty(),
             "told once"
         );
+        let told = db.activity_rows(None, 10).unwrap();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].key, activity::undelivered_key(&c));
+        assert_eq!((told[0].last_ms, told[0].read), (day(35), false));
         let left = &db.leaving().unwrap()[0];
         assert_eq!(
             (left.held, left.peers, left.state),
@@ -1238,6 +1252,47 @@ mod tests {
             db.departure(&c, &jimmy.public(), day(70)).unwrap(),
             Leave::Private
         );
+    }
+
+    /// Kim's node tells her once that she's a member, when it first sees
+    /// her vouchers make her one (ADR 0048 §5.7): not at the next round, nor
+    /// when her membership comes back after it lapsed, though she has
+    /// cleared her Activity. Alice, a founding member, is told nothing.
+    #[test]
+    fn becoming_a_member_is_told_once_and_not_to_a_founding_member() {
+        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (found, c) = gardeners(&alice, &bob);
+        let note = |db: &Db, owner: &SecretKey, d: i64| {
+            db.refresh_standing(&c, day(d)).unwrap();
+            db.note_owner_held(&c, &owner.public(), day(d)).unwrap();
+            let rows = db.activity_rows(None, 10).unwrap();
+            rows.into_iter().map(|r| r.key).collect::<Vec<_>>()
+        };
+        let (_dir, alices) = open();
+        subscribed(&alices, &found, &c);
+        assert!(note(&alices, &alice, 2).is_empty());
+
+        let (_dir, kims) = open();
+        subscribed(&kims, &found, &c);
+        assert!(note(&kims, &kim, 2).is_empty(), "not a member yet");
+        kim_a_reader(&kims, c, &alice, &bob, &kim);
+        let earned = activity::earned_key(&c);
+        assert_eq!(note(&kims, &kim, 6), [earned.clone()]);
+        assert_eq!(note(&kims, &kim, 7), [earned.clone()]);
+        kims.forget_activity(&earned).unwrap();
+        // Lapsed on day 33, and a member again from day 36.
+        assert!(note(&kims, &kim, 34).is_empty());
+        let status = |t| kims.owner_view(&c, &kim.public(), t).unwrap().status;
+        assert!(matches!(status(day(34)), MembershipStatus::Lapsed { .. }));
+        for v in [
+            voucher(&alice, c, &kim, &[], 35),
+            voucher(&bob, c, &kim, &[], 36),
+        ] {
+            receive(&kims, &v).unwrap();
+        }
+        walk_all(&kims, &c);
+        assert_eq!(status(day(37)), MembershipStatus::Member);
+        assert!(note(&kims, &kim, 37).is_empty());
     }
 
     /// A reactivation is due only once the subscription is active, caught

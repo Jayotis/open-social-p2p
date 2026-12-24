@@ -18,7 +18,10 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, ObjectId, Payload, SecretKey, SignedObject,
     community::{CommunityDelete, FixtureFounding, FixtureNote},
-    rpc::{ClientRequest, ClientResponse, CommunitySubscription, ContactAnswer, SubscriptionState},
+    rpc::{
+        ClientRequest, ClientResponse, CommunitySubscription, ContactAnswer, MembershipStatus,
+        SubscriptionState,
+    },
 };
 
 fn home(root: &Path, name: &str) -> PathBuf {
@@ -135,7 +138,7 @@ async fn subscribe(
 }
 
 async fn subscriptions(node: &Node) -> Vec<CommunitySubscription> {
-    let ClientResponse::Subscriptions { subscriptions } =
+    let ClientResponse::Subscriptions { subscriptions, .. } =
         node.handle(ClientRequest::CommunitySubscriptions).await
     else {
         panic!("no subscriptions");
@@ -670,8 +673,8 @@ fn vouchers(node: &Node, community: &CommunityId) -> Vec<ObjectId> {
 /// as members. Kim's node served Alice's on two days: nothing is signed. On
 /// a third, Alice's node signs a voucher for Kim on her founding standing,
 /// walks it to valid and serves it; Bob's node pulls it, walks it, and
-/// serves it in turn to Jo's. With vouching turned off, nothing more is
-/// signed; turned on again, the voucher due is.
+/// serves it in turn to Jo's. Once Alice turns vouching off, nothing more is
+/// signed; once she turns it on again, the voucher due is.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_founding_members_node_vouches_after_three_days_of_work() {
     const DAY: i64 = osp_proto::standing::DAY_MS;
@@ -726,19 +729,27 @@ async fn a_founding_members_node_vouches_after_three_days_of_work() {
     pull(&jo).await;
     assert_eq!(vouchers(&jo, &gardeners), signed, "Bob's node serves it");
 
-    alices_node
-        .set_community_vouching(&gardeners, false)
-        .unwrap();
+    let set = |community, on| ClientRequest::CommunityVouching { community, on };
+    ok(&alices_node, set(gardeners, false)).await;
+    let membership = subscriptions(&alices_node).await[0].membership.unwrap();
+    assert!(!membership.vouching);
+    assert_eq!(membership.status, MembershipStatus::Member, "as before");
     for d in [2, 1, 0] {
         alices_node
             .fixture_work(&gardeners, &sam.public(), now - d * DAY)
             .unwrap();
     }
     assert_eq!(alices_node.community_vouch_now().unwrap(), 0);
-    alices_node
-        .set_community_vouching(&gardeners, true)
-        .unwrap();
+    ok(&alices_node, set(gardeners, true)).await;
+    let membership = subscriptions(&alices_node).await[0].membership.unwrap();
+    assert!(membership.vouching);
     assert_eq!(alices_node.community_vouch_now().unwrap(), 1);
+    let elsewhere = set(CommunityId::from_bytes([9; 32]), false);
+    let resp = alices_node.handle(elsewhere).await;
+    assert!(
+        matches!(&resp, ClientResponse::Error { message } if message.contains("not subscribed")),
+        "{resp:?}"
+    );
 }
 
 /// ADR 0048 §5.1 on real nodes. Alice founds Gardeners. Bob's node pulls

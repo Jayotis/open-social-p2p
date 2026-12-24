@@ -5,6 +5,10 @@
 //! the offer by pulling, he accepts, and every node shows him a Writer. As
 //! one, he sponsors a post of Kim's and withdraws it (ADR 0048 §5.5), which
 //! Kim, a Reader, can't. He resigns, and is a Reader again.
+//!
+//! Alice's Activity tells her that Jimmy was suggested, and Jimmy's tells
+//! him of her offer (ADR 0048 §5.7): once, only in an app that asks for
+//! what's about communities, and not of someone he blocked.
 
 use std::{
     path::{Path, PathBuf},
@@ -20,7 +24,10 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey, SignedObject,
     community::FixtureFounding,
-    rpc::{ClientRequest, ClientResponse, WriterOffer, WriterSuggestion},
+    rpc::{
+        ActivityEntry, ActivityWhat, BlockTarget, ClientRequest, ClientResponse, WriterOffer,
+        WriterSuggestion,
+    },
     standing::Level,
 };
 
@@ -104,6 +111,38 @@ async fn offers(node: &Node, community: CommunityId) -> Vec<WriterOffer> {
         ClientResponse::WriterOffers { offers } => offers,
         other => panic!("{other:?}"),
     }
+}
+
+/// `node`'s owner's Activity as an app that shows communities reads it, and
+/// how many entries are unread. It checks that an app from before is given
+/// none of them, and that the node's status counts them apart.
+async fn activity(node: &Node) -> (Vec<ActivityEntry>, u64) {
+    let page = |communities| ClientRequest::Activity {
+        before: None,
+        limit: None,
+        communities,
+    };
+    let ClientResponse::Activity {
+        entries, unread, ..
+    } = node.handle(page(false)).await
+    else {
+        panic!("no Activity");
+    };
+    assert_eq!((entries.len(), unread), (0, 0), "{entries:?}");
+    let ClientResponse::Activity {
+        entries, unread, ..
+    } = node.handle(page(true)).await
+    else {
+        panic!("no Activity");
+    };
+    let ClientResponse::Status(status) = node.handle(ClientRequest::Status).await else {
+        panic!("no status");
+    };
+    assert_eq!(
+        (status.activity_unread, status.community_activity_unread),
+        (0, unread)
+    );
+    (entries, unread)
 }
 
 async fn pull(nodes: &[&Node]) {
@@ -197,6 +236,7 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
     )
     .await;
 
+    assert_eq!(activity(&alice).await.1, 0);
     pull(&[&alice]).await;
     assert_eq!(
         suggestions(&alice, community).await,
@@ -204,8 +244,30 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
             subject: j,
             nominators: 1,
             served_here: false,
+            name: None,
+            offered_until_ms: None,
         }]
     );
+    // She's told, and Jimmy isn't: a nomination is for the moderators.
+    let (entries, unread) = activity(&alice).await;
+    assert_eq!((entries.len(), unread), (1, 1), "{entries:?}");
+    let suggested = |entry: &ActivityEntry| match &entry.what {
+        ActivityWhat::WriterSuggested {
+            community_name,
+            subject,
+            recognized,
+            ..
+        } => {
+            assert_eq!(community_name.as_deref(), Some("Gardeners"));
+            // Jimmy hasn't posted here, so Alice's node has no name of his.
+            assert_eq!((subject.actor, subject.name.as_str()), (j, ""));
+            *recognized
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(!suggested(&entries[0]));
+    pull(&[&jimmy]).await;
+    assert_eq!(activity(&jimmy).await.0.len(), 0);
 
     // Alice offers Jimmy Writer, once.
     ok(
@@ -225,6 +287,13 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
         "already offered",
     )
     .await;
+    // Done, as her Activity and the list say.
+    let (entries, unread) = activity(&alice).await;
+    assert_eq!((entries.len(), unread), (1, 0), "{entries:?}");
+    assert!(suggested(&entries[0]));
+    let listed = suggestions(&alice, community).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].offered_until_ms.is_some(), "{listed:?}");
     assert_eq!(
         jimmy.community_standing_now(&community, &j).unwrap().level,
         Level::Reader
@@ -235,6 +304,43 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
     let open = offers(&jimmy, community).await;
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(open[0].moderator, a);
+    assert_eq!(listed[0].offered_until_ms, Some(open[0].open_until_ms));
+    let offered = |entries: &[ActivityEntry]| match entries {
+        [
+            ActivityEntry {
+                what:
+                    ActivityWhat::WriterOffered {
+                        recognition,
+                        moderator,
+                        open_until_ms,
+                        accepted,
+                        ..
+                    },
+                ..
+            },
+        ] => {
+            assert_eq!(*recognition, open[0].recognition);
+            assert_eq!(moderator.actor, a);
+            assert_eq!(*open_until_ms, open[0].open_until_ms);
+            *accepted
+        }
+        other => panic!("{other:?}"),
+    };
+    let (entries, unread) = activity(&jimmy).await;
+    assert!(!offered(&entries));
+    assert_eq!(unread, 1);
+    // While he has Alice blocked, his Activity says nothing of her offer.
+    // The community's page still has it.
+    let target = BlockTarget::Account { actor: a };
+    let blocked = jimmy.handle(ClientRequest::Block { target }).await;
+    assert!(
+        matches!(blocked, ClientResponse::Blocked { .. }),
+        "{blocked:?}"
+    );
+    assert_eq!(activity(&jimmy).await.0.len(), 0);
+    assert_eq!(offers(&jimmy, community).await, open);
+    ok(&jimmy, ClientRequest::Unblock { target }).await;
+    assert!(!offered(&activity(&jimmy).await.0));
     refused(
         &kim,
         ClientRequest::CommunityAcceptWriter {
@@ -253,6 +359,9 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
     )
     .await;
     assert!(offers(&jimmy, community).await.is_empty());
+    let (entries, unread) = activity(&jimmy).await;
+    assert!(offered(&entries), "accepted");
+    assert_eq!(unread, 0);
     pull(&[&alice, &kim]).await;
     for node in [&alice, &kim, &jimmy] {
         assert_eq!(

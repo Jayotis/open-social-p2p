@@ -1,0 +1,241 @@
+//! What the owner is told of their communities in Activity (ADR 0048 §5.7;
+//! Doc 39, decisions 67 and 69): what needs them or changes what they may
+//! do, each once, in the inbox they already have. Kim is told when:
+//!
+//! - Bob, a moderator, recognizes her as a Writer: an offer she can accept.
+//! - She's become a member of Gardeners, by what her node did there.
+//! - Gardeners stopped arriving, and she hadn't paused it.
+//! - Her leaving of Gardeners couldn't be delivered.
+//!
+//! And Bob, that members suggested Lee as a Writer. Hosting, syncing,
+//! vouching, and a membership that renews by itself are silent: they show
+//! where she looks for them, never here.
+//!
+//! An app gets these only if it asks for them, since one from before can't
+//! read a page with one, and since nothing of communities shows while the
+//! Front Page is switched off. `db::community_told` notes them.
+
+use anyhow::Result;
+use iroh::PublicKey;
+use osp_proto::{
+    CommunityBody, ObjectId,
+    community::{CommunityId, CommunityRecord},
+    rpc::{
+        ActivityPerson, ActivityWhat, BlockTarget, CommunityLeaving, LeavingState, StoppedBy,
+        SubscriptionState,
+    },
+    writer::NominationFacts,
+};
+
+use crate::{
+    activity::{Shown, name_in},
+    db::{membership_outbox::Delivery, now_ms, subscriptions::Subscription},
+    node::Core,
+};
+
+impl Core {
+    /// Once a round, for each subscription: whether it stopped arriving,
+    /// and any Writer offer not told of yet. An offer waits until the
+    /// owner's own membership is settled here, as accepting it does.
+    ///
+    /// It reads the community's short list of peers and a few rows by their
+    /// keys: no more in a long history than in a short one (ADR 0052).
+    pub(crate) fn tell_owner(&self, now: i64) -> Result<()> {
+        let owner = self.signer.identity();
+        for sub in self.db.subscriptions()? {
+            let community = sub.community;
+            self.db
+                .note_stopped(&community, self.stopped_by(&sub)?.is_some(), now)?;
+            if sub.state == SubscriptionState::Active
+                && !self.db.catching_up(&community)?
+                && self.db.membership_settled(&community)?
+            {
+                self.db.note_writer_offers(&community, &owner, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A nomination just came from a peer: told to the owner if they're a
+    /// moderator. Not one that has run out, nor those that come as the
+    /// community catches up, which the suggestions list has.
+    pub(crate) fn tell_nomination(
+        &self,
+        id: ObjectId,
+        community: &CommunityId,
+        record: &CommunityRecord,
+    ) -> Result<()> {
+        let now = now_ms();
+        let CommunityBody::Nomination(nomination) = &record.body else {
+            return Ok(());
+        };
+        if !NominationFacts::of(id, record).is_some_and(|n| n.live_at(now))
+            || self.db.catching_up(community)?
+        {
+            return Ok(());
+        }
+        self.db
+            .note_writer_suggested(community, &self.signer.identity(), &nomination.subject, now)
+    }
+
+    /// What stopped `sub` from arriving, if something has and its owner
+    /// didn't: its node paused it for room, an essential record found none,
+    /// or it has no node to pull it from. The conditions its page shows
+    /// (Doc 44, R2) say the same.
+    fn stopped_by(&self, sub: &Subscription) -> Result<Option<StoppedBy>> {
+        let no_node = match sub.state {
+            SubscriptionState::Paused => {
+                // Room it waits for is the node's own pause: hers has none.
+                return Ok(sub.room_needed.map(|_| StoppedBy::NoRoom));
+            }
+            _ if sub.out_of_date => return Ok(Some(StoppedBy::NoRoom)),
+            SubscriptionState::Checking => self.nobody_to_ask(&sub.community)?.is_some(),
+            SubscriptionState::Active => self
+                .short_of_nodes(&sub.community)?
+                .is_some_and(|(_, seen)| seen.nodes == 0),
+        };
+        Ok(no_node.then_some(StoppedBy::NoNode))
+    }
+
+    /// What the entry with this key says now: `key` is what follows
+    /// `community:` (`db::activity`).
+    pub(crate) fn community_entry(&self, key: &str) -> Result<Shown> {
+        let mut parts = key.splitn(3, ':');
+        let (Some(kind), Some(Ok(community))) =
+            (parts.next(), parts.next().map(|c| c.parse::<CommunityId>()))
+        else {
+            return Ok(Shown::Gone);
+        };
+        let about = parts.next().unwrap_or_default();
+        let Some(sub) = self.db.subscription(&community)? else {
+            // Left: only that its leaving went nowhere is still hers to know.
+            return match kind {
+                "undelivered" => self.undelivered_entry(community),
+                _ => Ok(Shown::Gone),
+            };
+        };
+        let now = now_ms();
+        let owner = self.signer.identity();
+        let community_name = self.community_name(&community)?;
+        Ok(match kind {
+            "member" => Shown::Says(ActivityWhat::MembershipEarned {
+                community,
+                community_name,
+            }),
+            "stopped" => match self.stopped_by(&sub)? {
+                Some(why) => Shown::Says(ActivityWhat::SubscriptionStopped {
+                    community,
+                    community_name,
+                    why,
+                }),
+                None => Shown::Quiet,
+            },
+            "offer" => {
+                let Ok(recognition) = about.parse::<ObjectId>() else {
+                    return Ok(Shown::Gone);
+                };
+                let told = self
+                    .db
+                    .writer_offer_told(&community, &owner, &recognition, now)?;
+                match told {
+                    Some((offer, _)) if self.blocked(offer.moderator)? => Shown::Quiet,
+                    Some((offer, accepted)) => Shown::Says(ActivityWhat::WriterOffered {
+                        community,
+                        community_name,
+                        recognition,
+                        moderator: self.community_person(offer.moderator)?,
+                        open_until_ms: offer.open_until_ms,
+                        accepted,
+                    }),
+                    None => Shown::Gone,
+                }
+            }
+            "suggested" => {
+                let Ok(subject) = about.parse::<PublicKey>() else {
+                    return Ok(Shown::Gone);
+                };
+                match self
+                    .db
+                    .writer_suggested_told(&community, &owner, &subject, now)?
+                {
+                    Some(_) if self.blocked(subject)? => Shown::Quiet,
+                    Some(recognized) => Shown::Says(ActivityWhat::WriterSuggested {
+                        community,
+                        community_name,
+                        subject: self.community_person(subject)?,
+                        recognized,
+                    }),
+                    None => Shown::Gone,
+                }
+            }
+            // Subscribed again: it goes out again with that, or is settled.
+            _ => Shown::Gone,
+        })
+    }
+
+    /// Whether the owner blocked `actor`: their Activity then says nothing
+    /// of them, and the community's page still has what they did there.
+    fn blocked(&self, actor: PublicKey) -> Result<bool> {
+        self.db.is_blocked(&BlockTarget::Account { actor })
+    }
+
+    fn undelivered_entry(&self, community: CommunityId) -> Result<Shown> {
+        let gave_up = self
+            .db
+            .leaving()?
+            .iter()
+            .any(|l| l.community == community && l.state == Delivery::GaveUp);
+        Ok(if gave_up {
+            Shown::Says(ActivityWhat::LeavingUndelivered {
+                community,
+                community_name: self.community_name(&community)?,
+            })
+        } else {
+            Shown::Gone
+        })
+    }
+
+    /// The communities the owner left that aren't done with: other members
+    /// may still take them for a member. Not one they've subscribed to
+    /// again, whose page says where they stand, nor one whose leaving
+    /// reached the community.
+    pub(crate) fn community_leavings(&self) -> Result<Vec<CommunityLeaving>> {
+        let mut leavings = Vec::new();
+        for left in self.db.leaving()? {
+            let state = match left.state {
+                Delivery::Delivered => continue,
+                Delivery::Delivering => LeavingState::Delivering,
+                Delivery::GaveUp => LeavingState::GaveUp,
+                Delivery::Unsettled => LeavingState::Unsettled,
+            };
+            if self.db.subscription(&left.community)?.is_none() {
+                leavings.push(CommunityLeaving {
+                    community: left.community,
+                    name: self.community_name(&left.community)?,
+                    state,
+                });
+            }
+        }
+        Ok(leavings)
+    }
+
+    /// The name `actor` gives themselves, from the newest profile this node
+    /// holds of them: one passed on in a community they posted in, or that
+    /// of someone the owner follows or found. None for anyone else: a
+    /// profile goes round a community only for those who post there (the
+    /// maintainer, 2026-12-10; ADR 0047 item 5). Not checked.
+    pub(crate) fn community_person_name(&self, actor: &PublicKey) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .newest_author_profile(actor)?
+            .map(|(profile, _)| name_in(&profile))
+            .filter(|name| !name.is_empty()))
+    }
+
+    fn community_person(&self, actor: PublicKey) -> Result<ActivityPerson> {
+        Ok(ActivityPerson {
+            actor,
+            name: self.community_person_name(&actor)?.unwrap_or_default(),
+        })
+    }
+}

@@ -24,6 +24,9 @@
 //! - **Each is told within the 3 hours,** and those with a node only after
 //!   the 2 hours: a newcomer in an ordinary first hour is told nothing.
 //! - **Once told it stays told,** round after round, while nothing changes.
+//! - **Her Activity has the four that don't arrive at all,** each once (ADR
+//!   0048 §5.7), for an app that asks. One she still receives, from 1 node,
+//!   is on its page alone.
 //! - **Her node starts again an hour in,** as after an update. The 2 hours
 //!   go on from when they began.
 //! - **Alice, who founded them,** is told nothing of a community nobody
@@ -38,7 +41,9 @@ use osp_node::{Node, simnet::SimNet};
 use osp_proto::{
     CommunityId, SecretKey,
     clock::now_ms,
-    rpc::{ClientRequest, ShortOfNodes, SubscriptionState},
+    rpc::{
+        ActivityWhat, ClientRequest, ClientResponse, ShortOfNodes, StoppedBy, SubscriptionState,
+    },
 };
 
 #[path = "support/stand_in.rs"]
@@ -65,6 +70,41 @@ fn told(node: &Node, community: &CommunityId) -> Option<(String, ShortOfNodes)> 
         .cloned();
     assert_eq!(words.is_some(), sub.short_of_nodes.is_some(), "{sub:?}");
     Some((words?, sub.short_of_nodes?))
+}
+
+/// The communities `node`'s owner is told in Activity stopped arriving
+/// because it has no node to pull them from, by name: an unread entry for
+/// each, and nothing else there.
+async fn stopped(node: &Node) -> Vec<String> {
+    let page = |communities| ClientRequest::Activity {
+        before: None,
+        limit: None,
+        communities,
+    };
+    let ClientResponse::Activity { entries, .. } = node.handle(page(false)).await else {
+        panic!("no Activity");
+    };
+    assert!(entries.is_empty(), "for an app from before: {entries:?}");
+    let ClientResponse::Activity {
+        entries, unread, ..
+    } = node.handle(page(true)).await
+    else {
+        panic!("no Activity");
+    };
+    assert_eq!(unread as usize, entries.len());
+    let mut names: Vec<String> = entries
+        .into_iter()
+        .map(|e| match e.what {
+            ActivityWhat::SubscriptionStopped {
+                community_name: Some(name),
+                why: StoppedBy::NoNode,
+                ..
+            } => name,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// One community, and what its owner is to be told of it.
@@ -283,6 +323,11 @@ async fn an_owner_with_no_way_in_is_told_within_3_hours() {
         let seen = told(&kim, &case.community).unwrap().1;
         assert_eq!(seen.tried, case.tried, "{}: {seen:?}", case.name);
     }
+    assert_eq!(
+        stopped(&kim).await,
+        ["Ferns", "Lichens", "Mosses", "Orchids"]
+    );
+    assert!(stopped(&alice).await.is_empty());
     // Birds' two nodes from before were tried first.
     let tried = kim.community_anchors(&birds).unwrap();
     let mut tried: Vec<_> = tried.into_iter().map(|(node, _)| node).collect();
