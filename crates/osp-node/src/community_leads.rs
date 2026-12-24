@@ -63,6 +63,45 @@ impl Core {
         Ok(())
     }
 
+    /// `asker` asked this node for referrals in `community`: if the node
+    /// is short of leads, the asker becomes one (ADR 0047, amended
+    /// 2026-12-23; `Db::add_asker`). A node learns of others
+    /// from its peers, and one that has none learns of nobody, though
+    /// others may pull from it every hour: they pull from viewing
+    /// endpoints. A request for referrals is what they send under their
+    /// community media endpoint.
+    ///
+    /// The round then tries the lead as any other, from a viewing
+    /// endpoint. Nothing is sent here, the asker's answer is what it was,
+    /// and this credits nothing.
+    pub(crate) fn take_asker(
+        &self,
+        community: &CommunityId,
+        asker: &EndpointId,
+        now: i64,
+    ) -> Result<()> {
+        use crate::db::community_peers::Referral;
+        let Some(taken) = self.db.add_asker(community, asker, now)? else {
+            return Ok(());
+        };
+        self.community_diag.asker(taken);
+        match taken {
+            Referral::Taken => info!(
+                "community {} is short of leads: trying a node that asked it for referrals",
+                community.fmt_short()
+            ),
+            // On the list already: the usual case, and nothing to say.
+            Referral::Known | Referral::Back => {}
+            other => debug!(
+                ?other,
+                "community {} is short of leads, and didn't take a node that asked it for \
+                 referrals",
+                community.fmt_short()
+            ),
+        }
+        Ok(())
+    }
+
     /// The owner takes `endpoint` off `community`'s contacts (part 4). A
     /// node the community is pulled from stays on that list.
     pub(crate) fn remove_community_contact(

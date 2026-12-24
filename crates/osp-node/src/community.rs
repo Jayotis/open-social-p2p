@@ -488,8 +488,10 @@ impl Core {
     }
 
     /// One answer on `osp/community/0`. Asking is never a relationship:
-    /// only an introduction notes `asker`, and only as a potential peer
-    /// (ADR 0047 §4.2).
+    /// an introduction notes `asker`, and only as a potential peer (ADR
+    /// 0047 §4.2). So does a request for referrals, at a node short of
+    /// leads (`take_asker`). Both come from the asker's community media
+    /// endpoint. Nothing asked from a viewing endpoint notes anyone.
     fn answer_community(
         &self,
         req: &CommunityRequest,
@@ -552,9 +554,19 @@ impl Core {
         asker: &EndpointId,
     ) -> Result<CommunityResponse> {
         match req {
-            CommunityRequest::Peers { community } => Ok(CommunityResponse::Peers {
-                peers: self.db.referrals_for(community, asker, now_ms())?,
-            }),
+            CommunityRequest::Peers { community } => {
+                let now = now_ms();
+                let peers = self.db.referrals_for(community, asker, now)?;
+                // A node short of leads takes the asker as one (amended
+                // 2026-12-23). The answer is the one it had:
+                // a lead is named nobody.
+                if self.sim.take_askers
+                    && let Err(e) = self.take_asker(community, asker, now)
+                {
+                    debug!("taking an asker as a lead: {e:#}");
+                }
+                Ok(CommunityResponse::Peers { peers })
+            }
             CommunityRequest::Have { community, blobs } => {
                 ensure!(
                     blobs.len() <= MAX_HAVE_BLOBS,
