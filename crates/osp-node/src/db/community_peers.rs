@@ -49,7 +49,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use super::{
     Db,
     community_leads::{carries_again, is_contact, keep_contact, seen_not_carrying, short_now},
-    day_of,
+    community_places, day_of,
 };
 use crate::db::carriers::DAY_MS;
 
@@ -291,7 +291,14 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
-        let taken = take_potential(&tx, &c, &p, INTRODUCTIONS, MAX_INTRODUCED_A_DAY, now)?;
+        let mut taken = take_potential(&tx, &c, &p, INTRODUCTIONS, MAX_INTRODUCED_A_DAY, now)?;
+        // With kept places a full list tries few leads a day, so the places
+        // for leads stay full of referrals: within the day's 8, an
+        // introduction takes the place of the newest referral still
+        // waiting, as the owner's contact does (correction C).
+        if taken == Referral::Full && self.kept_places() && drop_waiting_referral(&tx, &c)? {
+            taken = take_potential(&tx, &c, &p, INTRODUCTIONS, MAX_INTRODUCED_A_DAY, now)?;
+        }
         match taken {
             Referral::Taken => {
                 tx.execute(
@@ -351,6 +358,14 @@ impl Db {
     pub(crate) fn potential_first(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
         self.peers_where(
             "kind = 'potential' AND tries = 0 AND source IN ('introduction', 'contact')",
+            params![community.to_string()],
+        )
+    }
+
+    /// `community`'s potential peers that its owner added as contacts.
+    pub(crate) fn potential_contacts(&self, community: &CommunityId) -> Result<Vec<EndpointId>> {
+        self.peers_where(
+            "kind = 'potential' AND source = 'contact'",
             params![community.to_string()],
         )
     }
@@ -510,8 +525,9 @@ impl Db {
         };
         match sign {
             Sign::First | Sign::Counted => {
+                // And it holds no kept place (correction A).
                 tx.execute(
-                    "UPDATE community_peers SET recheck_ms = ?3, rechecks = ?4
+                    "UPDATE community_peers SET recheck_ms = ?3, rechecks = ?4, place = NULL
                      WHERE community = ?1 AND peer = ?2",
                     params![c, p, now + RECHECK_AFTER_MS[counted as usize], counted],
                 )?;
@@ -711,8 +727,10 @@ impl Db {
     /// `peer` served a record of `community` that passed the checking path:
     /// it's reachable, as of `now`, and carries the community, whatever it
     /// answered before. A full table lets go of a peer that isn't carrying
-    /// the community, or if there's none of the one whose checked answer is
-    /// oldest. Nothing if it isn't a peer: only the owner's contact, a
+    /// the community, or if there's none of one that holds an open place
+    /// (`community_places::leaver`); with `SimSettings::kept_places` off,
+    /// of the one whose checked answer is oldest. Nothing if it isn't a
+    /// peer: only the owner's contact, a
     /// referral or an introduction makes one. True if it wasn't carrying the
     /// community until now.
     pub(crate) fn note_served(
@@ -724,15 +742,15 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let (c, p) = (community.to_string(), peer.to_string());
-        let was: Option<(String, bool)> = tx
+        let was: Option<(String, bool, String)> = tx
             .query_row(
-                "SELECT kind, recheck_ms IS NOT NULL FROM community_peers
+                "SELECT kind, recheck_ms IS NOT NULL, source FROM community_peers
                  WHERE community = ?1 AND peer = ?2",
                 params![c, p],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((kind, back)) = was else {
+        let Some((kind, back, source)) = was else {
             return Ok(false);
         };
         // `joined_ms`: it comes to serve now, as a lead that served or a
@@ -746,6 +764,10 @@ impl Db {
              WHERE community = ?1 AND peer = ?2",
             params![c, p, now],
         )?;
+        if kind == "potential" || back {
+            // It has an open place from now (`community_places`).
+            community_places::placed(&tx, &c, &p, now)?;
+        }
         if kind == "potential" {
             // It serves the founding record: an earlier answer that it
             // doesn't carry the community is over (part 4).
@@ -757,7 +779,11 @@ impl Db {
                 |r| r.get(0),
             )?;
             if here > MAX_REACHABLE {
-                drop_oldest_reachable(&tx, Some(&c))?;
+                if self.kept_places() {
+                    community_places::make_room(&tx, &c, &p, source == "contact", now)?;
+                } else {
+                    drop_oldest_reachable(&tx, Some(&c))?;
+                }
             }
             let all: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM community_peers WHERE kind = 'reachable'",
@@ -942,8 +968,9 @@ impl Db {
 
     /// The answer to `peers { community }` from `asker`: up to 8 of this
     /// node's reachable peers that carry the community, the same 8 all day
-    /// to anyone while those stay the same, less the asker if it's among
-    /// them. Nothing unless the subscription is active and
+    /// to anyone while those and their places stay the same, less the asker
+    /// if it's among them. Up to 4 of them hold open places
+    /// (`community_places::named`). Nothing unless the subscription is active and
     /// the asker is a reachable peer: a node has to have served this one
     /// checked records before it's told of anyone.
     pub(crate) fn referrals_for(
@@ -980,10 +1007,18 @@ impl Db {
             })
             .collect();
         ranked.sort_unstable_by_key(|(rank, _)| *rank);
-        Ok(ranked
+        // Up to 4 of the 8 from open places, so new names travel and not
+        // only well-known ones. A list with no kept place names the first 8.
+        let kept = self.peers_where(
+            "kind = 'reachable' AND place = 'kept'",
+            params![community.to_string()],
+        )?;
+        let ranked: Vec<(EndpointId, bool)> = ranked
             .into_iter()
-            .take(MAX_REFERRALS)
-            .map(|(_, peer)| peer)
+            .map(|(_, peer)| (peer, kept.contains(&peer)))
+            .collect();
+        Ok(community_places::named(&ranked, MAX_REFERRALS)
+            .into_iter()
             .filter(|peer| peer != asker)
             .collect())
     }
@@ -1146,14 +1181,32 @@ pub(super) fn drop_newest_referral(tx: &Transaction, community: Option<&str>) ->
     Ok(())
 }
 
+/// Makes room for an introduction: the newest referral still waiting
+/// goes, in `community` if its places for leads are full and anywhere on
+/// the node if the node's are. False if there's none, so an introduction
+/// never takes the place of another, or of the owner's contact.
+fn drop_waiting_referral(tx: &Transaction, community: &str) -> Result<bool> {
+    let here = (potential_here(tx, community)? >= MAX_POTENTIAL).then_some(community);
+    Ok(tx.execute(
+        "DELETE FROM community_peers WHERE rowid = (
+             SELECT rowid FROM community_peers
+             WHERE kind = 'potential' AND source = 'referral'
+               AND (?1 IS NULL OR community = ?1)
+             ORDER BY added_ms DESC, rowid DESC LIMIT 1)",
+        params![here],
+    )? > 0)
+}
+
 /// Makes room on a full list of reachable peers: one that isn't carrying its
-/// community goes first, then the one whose checked answer is oldest.
+/// community goes first, then one in an open place before one in a kept
+/// place (`community_places`), and of those the one whose checked answer is
+/// oldest.
 fn drop_oldest_reachable(tx: &Transaction, community: Option<&str>) -> Result<()> {
     tx.execute(
         "DELETE FROM community_peers WHERE rowid = (
              SELECT rowid FROM community_peers
              WHERE kind = 'reachable' AND (?1 IS NULL OR community = ?1)
-             ORDER BY recheck_ms IS NULL, served_ms, rowid LIMIT 1)",
+             ORDER BY recheck_ms IS NULL, place IS NOT NULL, served_ms, rowid LIMIT 1)",
         params![community],
     )?;
     Ok(())

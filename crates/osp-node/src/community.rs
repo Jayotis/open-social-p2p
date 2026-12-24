@@ -782,6 +782,9 @@ impl Core {
             // it worked with as a lead, for this round to try (amended
             // 2026-12-22, part 4).
             self.leads_round(community)?;
+            // On a full list, who moves to a kept place and which kept
+            // places change hands (amended 2026-12-21, part 1).
+            self.places_round(community)?;
             let began = record.is_some().then(Instant::now);
             let answered = self.pull_places(community, &mut pulled).await;
             if let (Some(r), Some(began)) = (record.as_deref_mut(), began) {
@@ -919,6 +922,17 @@ impl Core {
             .collect();
         let mut potential = self.db.potential_due(community, now)?;
         potential.retain(|p| !self.waiting_for(p, BusyPath::Try));
+        // While no open place is free the node tries nobody new, and that
+        // place of its round goes to a peer it has (amended 2026-12-21,
+        // part 1). But a contact its owner added, which is always tried.
+        if !potential.is_empty() && !self.db.open_place_free(community, now)? {
+            let contacts = self.db.potential_contacts(community)?;
+            let due = potential.len();
+            potential.retain(|p| contacts.contains(p));
+            if potential.len() < due {
+                self.community_diag.leads_held();
+            }
+        }
         // Those that introduced themselves or the owner added, not tried
         // yet, go first, oldest first; the rest at random (ADR 0047 §4.2,
         // amended 2026-12-16).
@@ -965,6 +979,7 @@ impl Core {
                         if answer == PullAnswer::NotCarrying {
                             self.note_not_carrying(community, &peer)?;
                         } else {
+                            self.db.note_pull(community, &peer, true, now_ms())?;
                             answered = true;
                             answered_by.push(peer);
                         }
@@ -976,6 +991,7 @@ impl Core {
                             self.note_busy(peer, BusyPath::Pull);
                         } else {
                             self.db.note_unanswered(community, &peer, now_ms())?;
+                            self.db.note_pull(community, &peer, false, now_ms())?;
                         }
                         diag.announce(AnnounceCount::PullsForwardFailed, 1);
                     }
@@ -1068,6 +1084,10 @@ impl Core {
                                 PullAnswer::Served | PullAnswer::Unserved => {
                                     answered = true;
                                     if !is_try {
+                                        // Answered to the end, with records
+                                        // or with none: what a place on the
+                                        // list asks (`community_places`).
+                                        self.db.note_pull(community, &peer, true, now_ms())?;
                                         answered_by.push(peer);
                                     } else if answer == PullAnswer::Unserved {
                                         self.try_failed(community, &peer, false)?;
@@ -1093,6 +1113,7 @@ impl Core {
                                 self.try_failed(community, &peer, busy)?;
                             } else if !busy {
                                 self.db.note_unanswered(community, &peer, now_ms())?;
+                                self.db.note_pull(community, &peer, false, now_ms())?;
                             }
                             debug!(
                                 "pulling community {} from {} stopped: {e:#}",
@@ -2534,7 +2555,18 @@ impl Core {
         let Some(run) = self.db.subscription_run(community)? else {
             return Ok(PullAnswer::Stopped);
         };
+        let began = Instant::now();
         let (_lease, conn) = self.connect_viewing(peer, ConnKind::Pull).await?;
+        // How long the peer took to connect, for the place it holds on the
+        // list (amended 2026-12-21, part 1): measured here, kept here.
+        let connected =
+            crate::db::community_places::Measure::Connected(began.elapsed().as_secs_f64() * 1000.0);
+        if let Err(e) = self
+            .db
+            .note_quality(community, &peer, &[connected], now_ms())
+        {
+            debug!("noting a peer's quality: {e:#}");
+        }
         // Paused or ended while the connection was made.
         if self.interrupted(community, run)? {
             conn.close(0u32.into(), b"done");
@@ -3412,6 +3444,16 @@ impl Node {
     /// 4). For tests and `osp-sim`.
     pub fn community_anchors(&self, community: &CommunityId) -> Result<Vec<(EndpointId, i64)>> {
         self.core.db.anchors_taken(community)
+    }
+
+    /// The place each of `community`'s reachable peers holds on its list:
+    /// kept or open, since when, and what it showed there (ADR 0047,
+    /// amended 2026-12-21, part 1). For tests and `osp-sim`.
+    pub fn community_places(
+        &self,
+        community: &CommunityId,
+    ) -> Result<Vec<crate::db::community_places::PeerPlace>> {
+        self.core.db.places(community)
     }
 
     /// The nodes this node worked with in `community`'s swarm under 90

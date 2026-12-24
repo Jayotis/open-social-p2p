@@ -352,6 +352,14 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_subscriptions", "paused_ms"),
     ("community_subscriptions", "resumed_ms"),
     ("community_peers", "joined_ms"),
+    ("community_peers", "place"),
+    ("community_peers", "placed_ms"),
+    ("community_peers", "pulls"),
+    ("community_peers", "answers"),
+    ("community_peers", "missed"),
+    ("community_peers", "answered_ms"),
+    ("community_peers", "useful_ms"),
+    ("community_peers", "quality"),
 ];
 
 /// How many migrations those databases had run: main's when the cleanup

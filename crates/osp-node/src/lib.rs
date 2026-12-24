@@ -92,6 +92,7 @@ pub use config::{
     SeedCarrier,
 };
 pub use db::BlobClass;
+pub use db::community_places::PeerPlace;
 /// Each cut a trim of the kept evidence makes, for the measured run.
 #[cfg(feature = "sim")]
 pub use db::evidence::audit as evidence_audit;

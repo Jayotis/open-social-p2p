@@ -1213,6 +1213,51 @@ The maintainer approved the five choices as they were proposed: **the sizes** (4
 4. The comparison, on the maintainer's separate authorization.
 5. The results, the maintainer's decision, and only then a merge of what qualified. The settings go with it, and [Doc 43](../43-p12-community-distribution-as-built.md) and 4.2 change that day, not before.
 
+### Part 1 as built for the comparison (2026-12-23)
+
+**Not in force.** Part 1 is built as draft [#613](https://github.com/Jayotis/open-social-p2p/pull/613), with corrections A and C of [2026-12-22](#part-1-corrections-to-the-amendment-of-2026-12-21). It doesn't merge before measured results support it. A setting for tests (`SimSettings::kept_places`) turns it off, and a full list then lets go of whoever served longest ago, as on main: that is variants A and C of the comparison. No simulation has been run with it.
+
+**What a node keeps for it.** For each peer on a community's list: whether its place is kept, since when it has had it, the pulls tried of it since then and those it answered, how many it left unanswered in a row, when it last answered, when it last sent something new, and the quality figures. For the community: how many of the day's 2 changes were made. All of it goes with the peer, and with the subscription. No message carries any of it, and the backup file doesn't either.
+
+**Where the text left room, this is how it was read.** Each row is a choice of mine for the maintainer to confirm or change.
+
+| Point | The text | As built | Why |
+| --- | --- | --- | --- |
+| **Stops answering** (item 3) | An open place lasts a day "unless it stops answering" | 3 pulls in a row left unanswered. A failed pull isn't repeated for an hour, so that is 2 hours at least. A busy answer isn't counted at all | With one unanswered pull, a single timeout would cost a node its day. A timeout isn't a fault: bad data is penalized, a timeout only invalidates (the maintainer's review of 2026-12-03) |
+| **Usefulness** (item 1) | "The days on which he sent something" | One date: the last time | The rules ask three things of it: since he took the place, anyone in the last day, he in the last 7 days. One date answers all three |
+| **Where quality is kept** (item 5) | "Most of it is in ADR 0011's private record already" | Beside the peer, on the community's list. [ADR 0011](0011-measuring-peers.md)'s record isn't read, and isn't changed | That record is one per node for everything the node does, holds no variation, and outlives the peer's place. Beside the peer, the figures go when the peer goes |
+| **Bad data** (item 4) | "A peer that sent bad data goes at once, as now" | It gives up a kept place at once. It then holds an open place whose day is over, with nothing to show: the first to make room | Today bad data ends a working partner. It doesn't take the node off the list of peers, and doing that would be a new rule |
+| **One peer qualifies** (item 4) | 2 kept places a day change hands | With one open peer that qualifies, the change by a draw is made. The second waits for another to qualify | The draw is the one that lets anybody in |
+| **A kept peer silent for 3 days** (item 4) | "gives its place to one that qualifies" | And it has an open place whose day is over, so it makes room as soon as someone waits | It isn't answering |
+| **Who makes room** (item 3) | "Otherwise he makes room" | In this order: a peer that isn't carrying the community; an open peer that stopped answering; an open peer whose day is over, one that hasn't proved itself before one that has, and the longest there first. A kept peer never makes room for a new one | |
+| **The owner's contact** | Not said | Tried whatever the places hold. If nobody's day is over, the open place held longest makes room | Only the owner adds contacts. Raised in the design review of 2026-12-23 ([#612](https://github.com/Jayotis/open-social-p2p/pull/612)) |
+| **A recheck** | Not said | A peer not carrying the community is still asked again when its recheck is due, with no open place free | It is no new peer: it already has its place, and loses it if it doesn't carry the community |
+| **A pause** | Not said | The length of a pause is added to each of a peer's dates, so a pause counts against no place | A pause mustn't age a node's own peers ([2026-12-22](#8-a-subscriber-back-from-a-pause)) |
+| **The node's limit of 4,096 peers** | Not said | A peer in an open place goes before one in a kept place | |
+| **"At least 8 a day go first to nodes that introduced themselves"** (item 3) | | No new code. Leads that introduced themselves are already tried before those referrals brought, and correction C keeps their places | |
+
+**Node tests,** in the order of [the validation's list](#validation). All pass.
+
+| The test asked for | What it shows |
+| --- | --- |
+| "Nothing new" 100 times keeps its place | Bob holds a kept place and answers 120 pulls in 30 days with nothing new, while others post. 480 strangers pass through the 16 open places, each with the founding record and each answering every pull. Bob keeps his place and no stranger gets a kept one. When two strangers do send something Kim lacked, two kept places change hands that day and Bob's is one of them: he had sent nothing in 7 days while others had |
+| An open place lasts its day; promotion by a draw | With 16 open peers inside their day, a lead isn't tried. After 3 unanswered pulls one makes room at once. After the day, one that hasn't proved itself goes before one that has. With one kept place free and three that qualify, 3,000 draws give each between 850 and 1,150 |
+| Kept places change hands | 2 a UTC day from the fifth day of a list whose 48 were kept together, none in its first 4 days, and never a peer kept under 4 days. A peer that sent bad data holds no kept place from that moment and is next to make room |
+| A quiet community | 64 peers, nothing posted for 30 days: answering is enough for a kept place, nobody leaves the list, and nobody gives up a place for having nothing new or for silence |
+| 100 strangers | 48 peers that go on sending new things keep their places through 100 strangers with valid founding records, 16 a day |
+| Slow above the floor, and below it | A peer 3 times slower than the middle isn't slow. One 4 times slower is, on the time to connect, its variation, the first byte or bytes a second, from 20 measurements on 2 days. If everyone is far, nobody is. A slow peer goes only when it's one of the two drawn for the day's second change and the other isn't slow. Its open place is never touched for it |
+| **Slow nodes over 60 days** | The list's rules alone, 250 names that all answer and all send new things, 20 runs each. With a fifth slow, slow nodes hold **0.87** of an even share of the 64 places over the 60 days, and **0.80** over days 31 to 60. With one in twenty, **0.85** and **0.81**. The requirement is 0.70 |
+| 40 days credit nothing | 40 days of leads serving the founding record, pulls answered with nothing new, introductions, referrals and over 60 kept places changing hands: no working partner, no day of work, nothing for vouching |
+| Quality holds no address, and stays | The record is twelve numbers: counts, sums of times and two day numbers. It is deleted with the peer, and what the node tells of a place leaves it out |
+| Correction A | A kept peer that stops carrying the community holds no kept place, its answers aren't counted, and it is the first to make room |
+| Correction C | With the 32 places for leads full of referrals, each of a day's 8 introductions takes the place of the newest referral. The ninth is turned away. An introduction never takes the place of another, or of the owner's contact. With the setting off it is turned away, as on main |
+| A pause | After a pause of 10 days, no kept peer gives up its place |
+| At real nodes | Five nodes for 6 days, one of them off for 6 hours, with the rule and without: everyone still pulls from everyone and holds every note, and no place is kept. With the rule, 2,220 pulls were counted for the peers they were tried of, 2,179 of them answered, and every pull not answered was a pull of the node that was off, or one of its own |
+
+**What these don't show.** No test has a full list at real nodes: that takes 65 nodes or more, and is what the comparison is for. How often a list reaches the point where no lead is tried, how long leads then wait, and what that does to newcomers at 250 subscribers are all unmeasured.
+
+**Not in this part:** [part 2](#part-2-an-overlooked-node-introduces-itself-again), the harness's additions, and any change to [Doc 43](../43-p12-community-distribution-as-built.md).
+
 ## Amendment (2026-12-18): a file is picked only when its fetch would have a source
 
 **Decided by the maintainer on 2026-12-18,** after [part 8's final results](../testing/p12-hosting.md#why-the-outage-missed-capped) and the review of them. It merges in the consolidation sequence, after the amendment below.
