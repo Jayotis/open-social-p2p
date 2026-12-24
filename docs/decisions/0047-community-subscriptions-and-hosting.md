@@ -1,6 +1,6 @@
 # ADR 0047: Community subscriptions and hosting
 
-**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, and decided the same day:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing. The maintainer answered its five choices and clarified how it's built and judged [there](#the-maintainers-answers-2026-12-13-second). **Amended 2026-12-15, as the maintainer decided:** [the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept), from the comparison at 100 subscribers. **Amended 2026-12-16, and accepted the same day:** [a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in), from the scaling series at 250 subscribers, with the corrections of the maintainer's review. Entry through popular contacts goes to stage 9's descriptors, the administrators' nodes ([there](#decided-a-popular-door-goes-to-stage-9)). **Amended 2026-12-17, and accepted the same day with five changes:** [holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened), from the questions on the last run at 1,000 subscribers. It merges with the cleanup, in the consolidation sequence. **Amended 2026-12-17, as the maintainer approved:** [a file imported to post is its owner's from the import](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import), a correction of a defect the fault runs showed. **Amended 2026-12-17, as the maintainer approved:** [a subscription the node paused for room resumes once room returns](#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns), a correction of a defect the fault runs showed. **Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18,** with six named exceptions and a list of what is still owed; every missed, deferred and inconclusive mark stays as written ([the acceptance](../testing/p12-hosting.md#stage-46-accepted-2026-12-18)). The cleanup followed it. **Amended 2026-12-21, approved as a design and not in force:** [peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in). **Amended 2026-12-22, and accepted the same day:** [a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask). It revises the amendment of 2026-12-21 in seven places. Its parts 2 to 5 are built and merged (corrected 2026-12-23: this said proposed and not in force). **How stage 4 works today, in one place:** [Doc 43](../43-p12-community-distribution-as-built.md). Which parts of this record still hold is listed [next](#how-to-read-this-record).
+**Status:** Accepted (2026-12-02). The maintainer took the five leanings in [Choices](#choices-for-the-maintainer) and asked for the changes listed [there](#the-maintainers-review-2026-12-02), made in this version, then accepted it with two details for building. Amended 2026-12-04: leaving recognized membership is public ([4.1](#41-subscriptions)). Amended 2026-12-07: an unsuccessful ask for referrals is retried ([4.2](#42-community-peers-and-partners)), and a file's sources are picked by what the node knows of each copy ([4.4](#44-scarcity-first)). The spec for stage 4 of the [P12 build plan](../42-p12-build-plan.md#stage-4--subscriptions-and-community-hosting-docs-23-34-adr-0047). It carries out [Doc 23](../23-p12-3-subscriptions-synchronization-and-hosting.md)'s parts A, B, D, E and F and decisions 11–18 of [Doc 34](../34-p12-technical-subscriptions-sync-and-hosting.md), on [ADR 0045](0045-community-records-and-sync.md)'s records and sync, [ADR 0023](0023-followers-keep-working-together.md)'s partners and [ADR 0026](0026-help-distribute.md)'s holds. Code follows in parts 4.1–4.7, one PR each. **Amended 2026-12-10, and accepted the same day:** [ordinary distribution in stage 4, preservation later](#amendment-2026-12-10-ordinary-distribution-now-preservation-later). It changes stage 4's aims and scope. The maintainer answered its three choices, an outside review added who can be named as a holder, how Kim reaches the author, the first fill's bounds and the measured run's new marks, and the maintainer accepted it with [these clarifications](#the-maintainers-acceptance-2026-12-10). **Amended again the same day, and accepted:** part E's [hosting notifications](#hosting-notifications), and the corrections of the maintainer's [second review](#the-maintainers-second-review-2026-12-10), with the clarifications listed there. **Amended 2026-12-11, and decided the same day:** [records before copies, the owner first, and a file's own wait](#amendment-2026-12-11-records-before-copies-the-owner-first-and-a-files-own-wait), from part 8's small world and part 1's run. The maintainer answered its four choices [there](#the-maintainers-answers-2026-12-11). **Amended 2026-12-12, as the maintainer decided:** [authors in turn, and a busy source left out](#amendment-2026-12-12-authors-in-turn-and-a-busy-source-left-out), from the trace of part 8's troll at 100 subscribers. **Amended again 2026-12-12, as the maintainer decided:** [a bound on the files the owner opened](#amendment-2026-12-12-a-bound-on-the-files-the-owner-opened), from part 8's measured run. **Amended 2026-12-13, and decided the same day:** [holders announce, inside the community](#amendment-2026-12-13-holders-announce-inside-the-community), from part 1's runs after the bound. The maintainer answered its five choices, with qualifications, [there](#the-maintainers-answers-2026-12-13), and [clarified](#the-maintainers-clarifications-2026-12-13) two points for building. **Amended again 2026-12-13, and decided the same day:** [the author last, and holders found sooner](#amendment-2026-12-13-second-the-author-last-and-holders-found-sooner), from the small worlds of holders announcing. The maintainer answered its five choices and clarified how it's built and judged [there](#the-maintainers-answers-2026-12-13-second). **Amended 2026-12-15, as the maintainer decided:** [the author's first spread removed, peer recovery kept](#amendment-2026-12-15-the-authors-first-spread-removed-peer-recovery-kept), from the comparison at 100 subscribers. **Amended 2026-12-16, and accepted the same day:** [a newcomer's way in](#amendment-2026-12-16-a-newcomers-way-in), from the scaling series at 250 subscribers, with the corrections of the maintainer's review. Entry through popular contacts goes to stage 9's descriptors, the administrators' nodes ([there](#decided-a-popular-door-goes-to-stage-9)). **Amended 2026-12-17, and accepted the same day with five changes:** [holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened), from the questions on the last run at 1,000 subscribers. It merges with the cleanup, in the consolidation sequence. **Amended 2026-12-17, as the maintainer approved:** [a file imported to post is its owner's from the import](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import), a correction of a defect the fault runs showed. **Amended 2026-12-17, as the maintainer approved:** [a subscription the node paused for room resumes once room returns](#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns), a correction of a defect the fault runs showed. **Stage 4.6, the measured run, was accepted by the maintainer on 2026-12-18,** with six named exceptions and a list of what is still owed; every missed, deferred and inconclusive mark stays as written ([the acceptance](../testing/p12-hosting.md#stage-46-accepted-2026-12-18)). The cleanup followed it. **Amended 2026-12-21, approved as a design and not in force:** [peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in). **Amended 2026-12-22, and accepted the same day:** [a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask). It revises the amendment of 2026-12-21 in seven places. Its parts 2 to 5 are built and merged (corrected 2026-12-23: this said proposed and not in force). **Amended 2026-12-23, and accepted:** [a node asked for names may take the asker as a lead, and what the comparison must also count](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count), the design review made before the amendment of 2026-12-21 is built. The maintainer accepted its five choices the same day, for the measured comparison, and its rule for the prototype on 2026-12-24 ([the acceptance](#the-asker-rule-accepted-for-the-prototype-2026-12-24)). The rule comes with [#611](https://github.com/Jayotis/open-social-p2p/pull/611). **How stage 4 works today, in one place:** [Doc 43](../43-p12-community-distribution-as-built.md). Which parts of this record still hold is listed [next](#how-to-read-this-record).
 
 ## How to read this record
 
@@ -17,6 +17,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
+| [2026-12-23: a node asked for names may take the asker as a lead, and what the comparison must also count](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count) | A node short of leads takes a node that asks it for names as an ordinary lead, counted in the 8 strangers a day, with no answer changed. Five points settled for building the amendment of 2026-12-21. Three more things its comparison counts: nodes with nobody to pull from, posts received, posts heard | **Accepted.** The rule for the prototype on 2026-12-24, after its small world ([the acceptance](#the-asker-rule-accepted-for-the-prototype-2026-12-24)); it comes with [#611](https://github.com/Jayotis/open-social-p2p/pull/611). The five points and the three counts on 2026-12-23, for the comparison, which hasn't run |
 | [2026-12-22: a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) | Seven corrections to the amendment of 2026-12-21. A peer that answers without the founding record is left alone and dropped after three more checks. A subscriber back from a pause keeps its peers and introduces itself for a day. A subscription is checked through several contacts. The owner's contacts last, and a node short of leads tries them and its partners of before. The owner is told when nothing can be done | **Accepted 2026-12-22,** with its starting values as proposed. Part 2 is built ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)), part 3 with its contact scheduler ([at the node](#part-3-built-at-the-node-2026-12-22), [in the app](#part-3-built-in-the-app-2026-12-22)), and parts 4 and 5 ([at the node](#parts-4-and-5-built-at-the-node-2026-12-23), [in the app](#parts-4-and-5-built-in-the-app-2026-12-23)), accepted for the prototype on 2026-12-23 ([the acceptance](#parts-4-and-5-accepted-for-the-prototype-2026-12-23)). Nothing else |
 | [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Nothing of it is built. It takes effect only if its measured comparison supports it, and its numbers are starting values until then |
 | [2026-12-18: a file is picked only when its fetch would have a source](#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source) | What picks a round's files judges a new post's sources as its fetch does: only peers known to hold it and its authors' nodes count. No new wait | In force since the cleanup of 2026-12-18 |
@@ -51,6 +52,281 @@ The table says what holds today of each part. *In force* means the code on main 
 | [4.5 One budget](#45-one-budget) | One budget, level shares, records within it, the disk floor | In force, as amended 2026-12-11, 2026-12-12 and 2026-12-17. Letting go "the scarcest last" is superseded: the least recently used go first |
 | [4.6 The measured run](#46-the-measured-run) | The run and its marks | Marks amended 2026-12-10. Not yet accepted |
 | [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Built on 2026-12-19, accepted for the prototype on 2026-12-23 ([the acceptance](../44-p12-4-7-app-requirements.md#stage-47-accepted-for-the-prototype-2026-12-23)). Its wording on releases and "files under the target" is superseded. Its requirements are [Doc 44](../44-p12-4-7-app-requirements.md)'s, accepted 2026-12-16 |
+
+## Amendment (2026-12-23): a node asked for names may take the asker as a lead, and what the comparison must also count
+
+**Status: accepted by the maintainer.** Its five choices on 2026-12-23, for the measured comparison. Its rule for the prototype on 2026-12-24, after the small world it had to pass ([the acceptance](#the-asker-rule-accepted-for-the-prototype-2026-12-24)). The rule is in force once [#611](https://github.com/Jayotis/open-social-p2p/pull/611) merges. The amendment of 2026-12-21 isn't: its comparison comes first. It is the design review the maintainer asked for before [the amendment of 2026-12-21](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) is built. It does three things:
+
+- **It answers the question the maintainer put:** can a request for names, from a community media endpoint, give a node with nobody to pull from a bounded lead? Yes, by [one rule](#the-rule-an-asker-as-a-lead) that changes no message and reads nothing from a viewing endpoint. It closes [the isolated contact that receives no posts](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work).
+- **It reads the amendment of 2026-12-21, with corrections A to G, against the code as it stands** ([below](#the-amendment-of-2026-12-21-read-against-todays-code)). That amendment's rules stay as approved. Five points are settled for building it.
+- **It adds three things the comparison must count** ([below](#what-the-comparison-must-also-count)): the nodes with nobody to pull from, the posts each node receives, and whether a node's own post is heard.
+
+Every number here is a starting value. #590 and #602 are untouched. What was asked of the maintainer is listed [further down](#choices-for-the-maintainer-2026-12-23), with the answer.
+
+**The rule is built** in [#611](https://github.com/Jayotis/open-social-p2p/pull/611), with [its node tests](#tests-at-a-node-askers). They show an isolated contact receiving a post within the hour in which another node first lists it, and receiving nothing in 72 hours without the rule. Both parts of the amendment of 2026-12-21 are built as drafts, [#613](https://github.com/Jayotis/open-social-p2p/pull/613) and [#614](https://github.com/Jayotis/open-social-p2p/pull/614), and neither merges before the comparison.
+
+### Why (askers)
+
+**Two nodes can be cut off in opposite ways.**
+
+| | Who pulls from it | Whom it pulls from | What reaches it | Its answer |
+| --- | --- | --- | --- | --- |
+| **An overlooked node** | Nobody, or almost | Its own peers, up to 64 | Every post. Its own aren't heard, and it does no work | The amendment of 2026-12-21, part 2: it introduces itself again |
+| **An isolated contact** | Many: 18 in the small world | Nobody | Nothing | None yet. This amendment |
+
+Iris's node holds a community and knows no other node. Vera subscribes through it, finds others by another way, and names Iris's to them. In [the small world of 2026-12-23](../testing/p12-hosting.md#contacts-and-anchors-the-small-world-before-and-after-2026-12-23), 18 nodes ended up pulling from Iris's node, and it held none of the 69 posts written meanwhile. The same came of Igor's and Ida's.
+
+**Each of those 18 tells Iris's node who it is, about once a day, and Iris's node makes nothing of it.** After a pull that brought a record, a node asks the peer for names: other nodes that carry the community. This is §4.2's request for referrals. It goes from its community media endpoint, because the answer depends on who asks. Iris's node answers with an empty list, since the asker isn't on its own list, and notes nothing.
+
+The amendment of 2026-12-21 doesn't reach this case. Its way back in is for a node that has peers and that few count. Iris's has no peer to introduce itself to, and the 18 each have their peers, so none of them introduces itself to it.
+
+### What the code does today (askers)
+
+Read on main at c154748.
+
+| Fact | Where |
+| --- | --- |
+| A request for names, `peers`, is sent from the community media endpoint, on the connection an introduction is sent on. If both are due, the introduction goes first | `ask_referrals_of` |
+| It is sent only to a reachable peer: the first time right after the pull that made it one, then after a pull that brought a record, once a day once it has named someone. At most 7 unanswered asks of one peer a UTC day, an hour apart, and 64 repeats on the node | `take_referral_turn` |
+| A node sends an introduction only while it has fewer than 4 usable peers, or for a day after a pause. A node that has its peers asks for names and doesn't introduce itself | `introduction_due` |
+| The node asked reads which endpoint asked. It names up to 8 peers if the asker is a reachable peer of its own, and nobody otherwise. Nothing about the asker is kept either way | `answer_community_unmeasured`, `referrals_for` |
+| An introduction, `introduce`, from an endpoint that isn't on the list makes it a lead, if the subscription is active, it isn't shut out, fewer than 8 came that UTC day and one of the 32 places for leads is free | `add_introduction`, `take_potential` |
+| Pulls, tries of leads and file transfers come from viewing endpoints: keys made for the purpose, which nobody can tie to a node. A viewing endpoint accepts no connection | `connect_viewing`, `viewing_endpoint` |
+| A node's media endpoint takes 32 connections from strangers at once, and the community protocol a set number of requests at once. Past either, the answer is busy | `strangers.rs`, `CommunityProtocol::accept` |
+| A node is short of leads with no usable peer and no lead waiting for its first try, or with 1 to 3 usable peers for 2 hours and no such lead. This is kept in the database, and can be read at any moment | `short_now` |
+| A lead that serves the founding record becomes a reachable peer. The same pull then brings every record the node lacks, and the node introduces itself and asks for names on one connection | `pull_community_once` |
+
+### The rule: an asker as a lead
+
+**1. When.** Bob's node asks Iris's node for names in a community. Iris's node takes Bob's as a lead if all of these hold:
+
+- its subscription is active;
+- it is short of leads at that moment, as [part 4 of 2026-12-22](#part-4-leads-that-dont-come-from-peers) defines it. So it has fewer than 4 usable peers, and no lead still waits for its first try;
+- Bob's node isn't on its list, as a peer or as a lead;
+- Bob's node isn't shut out: its tries didn't run out in the last 30 days, and it didn't answer that day without the founding record;
+- fewer than 8 strangers were taken in that UTC day, for that community. An introduction and an asker count alike, in the one count that exists;
+- one of the 32 places for leads is free. An asker takes nobody's place.
+
+**2. What it is then.** A lead like one a referral brought, and nothing more:
+- it gets 3 tries a day apart, out of the node's 256 a day, and is shut out for 30 days if none is answered;
+- it isn't tried ahead of other leads, and the 8 tries a day kept for introductions and the owner's contacts aren't for it;
+- a try is a pull of the founding record from a viewing endpoint, as every try is. Only if Bob's node serves that record, and it passes the checks, is it a peer.
+
+**3. The answer doesn't change.** Bob's node gets the empty list it gets today. It isn't told that it was taken, and no message, field or answer is added.
+
+**4. One at a time, and only while needed.** Once an asker waits for its try, the node isn't short of leads, so the next asker isn't taken. That follows from the definition and needs no rule of its own. With 4 usable peers the node takes none.
+
+**5. Nothing is kept about an asker that isn't taken:** no row, no count and no time. An asker that is taken has the row any lead has.
+
+**What follows, by the rules that exist.** Each step is in the code today, and [a node test](#tests-at-a-node-askers) shows them together:
+
+1. Bob's node lists Iris's, and asks it for names in the same minute. Iris's node, with no peer, is short at once and takes Bob's as a lead.
+2. In its next round, 3 minutes later on a built node, it tries Bob's. Bob's serves the founding record, and the same pull brings every post Bob's node holds.
+3. Having fewer than 4 peers, it introduces itself to Bob's node, which answers "known", and asks it for names. Iris's node is on Bob's list, so Bob's names up to 8.
+4. Those are tried as any leads. With 4 usable peers Iris's node stops introducing itself and takes no more askers.
+
+So one asker is enough, and it is the first one. In the test Iris's node took 1 asker in every run, and had 4 peers three rounds later. In a community of up to 65 subscribers, where lists aren't full, each node that lists Iris's asks it about once a day. In a larger one, see [the reading below](#the-amendment-of-2026-12-21-read-against-todays-code), point 2.
+
+### What an asker gets, and what it doesn't
+
+| | |
+| --- | --- |
+| **Trust** | None. Nothing Bob's node says is believed. It must serve a founding record that passes the checks, as any lead must |
+| **A place** | None. A lead holds no place among the peers. One that serves gets the place any new peer gets, and under the amendment of 2026-12-21 that is an open place, for a day |
+| **Priority** | None. It isn't tried first, displaces nobody, and is named to nobody until it is a peer |
+| **Credit** | None. The try asks for a record the node holds. Asking for names and being asked credit nothing, as today. Once Bob's node is a peer, a record it serves that Iris's node lacked is credited as any peer's work, by [ADR 0048](0048-community-standing-and-sponsorship.md#51-community-work)'s rule as written |
+| **Standing** | None, either way. The rule doesn't read whether Bob is a member, and being taken says nothing of him |
+
+### Viewing endpoints stay as they are
+
+The rule of 2026-12-22 stays whole: **a node keeps, counts and acts on nothing about who pulls from it.**
+
+- **A request for names isn't a pull.** It is one of the few things a node sends under its community media endpoint, the endpoint that says whose node it is, because the node asked has to know who asks. An introduction is another. The rule reads that endpoint, at the moment of the request, and nothing else.
+- **Nothing is read from a viewing endpoint.** Pulls, tries, questions about files and transfers come from viewing endpoints, and none of them makes a lead. A node pulled from a thousand times by nodes that never ask it for names has the list it had.
+- **Nothing ties a pull to an asker.** Bob's node pulls from a viewing endpoint and asks from its media endpoint a moment later. A node could guess from the timing today. This rule doesn't look at it, doesn't need it, and keeps nothing that would help.
+- **What Bob's node may notice.** A pull of the founding record from a viewing endpoint, which could be anyone's. Later perhaps an introduction from Iris's node, which tells him that it has fewer than 4 peers. Any node with fewer than 4 peers tells that to each new peer today.
+- **No place, address, relay or region** is read or kept, and nothing about a person.
+
+### The limits, one by one
+
+| Limit that exists | With the rule |
+| --- | --- |
+| 32 connections from strangers at once, and the community protocol's requests at once | Unchanged. The request is one that arrives today, answered as today |
+| 8 strangers taken in a community a UTC day | Unchanged: askers are counted in it |
+| 32 leads a community, 1,024 on the node | Unchanged. A full table turns an asker away |
+| 3 tries a lead, a day apart, and 256 tries a day on the node | Unchanged. An asker's tries come out of the 256, as any lead's do |
+| 30 days shut out after 3 unanswered tries | Unchanged |
+| An asker's own asks: 7 of a peer a UTC day, an hour apart, 64 repeats on the node | Unchanged. Nobody is made to ask more, and the rule sends nothing |
+| Introductions sent: under 4 usable peers, an hour apart, 7 to a peer a day | Unchanged |
+| 64 peers a community, 4,096 on the node | Unchanged |
+
+**What is added to the traffic:** for a node that is short of leads, the tries of the askers it takes, each a pull of the founding record, and what any node does with a new peer. It takes no more strangers a day than the 8 it could take already. For a node that has its peers: nothing.
+
+### Harm and attacker effort (askers)
+
+| What Mallory tries | Effort | What she gets | Against today |
+| --- | --- | --- | --- |
+| **Ask an isolated node for names from her own nodes, to become its peers** | One endpoint each, serving the real founding record | Her nodes are that node's peers. With 4 of them it isn't short and takes no other asker. It sees the community through her: posts delayed or withheld, nothing false | The same as she gets today by introducing herself, at any node, short or not. The node was receiving nothing. The check against a closed group, for the alpha, is what would catch it |
+| **Ask from endpoints that never answer, to use up the day's 8** | 8 new keys a day, which cost nothing | That node takes no honest asker that day, and spends up to 24 of its 256 tries a day on hers, 3 each | For that node it is today again: no way in but its owner's. It lasts as long as she keeps it up |
+| **Ask, to learn whether a node is short** | One endpoint | If her node serves, an introduction from that node may follow: it has fewer than 4 peers | She learns the same today by introducing herself |
+| **Ask as Bob's node, to have Bob's tried** | Bob's endpoint key | Nothing without it. The connection proves the key | – |
+| **Ask a node that has its peers** | Any | Nothing. Her ask is answered as today, and nothing is kept | – |
+| **List subscribers** | – | Nothing new. No answer changes | – |
+
+**What others learn:** nothing new. A node that is short tries one more node, from a viewing endpoint.
+
+### Not chosen (askers)
+
+- **Every node introduces itself once to each new peer.** It would reach Iris's node too. But it is a message from every node for every new peer, about 120 a node a day at 250 subscribers today, against the 8 a receiver takes. The rule here sends nothing, and acts only at the node that has the need.
+- **A list of recent askers, to draw one from.** It would keep who asked, on every node, for something the next ask gives anyway.
+- **Naming peers to an asker that isn't on the list.** It would tell strangers who a node's peers are.
+- **Taking a lead from a pull, or from a question about a file.** Those come from viewing endpoints. See [above](#viewing-endpoints-stay-as-they-are).
+- **Taking askers at a node that has its peers.** It has no need, and it would make asking a second way to be let in.
+- **A count of its own for askers,** beside the 8 introductions. Two counts let in more strangers a day than the 8 that are let in now, and add a number.
+- **Only for a node with no usable peer at all.** A pair that know only each other, as Ida's node and Quinn's did before parts 4 and 5, have one peer each and would stay as they are. Offered to the maintainer as the narrower choice.
+
+### The amendment of 2026-12-21, read against today's code
+
+Parts 2 to 5 of 2026-12-22 have merged since it was approved, so the code it will be built on has changed. Its rules, its numbers, the requirement for slower nodes, the four variants and the marks stay as approved. Five points are settled here for building it. The first two are findings. The other three are choices of mine that its text left open, and the maintainer may change them.
+
+**1. Two things are now called "short".** Since 2026-12-23, *short of leads* means a node with too few nodes to pull from. Items 7 and 8 of 2026-12-21 call a node "short" when too few nodes count it. In the code, the tests and the records, the second is called **overlooked** from here on. The two are counted apart, and no rule is changed by the name.
+
+**2. In a community with full lists, an isolated contact is asked for names once by each node, not daily.** Under part 1 a new peer holds an open place for a day. Iris's node sends nothing new, so it never earns a kept place, and makes room when someone waits. Each node that takes it asks it for names once, right after the try. That one ask is enough for the rule above, since a node with no peer is short at once. Under today's rules a full list at 250 lets it go within hours, and the same holds. So the rule doesn't depend on which variant is chosen.
+
+**3. "Tries nobody new while no open place is free" has two exceptions,** both from rules accepted since:
+- **A contact the owner adds is always tried,** in the next round. If it serves and no open place is free, the peer that has held an open place longest makes room, within its day if need be. The owner reaches a node she chose whatever her node made of it (§4.2).
+- **A recheck of a peer that isn't carrying the community** isn't a try of someone new, and goes on as part 2 says.
+
+An anchor needs no exception. A node takes one only with fewer than 4 usable peers, and a peer that stopped answering frees its open place at once.
+
+**4. Correction G goes with part 2.** In the variants with reintroduction, C and D, a resume has every peer taken as not counting the node, and the bounded tries of item 8 replace the day and the count of 4 that are built today. In A and B, today's rule for a subscriber back from a pause stays as it is.
+
+**5. An asker counts as an introduction in item 9 too.** Of the 8 strangers a day, the last 4 are for nodes that had no place on the list in the last 7 days, however they came.
+
+**Checked, and nothing to change:**
+- Correction A's "a peer not carrying holds no kept place" fits what is built: a full list lets such a peer go first.
+- Correction B reads the owner's contacts from the list that part 4 keeps.
+- Item 6 counts "asked her for referrals" as a sign that a peer counts the node. That is said of a peer on the list. An asker that isn't on it has no state, and the rule above is all that is made of it.
+- The owner's notice reads usable peers, and nothing here changes what it says or when.
+- A community of up to 65 subscribers is untouched by part 1, as approved. The rule above applies at any size, to a node that is short.
+
+### Tests at a node (askers)
+
+Built with the code in [#611](https://github.com/Jayotis/open-social-p2p/pull/611), on the rule alone and on the simulated network with real nodes and the test clock. Rounds are an hour apart in them, where a built node's are 3 minutes.
+
+**An isolated contact receives posts** (`community_asker_lead`). Five nodes carry Gardeners and know each other. Iris's node has nobody: the node she subscribed through has left, and she is told "Not receiving this community". Vera subscribes through Iris's node and is given four of the five as contacts. The same world is run without the rule. Run 12 times, every run gave these results:
+
+| | With the rule | Without it |
+| --- | --- | --- |
+| Nodes pulling from Iris's node at the end | 3 to 5. This side ends once Iris's node has its peers | 6 |
+| Askers it took | 1 | – |
+| Introductions that reached it | None | None |
+| A note written while it was cut off | Held in the hour in which one of the five first listed it | Not held, 72 hours on |
+| Its peers | 4 after 3 hours, 5 or 6 at the end | None |
+| A note put in Iris's node | Held by the five and Vera's 1 to 4 hours on | – |
+| Askers taken by the five, who have their peers | None | None |
+
+**A pair,** in the same test. Ida's node and Iris's know only each other, and each owner is told the community comes from 1 node. With the rule Iris's node, short for more than 2 hours, takes the first asker. Ida's then gets its names from Iris's, by the request for names it sends as any node does. Both hold the note, and both have 4 peers within 4 hours. Without the rule they have each other and no note, 72 hours on.
+
+**Only a request for names makes a lead** (`community_asker_endpoints`). An endpoint that the test runs asks a node that is short of leads.
+- What a pull sends, 100 times over: records, the founding record, whether a file is held. Each is answered, nobody is listed, and every table is as it was.
+- One request for names: the endpoint is a lead. Its answer is the empty list, the same bytes as the answer to an endpoint that isn't taken.
+- Mallory's nine endpoints, which never answer a try. While the first lead waits, none is taken. Then one is taken after each try: 8 strangers that day, and two turned away. The node made 8 tries for it, and none served.
+- The next day an asker is taken again.
+
+**Quiet communities** (`community_asker_quiet`). 3, 4 and 10 nodes that all list each other, with nothing published for 14 days. They answered 84, 168 and 813 requests for names, and no asker was taken or turned away. With 3 or 4 nodes every node is short of leads for good, and it still takes nobody: every asker is on its list. The rule's one effect is a lead, so these nodes send what they sent before.
+
+**On the rule alone** (`db::community_leads`):
+- A node with no usable peer takes an asker. One with 1 to 3 takes one after 2 hours, and not before.
+- A node with 4 usable peers takes none of 1,000 askers over 30 days, and no table changes.
+- One at a time: while a lead waits for its first try, no asker is taken, and none is looked at.
+- Introductions and askers are counted together: 8 a UTC day. A ninth is turned away by either way, and one is taken the next day.
+- Not taken: an asker shut out after its 3 tries, for 30 days; one that answered that day without the founding record; anyone when the 32 places are full; anyone while the subscription is paused, or without one.
+- No priority: an asker isn't among the leads tried first.
+- Nothing credited: no partner is noted, no day of work, and the asker is on no list of anchors.
+
+**Also run with the rule on:** 34 node tests that were there before, on peers, leads, pauses and newcomers, and the node's 598 unit tests. All pass. The whole suite runs in #611's CI.
+
+### What the comparison must also count
+
+[The comparison of 2026-12-21](#validation) judges who is included by the lists a node is on. Iris's node was on 18 and received nothing. So three things are added to what its harness records and to its marks, for every variant. They are fixed here, before anything is built or run.
+
+**Added to the harness:** each node's usable peers at each day's end, read as [the small world](../testing/p12-hosting.md#contacts-and-anchors-the-small-world-before-and-after-2026-12-23) read them; for each post, when each node came to hold its record; and the 50 notes below.
+
+**A third addition to the world: 50 notes.** In the world as approved only the authors publish, so whether an overlooked node is heard can't be seen. Added:
+- each of the 25 late joiners publishes one note, text only, 48 hours after it joins;
+- 25 of the subscribers of day 0, drawn by the seed and the same in every variant, each publish one note at hour 144. None is an author. Those on slow lines are reported apart.
+
+A note has no file, so it adds nothing to the upload that the other marks measure. The harness lets these nodes post as stage 5.6's worlds let their newcomers post, which gives them no standing.
+
+| | Mark at 250 | Today |
+| --- | --- | --- |
+| **Nobody to pull from** | Day's ends at which a subscriber has no usable peer, summed over the nodes and the days after each node's first: no more than in A. None is the aim, and is reported as it reads | Not counted in the saved runs |
+| **Posts received** | Subscribers that hold under 95% of the posts published while they were subscribed, those of the last 6 hours apart: no more than in A. None is the aim, reported as it reads | Not counted for each node |
+| **Posts heard** | At least 45 of the 50 notes are held by 95% of the subscribers within 6 hours. The 25 of each kind are also reported apart | Not measured |
+
+- **Why two of them are judged against A.** No saved run counted them, so a fixed number would be a guess. A variant must not make them worse, and the aim is stated so that a shortfall shows.
+- **Why the third is a fixed number.** It is the same question as the mark for who is included, at most 10% on 5 lists or fewer, asked of what was delivered: 45 of 50 is 90%.
+- **For the 50 slow nodes,** the requirement gains nothing new. Their posts received and their days without a usable peer are reported apart.
+- **Reported beside them:** askers taken, by how many usable peers the node had; and each node that ended a day with nobody to pull from, with the lists it was on.
+
+**The rule above isn't one of the four variants.** At 250, with every node joining through a member's node, an isolated contact may not arise at all, and a fifth variant would double the runs. It is shown where the case exists:
+
+| | What | Size | Held to |
+| --- | --- | --- | --- |
+| **1** | [The node tests](#tests-at-a-node-askers), built | CI only | Every line of them |
+| **2** | **The small world of 2026-12-23 again, before and after:** the same 30 nodes, 10 days and seed, on main and on the rule. Each of Iris's, Igor's and Ida's nodes publishes one note on day 8 | 2 runs of about 5 minutes, on the maintainer's authorization | Each of the three has a usable peer within 24 hours of first being on another node's list, holds at least 90% of the posts written after that, and its note is held by every member's node within 6 hours. No node with 4 usable peers took an asker. No node took more than 8 strangers a community a day. Every case of 2026-12-23 ends as it did |
+
+**In the comparison at 250 the rule is off in all four variants,** so that parts 1 and 2 are judged as they were approved. Its counts of nodes with nobody to pull from say whether the case arises there.
+
+### Order of work (2026-12-23)
+
+| | What | Merges |
+| --- | --- | --- |
+| **1** | This design review, as a PR of its own | On the maintainer's review. **Accepted on 2026-12-24** |
+| **2** | **The asker as a lead,** with its node tests, in a PR of its own, behind a setting for tests so one binary runs both sides. **Built on 2026-12-23,** in [#611](https://github.com/Jayotis/open-social-p2p/pull/611) | Not before the small world has run again, as parts 4 and 5 did. **It ran on 2026-12-24,** and the maintainer [accepted the rule](#the-asker-rule-accepted-for-the-prototype-2026-12-24). It changes nothing for a node that has its peers |
+| **3** | **Part 1 of 2026-12-21,** kept and open places, with corrections A and C and its node tests. **Part 2,** an overlooked node, with corrections B, E, F and G and its node tests. A PR each, each behind a setting. **Built on 2026-12-23,** as drafts [#613](https://github.com/Jayotis/open-social-p2p/pull/613) and [#614](https://github.com/Jayotis/open-social-p2p/pull/614) | Not before the comparison |
+| **4** | The harness's additions: those of 2026-12-21 and the three above. **Built on 2026-12-23:** [#615](https://github.com/Jayotis/open-social-p2p/pull/615) for the comparison, [#616](https://github.com/Jayotis/open-social-p2p/pull/616) for the small world | Never |
+| **5** | The small world again, and the comparison, each on the maintainer's separate authorization. **The small world ran on 2026-12-24.** Of the comparison, variant A alone is authorized (2026-12-24) | – |
+
+### Choices for the maintainer (2026-12-23)
+
+**Accepted the same day, all five as proposed,** for the measured comparison.
+
+| | Proposed | The other way |
+| --- | --- | --- |
+| **1** | The rule applies to a node that is short of leads: no usable peer, or 1 to 3 for 2 hours | Only with no usable peer. A pair that know only each other then stays as it is |
+| **2** | Askers are counted in the 8 strangers a day, with introductions | A count of their own. More let in, and one more number |
+| **3** | The rule is accepted as parts 4 and 5 were: node tests, then the small world again, apart from the comparison at 250 | Held until the comparison, as a fifth variant: 2 more runs at 250 |
+| **4** | The three marks above, and the 50 notes as a third addition to the comparison's world | The marks without the notes. Then "posts heard" isn't measured, and the lists stand in for it |
+| **5** | The three choices of mine in [the reading](#the-amendment-of-2026-12-21-read-against-todays-code): the owner's contact is always tried, correction G goes with part 2, and an asker counts in item 9 | – |
+
+### The asker rule accepted for the prototype (2026-12-24)
+
+The maintainer accepted the harness's four readings and authorized the small world again: one run with the rule off and one with it on, both at once, from one build ([#616](https://github.com/Jayotis/open-social-p2p/pull/616)). On its results the maintainer accepted the rule for the prototype on 2026-12-24. The node's code in [#611](https://github.com/Jayotis/open-social-p2p/pull/611) is the code that ran. The results are written up in [#617](https://github.com/Jayotis/open-social-p2p/pull/617).
+
+**Against [what was asked beforehand](#what-the-comparison-must-also-count):**
+
+| Asked for | Rule off | Rule on |
+| --- | --- | --- |
+| Each of Iris's, Igor's and Ida's nodes has a usable peer within 24 hours of first being on another node's list | None of the three ever had one | After 3.2 hours, 3 minutes and 3 minutes |
+| Each holds at least 90% of the posts written after that | 0 of 69, 0 of 36 and 0 of 36 | 69 of 69, 36 of 36 and 36 of 36 |
+| Its note is held by every member's node within 6 hours | 14 of 14, each | 14 of 14, each |
+| No node with 4 usable peers took an asker | None was taken | None. 4 were taken, by nodes with 0, 0, 0 and 1 |
+| No node took more than 8 strangers a community a day | At most 5 | At most 5 |
+| Every case of 2026-12-23 ends as it did | 14 of 14 | 14 of 14 |
+
+**What the acceptance covers:** the rule as [written above](#the-rule-an-asker-as-a-lead), on at every node, for the prototype.
+
+**What it doesn't:**
+- **The amendment of 2026-12-21.** Its parts stay drafts until the comparison. Of that, the maintainer authorized variant A alone on 2026-12-24: today's rules, with seed 7, 250 subscribers and 8 days. The rule is off in it, as [said above](#what-the-comparison-must-also-count).
+- **A larger community.** The small world has 30 nodes, and one seed was run once a side. Nothing is measured where lists are full.
+
+**What the rule leaves:**
+- **Two nodes that know only each other,** where nobody else asks either for names. They stay a pair, and their owners are told, as before.
+- **The wait until somebody asks.** Iris's node had its first peer after 3.2 hours, because until then only Vera's listed it, and Vera's had no pull that brought something and so asked for no names.
+
+**Kept:** both runs, and the harness, on the branch `asker-small-world`. No other measured run and no other change to the node is authorized by this.
 
 ## Amendment (2026-12-22): a peer that has left, contacts that last, and a way out for a node with nobody to ask
 
@@ -538,7 +814,7 @@ Rows 1 to 3 are accepted and merged ([row 1's acceptance](#accepted-2026-12-22),
 | **1** | **Not carrying** (part 2), with its node tests. Built in [#603](https://github.com/Jayotis/open-social-p2p/pull/603), with item 8 in it as commits of its own | On its node tests, by the maintainer's decision of 2026-12-22, once they show every case listed below. That decision was made before item 8 was written; the acceptance of the same day covers item 8 and what the reviews added |
 | **2** | **Subscribing through several contacts** (part 3): the code and the sheet's field, the check apart from the pull round with its time bounds, and its messages. **Built on 2026-12-22,** [at the node](#part-3-built-at-the-node-2026-12-22) and [in the app](#part-3-built-in-the-app-2026-12-22) | Accepted as implemented by the maintainer on 2026-12-23 and merged in [#605](https://github.com/Jayotis/open-social-p2p/pull/605), on its node and app tests. No measured simulation is required for it: it changes no distribution. Two things were [recorded for later verification](../43-p12-community-distribution-as-built.md#how-a-subscription-is-checked): the app's display of the contacts, settled in [#607](https://github.com/Jayotis/open-social-p2p/pull/607), and an older app's missing cancel, still open |
 | **3** | **Lasting contacts, short of leads, partners as anchors, and the owner's notice** (parts 4 and 5). **Built on 2026-12-23,** [at the node](#parts-4-and-5-built-at-the-node-2026-12-23), with [the decisions that followed](#the-maintainers-decisions-on-the-first-build-2026-12-23), and [in the app](#parts-4-and-5-built-in-the-app-2026-12-23) | Not before the small world below has run. **It ran on 2026-12-23,** and the maintainer [accepted both parts for the prototype](#parts-4-and-5-accepted-for-the-prototype-2026-12-23). Merged in [#609](https://github.com/Jayotis/open-social-p2p/pull/609) |
-| **4** | **The amendment of 2026-12-21, parts 1 and 2,** with corrections A, B, C, E and F, as its own order of work says. Correction B reads the contacts that step 3 keeps. To settle with it: [an isolated contact receives no posts](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work) (added 2026-12-23) | Not before its comparison |
+| **4** | **The amendment of 2026-12-21, parts 1 and 2,** with corrections A, B, C, E and F, as its own order of work says. Correction B reads the contacts that step 3 keeps. To settle with it: [an isolated contact receives no posts](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work) (added 2026-12-23), settled apart by [the asker rule](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count), accepted for the prototype on 2026-12-24 | Not before its comparison |
 | **5** | The harness's additions, and the runs, each on the maintainer's separate authorization. The small world's are built, on branches that aren't merged, and its two runs are done (2026-12-23) | – |
 | **6** | Doors as anchors | With stage 9 |
 
@@ -950,7 +1226,7 @@ A review of this draft found five things to correct before any code. Each was ch
 - **Stage 5.6's remaining validation comes first.** The comparison of this amendment needs the maintainer's separate authorization, after the processor upgrade.
 - Draft PR #590 stays unmerged, and stage 5.6's binary stays as it is.
 - **Revised in seven places** by [the amendment of 2026-12-22](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask), corrections A to G, accepted that day. They're built with this amendment, and not before. The text here stays as it was approved.
-- **To settle with it (added 2026-12-23):** [an isolated contact receives no posts](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work). As approved, this amendment doesn't reach that case, and the marks of its comparison wouldn't show it.
+- **To settle with it (added 2026-12-23):** [an isolated contact receives no posts](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work). As approved, this amendment doesn't reach that case, and the marks of its comparison wouldn't show it. **Settled for both:** [a rule for a node that is asked for names, and three more marks](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count), with this amendment read against the code as it stood on 2026-12-23. The marks were accepted that day and the rule on 2026-12-24.
 
 It comes from [the investigation of peer turnover](../testing/p12-hosting.md#peer-turnover-what-the-saved-results-say-2026-12-21).
 
