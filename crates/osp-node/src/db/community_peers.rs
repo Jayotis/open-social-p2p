@@ -30,10 +30,20 @@
 //! age (`db::subscriptions::back_from_pause`).
 //!
 //! Working partners are ADR 0023's record (`db::partners`), with the
-//! community as the swarm. Asking Kim's node for records or referrals never
-//! puts the asker in any of these tables. Only an introduction does, and
-//! only as a potential peer: Kim's node must reach it, and it must serve
-//! checked records, before it's reachable.
+//! community as the swarm. Asking Kim's node for records never puts the
+//! asker in any of these tables: that comes from a viewing endpoint, which
+//! says nothing of whose node it is. An introduction does, and only as a
+//! potential peer: Kim's node must reach it, and it must serve checked
+//! records, before it's reachable.
+//!
+//! **An asker as a lead** (ADR 0047, amended 2026-12-23, proposed). A
+//! request for referrals comes from the asker's community media endpoint,
+//! as an introduction does. While Kim's node is short of leads
+//! (`community_leads`), it takes an asker that isn't on its list as a
+//! potential peer, counted in the day's 8 with the introductions
+//! (`add_asker`). A node whose peers all pull from it, and that knows none
+//! of them, has no other way to learn of one. With its peers, a node keeps
+//! nothing of who asked.
 //!
 //! Every table here is bounded: 32 potential peers a community and 1,024 on
 //! the node, 64 reachable a community and 4,096 on the node, 8 referrals
@@ -329,6 +339,45 @@ impl Db {
             }
             other => Ok(other),
         }
+    }
+
+    /// `asker` asked this node for referrals in `community`, from its
+    /// community media endpoint (ADR 0047, amended 2026-12-23, proposed).
+    /// If this node is short of leads at `now` it takes the asker as a
+    /// potential peer, by the checks an introduction passes and out of the
+    /// same 8 a UTC day: the subscription is active, the asker isn't a peer
+    /// already or lately excluded, and a place for a lead is free. None if
+    /// the node isn't short: then nothing is looked at, and nothing kept.
+    ///
+    /// The asker is a lead like one a referral brought. It isn't tried
+    /// ahead of others, takes nobody's place when the table is full, and
+    /// must serve a checked founding record to become a peer. Once it
+    /// waits for its first try the node isn't short, so one is taken at a
+    /// time. Nothing is kept of an asker that isn't taken.
+    pub(crate) fn add_asker(
+        &self,
+        community: &CommunityId,
+        asker: &EndpointId,
+        now: i64,
+    ) -> Result<Option<Referral>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let (c, p) = (community.to_string(), asker.to_string());
+        if !short_now(&tx, &c, now)? {
+            return Ok(None);
+        }
+        let taken = take_potential(&tx, &c, &p, INTRODUCTIONS, MAX_INTRODUCED_A_DAY, now)?;
+        if taken == Referral::Taken {
+            // A referral nobody gave, as a node worked with is taken
+            // (`community_leads::take_anchors`).
+            tx.execute(
+                "INSERT INTO community_peers (community, peer, added_ms, kind, source)
+                 VALUES (?1, ?2, ?3, 'potential', 'referral')",
+                params![c, p, now],
+            )?;
+            tx.commit()?;
+        }
+        Ok(Some(taken))
     }
 
     /// `community`'s potential peers due a try at `now`, oldest first.

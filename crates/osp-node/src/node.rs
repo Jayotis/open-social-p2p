@@ -287,6 +287,10 @@ pub struct SimSettings {
     /// built: anyone.
     #[cfg(feature = "sim")]
     pub serve_only_to: Option<ServeOnlyTo>,
+    /// Take a node that asks for referrals as a lead while short of leads
+    /// (ADR 0047, amended 2026-12-23, proposed). On, as built: `osp-sim`
+    /// and tests turn it off for the side that runs without the rule.
+    pub take_askers: bool,
     /// Run a community round every few minutes of real time. `osp-sim`
     /// turns it off to run every round itself, on the test clock.
     pub own_community_rounds: bool,
@@ -362,6 +366,7 @@ impl Default for SimSettings {
             serve_own_only: false,
             #[cfg(feature = "sim")]
             serve_only_to: None,
+            take_askers: true,
             own_community_rounds: true,
             gather_side_daily: true,
             stranger_question_every: crate::strangers::QUESTION_EVERY,
