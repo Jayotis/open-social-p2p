@@ -21,10 +21,15 @@
 //! asserts only what holds whichever they are. The waits before the return
 //! run until what they wait for has happened.
 //!
+//! It runs twice: with today's rule for a node back from a pause (item 8,
+//! rule c), and with the amendment of 2026-12-21's part 2, which replaces
+//! that rule (correction G). Every assertion holds for both.
+//!
 //! This file moves the test clock, so it holds one test.
 
 use std::{
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -46,6 +51,9 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 const NAMES: [&str; 5] = ["Alice", "Bob", "Carol", "Dave", "Kim"];
 const BOB: usize = 1;
+/// Whether the nodes run the amendment of 2026-12-21's part 2
+/// (`SimSettings::reintroduce`).
+static REINTRODUCE: AtomicBool = AtomicBool::new(true);
 
 fn home(root: &Path, name: &str) -> PathBuf {
     root.join(name.to_lowercase())
@@ -55,6 +63,7 @@ fn home(root: &Path, name: &str) -> PathBuf {
 async fn spawn(root: &Path, net: &SimNet, name: &str) -> Node {
     let sim = SimSettings {
         network: Some(net.link(Link::default())),
+        reintroduce: REINTRODUCE.load(Ordering::Relaxed),
         ..SimSettings::default()
     };
     Node::spawn_sim(&home(root, name), sim).await.unwrap()
@@ -128,6 +137,13 @@ async fn others_round(nodes: &[Node]) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_post_after_a_16_day_pause_reaches_every_node() {
+    for reintroduce in [false, true] {
+        REINTRODUCE.store(reintroduce, Ordering::Relaxed);
+        back_after_16_days(reintroduce).await;
+    }
+}
+
+async fn back_after_16_days(reintroduce: bool) {
     osp_proto::clock::reset();
     osp_proto::clock::to_next_midday();
     let dir = tempfile::tempdir().unwrap();
@@ -246,6 +262,17 @@ async fn a_post_after_a_16_day_pause_reaches_every_node() {
     round(&nodes[BOB]).await;
     let sent = nodes[BOB].community_diag().intros_sent;
     assert_eq!((sent.sent, sent.accepted), (3, 3), "{sent:?}");
+    // With part 2 of 2026-12-21 they are an overlooked node's first turn:
+    // from the resume every peer is taken as not counting it, and it
+    // tells those that have served the founding record since (correction
+    // G). Without it, the day after a resume and its count of 4.
+    let overlooked = nodes[BOB].community_diag().overlooked;
+    let turn = if reintroduce { (1, 3, 3) } else { (0, 0, 0) };
+    assert_eq!(
+        (overlooked.turns, overlooked.told, overlooked.accepted),
+        turn,
+        "{overlooked:?}"
+    );
     assert!(
         !nodes[BOB].community_introducing(&id),
         "not for being short of peers: he has 4"

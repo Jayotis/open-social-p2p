@@ -159,6 +159,27 @@ pub struct Anchors {
     pub day_spent: u64,
 }
 
+/// What a node made of who counts it, and what it did when too few did
+/// (ADR 0047, amended 2026-12-21, part 2; `db::community_overlooked`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overlooked {
+    /// Rounds in which a community had signs enough to judge on, and
+    /// those in which it was overlooked.
+    pub judged_rounds: u64,
+    pub overlooked_rounds: u64,
+    /// Turns taken while overlooked, and those put off to the next UTC
+    /// day: the day's 12, or the node's 64, were sent.
+    pub turns: u64,
+    pub day_spent: u64,
+    /// Introductions sent for being overlooked, and how they were
+    /// answered: taken, known already, put off, or not at all.
+    pub told: u64,
+    pub accepted: u64,
+    pub known: u64,
+    pub deferred: u64,
+    pub unanswered: u64,
+}
+
 /// One place of a round: the pulls that went to it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
@@ -1176,6 +1197,8 @@ pub struct CommunityDiag {
     pub not_carrying: NotCarrying,
     #[serde(default)]
     pub anchors: Anchors,
+    #[serde(default)]
+    pub overlooked: Overlooked,
 }
 
 /// Why one try of a potential peer failed.
@@ -1282,6 +1305,8 @@ pub(crate) struct Diag {
     not_carrying: [AtomicU64; 7],
     /// `Anchors`' counts, in its order.
     anchors: [AtomicU64; 6],
+    /// `Overlooked`'s counts, in its order.
+    overlooked: [AtomicU64; 9],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1675,6 +1700,40 @@ impl Diag {
     /// A peer that wasn't carrying the community served its founding record.
     pub(crate) fn returned(&self) {
         bump(&self.not_carrying[3]);
+    }
+
+    /// What a round's look at who counts the node came to.
+    pub(crate) fn overlooked(&self, turn: &crate::db::community_overlooked::Turn) {
+        use crate::db::community_overlooked::Turn;
+        match turn {
+            Turn::Off | Turn::NotJudged => {}
+            Turn::Counted => bump(&self.overlooked[0]),
+            Turn::Waiting => {
+                bump(&self.overlooked[0]);
+                bump(&self.overlooked[1]);
+            }
+            Turn::DaySpent => {
+                bump(&self.overlooked[0]);
+                bump(&self.overlooked[1]);
+                bump(&self.overlooked[3]);
+            }
+            Turn::Tell { .. } => {
+                bump(&self.overlooked[0]);
+                bump(&self.overlooked[1]);
+                bump(&self.overlooked[2]);
+            }
+        }
+    }
+
+    /// An introduction sent for being overlooked, and how it was answered.
+    pub(crate) fn overlooked_told(&self, a: Answer) {
+        bump(&self.overlooked[4]);
+        match a {
+            Answer::Accepted => bump(&self.overlooked[5]),
+            Answer::Known => bump(&self.overlooked[6]),
+            Answer::Deferred => bump(&self.overlooked[7]),
+            Answer::Unanswered | Answer::Unsaid => bump(&self.overlooked[8]),
+        }
     }
 
     /// What a round made of a community's leads.
@@ -2694,6 +2753,20 @@ impl Diag {
                     day_spent: n[5],
                 }
             },
+            overlooked: {
+                let n = load(&self.overlooked);
+                Overlooked {
+                    judged_rounds: n[0],
+                    overlooked_rounds: n[1],
+                    turns: n[2],
+                    day_spent: n[3],
+                    told: n[4],
+                    accepted: n[5],
+                    known: n[6],
+                    deferred: n[7],
+                    unanswered: n[8],
+                }
+            },
         }
     }
 }
@@ -2791,6 +2864,9 @@ tally!(Announcements { queued, queued_author, queue_full, files_announced, messa
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
 tally!(NotCarrying { signs, rechecks, counted, returned, left, leads, forward } max {});
 tally!(Anchors { short_rounds, turns, turns_empty, contacts, partners, day_spent } max {});
+tally!(Overlooked {
+    judged_rounds, overlooked_rounds, turns, day_spent, told, accepted, known, deferred, unanswered
+} max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
@@ -2949,7 +3025,8 @@ tally_of!(CommunityDiag {
     announcements,
     route,
     not_carrying,
-    anchors
+    anchors,
+    overlooked
 });
 
 impl CommunityDiag {

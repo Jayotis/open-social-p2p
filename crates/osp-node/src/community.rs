@@ -552,9 +552,16 @@ impl Core {
         asker: &EndpointId,
     ) -> Result<CommunityResponse> {
         match req {
-            CommunityRequest::Peers { community } => Ok(CommunityResponse::Peers {
-                peers: self.db.referrals_for(community, asker, now_ms())?,
-            }),
+            CommunityRequest::Peers { community } => {
+                // A node asks its own peers for referrals: if the asker is
+                // a peer of this node, it counts it (amended 2026-12-21,
+                // part 2). A sign kept here, of a node already known: the
+                // asker gets nothing for it, and the answer is the same.
+                self.db.sign_counts(community, asker, now_ms())?;
+                Ok(CommunityResponse::Peers {
+                    peers: self.db.referrals_for(community, asker, now_ms())?,
+                })
+            }
             CommunityRequest::Have { community, blobs } => {
                 ensure!(
                     blobs.len() <= MAX_HAVE_BLOBS,
@@ -563,6 +570,11 @@ impl Core {
                 if !self.serves(asker) || self.sim.serve_own_only {
                     return Ok(CommunityResponse::Have { blobs: Vec::new() });
                 }
+                // From a peer's media endpoint it's a question about new
+                // posts' files, which a node asks of peers it has just
+                // pulled from: it counts this node. A question from a
+                // viewing endpoint names nobody, and is no sign.
+                self.db.sign_counts(community, asker, now_ms())?;
                 let mut held = self.db.holds_for_community(community, blobs)?;
                 // An established peer's question about new posts' files
                 // this node lacks: noted, to tell it first (ADR 0047,
@@ -597,6 +609,9 @@ impl Core {
             } => self.answer_announce(community, blobs, from, asker),
             CommunityRequest::Introduce { community } => {
                 let taken = self.db.add_introduction(community, asker, now_ms())?;
+                // It introduces itself to peers on its own list: if it's
+                // a peer here too, it counts this node.
+                self.db.sign_introduced(community, asker, now_ms())?;
                 self.community_diag.introduction(asker, taken);
                 debug!(?taken, "an introduction for {}", community.fmt_short());
                 Ok(CommunityResponse::Introduced {
@@ -788,6 +803,11 @@ impl Core {
                 r.pulled(*community, began, answered.is_ok());
             }
             let answered = answered?;
+            // Overlooked by too many of its peers, it introduces itself to
+            // a few of them again (amended 2026-12-21, part 2).
+            if let Err(e) = self.overlooked_round(community).await {
+                debug!("introducing itself again: {e:#}");
+            }
             // Files that missed every announcement, asked about from one
             // of the peers just pulled (ADR 0047, amended 2026-12-13, item
             // 9).
@@ -1634,6 +1654,15 @@ impl Core {
             self.introductions.sent(community, peer, now_ms(), answer);
             self.community_diag.introduction_sent(answer);
             debug!(?answer, "introduced to {}", peer.fmt_short());
+            // Taken or put off: this node isn't on its list.
+            if matches!(answer, Answer::Accepted | Answer::Deferred) {
+                self.db.sign_not_listed(community, &peer, now_ms())?;
+            }
+        }
+        // Names, or none: a sign of whether it counts this node.
+        if let Some(Ok(peers)) = &exchange.referrals {
+            self.db
+                .sign_referrals(community, &peer, !peers.is_empty(), now_ms())?;
         }
         let (Some((id, retry)), Some(asked)) = (turn, exchange.referrals) else {
             return Ok(());
@@ -1662,6 +1691,84 @@ impl Core {
         Ok(())
     }
 
+    /// One round's look at who counts this node in `community`, after its
+    /// peers were pulled (ADR 0047, amended 2026-12-21, part 2;
+    /// `db::community_overlooked`): if too few do and a turn is due, it
+    /// introduces itself to up to 4 peers confirmed not to count it, from
+    /// its media endpoint, as a node short of peers does. The limits for
+    /// one peer hold: an hour apart, 7 a day, and none for a day after one
+    /// was taken or known.
+    pub(crate) async fn overlooked_round(&self, community: &CommunityId) -> Result<()> {
+        if !self.sim.reintroduce {
+            return Ok(());
+        }
+        let mut salt = [0; 8];
+        let _ = getrandom::fill(&mut salt);
+        let turn = self
+            .db
+            .overlooked_turn(community, now_ms(), u64::from_le_bytes(salt))?;
+        self.community_diag.overlooked(&turn);
+        let crate::db::community_overlooked::Turn::Tell { peers, room } = turn else {
+            return Ok(());
+        };
+        let Some(media) = self.endpoints.as_ref().and_then(|e| e.media.as_ref()) else {
+            return Ok(());
+        };
+        let Some(run) = self.db.subscription_run(community)? else {
+            return Ok(());
+        };
+        // What a peer acknowledged before a pause doesn't hold one back:
+        // it may have let this node go meanwhile (item 8, rule c).
+        let resumed = self.db.resumed_ms(community)?;
+        let mut told = Vec::new();
+        for peer in peers {
+            if told.len() == room {
+                break;
+            }
+            if self.waiting_for(&peer, BusyPath::Referral)
+                || self.introductions.due(community, &peer, now_ms(), resumed) != Due::Yes
+            {
+                continue;
+            }
+            let exchange = self
+                .ask_referrals_of(community, peer, media, true, false, run)
+                .await;
+            if exchange.busy {
+                self.note_busy(peer, BusyPath::Referral);
+            } else if exchange.answered {
+                self.note_not_busy(&peer);
+            }
+            // A pause came first: nothing was sent, and nothing more is.
+            let Some(introduced) = &exchange.introduced else {
+                break;
+            };
+            let answer = match introduced {
+                Ok(outcome) => Answer::from(*outcome),
+                Err(_) => Answer::Unanswered,
+            };
+            self.introductions.sent(community, peer, now_ms(), answer);
+            self.community_diag.introduction_sent(answer);
+            self.community_diag.overlooked_told(answer);
+            if matches!(answer, Answer::Accepted | Answer::Deferred) {
+                self.db.sign_not_listed(community, &peer, now_ms())?;
+            }
+            if answer.acknowledged() {
+                self.db
+                    .overlooked_acknowledged(community, &peer, now_ms())?;
+            }
+            info!(
+                ?answer,
+                "community {}: overlooked, introduced itself to {}",
+                community.fmt_short(),
+                peer.fmt_short()
+            );
+            told.push(peer);
+        }
+        self.db
+            .overlooked_told(community, &told, now_ms(), crate::community_leads::varied())?;
+        Ok(())
+    }
+
     /// Whether to introduce this node to `peer` in `community` now (ADR
     /// 0047 §4.2, amended for run E): while it has fewer than 4 usable
     /// reachable peers, and not to a peer that took it or knew it in the
@@ -1682,9 +1789,18 @@ impl Core {
         served: bool,
     ) -> Result<bool> {
         let now = now_ms();
-        let back = self
-            .introductions
-            .back_since(community, self.db.resumed_ms(community)?, now);
+        // With `SimSettings::reintroduce`, a node back from a pause takes
+        // every peer as not counting it and introduces itself as an
+        // overlooked node does (`overlooked_round`), in place of this day
+        // and its count of 4 (amended 2026-12-22, correction G). Not with
+        // fewer than 4 peers: there nothing is judged, and this rule
+        // stays as it is.
+        let back = if self.sim.reintroduce && self.db.judged_by_signs(community)? {
+            None
+        } else {
+            self.introductions
+                .back_since(community, self.db.resumed_ms(community)?, now)
+        };
         if !served && back.is_none() {
             return Ok(false);
         }
@@ -3412,6 +3528,27 @@ impl Node {
     /// 4). For tests and `osp-sim`.
     pub fn community_anchors(&self, community: &CommunityId) -> Result<Vec<(EndpointId, i64)>> {
         self.core.db.anchors_taken(community)
+    }
+
+    /// How `community`'s peers stand to this node: how many count it, how
+    /// many are confirmed not to, and whether it's overlooked (ADR 0047,
+    /// amended 2026-12-21, part 2). For tests and `osp-sim`.
+    pub fn community_counted_by(
+        &self,
+        community: &CommunityId,
+    ) -> Result<crate::db::community_overlooked::CountedBy> {
+        self.core.db.counted(community, now_ms())
+    }
+
+    /// Takes `peer` off this node's list for `community`, as a full list
+    /// lets a peer go. For tests: a small world's lists never fill.
+    #[cfg(feature = "sim")]
+    pub fn let_community_peer_go(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+    ) -> Result<bool> {
+        self.core.db.let_peer_go(community, peer, now_ms())
     }
 
     /// The nodes this node worked with in `community`'s swarm under 90
