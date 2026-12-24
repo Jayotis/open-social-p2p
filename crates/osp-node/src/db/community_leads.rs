@@ -2169,4 +2169,233 @@ mod tests {
         assert_eq!(db.contacts(&gardeners).unwrap(), kept);
         assert!(db.anchors_taken(&gardeners).unwrap().is_empty());
     }
+
+    /// Every row of the community's tables, to see that nothing was kept.
+    fn rows(db: &Db) -> Vec<(String, u64)> {
+        db.community_table_rows().unwrap()
+    }
+
+    /// A node with nobody to pull from takes a node that asks it for
+    /// referrals as a lead (ADR 0047, amended 2026-12-23): one
+    /// at a time, as a referral nobody gave, and the asker is named nobody.
+    #[test]
+    fn a_node_with_no_peer_takes_an_asker_as_a_lead_one_at_a_time() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let (bob, carol) = (node(1), node(2));
+        assert_eq!(
+            db.add_asker(&gardeners, &bob, T0).unwrap(),
+            Some(Referral::Taken)
+        );
+        assert_eq!(db.potential_peers(&gardeners).unwrap(), [bob]);
+        // No priority: it isn't among those tried first, and its first try
+        // isn't one of the 8 kept for introductions and contacts.
+        assert!(db.potential_first(&gardeners).unwrap().is_empty());
+        assert_eq!(db.potential_due(&gardeners, T0).unwrap(), [bob]);
+        // The answer it gets is the empty one: a lead is named nobody.
+        assert!(db.referrals_for(&gardeners, &bob, T0).unwrap().is_empty());
+        // While it waits for its try the node isn't short: Carol's ask,
+        // and Bob's own again, change nothing.
+        let before = rows(&db);
+        for asker in [carol, bob] {
+            assert_eq!(db.add_asker(&gardeners, &asker, T0 + 1).unwrap(), None);
+        }
+        assert_eq!(rows(&db), before);
+        // Bob's try fails: short again, and Carol's next ask is taken.
+        assert_eq!(failed_try(&db, &gardeners, &bob, T0 + 2), None);
+        assert_eq!(
+            db.add_asker(&gardeners, &bob, T0 + 3).unwrap(),
+            Some(Referral::Known)
+        );
+        assert_eq!(
+            db.add_asker(&gardeners, &carol, T0 + 3).unwrap(),
+            Some(Referral::Taken)
+        );
+        // Carol serves the founding record: a peer, as any lead that does.
+        assert!(db.note_try(&gardeners, &carol, T0 + 4).unwrap());
+        db.note_served(&gardeners, &carol, T0 + 4).unwrap();
+        assert_eq!(db.reachable_peers(&gardeners).unwrap(), [carol]);
+    }
+
+    /// With 1 to 3 usable peers a node takes an asker once it has had too
+    /// few for 2 hours, and not before. With 4 it never does, and keeps
+    /// nothing of who asked.
+    #[test]
+    fn an_asker_is_taken_after_2_hours_with_a_few_peers_and_never_with_4() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        peer(&db, &gardeners, &node(1), T0);
+        assert_eq!(
+            db.leads_round(&gardeners, T0, 0.0).unwrap(),
+            LeadsRound::NotShort
+        );
+        let asker = node(50);
+        let before = rows(&db);
+        for at in [T0, T0 + HOUR_MS, T0 + SHORT_AFTER_MS - 1] {
+            assert_eq!(db.add_asker(&gardeners, &asker, at).unwrap(), None);
+        }
+        assert_eq!(rows(&db), before);
+        assert_eq!(
+            db.add_asker(&gardeners, &asker, T0 + SHORT_AFTER_MS)
+                .unwrap(),
+            Some(Referral::Taken)
+        );
+
+        // Four usable peers, for 30 days of asks from 1,000 nodes: nothing
+        // is taken and no table changes.
+        let birds = subscribed(&db, 2);
+        for n in 1..=ENOUGH_PEERS as u32 {
+            peer(&db, &birds, &node(n), T0);
+        }
+        db.leads_round(&birds, T0, 0.0).unwrap();
+        let before = rows(&db);
+        for n in 0..1_000u32 {
+            let at = T0 + n as i64 * 43 * 60 * 1000;
+            assert_eq!(db.add_asker(&birds, &node(1_000 + n), at).unwrap(), None);
+        }
+        assert_eq!(rows(&db), before);
+        assert!(db.potential_peers(&birds).unwrap().is_empty());
+    }
+
+    /// Askers and introductions are counted together: 8 strangers a
+    /// community a UTC day, however they came. A ninth is turned away, and
+    /// the next day one is taken again.
+    #[test]
+    fn askers_count_in_the_days_8_with_introductions() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        // Five introduce themselves, and their tries fail.
+        for n in 1..=5 {
+            assert_eq!(
+                db.add_introduction(&gardeners, &node(n), T0).unwrap(),
+                Referral::Taken
+            );
+        }
+        fail_fresh(&db, &gardeners, T0);
+        // Three askers, each taken once the one before was tried.
+        for n in 6..=8 {
+            assert_eq!(
+                db.add_asker(&gardeners, &node(n), T0 + n as i64).unwrap(),
+                Some(Referral::Taken)
+            );
+            failed_try(&db, &gardeners, &node(n), T0 + n as i64);
+        }
+        // The day's 8 are taken: a ninth stranger isn't, by either way.
+        let before = rows(&db);
+        assert_eq!(
+            db.add_asker(&gardeners, &node(9), T0 + 100).unwrap(),
+            Some(Referral::TooMany)
+        );
+        assert_eq!(
+            db.add_introduction(&gardeners, &node(9), T0 + 100).unwrap(),
+            Referral::TooMany
+        );
+        assert_eq!(rows(&db), before);
+        // The next UTC day, one is taken again.
+        let tomorrow = (day_of(T0) + 1) * DAY_MS;
+        assert_eq!(
+            db.add_asker(&gardeners, &node(9), tomorrow).unwrap(),
+            Some(Referral::Taken)
+        );
+    }
+
+    /// Who isn't taken, though the node is short: one shut out for 30 days
+    /// after its tries, one that answered today without the founding
+    /// record, and anyone when the places for leads are full. An asker
+    /// takes nobody's place. Nor is one taken for a subscription that is
+    /// paused or has ended.
+    #[test]
+    fn an_asker_shut_out_or_with_no_place_free_isnt_taken() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        // Mallory's node never answers: 3 tries, a day apart, and it's
+        // shut out for 30 days, as any lead.
+        let mallory = node(1);
+        assert_eq!(
+            db.add_asker(&gardeners, &mallory, T0).unwrap(),
+            Some(Referral::Taken)
+        );
+        for day in 0..3 {
+            failed_try(&db, &gardeners, &mallory, T0 + day * DAY_MS);
+        }
+        let later = T0 + 3 * DAY_MS;
+        assert_eq!(
+            db.add_asker(&gardeners, &mallory, later).unwrap(),
+            Some(Referral::Excluded)
+        );
+        assert_eq!(
+            db.add_asker(&gardeners, &mallory, T0 + 2 * DAY_MS + EXCLUDED_FOR_MS)
+                .unwrap(),
+            Some(Referral::Taken)
+        );
+
+        // One that answered a try without the founding record isn't taken
+        // again that UTC day.
+        let birds = subscribed(&db, 2);
+        let left = node(2);
+        assert_eq!(
+            db.add_asker(&birds, &left, T0).unwrap(),
+            Some(Referral::Taken)
+        );
+        assert!(db.note_try(&birds, &left, T0).unwrap());
+        assert_eq!(
+            db.note_not_carrying(&birds, &left, T0).unwrap(),
+            Some(Sign::Lead)
+        );
+        assert_eq!(
+            db.add_asker(&birds, &left, T0 + HOUR_MS).unwrap(),
+            Some(Referral::Excluded)
+        );
+
+        // The 32 places are full of leads that were tried and wait for
+        // their next try: the node is short, and an asker is turned away.
+        let fish = subscribed(&db, 3);
+        for n in 0..MAX_POTENTIAL as u32 {
+            let lead = node(100 + n);
+            let referrer = SecretKey::generate().public();
+            assert_eq!(
+                db.add_referral(&fish, &lead, &referrer, T0).unwrap(),
+                Referral::Taken
+            );
+            failed_try(&db, &fish, &lead, T0);
+        }
+        let before = rows(&db);
+        assert_eq!(
+            db.add_asker(&fish, &node(3), T0 + 1).unwrap(),
+            Some(Referral::Full)
+        );
+        assert_eq!(rows(&db), before);
+
+        // Paused: the node asks nobody, and takes nobody.
+        let frogs = subscribed(&db, 4);
+        let (active, off) = (SubscriptionState::Active, SubscriptionState::Paused);
+        db.move_subscription(&frogs, active, off, T0).unwrap();
+        assert_eq!(db.add_asker(&frogs, &node(4), T0 + 1).unwrap(), None);
+        // And none without a subscription.
+        assert_eq!(db.add_asker(&community(9), &node(4), T0).unwrap(), None);
+    }
+
+    /// Being asked, taking the asker and trying it credit nothing: no
+    /// partner is noted and no day of work. The asker is on no list of
+    /// anchors either: it's a lead and nothing else.
+    #[test]
+    fn taking_an_asker_credits_nothing() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let bob = node(1);
+        assert_eq!(
+            db.add_asker(&gardeners, &bob, T0).unwrap(),
+            Some(Referral::Taken)
+        );
+        assert!(db.note_try(&gardeners, &bob, T0).unwrap());
+        db.note_served(&gardeners, &bob, T0).unwrap();
+        assert!(db.partners(&gardeners, T0).unwrap().is_empty());
+        assert!(db.anchors_taken(&gardeners).unwrap().is_empty());
+        let credited: u64 = rows(&db)
+            .into_iter()
+            .filter(|(table, _)| table.starts_with("community_work"))
+            .map(|(_, n)| n)
+            .sum();
+        assert_eq!(credited, 0);
+    }
 }

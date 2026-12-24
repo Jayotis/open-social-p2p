@@ -159,9 +159,9 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 **A round's three places.** Each round, a community is pulled from up to three nodes: one partner, one reachable peer not worked with, and one potential peer due a try. A place with nobody of its kind goes to a reachable peer. A busy or absent node gives its place to the next, up to 3 candidates a place. A node that answers and serves nothing has used the place (added 2026-12-22, from the code).
 
-**Referrals.** Bob answers `peers` with up to 8 of his reachable peers that carry the community, the same 8 all day, and only to a node that is a reachable peer of his own. Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node. Each ask follows a pull that brought a record, except that a node short of leads repeats an unanswered ask of a new peer after a pull that brought nothing ([below](#a-node-short-of-leads)).
+**Referrals.** Bob answers `peers` with up to 8 of his reachable peers that carry the community, the same 8 all day, and only to a node that is a reachable peer of his own. Any other asker gets an empty list, and becomes a lead of his if his node is short of them ([below](#a-node-short-of-leads)). Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node. Each ask follows a pull that brought a record, except that a node short of leads repeats an unanswered ask of a new peer after a pull that brought nothing ([below](#a-node-short-of-leads)).
 
-**Introductions.** So two newcomers with one contact in common can find each other, Kim's node sends `introduce` from its community media endpoint. Bob takes her as a potential peer only, at most 8 introductions a community a UTC day from everyone together. Kim's node introduces itself only while it has fewer than 4 usable reachable peers, at most 7 times to one peer a UTC day, an hour apart, and not again for 24 hours to a peer that took her. For 24 hours after her subscription resumes from a pause it also does whatever the number of its peers ([a member back from a pause](#a-member-back-from-a-pause)).
+**Introductions.** So two newcomers with one contact in common can find each other, Kim's node sends `introduce` from its community media endpoint. Bob takes her as a potential peer only, at most 8 a community a UTC day from everyone together, counting the askers he takes as leads. Kim's node introduces itself only while it has fewer than 4 usable reachable peers, at most 7 times to one peer a UTC day, an hour apart, and not again for 24 hours to a peer that took her. For 24 hours after her subscription resumes from a pause it also does whatever the number of its peers ([a member back from a pause](#a-member-back-from-a-pause)).
 
 **A newcomer's way in** (2026-12-16). Bob tries the nodes that introduced themselves, or that his owner added, before the leads referrals brought, oldest first. Of his 256 tries a day, the last 8 are kept for those first tries. A referral that then introduces itself counts as an introduction. Kim's retries count by the UTC day, the day Bob counts his 8 by, so she can try again as soon as his day turns.
 
@@ -207,6 +207,14 @@ The bounds are the ones these asks already had: an hour apart, at most 7 unsucce
 
 **An anchor is only ever tried.** It holds no place among the peers and gets no credit for being one. The try credits nothing: it asks for a record the node holds. Nothing new is sent between nodes, and no node learns that it is someone's anchor. Once an anchor is a peer, what it serves that Kim's node lacked is credited as any peer's work.
 
+**An asker as a lead** (added 2026-12-24, [ADR 0047's amendment of 2026-12-23](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count)). A node can be on many lists and know nobody: others pull from it, and none tells it that they're there ([the isolated contact](#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work)). Each of them does ask it for referrals, from its community media endpoint. So when Bob's node asks Kim's for referrals and hers is short of leads, hers takes his as a lead:
+- **By the checks an introduction passes.** Her subscription is active, his node isn't on her list and isn't shut out, one of the 32 places for leads is free, and fewer than 8 strangers were taken that UTC day. Introductions and askers are one count.
+- **As a referral nobody gave.** It gets 3 tries, a day apart, and none ahead of other leads. It takes nobody's place, and it must serve a founding record that passes the checks to become a peer.
+- **One at a time.** With a lead waiting for its first try hers isn't short, so the next asker isn't taken. With 4 usable peers it takes none.
+- **Nothing else changes.** Bob's node gets the empty list it got before, and isn't told. Nothing is kept of an asker that isn't taken. Nothing is read from a viewing endpoint, so no pull, try or file transfer makes a lead. Being taken credits nothing, and says nothing of whether Bob is a member.
+
+The maintainer [accepted it for the prototype](decisions/0047-community-subscriptions-and-hosting.md#the-asker-rule-accepted-for-the-prototype-2026-12-24) on 2026-12-24, after a small world of 30 nodes. With the rule, three nodes that others listed and that knew nobody had a peer after 3 minutes to 3.2 hours, and held every post written since. Without it they had none, and no post.
+
 **What Kim is told.** Her node turns to its anchors with fewer than 4 usable peers. She is told only when it has none, or 1. Her subscription's status then carries `short_of_nodes`: whether it pulls from 1 node or none, for how long, and how many it tried. The app and the command line make a notice of it.
 
 | | What it says | In the app |
@@ -245,7 +253,7 @@ When it shows:
 
 #### A pair that knows only each other: an accepted limitation
 
-**Accepted by the maintainer on 2026-12-23 as a limitation of the prototype.** No further asks are added for it.
+**Accepted by the maintainer on 2026-12-23 as a limitation of the prototype.** No further asks are added for it. Since 2026-12-24 a third node that asks either one for referrals ends it, as [an asker](#a-node-short-of-leads). A pair that nobody asks stays one.
 
 Kim's node and Lee's know only each other. Bob's node, which has peers of its own, is Lee's contact, and has been silent for 15 days. It comes back, nobody tells them, and nothing is published. How long until each has 3 other peers, over 40 runs:
 
@@ -538,7 +546,7 @@ The node's own values. Those marked provisional were starting values the runs we
 | Busy wait | 3 to 30 minutes |
 | A stalled part | 6 hours (provisional) |
 | First fill | 3 peers a file, 3 questions a round, 256 files a question, 48 online hours (provisional) |
-| Introductions taken | 8 a community a UTC day |
+| Strangers taken as leads: introductions and askers together | 8 a community a UTC day. An asker only while the node is short of leads |
 | Potential peers | 32 a community, 1,024 a node; 3 tries a day apart; 256 tries a day, 8 kept for first tries |
 | Reachable peers | 64 a community, 4,096 a node; 14 days |
 | Rechecks of a peer not carrying the community | 1 day after the first such answer, then 2, then 4; 3 asks a UTC day at most |
@@ -668,7 +676,7 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 
 ### An isolated contact receives no posts (2026-12-23, for the peer-retention work)
 
-**Recorded at the maintainer's request, for [the peer-retention work](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in).** It isn't fixed, and no design is chosen.
+**Recorded at the maintainer's request, for [the peer-retention work](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in).** **Fixed for the prototype on 2026-12-24,** by [an asker taken as a lead](#a-node-short-of-leads). What follows is as it was recorded, before the fix.
 
 **What it is:** the other side of the defect above. There, Vera's node is stuck, because the one contact it has knows nobody. Since parts 4 and 5 hers finds others. Her contact's still doesn't.
 
@@ -694,6 +702,13 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - **Its way back in doesn't reach it.** That is for a node that few others count: it introduces itself again to peers that don't count it. Iris's has no peer to introduce itself to. The 18 that list it are each on 17 lists themselves, so by that rule none of them is short, and none would introduce itself to it.
 - **Its open places would stay empty there.** They fill from introductions and referrals, and neither comes.
 - **Its comparison wouldn't show it.** The mark for who is included counts the lists a node is on, and Iris's is on 18. A run must also count the nodes with nobody to pull from, and the posts each node holds. The small world's harness reads both.
+
+**The rule that fixes it, accepted for the prototype on 2026-12-24.** It is in [ADR 0047's amendment of 2026-12-23](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count). In short:
+- **Iris's node takes a node that asks it for names as a lead,** while it is short of leads. The request comes from the asker's community media endpoint, as an introduction does, so nothing is read from a viewing endpoint. The asker gets the empty answer it got before.
+- **It is a lead and no more:** counted in the 8 strangers a day, tried as any lead, with no place, credit or standing. Nothing is kept about an asker that isn't taken.
+- **The comparison will also count** the nodes with nobody to pull from, the posts each node receives, and whether a node's own post is heard.
+
+**Built** in [#611](https://github.com/Jayotis/open-social-p2p/pull/611). In its node test Iris's node holds a post within the hour in which another node first lists it. Without the rule it holds none 72 hours on, with 6 nodes pulling from it.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 

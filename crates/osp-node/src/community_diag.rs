@@ -157,6 +157,15 @@ pub struct Anchors {
     pub partners: u64,
     /// Turns put off to the next UTC day: the day's 6 were taken.
     pub day_spent: u64,
+    /// Nodes that asked for referrals while the community was short of
+    /// leads, taken as leads (ADR 0047, amended 2026-12-23), and
+    /// those turned away: the day's 8 strangers were taken, the places for
+    /// leads were full, or the asker was shut out. An asker already on the
+    /// list is neither.
+    #[serde(default)]
+    pub askers: u64,
+    #[serde(default)]
+    pub askers_turned_away: u64,
 }
 
 /// One place of a round: the pulls that went to it.
@@ -1281,7 +1290,7 @@ pub(crate) struct Diag {
     /// `NotCarrying`'s counts, in its order.
     not_carrying: [AtomicU64; 7],
     /// `Anchors`' counts, in its order.
-    anchors: [AtomicU64; 6],
+    anchors: [AtomicU64; 8],
 }
 
 /// Most whole files fetched kept until `osp-sim` takes them, as it does
@@ -1693,6 +1702,15 @@ impl Diag {
                 self.anchors[3].fetch_add(turn.contacts.len() as u64, Relaxed);
                 self.anchors[4].fetch_add(turn.partners.len() as u64, Relaxed);
             }
+        }
+    }
+
+    /// What a node short of leads made of one that asked it for referrals.
+    pub(crate) fn asker(&self, taken: Referral) {
+        match taken {
+            Referral::Taken => bump(&self.anchors[6]),
+            Referral::Known | Referral::Back | Referral::NotSubscribed => {}
+            Referral::Excluded | Referral::TooMany | Referral::Full => bump(&self.anchors[7]),
         }
     }
 
@@ -2692,6 +2710,8 @@ impl Diag {
                     contacts: n[3],
                     partners: n[4],
                     day_spent: n[5],
+                    askers: n[6],
+                    askers_turned_away: n[7],
                 }
             },
         }
@@ -2790,7 +2810,16 @@ tally!(AskOutcomes { not_held, unreachable, busy, failed } max {});
 tally!(Announcements { queued, queued_author, queue_full, files_announced, messages, messages_failed, files_named, no_peer, received, files_received, unbound, not_subscribed, unknown_sender, sender_limit, community_limit, node_limit, taken, renewed, already_held, sources_full, not_wanted, unseen, unseen_full, unseen_matched, unseen_expired, pulls_forward, pulls_forward_refused, pulls_forward_answered, pulls_forward_failed, busy_waits_ended, busy_wait_ends_spent, unheld_ended, recovery_questions, recovery_failed, recovery_files_asked, recovery_held, recovery_not_held, recovery_unasked, recovery_early, recovery_early_files, recovery_early_held, opened_questions, opened_failed, opened_files_asked, opened_held, opened_not_held, opened_unasked, opened_out_of_time, notes_kept, notes_dropped, noted_first } max {});
 tally!(FetchRoute { asked, leased_automatic, leased_opened, failed, waited, wait_ms, endpoints_made } max { most_wait_ms });
 tally!(NotCarrying { signs, rechecks, counted, returned, left, leads, forward } max {});
-tally!(Anchors { short_rounds, turns, turns_empty, contacts, partners, day_spent } max {});
+tally!(Anchors {
+    short_rounds,
+    turns,
+    turns_empty,
+    contacts,
+    partners,
+    day_spent,
+    askers,
+    askers_turned_away
+} max {});
 impl Tally for Failures {
     fn combine(&self, o: &Self, sub: bool) -> Self {
         let n = |a: u64, b: u64| if sub { a.saturating_sub(b) } else { a + b };
