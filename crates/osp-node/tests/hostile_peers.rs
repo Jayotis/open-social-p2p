@@ -310,14 +310,19 @@ async fn unknown_devices_get_only_a_few_places() {
     node.shutdown().await.unwrap();
 }
 
-/// Sends a complete client request. The node must end the stream promptly
-/// without replying.
+/// Sends a client request. The node must end the stream promptly without
+/// replying. A request goes in two pieces, its length and then the rest, and
+/// the node may turn it away between them. Then the rest can't be sent, which
+/// may only be because the node stopped the stream.
 async fn assert_unread(conn: &Connection) {
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
-    write_frame(&mut send, &ClientRequest::Status)
-        .await
-        .unwrap();
-    send.finish().unwrap();
+    match write_frame(&mut send, &ClientRequest::Status).await {
+        Ok(()) => send.finish().unwrap(),
+        Err(e) => {
+            let stopped = send.stopped().await.unwrap();
+            assert_eq!(stopped, Some(0u32.into()), "{e:#}");
+        }
+    }
     let reply = tokio::time::timeout(PROMPTLY, read_frame::<_, ClientResponse>(&mut recv))
         .await
         .expect("the node should end the stream promptly");
