@@ -2193,6 +2193,10 @@ pub enum MemberRole {
     Writer,
     Moderator,
     Founder,
+    /// Something a later version tells of: whoever has it is at least a
+    /// Reader.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A community the owner left, and whether its other members know (ADR 0048,
@@ -2498,9 +2502,10 @@ mod tests {
         ));
 
         let membership =
-            r#"{"status":{"is":"suspended","until_ms":9},"role":"reader","vouching":true}"#;
+            r#"{"status":{"is":"suspended","until_ms":9},"role":"elder","vouching":true}"#;
         let membership: CommunityMembership = serde_json::from_str(membership).unwrap();
         assert_eq!(membership.status, MembershipStatus::Unknown);
+        assert_eq!(membership.role, Some(MemberRole::Unknown));
         assert!(membership.offers.is_empty());
         let leaving = format!(r#"{{"community":"{GARDENERS}","state":"forwarded"}}"#);
         let leaving: CommunityLeaving = serde_json::from_str(&leaving).unwrap();

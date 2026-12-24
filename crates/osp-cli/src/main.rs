@@ -3373,7 +3373,7 @@ fn membership_lines(m: &osp_proto::rpc::CommunityMembership) -> String {
         Some(MemberRole::Founder) => "Founder",
         Some(MemberRole::Moderator) => "Moderator",
         Some(MemberRole::Writer) => "Writer",
-        Some(MemberRole::Reader) | None => "Reader",
+        Some(MemberRole::Reader | MemberRole::Unknown) | None => "Reader",
     };
     let status = match m.status {
         MembershipStatus::Member => format!("{role}; it renews while your node keeps helping"),
