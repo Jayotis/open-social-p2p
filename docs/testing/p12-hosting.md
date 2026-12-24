@@ -2618,7 +2618,7 @@ Before, Quinn's node got none of the 36 posts written after her return. After, i
 
 ### The asker rule: the small world, off and on (2026-12-24)
 
-[The amendment proposed on 2026-12-23](https://github.com/Jayotis/open-social-p2p/pull/612) asks for the small world above once more, with one more rule off and on. With the rule, a node that is short of leads takes a node that asks it for names as one: somebody to try, with no trust, standing, credit or lasting place that an ordinary lead doesn't have. It's meant for [the isolated contact](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work), a node others list that knows nobody itself. The maintainer accepted the harness's four readings and authorized one run a side. **The rule isn't merged:** that's for the maintainer to decide.
+[ADR 0047's amendment of 2026-12-23](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count) asked for the small world above once more, with one more rule off and on. With the rule, a node that is short of leads takes a node that asks it for names as one: somebody to try, with no trust, standing, credit or lasting place that an ordinary lead doesn't have. It's meant for [the isolated contact](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work), a node others list that knows nobody itself. The maintainer accepted the harness's four readings, authorized one run a side, and [accepted the rule for the prototype](../decisions/0047-community-subscriptions-and-hosting.md#the-asker-rule-accepted-for-the-prototype-2026-12-24) on what follows, all on 2026-12-24. How it works today is in [Doc 43](../43-p12-community-distribution-as-built.md#a-node-short-of-leads).
 
 **In short:**
 - **With the rule on, every mark is met.** Iris's, Igor's and Ida's nodes each found a peer, ended with 20, and hold every post written since another node first listed them.
@@ -2667,4 +2667,4 @@ With the rule on, the three also hold every post written before they were listed
 
 **Checked apart from the harness's report.** Every figure above was worked out again from the nodes' own databases, logs and lists. The two agree on every mark, on both sides.
 
-**Kept:** both runs, with every node's database and log, and a second copy on another drive.
+**Kept:** both runs, with every node's database and log, and a second copy on another drive. The harness is on the branch `asker-small-world`, which isn't merged.

@@ -303,7 +303,7 @@ A note has no file, so it adds nothing to the upload that the other marks measur
 
 ### The asker rule accepted for the prototype (2026-12-24)
 
-The maintainer accepted the harness's four readings and authorized the small world again: one run with the rule off and one with it on, both at once, from one build ([#616](https://github.com/Jayotis/open-social-p2p/pull/616)). On its results the maintainer accepted the rule for the prototype on 2026-12-24. The node's code in [#611](https://github.com/Jayotis/open-social-p2p/pull/611) is the code that ran. The results are written up in [#617](https://github.com/Jayotis/open-social-p2p/pull/617).
+The maintainer accepted the harness's four readings and authorized the small world again: one run with the rule off and one with it on, both at once, from one build ([#616](https://github.com/Jayotis/open-social-p2p/pull/616)). On its results the maintainer accepted the rule for the prototype on 2026-12-24. The node's code in [#611](https://github.com/Jayotis/open-social-p2p/pull/611) is the code that ran. The results are [with the others](../testing/p12-hosting.md#the-asker-rule-the-small-world-off-and-on-2026-12-24).
 
 **Against [what was asked beforehand](#what-the-comparison-must-also-count):**
 
