@@ -279,12 +279,14 @@ void main() {
       SwitchListTile,
       "Use the project's hide list",
     );
-    // Back up from the exceptions to the switch.
+    // Back up from the exceptions to the switch, wherever the text above it
+    // puts it.
     await tester.scrollUntilVisible(
       hideList,
       -100,
       scrollable: find.byType(Scrollable).first,
     );
+    await tester.pumpAndSettle();
     await tester.tap(
       find.descendant(of: hideList, matching: find.byType(Switch)),
     );
