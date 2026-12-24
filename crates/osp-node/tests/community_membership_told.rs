@@ -113,6 +113,7 @@ async fn told(node: &Node) -> Vec<String> {
 /// and 30 days later she's told that it couldn't be delivered.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_is_told_of_a_membership_earned_lapsed_and_left() {
+    osp_proto::clock::to_next_midday();
     osp_node::community::set_network_wait(Duration::from_millis(500));
     let dir = tempfile::tempdir().unwrap();
     let net = SimNet::new(73);
