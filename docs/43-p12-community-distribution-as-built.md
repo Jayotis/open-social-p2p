@@ -173,7 +173,7 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 ### A node short of leads
 
-Built on 2026-12-23 from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#part-4-leads-that-dont-come-from-peers), parts 4 and 5: at the node, on the command line and in the app. That record has [the choices made at the node](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-at-the-node-2026-12-23), [the maintainer's decisions on the first build](decisions/0047-community-subscriptions-and-hosting.md#the-maintainers-decisions-on-the-first-build-2026-12-23) and [the app's side](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-in-the-app-2026-12-23).
+Built on 2026-12-23 from [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#part-4-leads-that-dont-come-from-peers), parts 4 and 5: at the node, on the command line and in the app. That record has [the choices made at the node](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-at-the-node-2026-12-23), [the maintainer's decisions on the first build](decisions/0047-community-subscriptions-and-hosting.md#the-maintainers-decisions-on-the-first-build-2026-12-23) and [the app's side](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-built-in-the-app-2026-12-23). [Accepted for the prototype](decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-accepted-for-the-prototype-2026-12-23) the same day, after [a small world of 30 nodes](testing/p12-hosting.md#contacts-and-anchors-the-small-world-before-and-after-2026-12-23).
 
 Kim's node learns of new nodes from its peers: a referral, or a peer that took its introduction. If its peers name nobody, or it has none, it had no other way to find one. Now it has two things of its own to fall back on, called **anchors** here.
 
@@ -664,6 +664,36 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - **A member who leaves is still asked for 14 days,** as [noted on 2026-12-20](testing/p12-standing.md#batch-1-results-2026-12-20) and left for the backlog. The review counted it again and proposes its rule with the rest.
 - **The design** for all of it is [ADR 0047's amendment of 2026-12-22](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask): a subscription checked through several contacts, contacts that last, a node short of leads trying them and its partners of before, the owner told when nothing can be done, and a peer that no longer carries the community left alone. The maintainer accepted it on 2026-12-22. Only the last of these is built; the rest isn't in force.
 - **Built since:** the check through several contacts ([how a subscription is checked](#how-a-subscription-is-checked), 2026-12-22), and the contacts that last, the tries of them and of the nodes worked with, and the owner's notice ([a node short of leads](#a-node-short-of-leads), 2026-12-23). The second case is shown closed by a node test, with a member back after 15 days. The third is shown for a node whose clock moves 30 days on: it tries a contact in its first round. The scenario that judges that return stays the resilience record's.
+- **Seen in a small world since** ([2026-12-23](testing/p12-hosting.md#contacts-and-anchors-the-small-world-before-and-after-2026-12-23)): a member back through a node that knows nobody had 3 other peers after 2.2 hours, through nodes hers had worked with. Without parts 4 and 5 she had none in the 108 hours left. What it leaves is the contact itself, next.
+
+### An isolated contact receives no posts (2026-12-23, for the peer-retention work)
+
+**Recorded at the maintainer's request, for [the peer-retention work](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in).** It isn't fixed, and no design is chosen.
+
+**What it is:** the other side of the defect above. There, Vera's node is stuck, because the one contact it has knows nobody. Since parts 4 and 5 hers finds others. Her contact's still doesn't.
+
+1. Iris's node holds the community and knows no other node.
+2. Vera subscribes through it. Her node then finds others by another way, and names Iris's to them, as a peer that serves it.
+3. Each of them tries Iris's node, gets the founding record, lists it, and goes on pulling from it.
+4. None of them lets it know that they are there. So it has nobody to pull from, and Iris gets no posts for as long as that lasts.
+
+**Where it showed:** in [the small world of 2026-12-23](testing/p12-hosting.md#contacts-and-anchors-the-small-world-before-and-after-2026-12-23), with every node online. At the end 18 nodes listed Iris's node, and it held none of the 69 posts written while it was there. Igor's and Ida's were on 18 lists too, and held none of 36. No introduction had reached any of the three. Without parts 4 and 5 the same came of Iris's and Igor's. Ida's got one introduction there, from Quinn's node, which was as cut off as itself, and no posts.
+
+**Why, by the rules as they are:**
+- **Nobody introduces itself to it.** A node does that only while it has fewer than 4 usable peers, and only after a pull that brought a record. The nodes that were given Iris's name had their peers already. Vera's was still short, but all it can get from Iris's is the founding record, once a day, and by the second day it had its peers too. Rosa's and Quinn's were short as well when they came back. But a node that once had its peers first waits until it has been short of them for an hour, and by the next day's founding record they had theirs.
+- **Nobody names anyone to it.** Only a node's own peers do, and it has none.
+- **It can't tell who pulls from it.** Pulls come from viewing endpoints, so that nobody can.
+- **It's asked by nodes it could know, and makes nothing of it.** Each of the 18 asks it for names about once a day, from the community media endpoint, which shows whose node it is. It answers with an empty list, as the asker isn't a peer of its own, and notes nobody: only an introduction does that.
+- **It has nothing of its own to try.** Its owner gave it no contact, and it has worked with nobody.
+
+**What the owner sees.** Since parts 4 and 5: "Not receiving this community", within 3 minutes, with *Add a contact*. A contact she adds is tried in the next round. Before, she was told nothing. If she does nothing, she gets no posts and can't do the work that earns standing. Nothing false reaches her.
+
+**Where it would come up:** at a node that holds a community and has lost every peer, once someone names it as their contact.
+
+**What the amendment of 2026-12-21 would do for it, as approved.** Read from its text, not tested:
+- **Its way back in doesn't reach it.** That is for a node that few others count: it introduces itself again to peers that don't count it. Iris's has no peer to introduce itself to. The 18 that list it are each on 17 lists themselves, so by that rule none of them is short, and none would introduce itself to it.
+- **Its open places would stay empty there.** They fill from introductions and referrals, and neither comes.
+- **Its comparison wouldn't show it.** The mark for who is included counts the lists a node is on, and Iris's is on 18. A run must also count the nodes with nobody to pull from, and the posts each node holds. The small world's harness reads both.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 

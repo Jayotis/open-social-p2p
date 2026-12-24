@@ -2563,3 +2563,55 @@ Two changes, together, and no change to announcements:
 - **How lists look at other times.** Who is on whose list was saved only at each run's end.
 - **How it goes in other communities.** In the runs at 100 and 250 everyone joins on the first day, and nobody is away.
 - **Anything about stage 5.6.** Its worlds' communities have about 20 nodes, so their lists never fill and this doesn't arise. Its results stand, but they don't show how membership goes in a larger community.
+
+### Contacts and anchors: the small world, before and after (2026-12-23)
+
+[ADR 0047's amendment of 2026-12-22](../decisions/0047-community-subscriptions-and-hosting.md#validation-and-what-it-would-cost) asked for one small world before its parts 4 and 5 merge. With them a node keeps its owner's contacts. When it's short of peers it tries those and the nodes it worked with before, its *anchors*, and it tells its owner when it has nobody to pull from, or only one. The maintainer authorized one run on each build, and accepted both parts for the prototype on the results ([the acceptance](../decisions/0047-community-subscriptions-and-hosting.md#parts-4-and-5-accepted-for-the-prototype-2026-12-23)).
+
+**In short:**
+- **With parts 4 and 5 every case met what it was held to. Without them five missed:** four owners with no other way in were told nothing, and Quinn's node never got past one peer.
+- **No node with 4 usable peers took an anchor.** One try was still to come when its node reached 4.
+- **An isolated contact still receives no posts.** Three ended that way, each on 18 lists. It's [recorded for the peer-retention work](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work).
+
+**How it ran.** Two builds of the simulator with the same harness: main at d03eb54 (before) and [#609](https://github.com/Jayotis/open-social-p2p/pull/609) at af0ceca (after). 30 nodes for 10 days of test clock, seed 609, a round every 3 minutes, both builds at once on cores of their own. Every node stays online once it has started, and a member who goes does so by unsubscribing. A usable peer is one that is reachable, carries the community and answered the last pull made of it, read the same way on both builds. "Other peers" are usable ones besides the first contact.
+
+| Who | Their way in | Held to | Before | After |
+| --- | --- | --- | --- | --- |
+| **Tom** | One contact, which doesn't carry the community | Told within 3 hours | At once, by the check when subscribing | The same |
+| **Tina** | The same contact, and a member's node | 3 other peers within 24 hours | 1.75 hours | 1.75 hours |
+| **Uma and Ivan** | Only each other | Told within 3 hours | **Missed:** told nothing | Uma after 2.1 hours, Ivan after 3 minutes |
+| **Vera** | A contact with no peers, and a member's node given 3 hours later | 3 other peers within 24 hours of that | 1.7 hours | 1.2 hours |
+| **Kim and Lee** | Only each other | Told within 3 hours | **Missed:** told nothing | Kim after 2.1 hours, Lee after 3 minutes |
+| **Leo** | A pair with Kay's, and a member's node given on the fifth day | 3 other peers within 24 hours of that | 1.35 hours | 1.25 hours |
+| **Kay** | What Leo's node tells hers | 3 other peers within 48 hours of Leo's node reaching the member's | 1.3 hours | 1.25 hours |
+| **Quinn** | Back after 3 days, through a node with no peers | 3 other peers within 24 hours | **Missed:** none in the 108 hours left | 2.2 hours, through 2 nodes hers had worked with |
+| **Rosa** | The same, and a member's node | 3 other peers within 24 hours | 0.2 hours | 0.2 hours |
+
+Before, Quinn's node got none of the 36 posts written after her return. After, it holds all 81 of the run.
+
+| What else was read | Before | After |
+| --- | --- | --- |
+| Anchors taken | It keeps none | 2, both by Quinn's node, with 1 usable peer |
+| Taken by a node with 4 usable peers | – | None |
+| Outstanding tries, made once the node had 4 | – | 1, with 13 usable peers |
+| Most rechecks by one node of a member who left, of the 3 allowed | 2 | 2 |
+| Founding record credited once, to the contact that served it | 21 of 21 nodes | 21 of 21 nodes |
+| Asks for the founding record in all, none of the others credited | 2,252 | 2,357 |
+| Fewest usable peers of a member who stays, after the first day | 5 | 5 |
+
+- **The third recheck isn't in it.** It falls between hours 247 and 283, and the run ends at hour 240.
+- **Leo's time is shorter in the harness's own report,** because that counts Kay's node among his three. The figures here leave hers out. They and the credits were worked out again from each node's saved lists and logs, apart from the harness's report.
+
+**The isolated contacts,** reported and not judged:
+
+| | Lists it's on at the end | Introductions that reached it | Posts it holds, of those written while it was there |
+| --- | --- | --- | --- |
+| **Iris's node,** Vera's first contact | 17 before, 18 after | None | 0 of 69 |
+| **Igor's,** Rosa's | 17 before, 18 after | None | 0 of 36 |
+| **Ida's,** Quinn's | 1 before, 18 after | Quinn's before, none after | 0 of 36 |
+
+**What it doesn't show:**
+- **How much varies by chance.** It's one seed and one run a side. Two runs of a seed differ in detail.
+- **The pair's return that nobody announces.** Nodes stay online, so [its 27 and 51 hours](../43-p12-community-distribution-as-built.md#a-pair-that-knows-only-each-other-an-accepted-limitation) aren't measured again.
+
+**Kept:** both saved runs, with every node's database and logs. The harness is on two branches that aren't merged: `experiment/small-world-parts-4-5` on main, and `experiment/small-world-parts-4-5-on-609`.
