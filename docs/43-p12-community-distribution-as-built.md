@@ -213,7 +213,7 @@ The bounds are the ones these asks already had: an hour apart, at most 7 unsucce
 - **One at a time.** With a lead waiting for its first try hers isn't short, so the next asker isn't taken. With 4 usable peers it takes none.
 - **Nothing else changes.** Bob's node gets the empty list it got before, and isn't told. Nothing is kept of an asker that isn't taken. Nothing is read from a viewing endpoint, so no pull, try or file transfer makes a lead. Being taken credits nothing, and says nothing of whether Bob is a member.
 
-The maintainer [accepted it for the prototype](decisions/0047-community-subscriptions-and-hosting.md#the-asker-rule-accepted-for-the-prototype-2026-12-24) on 2026-12-24, after a small world of 30 nodes. With the rule, three nodes that others listed and that knew nobody had a peer after 3 minutes to 3.2 hours, and held every post written since. Without it they had none, and no post.
+The maintainer [accepted it for the prototype](decisions/0047-community-subscriptions-and-hosting.md#the-asker-rule-accepted-for-the-prototype-2026-12-24) on 2026-12-24, after [a small world of 30 nodes](testing/p12-hosting.md#the-asker-rule-the-small-world-off-and-on-2026-12-24). With the rule, three nodes that others listed and that knew nobody had a peer after 3 minutes to 3.2 hours, and held every post written since. Without it they had none, and no post.
 
 **What Kim is told.** Her node turns to its anchors with fewer than 4 usable peers. She is told only when it has none, or 1. Her subscription's status then carries `short_of_nodes`: whether it pulls from 1 node or none, for how long, and how many it tried. The app and the command line make a notice of it.
 

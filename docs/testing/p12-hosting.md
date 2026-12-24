@@ -2615,3 +2615,56 @@ Before, Quinn's node got none of the 36 posts written after her return. After, i
 - **The pair's return that nobody announces.** Nodes stay online, so [its 27 and 51 hours](../43-p12-community-distribution-as-built.md#a-pair-that-knows-only-each-other-an-accepted-limitation) aren't measured again.
 
 **Kept:** both saved runs, with every node's database and logs. The harness is on two branches that aren't merged: `experiment/small-world-parts-4-5` on main, and `experiment/small-world-parts-4-5-on-609`.
+
+### The asker rule: the small world, off and on (2026-12-24)
+
+[ADR 0047's amendment of 2026-12-23](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count) asked for the small world above once more, with one more rule off and on. With the rule, a node that is short of leads takes a node that asks it for names as one: somebody to try, with no trust, standing, credit or lasting place that an ordinary lead doesn't have. It's meant for [the isolated contact](../43-p12-community-distribution-as-built.md#an-isolated-contact-receives-no-posts-2026-12-23-for-the-peer-retention-work), a node others list that knows nobody itself. The maintainer accepted the harness's four readings, authorized one run a side, and [accepted the rule for the prototype](../decisions/0047-community-subscriptions-and-hosting.md#the-asker-rule-accepted-for-the-prototype-2026-12-24) on what follows, all on 2026-12-24. How it works today is in [Doc 43](../43-p12-community-distribution-as-built.md#a-node-short-of-leads).
+
+**In short:**
+- **With the rule on, every mark is met.** Iris's, Igor's and Ida's nodes each found a peer, ended with 20, and hold every post written since another node first listed them.
+- **With it off, the same three got nothing,** as on 2026-12-23: no usable peer and no post, each on 18 other nodes' lists.
+- **It took 4 askers in 10 days to do it,** all at those three nodes, and none at a node with 4 usable peers.
+
+**How it ran.** One build of the simulator, [#616](https://github.com/Jayotis/open-social-p2p/pull/616) at 5ff6c0f, with the rule set by the run at every node. 30 nodes for 10 days of test clock, seed 609, a round every 3 minutes, both sides at once on cores of their own. The plan and the cases are those of 2026-12-23. One thing is added: on day 8 each of the three nodes publishes a text note.
+
+**How the marks are read,** as the maintainer accepted:
+1. A node is **on another's list** when that one holds it as a usable peer, not as a lead it never reached.
+2. **A member's node,** for a note, is a founding member's whose owner was subscribed when the note went out: 14 here.
+3. **Posts written after** are the members' own, not the other two notes.
+4. **A stranger** is an introduction or an asker, counted by UTC day.
+
+**The three nodes:**
+
+| | Held to | Rule off | Rule on |
+| --- | --- | --- | --- |
+| **Iris's node,** listed from hour 33 | A usable peer within 24 hours of being listed | **Missed:** none in the 207 hours left | 3.2 hours |
+| | 90% of the posts written after that | **Missed:** 0 of 69 | 69 of 69 |
+| | Its note at every member's node within 6 hours | 14 of 14 | 14 of 14 |
+| **Igor's node,** listed from hour 132 | A usable peer within 24 hours | **Missed:** none in the 108 hours left | 3 minutes |
+| | 90% of the posts | **Missed:** 0 of 36 | 36 of 36 |
+| | Its note within 6 hours | 14 of 14 | 14 of 14 |
+| **Ida's node,** listed from hour 132 | A usable peer within 24 hours | **Missed:** none in the 108 hours left | 3 minutes |
+| | 90% of the posts | **Missed:** 0 of 36 | 36 of 36 |
+| | Its note within 6 hours | 14 of 14 | 14 of 14 |
+
+**The whole community:**
+
+| | Held to | Rule off | Rule on |
+| --- | --- | --- | --- |
+| Askers taken by a node with 4 usable peers | None | None: no asker was taken | None: 4 were taken, by nodes with 0, 0, 0 and 1 |
+| Strangers one node took in a day, introductions and askers together | At most 8 | 5 | 5 |
+| The cases of 2026-12-23 that end as they did | All 14 | 14 | 14 |
+
+With the rule on, the three also hold every post written before they were listed: 12 at Iris's node, 45 at each of the others.
+
+**Why Iris's node waited 3.2 hours.** Until hour 36 only Vera's node listed it. Vera's found nothing new to pull there and so never asked it for names: a node asks after a pull that brought something. At hour 36 Vera added Bob's node. Bob's asked Iris's for names 9 minutes later, and 3 minutes after that Iris's node had its first peer and every post there was. So the rule helps from the moment somebody asks, and not before.
+
+**What it doesn't show:**
+- **The notes don't tell the two sides apart.** 18 nodes already pulled from each of the three, so a note went out with the rule off as well.
+- **Two nodes that know only each other.** Uma's and Ivan's stay a pair with the rule on, and so do Kim's and Lee's: nobody else asks them for names. Their owners are told, as before.
+- **A larger community.** This is 30 nodes. The comparison planned at 250 doesn't have the rule in it.
+- **How much varies by chance.** It's one seed and one run a side. Without the rule the three nodes ended the same way in all three runs so far.
+
+**Checked apart from the harness's report.** Every figure above was worked out again from the nodes' own databases, logs and lists. The two agree on every mark, on both sides.
+
+**Kept:** both runs, with every node's database and log, and a second copy on another drive. The harness is on the branch `asker-small-world`, which isn't merged.
