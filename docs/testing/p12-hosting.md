@@ -2624,7 +2624,7 @@ On 2026-12-23 the maintainer accepted the five choices of the amendment proposed
 - **One binary runs all four variants, and each run sets both switches at every node** and records what the nodes told back. Nothing is left to a default.
 - **A note gives its author nothing.** A subscriber who publishes one gets no credited work, no voucher and no membership from it, at any node, with the mechanisms off and on.
 - **The marks' definitions reproduce the amendment's figures** from the two saved runs it quotes.
-- **One variant of 8 days needs about a day of wall time, 100 to 125 GB of disk while it runs and under 8 GiB of memory,** by a sizing trial of 2 test days. The slow lines set the pace: their transfers pass in real time.
+- **One variant of 8 days needs about a day of wall time, 50 to 80 GB of disk while it runs and under 8 GiB of memory,** by a sizing trial of 2 test days and what the saved runs took on disk. The slow lines set the pace: their transfers pass in real time.
 
 **One run.** Part 8's world as is, as the cleanup's validation ran it: seed 7, 250 subscribers, Alice, four more authors and Tom, every node online, 20 Mbit/s of upload a node, files of 4 MiB, the test clock from 2026-12-07T13:47:48Z, for 8 days. Three additions, drawn by the seed alone and so the same in every variant:
 
@@ -2670,7 +2670,7 @@ Every other setting is the same in all four and spelled out on the command line:
 
 **Tests.** A world of 12 subscribers for 2 days runs variants A and D: 13 nodes told the switches as set and none otherwise, every role is the same in both, every note reached every node, every credited day was judged with none wrong and no event unread, and A's counters of kept places, leads and overlooked nodes stay at zero. The world is too small to fill a list, so it says nothing of what the mechanisms do.
 
-**Readings of mine, for the maintainer to confirm before a run:**
+**Readings of mine, accepted by the maintainer on 2026-12-24:**
 1. **Waits are capped at 3 seconds, not the validation's 1.** A round trip between two slow lines takes 0.6 s on the network alone, and connecting takes one and asking another. At 1 s a slow node would look silent for the harness's reason and not its line's. The same in every variant, so A isn't the validation's run to the letter.
 2. **"150 ms more delay" is each way,** and a slow node's own upload cap stays 20 Mbit/s as everyone's: its line is what's slower.
 3. **"Connections"** are the community protocol's. Those for downloads are reported beside them. This is the reading that reproduces the amendment's 1,930 to 1,980.
@@ -2686,11 +2686,13 @@ Every other setting is the same in all four and spelled out on the command line:
 | --- | --- | --- |
 | Wall time | 5.2 hours: 2.6 a test day | 21 to 26 hours |
 | Peak memory | 3.4 GiB | 6 to 8 GiB |
-| Disk while it runs | 42 GB, the nodes' homes | 100 to 125 GB |
+| Disk while it runs | 42 GB, the nodes' homes | 50 to 80 GB |
 | Disk kept afterwards | 0.17 GB | about 0.7 GB |
 
 - **The slow lines set the pace.** The simulated network passes bytes in real time: 4 MiB over 5 Mbit/s takes about 7 seconds, and a round waits for it. The trial's test days took 2.6 hours each where the saved run's first two, without slow lines, took 51 and 74 minutes, and its processor time was no higher. So a second world beside it on cores of its own should cost little. That wasn't measured.
-- **How the 8 days are estimated.** Wall time: the trial's day at full size, with the few per cent the saved run's later days added, and room for A, which turns its lists over more. Memory: the trial's, plus what the saved run grew by a day (0.25 to 0.3 GiB) and the judge reading about 2.5 million events at the end. Disk: the saved run's homes grew by 45 to 50 MiB a node a day, and the trial's took 0.78 of what the report's own figure says.
-- **A node's home is about twice its room.** At day 4 of the saved run a home held 362 MiB where the node's room for the community was 160 MB. Not looked into here.
+- **How the 8 days are estimated.** Wall time: the trial's day at full size, with the few per cent the saved run's later days added, and room for A, which turns its lists over more. Memory: the trial's, plus what the saved run grew by a day (0.25 to 0.3 GiB) and the judge reading about 2.5 million events at the end. Disk: see the next point.
+- **Files stop growing after about a day, and databases don't.** Eleven saved worlds of this size took 42 to 44 GB of homes at the end of 5 days, and 46 GB at most while they ran: by then every node's room is full. A node's database still grows, by 7 to 10 KiB for each membership voucher it holds. That was about 1,500 vouchers at the end of day 5. By day 8 it could be 4,000, or 16,000 if every node vouched for 64 others. No run of this size went past 5 days, so this is the uncertain part, and why the estimate is wide.
+- **A subscriber's home is its room and about a tenth more.** At day 4 of a saved run that was about 175 MiB, for a room of 161. The rest is mostly the database, which the room doesn't count.
+- **Corrected on 2026-12-24.** This section first said that a home is about twice its room, and that a variant needs 100 to 125 GB. Both came from the reports' "mean home on disk", which averages three homes. One of them is Alice's, and her node keeps every file, as [the runs at 50 subscribers had already shown](#the-trial-with-32-mib-files-2026-12-18).
 - **What the trial showed of the harness.** 251 nodes told the switches as set and none otherwise. The judge read 559,654 events with none unread and checked 8,655 credited days: none wrong and no disagreement. The 25 notes of day 0 were published. Their records were taken 139 times from their author's own node, which is never work, and 6,111 times from another node, which is that node's work as any record is. No credited day rested on a note alone. 48 of the 50 slow nodes were found slow by some peer's list, so the requirement for slower nodes can be tested.
 - **One correction from it.** The trial ended before the late joiners' 48 hours had passed, and the harness read them as on too few lists. One whose time hasn't come is now left out and the mark is inconclusive. The same goes for a newcomer still in its first day at the end. An 8-day run isn't touched by it: everyone has joined by day 3.
