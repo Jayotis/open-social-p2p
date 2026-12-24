@@ -19,8 +19,11 @@ where
         .filter(|len| *len <= MAX_FRAME_LEN)
         .context("frame too large")?;
     writer.write_all(&len.to_be_bytes()).await?;
-    // DEMONSTRATION ONLY: a computer busy just then.
-    if let Ok(ms) = std::env::var("DEMO_PAUSE_BETWEEN_PIECES_MS") {
+    // DEMONSTRATION ONLY: the asker's computer is busy just then, between a
+    // request's two pieces. A reply goes as ever.
+    if std::any::type_name::<T>().contains("Request")
+        && let Ok(ms) = std::env::var("DEMO_PAUSE_BETWEEN_PIECES_MS")
+    {
         tokio::time::sleep(std::time::Duration::from_millis(ms.parse()?)).await;
     }
     writer.write_all(&bytes).await?;

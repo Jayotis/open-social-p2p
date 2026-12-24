@@ -26,7 +26,7 @@ many() {
   local b; b=$(bin "$prog")
   local began=$SECONDS
   export b test dir
-  seq "$copies" | env "$@" xargs -P "$at_once" -I{} taskset -c "$cpus" bash -c '
+  seq "$copies" | env "$@" xargs -P "$at_once" -I{} nice -n "${NICE:-0}" taskset -c "$cpus" bash -c '
     cd crates/osp-node
     timeout 240 "$b" --exact "$test" --nocapture > "$dir/{}.log" 2>&1
     echo $? > "$dir/{}.exit"'
@@ -42,8 +42,15 @@ many() {
   LAST=$dir
 }
 
+# busy LOOPS CPUS: that many loops doing nothing useful on those CPUs, as a
+# computer busy with something else. Copies run with NICE set come after them.
+LOOPS=()
+busy() { for _ in $(seq "$1"); do taskset -c "$2" bash -c 'while :; do :; done' & LOOPS+=($!); done; }
+idle() { kill "${LOOPS[@]}"; wait "${LOOPS[@]}" 2> /dev/null; LOOPS=(); }
+
 # What the copies said for the demonstration, the same said together.
-said() { echo "   what they said:"; grep -h "^DEMO" "$LAST"/*.log | sed -E "$1" | sort | uniq -c | sort -rn | head -"${2:-12}" | sed 's/^/   /'; }
+# With one CPU the first line comes after the test's name, on the same line.
+said() { echo "   what they said:"; grep -ho "DEMO .*" "$LAST"/*.log | grep -v "DEMO   20" | sed -E "$1" | sort | uniq -c | sort -rn | head -"${2:-12}" | sed 's/^/   /'; }
 
 # whole LABEL PROGRAM [VARIABLE=VALUE...]: the whole file, and which failed.
 whole() {
@@ -66,49 +73,64 @@ hostile_peers)
   many "Unchanged, 50 ms between a request's two pieces" before_$T $X 20 1 0-3 $P
   many "Fixed, 50 ms between the two pieces" $T $X 20 1 0-3 $P
   many "Fixed, one at a time" $T $X 20 1 0-3
-  many "Unchanged, 40 at once on 1 CPU" before_$T $X 600 40 0
-  many "Fixed, 40 at once on 1 CPU" $T $X 600 40 0
   many "Unchanged, 40 at once on 2 CPUs" before_$T $X 600 40 0,1
   many "Fixed, 40 at once on 2 CPUs" $T $X 600 40 0,1
+  many "Unchanged, 40 at once on 3 CPUs" before_$T $X 600 40 0-2
+  many "Fixed, 40 at once on 3 CPUs" $T $X 600 40 0-2
   many "Fixed, against a node without the limit (must fail)" $T $X 5 1 0-3 DEMO_BROKEN_NO_LIMIT=1
   many "Fixed, the same with the pause (must fail)" $T $X 5 1 0-3 DEMO_BROKEN_NO_LIMIT=1 $P
+  whole "The whole file fixed" $T
   whole "The whole file unchanged, with the pause" before_$T $P
   whole "The whole file fixed, with the pause" $T $P
-  whole "The whole file fixed" $T
+  Y=a_flood_of_stalled_requests_gets_busy_replies_and_then_clears
+  many "A sibling, unchanged, one at a time" $T $Y 10 1 0-3
+  many "The sibling, 50 ms between the two pieces" $T $Y 10 1 0-3 $P
+  many "The sibling, 40 at once on 2 CPUs" $T $Y 200 40 0,1
   ;;
 meeting)
   X=a_machine_passing_fakes_fills_only_its_share_and_others_still_get_met
   P=DEMO_TRY_AGAIN_MS=4000
   many "Unchanged, one at a time" before_$T $X 4 1 0-3
   cat "$LAST"/1.log | grep "^DEMO" | sed 's/^/   /'
+  TIMEFORMAT='   one copy: %R s, of which %U + %S s of a CPU'
+  time (cd crates/osp-node && "$(bin before_$T)" --exact $X > /dev/null 2>&1)
   many "Unchanged, 4 s between two dials of a fake" before_$T $X 6 3 0-3 $P
   cat "$LAST"/1.log | grep "^DEMO" | sed 's/^/   /'
   many "Fixed, 4 s between two dials of a fake" $T $X 6 3 0-3 $P
-  many "Unchanged, 40 at once on 2 CPUs" before_$T $X 80 40 0,1
-  said 's/ +[0-9.]+ s:/ .. s:/'
-  for f in $(grep -Lx 0 "$LAST"/*.exit | head -3); do echo "   one that failed:"; grep "^DEMO" "${f%.exit}.log" | sed 's/^/     /'; done
-  many "Fixed, 40 at once on 2 CPUs" $T $X 80 40 0,1
-  many "Unchanged, 40 at once on 1 CPU" before_$T $X 80 40 0
-  said 's/ +[0-9.]+ s:/ .. s:/'
-  many "Fixed, 40 at once on 1 CPU" $T $X 80 40 0
+  many "Unchanged, 40 at once on 3 CPUs" before_$T $X 80 40 0-2
+  said 's/^DEMO +[0-9.]+ s:/DEMO .. s:/'
+  # A computer busy with something else: 6 loops on the same 3 CPUs, and the
+  # test after them. How far after is tried from little to much.
+  busy 6 0-2
+  for n in 5 10 15; do
+    NICE=$n many "Unchanged, 30 at once on 3 busy CPUs, nice $n" before_$T $X 60 30 0-2
+    said 's/^DEMO +[0-9.]+ s:/DEMO .. s:/'
+    for f in $(grep -Lx 0 "$LAST"/*.exit | head -3); do echo "   one that failed:"; grep -o "DEMO .*" "${f%.exit}.log" | sed 's/^/     /'; done
+    NICE=$n many "Fixed, 30 at once on 3 busy CPUs, nice $n" $T $X 60 30 0-2
+  done
+  idle
   many "Fixed, against a node that forgives every fake (must fail)" $T $X 3 3 0-3 DEMO_BROKEN_FORGIVES_ALL=1
   whole "The whole file fixed" $T
   ;;
 endpoints)
   X=nodes_that_allow_each_other_connect_directly
   P=DEMO_LISTEN_LATE_MS=300
+  Q=DEMO_TELL_LATE_MS=1500
   N='s/after [0-9.]+ s more/after .. s more/; s/announced after \.\. s more: [1-9][0-9]*/announced after .. s more: some/; s/by then: [1-9][0-9]*/by then: some/'
   many "Unchanged, one at a time" before_$T $X 10 1 0-3
-  many "Unchanged, iroh listens 300 ms late" before_$T $X 10 1 0-3 $P
+  many "Unchanged, iroh listens 300 ms late" before_$T $X 10 2 0-3 $P
   said "$N"
-  many "Fixed, iroh listens 300 ms late" $T $X 10 1 0-3 $P
+  many "Fixed, iroh listens 300 ms late" $T $X 10 2 0-3 $P
+  many "Unchanged, Bea's node tells its addresses 1.5 s late" before_$T $X 10 2 0-3 $Q
+  said "$N"
+  many "Fixed, Bea's node tells its addresses 1.5 s late" $T $X 10 2 0-3 $Q
   many "Unchanged, 30 at once on 2 CPUs" before_$T $X 120 30 0,1
   said "$N"
   many "Fixed, 30 at once on 2 CPUs" $T $X 120 30 0,1
   many "Unchanged, 30 at once on 1 CPU" before_$T $X 60 30 0
   said "$N"
   many "Fixed, 30 at once on 1 CPU" $T $X 60 30 0
-  many "Fixed, against a node that tells nobody its addresses (must fail)" $T $X 3 1 0-3 DEMO_BROKEN_TELLS_NOTHING=1
+  many "Fixed, against a node that tells nobody its addresses (must fail)" $T $X 3 3 0-3 DEMO_BROKEN_TELLS_NOTHING=1
   whole "The whole file unchanged, iroh listens 300 ms late" before_$T $P
   whole "The whole file fixed, iroh listens 300 ms late" $T $P
   whole "The whole file fixed" $T

@@ -33,7 +33,7 @@ jobs:
           prefix-key: v1-rust
           shared-key: rust-test
           save-if: false
-      - if: matrix.test == 'endpoints'
+      - if: matrix.test != 'meeting'
         run: |
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y --no-install-recommends ffmpeg
