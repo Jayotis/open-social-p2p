@@ -108,10 +108,11 @@ impl Db {
         Ok(())
     }
 
-    /// Notes at each round whether `community` has `stopped` arriving with
-    /// no word from its owner. They're told once for as long as it lasts.
-    /// When it's over the entry says nothing, and it goes once it's a day
-    /// old: a community that comes and goes is told of once a day at most.
+    /// Notes whether `community` has `stopped` arriving with no word from its
+    /// owner, at each round that can say (`Core::tell_owner`). They're told
+    /// once for as long as it lasts. When it's over the entry says nothing,
+    /// and it goes once it's a day old: a community that comes and goes is
+    /// told of once a day at most.
     pub(crate) fn note_stopped(
         &self,
         community: &CommunityId,

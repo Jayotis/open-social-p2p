@@ -4,7 +4,8 @@
 //!
 //! - Bob, a moderator, recognizes her as a Writer: an offer she can accept.
 //! - She's become a member of Gardeners, by what her node did there.
-//! - Gardeners stopped arriving, and she hadn't paused it.
+//! - Gardeners stopped arriving, and she hadn't paused it: her node has no
+//!   room for it, or has had no node to pull it from for 2 hours.
 //! - Her node stopped sending her leaving of Gardeners: nobody confirmed
 //!   it, or 1 or 2 nodes did.
 //!
@@ -15,6 +16,8 @@
 //! An app gets these only if it asks for them, since one from before can't
 //! read a page with one, and since nothing of communities shows while the
 //! Front Page is switched off. `db::community_told` notes them.
+
+use std::collections::HashMap;
 
 use anyhow::Result;
 use iroh::PublicKey;
@@ -30,7 +33,10 @@ use osp_proto::{
 
 use crate::{
     activity::{Shown, name_in},
-    db::{membership_outbox::Delivery, now_ms, subscriptions::Subscription},
+    db::{
+        community_leads::TOLD_AFTER_MS, membership_outbox::Delivery, now_ms,
+        subscriptions::Subscription,
+    },
     node::Core,
 };
 
@@ -39,14 +45,32 @@ impl Core {
     /// and any Writer offer not told of yet. An offer waits until the
     /// owner's own membership is settled here, as accepting it does.
     ///
+    /// With no node to pull a community from, they're told once that has
+    /// lasted 2 hours, as with 1 (`TOLD_AFTER_MS`). A peer that didn't
+    /// answer isn't asked again for an hour. So if Kim's own connection
+    /// drops for some minutes, a small community may have none for that
+    /// hour, and there's nothing for her to do. Its page says so at once.
+    ///
     /// It reads the community's short list of peers and a few rows by their
     /// keys: no more in a long history than in a short one (ADR 0052).
     pub(crate) fn tell_owner(&self, now: i64) -> Result<()> {
         let owner = self.signer.identity();
+        let before = self.no_node_since.lock().expect("poisoned").clone();
+        let mut no_node_since = HashMap::new();
         for sub in self.db.subscriptions()? {
             let community = sub.community;
-            self.db
-                .note_stopped(&community, self.stopped_by(&sub)?.is_some(), now)?;
+            match self.stopped_by(&sub)? {
+                Some(StoppedBy::NoNode) => {
+                    let since = *before.get(&community).unwrap_or(&now);
+                    no_node_since.insert(community, since);
+                    // Until then nothing is noted, not that it's over
+                    // either: after a restart it may be one told already.
+                    if now - since >= TOLD_AFTER_MS {
+                        self.db.note_stopped(&community, true, now)?;
+                    }
+                }
+                why => self.db.note_stopped(&community, why.is_some(), now)?,
+            }
             if sub.state == SubscriptionState::Active
                 && !self.db.catching_up(&community)?
                 && self.db.membership_settled(&community)?
@@ -54,6 +78,7 @@ impl Core {
                 self.db.note_writer_offers(&community, &owner, now)?;
             }
         }
+        *self.no_node_since.lock().expect("poisoned") = no_node_since;
         Ok(())
     }
 

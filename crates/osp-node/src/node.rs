@@ -595,6 +595,10 @@ pub(crate) struct Core {
     /// (ADR 0047, amended 2026-12-12): the next round's turns start after
     /// them. One key a community.
     pub author_turns: std::sync::Mutex<HashMap<osp_proto::CommunityId, iroh::PublicKey>>,
+    /// Since when each community has had no node to pull it from, by the
+    /// rounds since the node started: its owner's Activity says so once
+    /// that has lasted (ADR 0048 §5.7).
+    pub no_node_since: std::sync::Mutex<HashMap<osp_proto::CommunityId, i64>>,
     /// The replies being sent now (ADR 0028), each by one try at a time.
     pub trying_replies: crate::replying::InFlight,
     pub sim: SimSettings,
@@ -1033,6 +1037,7 @@ impl Node {
             announce: Default::default(),
             failed_rounds: Default::default(),
             author_turns: Default::default(),
+            no_node_since: Default::default(),
             trying_replies: Default::default(),
             sim,
             #[cfg(feature = "sim")]

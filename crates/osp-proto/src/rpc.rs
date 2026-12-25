@@ -1724,7 +1724,8 @@ pub enum ActivityWhat {
         community_name: Option<String>,
     },
     /// A community the owner subscribes to stopped arriving, and they didn't
-    /// pause it. Gone once it arrives again.
+    /// pause it. With no node to pull it from, once that has lasted 2 hours.
+    /// Gone once it arrives again.
     SubscriptionStopped {
         community: crate::community::CommunityId,
         #[serde(default)]
