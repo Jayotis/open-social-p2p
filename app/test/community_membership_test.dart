@@ -196,6 +196,12 @@ void main() {
         expect(paused, isNot(contains('on its own')), reason: '$standing');
         expect(paused, isNot(contains('Checking')), reason: '$standing');
       }
+      // In the list, neither. The page has why it isn't checked.
+      const unread = CommunityMembership(standing: MembershipStanding.pending);
+      String? line({required bool paused}) =>
+          membershipLine(unread, paused: paused, now: testNow);
+      expect(line(paused: true), isNull);
+      expect(line(paused: false), 'Checking your membership…');
       // Leaving's 24 hours pass whether or not it's paused.
       expect(
         words(
@@ -232,6 +238,7 @@ void main() {
                 ),
                 ?membershipLine(
                   CommunityMembership(standing: standing, role: role),
+                  paused: paused,
                   now: testNow,
                 ),
               ],

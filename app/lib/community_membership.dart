@@ -171,19 +171,24 @@ class CommunityLeaving {
 }
 
 /// Her membership in one line, for the list. Null when only the community's
-/// page can say it.
-String? membershipLine(CommunityMembership m, {required DateTime now}) =>
-    switch (m.standing) {
-      MembershipStanding.member => "You're a ${_role(m)}",
-      MembershipStanding.lapsed => 'Your membership lapsed',
-      MembershipStanding.withdrawn when m.again != null =>
-        "You'll be a member again ${_again(m.again!, now)}",
-      MembershipStanding.withdrawn => "You left, and aren't a member now",
-      MembershipStanding.restricted => 'Your membership is restricted',
-      MembershipStanding.pending => 'Checking your membership…',
-      MembershipStanding.never => 'Not a member yet',
-      MembershipStanding.unknown => null,
-    };
+/// page can say it, as when it can't be checked because the community is
+/// [paused].
+String? membershipLine(
+  CommunityMembership m, {
+  required bool paused,
+  required DateTime now,
+}) => switch (m.standing) {
+  MembershipStanding.member => "You're a ${_role(m)}",
+  MembershipStanding.lapsed => 'Your membership lapsed',
+  MembershipStanding.withdrawn when m.again != null =>
+    "You'll be a member again ${_again(m.again!, now)}",
+  MembershipStanding.withdrawn => "You left, and aren't a member now",
+  MembershipStanding.restricted => 'Your membership is restricted',
+  MembershipStanding.pending when paused => null,
+  MembershipStanding.pending => 'Checking your membership…',
+  MembershipStanding.never => 'Not a member yet',
+  MembershipStanding.unknown => null,
+};
 
 /// Where she stands in [community] and what changes it, for its page. While
 /// it's [paused] her node helps nobody there, so nothing of it renews or
