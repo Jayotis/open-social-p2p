@@ -47,8 +47,9 @@ use crate::{
     config::StorageConfig,
     db::{
         community_announce::SOURCE_ANNOUNCED_FOR_MS,
-        community_budget::{MAX_FORMER, RecordBytes},
+        community_budget::{MAX_FORMER, OrdinaryRecords, RecordBytes},
         community_copies::{CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence},
+        community_walk::ExpiredVouchers,
         now_ms,
     },
     node::Core,
@@ -786,25 +787,34 @@ impl Core {
             if s.records.all <= s.share {
                 continue;
             }
-            // Over with its essential records alone: the oldest expired
-            // vouchers go first, chain links too, and the node is a partial
+            // The budget asks, each part of the records answers (ADR
+            // 0049, 6.0d; `GivesRoom`). The ordinary records: others'
+            // before the owner's.
+            let ordinary = OrdinaryRecords {
+                owner: Some(owner.as_str()),
+                keep_owner: false,
+            };
+            // Over with its essential records alone: standing is asked
+            // for its expired vouchers, all of what's over or nothing. The
+            // oldest go first, chain links too, and the node is a partial
             // history carrier from then (ADR 0048, "Keeping the chain").
             // One a held record is kept with stays, as an ordinary record
             // (ADR 0049, 6.0a): it's among those removed next, after the
             // record that names it.
             let trimmed = if s.records.essential > s.share {
+                let over = s.records.essential - s.share;
                 self.db
-                    .trim_voucher_chain(c, s.records.essential - s.share, now)?
+                    .ask_for_room(&ExpiredVouchers { now }, c, over, true)?
             } else {
                 None
             };
             if let Some(trimmed) = trimmed {
                 let gone = trimmed.removed;
-                let rest = self.db.remove_ordinary_records(
-                    c,
-                    (s.records.all - gone).saturating_sub(s.share),
-                    Some(owner.as_str()),
-                )?;
+                let over = (s.records.all - gone).saturating_sub(s.share);
+                let rest = self
+                    .db
+                    .ask_for_room(&ordinary, c, over, false)?
+                    .map_or(0, |given| given.removed);
                 freed.extend(self.db.release_unused_community_files(c)?);
                 info!(
                     community = %c.fmt_short(),
@@ -827,11 +837,10 @@ impl Core {
                     "its essential records don't fit its share: paused, and its records removed"
                 );
             } else {
-                let gone = self.db.remove_ordinary_records(
-                    c,
-                    s.records.all - s.share,
-                    Some(owner.as_str()),
-                )?;
+                let gone = self
+                    .db
+                    .ask_for_room(&ordinary, c, s.records.all - s.share, false)?
+                    .map_or(0, |given| given.removed);
                 freed.extend(self.db.release_unused_community_files(c)?);
                 info!(
                     community = %c.fmt_short(),

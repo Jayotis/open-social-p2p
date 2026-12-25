@@ -5,7 +5,8 @@
 //! record, deletes, the owner's own declarations, and any record a kept
 //! record depends on (`community_deps`). The rest are ordinary.
 //!
-//! **Removing records** (`remove_ordinary_records`): only ordinary ones, and
+//! **Removing records** (`OrdinaryRecords`, asked by the budget as every
+//! part that gives room is: `GivesRoom`): only ordinary ones, and
 //! none a kept record depends on; others' before the owner's, which never
 //! go for a record of her own (ADR 0047, amended 2026-12-11); deleted
 //! records' targets first, as they're never shown anyway, then the oldest.
@@ -81,6 +82,92 @@ pub(crate) struct Admission {
     pub check_only: bool,
 }
 
+/// A part of a community's records that gives room back when the budget
+/// asks (ADR 0049, 6.0d; Doc 43, "The budget asks, each part answers").
+///
+/// The budget alone decides when room is wanted and how much. It never
+/// reaches into a part to pick what goes: it asks, and the part answers by
+/// its own rules. There are three questions.
+///
+/// 1. **How many bytes it holds, and in which part.** The store keeps this
+///    for every community as its records change (`community_record_totals`,
+///    read by `Db::community_record_bytes`): all its records' bytes, and the
+///    essential ones among them. Whatever a part holds is in those two
+///    numbers already, so no part is asked again, and no round adds up
+///    records to know them.
+/// 2. **What it would let go next** (`would_give`).
+/// 3. **Let go of this many bytes** (`give`).
+///
+/// The parts today are the community's ordinary records
+/// ([`OrdinaryRecords`]) and standing's expired vouchers
+/// (`community_walk::ExpiredVouchers`). Stage 6's discussion is the third.
+///
+/// What a part does beside removing is its own to say, in `give`. Ordinary
+/// records start this node's cursors for the community again, so with room
+/// they're fetched back. Vouchers don't: the node keeps only recent
+/// membership history from then. Discussion won't either: its horizon
+/// moves forward instead (ADR 0049, 6.0c).
+pub(crate) trait GivesRoom {
+    /// What the part would let go if asked for `need` bytes of
+    /// `community`'s now, in bytes, and nothing goes: `need` or more if it
+    /// has that much to give, and otherwise all it has. It's never less
+    /// than `give` would then free.
+    fn would_give(&self, tx: &Transaction, community: &str, need: u64) -> Result<u64>;
+
+    /// Lets go of at least `need` bytes of `community`'s, or of all it has
+    /// to give, in the part's own order.
+    fn give(&self, tx: &Transaction, community: &str, need: u64) -> Result<Given>;
+}
+
+/// What a part gave when the budget asked it for room.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Given {
+    /// Bytes of the records it removed.
+    pub removed: u64,
+    /// Bytes of records still held that it handed over to the records kept
+    /// with them: essential before, and ordinary from now (ADR 0049, 6.0a).
+    /// Only standing's vouchers are ever handed over.
+    pub handed_over: u64,
+}
+
+/// A community's ordinary records, as a part the budget asks for room:
+/// deleted targets first, then the oldest, others' before the owner's
+/// (`owner`), and hers not at all when the room is for a record of her own
+/// (`keep_owner`). See `remove_ordinary_in`.
+pub(crate) struct OrdinaryRecords<'a> {
+    pub owner: Option<&'a str>,
+    pub keep_owner: bool,
+}
+
+impl GivesRoom for OrdinaryRecords<'_> {
+    /// All it may give, whatever is asked: its records go whole, and which
+    /// go first depends on what names what, so the bytes one request would
+    /// free aren't known without making it.
+    fn would_give(&self, tx: &Transaction, community: &str, _need: u64) -> Result<u64> {
+        let ordinary = format!(
+            "SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
+             WHERE r.community = ?1 AND NOT {ESSENTIAL}"
+        );
+        let bytes: i64 = match self.owner.filter(|_| self.keep_owner) {
+            Some(owner) => tx.query_row(
+                &format!("{ordinary} AND r.actor <> ?2"),
+                params![community, owner],
+                |r| r.get(0),
+            )?,
+            None => tx.query_row(&ordinary, params![community], |r| r.get(0))?,
+        };
+        Ok(bytes.max(0) as u64)
+    }
+
+    fn give(&self, tx: &Transaction, community: &str, need: u64) -> Result<Given> {
+        let removed = remove_ordinary_in(tx, community, need, self.owner, self.keep_owner)?;
+        Ok(Given {
+            removed,
+            handed_over: 0,
+        })
+    }
+}
+
 /// What became of an admitted record, and the bytes removed for it.
 #[derive(Debug)]
 pub(crate) struct Admitted {
@@ -129,7 +216,7 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 /// (§5.4), or a sponsorship withdrawal, without which a withdrawn
 /// sponsorship would let placements through again (§5.5; the sponsorship
 /// it names is kept with it, as a dependency). Expired vouchers among those go before the community is
-/// paused for room (`trim_voucher_chain`).
+/// paused for room (`community_walk::ExpiredVouchers`).
 ///
 /// Two things are never read here (ADR 0049, 6.0a). A link in
 /// `community_kept_with` makes nothing essential: those are the links of
@@ -845,21 +932,51 @@ impl Db {
         Ok(bytes.map(|b| b.max(0) as u64))
     }
 
+    /// The budget asks `part` for `need` bytes of `community`'s room
+    /// (`GivesRoom`), in one transaction. First what the part would give:
+    /// if that's nothing, or it's short of `need` and only the `whole` of
+    /// it helps, nothing goes and the answer is None. Otherwise the part
+    /// lets go, and says what it gave.
+    pub(crate) fn ask_for_room(
+        &self,
+        part: &dyn GivesRoom,
+        community: &CommunityId,
+        need: u64,
+        whole: bool,
+    ) -> Result<Option<Given>> {
+        if need == 0 {
+            return Ok(None);
+        }
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        let would = part.would_give(&tx, &c, need)?;
+        if would == 0 || (whole && would < need) {
+            return Ok(None);
+        }
+        let given = part.give(&tx, &c, need)?;
+        tx.commit()?;
+        Ok(Some(given))
+    }
+
     /// Removes `community`'s ordinary records, others' before the owner's
     /// (`owner`), deleted targets first, then the oldest, never one a kept
     /// record depends on or is kept with, until at least `need` bytes are
     /// freed or none is left. One transaction. Returns the bytes freed.
+    /// What the budget does by `ask_for_room`, for the tests.
+    #[cfg(test)]
     pub(crate) fn remove_ordinary_records(
         &self,
         community: &CommunityId,
         need: u64,
         owner: Option<&str>,
     ) -> Result<u64> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        let freed = remove_ordinary_in(&tx, &community.to_string(), need, owner, false)?;
-        tx.commit()?;
-        Ok(freed)
+        let ordinary = OrdinaryRecords {
+            owner,
+            keep_owner: false,
+        };
+        let given = self.ask_for_room(&ordinary, community, need, false)?;
+        Ok(given.map_or(0, |g| g.removed))
     }
 
     /// Pauses the subscription to `community` because its essential records
@@ -1285,7 +1402,7 @@ pub(super) fn remove_former_in(tx: &Transaction, community: &str) -> Result<Opti
 /// before the one that names it (ADR 0049, 6.0a): of records kept
 /// together, the one nothing names goes first, and then what it named
 /// can. So a chain of them goes from its tip, whatever their dates.
-pub(super) fn remove_ordinary_in(
+fn remove_ordinary_in(
     tx: &Transaction,
     community: &str,
     need: u64,
