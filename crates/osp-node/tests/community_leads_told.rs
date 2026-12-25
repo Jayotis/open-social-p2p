@@ -25,10 +25,12 @@
 //!   the 2 hours: a newcomer in an ordinary first hour is told nothing.
 //! - **Once told it stays told,** round after round, while nothing changes.
 //! - **Her Activity has the four that don't arrive at all,** each once (ADR
-//!   0048 §5.7), for an app that asks. One she still receives, from 1 node,
-//!   is on its page alone.
+//!   0048 §5.7), for an app that asks, and only once that has lasted 2
+//!   hours: some minutes without a connection aren't worth telling her. One
+//!   she still receives, from 1 node, is on its page alone.
 //! - **Her node starts again an hour in,** as after an update. The 2 hours
-//!   go on from when they began.
+//!   go on from when they began, but for Activity's, which begin again. It
+//!   starts again a day later too, and she isn't told anew of the same stop.
 //! - **Alice, who founded them,** is told nothing of a community nobody
 //!   else carries, and nothing false when Kim's node first turns up: her
 //!   node hasn't tried it yet.
@@ -256,14 +258,20 @@ async fn an_owner_with_no_way_in_is_told_within_3_hours() {
 
     // Three hours of rounds.
     let mut started_again = false;
+    let mut up_since = began;
     let mut alice_told_ms = None;
     while now_ms() - began < 3 * HOUR {
         if !started_again && now_ms() - began >= HOUR {
             kim.shutdown().await.unwrap();
+            up_since = now_ms();
             kim = start_again(root, &net, "Kim").await;
             started_again = true;
         }
         kim.pull_communities().await.unwrap();
+        let in_activity = stopped(&kim).await;
+        if now_ms() - up_since < 2 * HOUR {
+            assert!(in_activity.is_empty(), "too soon: {in_activity:?}");
+        }
         for case in &mut cases {
             let since = now_ms() - began;
             let said = told(&kim, &case.community);
@@ -323,11 +331,6 @@ async fn an_owner_with_no_way_in_is_told_within_3_hours() {
         let seen = told(&kim, &case.community).unwrap().1;
         assert_eq!(seen.tried, case.tried, "{}: {seen:?}", case.name);
     }
-    assert_eq!(
-        stopped(&kim).await,
-        ["Ferns", "Lichens", "Mosses", "Orchids"]
-    );
-    assert!(stopped(&alice).await.is_empty());
     // Birds' two nodes from before were tried first.
     let tried = kim.community_anchors(&birds).unwrap();
     let mut tried: Vec<_> = tried.into_iter().map(|(node, _)| node).collect();
@@ -343,5 +346,21 @@ async fn an_owner_with_no_way_in_is_told_within_3_hours() {
         at / MINUTE
     );
     assert!(at <= 2 * HOUR + 5 * ROUND, "{} minutes", at / MINUTE);
+
+    // Once her node has been up for 2 hours, her Activity has the four too.
+    while now_ms() - up_since < 2 * HOUR + 2 * ROUND {
+        kim.pull_communities().await.unwrap();
+        pass(ROUND);
+    }
+    let gone = ["Ferns", "Lichens", "Mosses", "Orchids"];
+    assert_eq!(stopped(&kim).await, gone);
+    assert!(stopped(&alice).await.is_empty());
+    // A day later her node starts again and waits its 2 hours anew. The
+    // entries of the same stop stay meanwhile: gone, they'd be told again.
+    pass(25 * HOUR);
+    kim.shutdown().await.unwrap();
+    kim = start_again(root, &net, "Kim").await;
+    kim.pull_communities().await.unwrap();
+    assert_eq!(stopped(&kim).await, gone);
     osp_proto::clock::reset();
 }
