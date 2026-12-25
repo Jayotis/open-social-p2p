@@ -8,7 +8,9 @@
 //!
 //! Alice's Activity tells her that Jimmy was suggested, and Jimmy's tells
 //! him of her offer (ADR 0048 §5.7): once, only in an app that asks for
-//! what's about communities, and not of someone he blocked.
+//! what's about communities, and not of someone he blocked. A node that let
+//! go of Gardeners for want of room says nothing of it until the community
+//! is back, and then it's the entry its owner had, not a second one.
 
 use std::{
     path::{Path, PathBuf},
@@ -25,8 +27,8 @@ use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey, SignedObject,
     community::FixtureFounding,
     rpc::{
-        ActivityEntry, ActivityWhat, BlockTarget, ClientRequest, ClientResponse, WriterOffer,
-        WriterSuggestion,
+        ActivityEntry, ActivityWhat, BlockTarget, ClientRequest, ClientResponse, SubscriptionState,
+        WriterOffer, WriterSuggestion,
     },
     standing::Level,
 };
@@ -144,6 +146,21 @@ async fn activity(node: &Node) -> (Vec<ActivityEntry>, u64) {
         (0, unread)
     );
     (entries, unread)
+}
+
+/// `node`'s community budget falls under what `community`'s essential
+/// records take, so it pauses the community and lets go of its records. Its
+/// owner's Activity says nothing of it then. The room returns, and the node
+/// resumes the community by itself and catches up.
+async fn without_room_for_a_while(node: &Node, community: &CommunityId) {
+    let state = || node.community_subscriptions().unwrap()[0].state;
+    let (_, essential) = node.community_record_bytes(community).unwrap();
+    node.set_community_quota(essential - 1).await.unwrap();
+    assert_eq!(state(), SubscriptionState::Paused);
+    assert_eq!(activity(node).await.0.len(), 0);
+    node.set_community_quota(100 << 20).await.unwrap();
+    pull(&[node; 3]).await;
+    assert_eq!(state(), SubscriptionState::Active);
 }
 
 async fn pull(nodes: &[&Node]) {
@@ -270,6 +287,8 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
         other => panic!("{other:?}"),
     };
     assert!(!suggested(&entries[0]));
+    without_room_for_a_while(&alice, &community).await;
+    assert_eq!(activity(&alice).await, (entries, 1), "told once");
     pull(&[&jimmy]).await;
     assert_eq!(activity(&jimmy).await.0.len(), 0);
 
@@ -334,6 +353,8 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
     let (entries, unread) = activity(&jimmy).await;
     assert!(!offered(&entries));
     assert_eq!(unread, 1);
+    without_room_for_a_while(&jimmy, &community).await;
+    assert_eq!(activity(&jimmy).await, (entries, 1), "told once");
     // While he has Alice blocked, his Activity says nothing of her offer.
     // The community's page still has it.
     let target = BlockTarget::Account { actor: a };

@@ -71,10 +71,7 @@ impl Core {
                 }
                 why => self.db.note_stopped(&community, why.is_some(), now)?,
             }
-            if sub.state == SubscriptionState::Active
-                && !self.db.catching_up(&community)?
-                && self.db.membership_settled(&community)?
-            {
+            if sub.state == SubscriptionState::Active && self.records_all_here(&community)? {
                 self.db.note_writer_offers(&community, &owner, now)?;
             }
         }
@@ -121,6 +118,24 @@ impl Core {
                 .is_some_and(|(_, seen)| seen.nodes == 0),
         };
         Ok(no_node.then_some(StoppedBy::NoNode))
+    }
+
+    /// Whether this node has what an entry about `community` is read from:
+    /// not while it waits for room, nor until it has caught up after that
+    /// and the owner's own membership is settled here.
+    fn records_all_here(&self, community: &CommunityId) -> Result<bool> {
+        Ok(!self.db.catching_up(community)? && self.db.membership_settled(community)?)
+    }
+
+    /// What an entry says whose subject isn't found in `community`: gone,
+    /// or not back yet. In the second case the entry is kept, or it would be
+    /// told a second time.
+    fn not_found(&self, community: &CommunityId) -> Result<Shown> {
+        Ok(if self.records_all_here(community)? {
+            Shown::Gone
+        } else {
+            Shown::Quiet
+        })
     }
 
     /// What the entry with this key says now: `key` is what follows
@@ -174,7 +189,7 @@ impl Core {
                         open_until_ms: offer.open_until_ms,
                         accepted,
                     }),
-                    None => Shown::Gone,
+                    None => self.not_found(&community)?,
                 }
             }
             "suggested" => {
@@ -192,7 +207,7 @@ impl Core {
                         subject: self.community_person(subject)?,
                         recognized,
                     }),
-                    None => Shown::Gone,
+                    None => self.not_found(&community)?,
                 }
             }
             // Subscribed again: it goes out again with that, or is settled.
