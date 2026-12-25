@@ -28,7 +28,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked -p osp-cli --features osp-cli/community-fixtures
         env:
-          OSP_RELEASE: check-4cf58e3
+          OSP_RELEASE: check-59ee981
       - run: |
           target/release/osp --version
           target/release/osp community fixture --help > /dev/null
@@ -76,6 +76,17 @@ jobs:
           sed -i 's/android:label="Open Social P2P"/android:label="OSP check"/' $manifest
           grep -F 'applicationId = "io.github.jayotis.osp_app.test57"' $gradle
           grep -F 'android:label="OSP check"' $manifest
+      # The same test key from one build to the next, so a later one installs
+      # over an earlier one and the phones stay paired.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: demo-57-debug-keystore
+      - run: |
+          mkdir -p ~/.android
+          test -f ~/.android/debug.keystore || keytool -genkeypair -v -keystore ~/.android/debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
       - run: flutter build apk --release --target-platform android-arm64 --build-number=$(git rev-list --count HEAD)
         working-directory: app
       - uses: actions/upload-artifact@v7
