@@ -662,7 +662,9 @@ impl Db {
     }
 
     /// What this node may serve in `community` and `scope` after `after`, by
-    /// `seq`, at most `limit` (ADR 0045 §2.4).
+    /// `seq`, at most `limit` (ADR 0045 §2.4). The node asks through
+    /// `community_ids_by`; this is the tests' short form.
+    #[cfg(test)]
     pub(crate) fn community_ids(
         &self,
         community: &CommunityId,
