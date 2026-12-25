@@ -209,7 +209,7 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 **Decided in the spec:** community replies are text only to start (leaning: 4,000 bytes, as in ADR 0028); oldest-first sibling order by default; the receipt rules.
 
-**Carried forward from stage 6's foundations** (the maintainer, 2026-12-25): [discovery isn't read from a node built before discussion](43-p12-community-distribution-as-built.md#discovery-isnt-read-from-a-node-built-before-discussion-2026-12-25-to-resolve-before-the-discovery-scope-gains-records). It harms nothing while the discovery scope is empty, and must be resolved before any stage puts a kind of record there.
+**Carried forward from stage 6's foundations** (the maintainer, 2026-12-25): [discovery isn't read from a node built before discussion](43-p12-community-distribution-as-built.md#discovery-isnt-read-from-a-node-built-before-discussion-2026-12-25-to-resolve-before-the-discovery-scope-gains-records). It harms nothing while the discovery scope is empty, and must be resolved before any stage puts a kind of record there. And for 6.2's tombstones: [a delete a node passed by, whose record it later takes from a peer that hasn't heard of the delete](decisions/0049-community-threads-and-replies.md#for-change-10-a-delete-passed-by-and-its-record-from-another-peer). A list's unsigned entry alone must never keep legitimate content out.
 
 **[ADR 0049](decisions/0049-community-threads-and-replies.md), accepted 2026-12-16,** is that spec. It puts foundations (6.0a to 6.0i) ahead of 6.1, amends decision 35 (a new subscriber replies with emoji at once, and with text once one member's node has vouched for theirs), and hands one thing on to stage 12.2.
 

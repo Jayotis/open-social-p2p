@@ -3088,7 +3088,7 @@ impl Pull<'_> {
         // What the list said of each, to hold what comes against.
         let hints: HashMap<ObjectId, &HeldRecord> = lacking
             .iter()
-            .filter(|r| r.author.is_some() || r.published_ms.is_some())
+            .filter(|r| gives_hints(r))
             .map(|r| (r.id, *r))
             .collect();
         let mut held_back = HashSet::new();
@@ -3500,6 +3500,15 @@ impl Drop for Fetching<'_> {
 fn before_horizon(entry: &HeldRecord, since: Option<i64>) -> bool {
     entry.kind != "delete"
         && matches!((since, entry.published_ms), (Some(since), Some(at)) if at <= since)
+}
+
+/// Whether a list's entry says more of its record than its ID and kind:
+/// an author, a date, or for a delete the record it deletes. Any one of
+/// them is held against the record when it comes (`as_listed`), so an
+/// entry can't escape that by leaving the others out. The entries of the
+/// scopes before discussion give none, and are taken as they were.
+fn gives_hints(entry: &HeldRecord) -> bool {
+    entry.author.is_some() || entry.published_ms.is_some() || entry.target.is_some()
 }
 
 /// Whether `obj` is what this peer's list said of it: its kind and its
@@ -4540,5 +4549,26 @@ mod tests {
         assert!(as_listed(&entry(Some(said)), &delete));
         assert!(as_listed(&entry(None), &delete));
         assert!(!as_listed(&entry(Some(other)), &delete));
+    }
+
+    /// An entry that gives any one hint is held against its record: one
+    /// that names only the record a delete deletes, as much as one with an
+    /// author or a date. An entry with none says nothing to check.
+    #[test]
+    fn an_entry_with_any_one_hint_is_checked() {
+        let bare = || HeldRecord::bare(1, ObjectId::from_bytes([1; 32]), "delete");
+        assert!(!gives_hints(&bare()));
+        assert!(gives_hints(&HeldRecord {
+            author: Some(osp_proto::SecretKey::generate().public()),
+            ..bare()
+        }));
+        assert!(gives_hints(&HeldRecord {
+            published_ms: Some(1_000),
+            ..bare()
+        }));
+        assert!(gives_hints(&HeldRecord {
+            target: Some(ObjectId::from_bytes([2; 32])),
+            ..bare()
+        }));
     }
 }
