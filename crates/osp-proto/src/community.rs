@@ -828,6 +828,11 @@ pub struct HeldRecord {
     pub author: Option<PublicKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub published_ms: Option<i64>,
+    /// For a delete of discussion, the record it deletes: a node takes
+    /// such a delete only for a record it holds or is fetching, and
+    /// passes the others by without fetching them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ObjectId>,
 }
 
 impl HeldRecord {
@@ -839,6 +844,7 @@ impl HeldRecord {
             kind: kind.into(),
             author: None,
             published_ms: None,
+            target: None,
         }
     }
 }

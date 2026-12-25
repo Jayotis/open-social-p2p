@@ -777,6 +777,24 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - Whether the founding record that a subscription's check brings should count as a served pull, so that the node introduces itself then. That is the smallest correction found. It's proposed, not decided.
 - Whether that is enough when many subscribe on a community's first day: a node takes 8 introductions a community a UTC day, from everyone together.
 
+### Discovery isn't read from a node built before discussion (2026-12-25, to resolve before the discovery scope gains records)
+
+**Recorded at the maintainer's request on 2026-12-25. It harms nothing today: no kind of record sits in the discovery scope.** It must be resolved before any stage puts one there.
+
+**What it is.** A pull reads a community's scopes in a fixed order: administration, moderation, membership, content, discussion, discovery. Discussion was added for stage 6 ([ADR 0049](decisions/0049-community-threads-and-replies.md#changes-5-to-7-sync-for-discussion-2026-12-25), changes 5 to 7). A node built before that can't read a request for discussion and ends the connection on it. The pulling node takes that as the end of the pull, not as a failure, so long as that peer has never answered for discussion. Without that, every pull from an older node would count as failed after the peer had served all it has, and the peer would be set aside for an hour each time.
+
+**The limitation.** Discovery comes after discussion. So Kim's node, on the new build, never asks Bob's node, on the older one, for discovery. If discovery held records, Kim's node wouldn't get them from Bob's, with no failure shown.
+
+**Who isn't affected.** Two nodes on the new build. A node on the older build that pulls from a newer one: it asks for the five scopes it knows and is answered as before.
+
+**What to settle, before discovery gains records.** One of these:
+
+- No node of the older build is left on the network. Before any public release that's a matter of updating the nodes that exist.
+- Discovery moves ahead of discussion in the order of a pull. No reply needs a discovery record to be checked. Whether a discovery record will need discussion depends on the kinds put there, and none is defined. It would change [ADR 0049](decisions/0049-community-threads-and-replies.md#60f-sync-for-discussion), 6.0f, which places discussion "before discovery".
+- The pulling node opens a second connection for the scopes after discussion.
+
+**Held by:** `a_peer_built_before_stage_6_is_pulled_as_it_was` (`tests/community_discussion_sync.rs`) shows the pull ending without a failure. Nothing tests discovery from such a peer: there is nothing to list.
+
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
 Recorded at the maintainer's request, beside the founder's mark and newcomers short of peers (above).

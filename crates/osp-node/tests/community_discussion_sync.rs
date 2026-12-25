@@ -64,9 +64,10 @@ fn chain(
 /// holds. It fetches the 250 from the note down. None of them waits:
 /// each finds its parent stored. The last wakes Jimmy's.
 ///
-/// Kim took back the 101st of them. It comes with her delete beside it,
-/// which no list offered Jo's node: stored, never shown, and the thread
-/// keeps its shape around it.
+/// Kim took back the 101st of them. It comes with her delete beside it:
+/// stored, never shown, and the thread keeps its shape around it. The
+/// list offered Jo's node that delete too, before it held the remark, and
+/// it passed it by.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_of_250_comes_in_three_pages_each_record_under_its_parent() {
     let dir = tempfile::tempdir().unwrap();
@@ -95,11 +96,14 @@ async fn a_path_of_250_comes_in_three_pages_each_record_under_its_parent() {
     jo.take_standing_events();
     let pulled = pull(&jo).await;
     assert_eq!(pulled.path_pages, 3, "{pulled:?}");
-    assert_eq!((pulled.passed_by, pulled.false_hints), (0, 0), "{pulled:?}");
+    // Kim's delete is of today, so it's listed as well. Jo's node doesn't
+    // hold what it deletes yet and passes it by.
+    assert_eq!((pulled.passed_by, pulled.false_hints), (1, 0), "{pulled:?}");
     assert!(old.iter().all(|r| stored(&jo, r)));
     assert!(stored(&jo, &tip) && shown(&jo, &gardeners, &tip));
-    // Only today's remark waited, and Kim's delete, which came before the
-    // remark it deletes: every other record found what it's under stored.
+    // Only today's remark waited, and Kim's delete, which came beside the
+    // remark it deletes and was taken first: every other record found what
+    // it's under stored.
     let waited: Vec<ObjectId> = came(&jo)
         .into_iter()
         .filter(|(_, waited)| *waited)

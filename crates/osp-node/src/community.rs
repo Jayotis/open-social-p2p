@@ -3011,9 +3011,10 @@ impl Pull<'_> {
     /// Some it passes by without fetching, and the cursor moves past them
     /// (ADR 0049, 6.0f): in any scope, a record that waited out its 20
     /// minutes after this peer sent it; in discussion, one the list dates
-    /// at or before `since`, this node's horizon, and any while there's no
-    /// room for another ordinary record. Only the last of these, in the
-    /// other scopes, marks the community behind.
+    /// at or before `since`, this node's horizon, any while there's no
+    /// room for another ordinary record, and a delete of a record this
+    /// node doesn't hold. Only a record with no room, in the other scopes,
+    /// marks the community behind.
     async fn fetch_lacking(
         &self,
         scope: Scope,
@@ -3029,6 +3030,7 @@ impl Pull<'_> {
         let full = self.core.ordinary_full(self.community);
         let now = now_ms();
         let mut lacking = Vec::new();
+        let mut deletes = Vec::new();
         let mut passed_over = false;
         for r in listed {
             if db.community_has(&r.id)? {
@@ -3051,7 +3053,31 @@ impl Pull<'_> {
                 }
                 continue;
             }
+            // A delete of discussion whose entry names what it deletes:
+            // taken up below, once it's known what else is fetched.
+            if discussion
+                && r.kind == "delete"
+                && let Some(target) = r.target
+            {
+                deletes.push((r, target));
+                continue;
+            }
             lacking.push(r);
+        }
+        // A delete of discussion is for the nodes that hold what it
+        // deletes (ADR 0049, 6.0g). A peer lists every delete signed since
+        // this node's horizon, of older records too, since this node may
+        // hold one as the context of a newer one. It takes those of records
+        // it holds, or is about to fetch, and passes the others by: fetched,
+        // such a delete would wait for its record and bring it in, and the
+        // records above it. If it fetches that record later, the delete
+        // comes beside it.
+        for (r, target) in deletes {
+            if db.community_has(&target)? || lacking.iter().any(|l| l.id == target) {
+                lacking.push(r);
+            } else {
+                pulled.passed_by += 1;
+            }
         }
         if passed_over {
             db.set_behind(self.community, true)?;
@@ -3477,9 +3503,10 @@ fn before_horizon(entry: &HeldRecord, since: Option<i64>) -> bool {
 }
 
 /// Whether `obj` is what this peer's list said of it: its kind and its
-/// author, and a date no later than the one it signs. A node dates a
-/// record it stores no later than its arrival, so an honest peer may list
-/// a date before the signed one, never after it.
+/// author, a date no later than the one it signs, and for a delete the
+/// record the entry said it deletes. A node dates a record it stores no
+/// later than its arrival, so an honest peer may list a date before the
+/// signed one, never after it.
 fn as_listed(entry: &HeldRecord, obj: &SignedObject) -> bool {
     let Ok(Payload::Community(record)) = obj.stored_payload() else {
         return false;
@@ -3490,6 +3517,9 @@ fn as_listed(entry: &HeldRecord, obj: &SignedObject) -> bool {
         && entry
             .published_ms
             .is_none_or(|at| signed_ms.is_some_and(|signed| at <= signed))
+        && entry
+            .target
+            .is_none_or(|target| record.deletes() == Some(target))
 }
 
 /// Where a cursor moves to after a page listed after `after`: past each
@@ -4485,5 +4515,30 @@ mod tests {
         assert!(!before_horizon(&entry("delete", Some(99)), Some(100)));
         assert!(!before_horizon(&entry("fixture_remark", Some(99)), None));
         assert!(!before_horizon(&entry("fixture_remark", None), Some(100)));
+    }
+
+    /// ADR 0049, 6.0g: a delete is what its entry said of it only if it
+    /// deletes the record the entry named. An entry that names none says
+    /// nothing of it.
+    #[test]
+    fn a_delete_is_as_listed_only_if_it_deletes_what_its_entry_named() {
+        let kim = osp_proto::SecretKey::generate();
+        let (said, other) = (ObjectId::from_bytes([2; 32]), ObjectId::from_bytes([3; 32]));
+        let payload = Payload::Community(CommunityRecord {
+            actor: kim.public(),
+            published: rfc3339_from_ms(1_000),
+            community: Some(CommunityId::of_founding(ObjectId::from_bytes([9; 32]))),
+            body: CommunityBody::Delete(osp_proto::community::CommunityDelete { object: said }),
+        });
+        let delete = SignedObject::sign(&kim, &payload).unwrap();
+        let entry = |target| HeldRecord {
+            author: Some(kim.public()),
+            published_ms: Some(1_000),
+            target,
+            ..HeldRecord::bare(1, delete.id(), "delete")
+        };
+        assert!(as_listed(&entry(Some(said)), &delete));
+        assert!(as_listed(&entry(None), &delete));
+        assert!(!as_listed(&entry(Some(other)), &delete));
     }
 }

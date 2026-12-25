@@ -997,6 +997,7 @@ fn message_samples() -> Vec<Sample> {
                 records: vec![HeldRecord {
                     author: Some(endpoint(12)),
                     published_ms: Some(SINCE_MS as i64),
+                    target: Some(id(33)),
                     ..HeldRecord::bare(5, id(34), "delete")
                 }],
                 more: false,

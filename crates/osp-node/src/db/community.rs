@@ -747,7 +747,8 @@ impl Db {
              WHERE p.id = ?1 AND r.community = ?2",
         )?;
         let mut entry = conn.prepare_cached(&format!(
-            "SELECT r.seq, r.id, r.kind, r.actor, r.published_ms FROM community_records r
+            "SELECT r.seq, r.id, r.kind, r.actor, r.published_ms, r.target
+             FROM community_records r
              WHERE r.id = ?1 AND r.community = ?2 AND {SERVABLE}"
         ))?;
         let mut path = Vec::new();
@@ -791,7 +792,7 @@ impl Db {
     ) -> Result<Vec<HeldRecord>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT r.seq, r.id, r.kind, r.actor, r.published_ms
+            "SELECT r.seq, r.id, r.kind, r.actor, r.published_ms, r.target
              FROM community_places p CROSS JOIN community_records r ON r.id = p.id
              WHERE p.thread = ?1 AND r.community = ?2 AND r.seq > ?3 AND {SERVABLE}
              ORDER BY r.seq LIMIT ?4"
@@ -1053,37 +1054,56 @@ pub(super) fn servable_ids_sql(by_author: bool) -> String {
 
 /// The query `community_ids_by` runs for discussion: `servable_ids_sql`'s
 /// parameters, then `?5` the author or null for any, and `?6` the date to
-/// list after or null for all. Each row has its author and date as well.
-/// A delete is listed if the record it deletes is dated after `?6`: it's
-/// taken only with that record (ADR 0049, 6.0g).
+/// list after or null for all. Each row has its author and date as well,
+/// and a delete's the record it deletes.
+///
+/// With a date, a record is listed if it's dated after it. So is a delete
+/// dated after it, whatever the date of the record it deletes: a node
+/// may hold a record older than its horizon as the context of a newer
+/// one, and must hear when its author takes it back (ADR 0049, 6.0g). The
+/// asking node passes by the deletes of records it doesn't hold, so this
+/// costs it a line for each delete signed since its horizon, and nothing
+/// older is listed. A delete dated before `?6` is listed if the record it
+/// deletes is dated after: no honest author signs one, and it's taken
+/// with that record all the same.
 pub(super) fn discussion_ids_sql() -> String {
     format!(
-        "SELECT r.seq, r.id, r.kind, r.actor, r.published_ms FROM community_records r
+        "SELECT r.seq, r.id, r.kind, r.actor, r.published_ms, r.target
+         FROM community_records r
          WHERE r.community = ?1 AND r.scope = ?2 AND r.seq > ?3 AND {SERVABLE}
            AND (?5 IS NULL OR r.actor = ?5)
            AND (?6 IS NULL
-                OR CASE WHEN r.kind = 'delete'
-                        THEN EXISTS (SELECT 1 FROM community_records t
-                                     WHERE t.id = r.target AND t.published_ms > ?6)
-                        ELSE r.published_ms > ?6 END)
+                OR r.published_ms > ?6
+                OR (r.kind = 'delete'
+                    AND EXISTS (SELECT 1 FROM community_records t
+                                WHERE t.id = r.target AND t.published_ms > ?6)))
          ORDER BY r.seq LIMIT ?4"
     )
 }
 
-/// A list's row with its hints: `seq`, ID, kind, author, date.
-type Hinted = (i64, String, String, String, i64);
+/// A list's row with its hints: `seq`, ID, kind, author, date, and for a
+/// delete the record it deletes.
+type Hinted = (i64, String, String, String, i64, Option<String>);
 
 fn hinted(r: &rusqlite::Row) -> rusqlite::Result<Hinted> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+    ))
 }
 
-fn held_record((seq, id, kind, author, published_ms): Hinted) -> Result<HeldRecord> {
+fn held_record((seq, id, kind, author, published_ms, target): Hinted) -> Result<HeldRecord> {
     Ok(HeldRecord {
         seq: seq.max(0) as u64,
         id: id.parse()?,
         kind,
         author: Some(author.parse()?),
         published_ms: Some(published_ms),
+        target: target.map(|t| t.parse()).transpose()?,
     })
 }
 
@@ -2711,9 +2731,12 @@ mod tests {
     }
 
     /// ADR 0049, 6.0f: `since` lists nothing older. A node sends its
-    /// horizon, and is listed only the remarks dated after it, and the
-    /// deletes of those: a delete is taken only with its record. The other
-    /// scopes don't read it.
+    /// horizon, and is listed the remarks dated after it, the deletes of
+    /// those, and the deletes signed after it: of an older remark too,
+    /// which the node may hold as the context of a newer one. Each delete's
+    /// entry names what it deletes, so the node takes only those it has a
+    /// use for. A delete older than the horizon, of a remark older than it,
+    /// isn't listed. The other scopes don't read it.
     #[test]
     fn since_lists_nothing_older() {
         let (_dir, db) = open();
@@ -2724,9 +2747,17 @@ mod tests {
         let old_too = remark_at(&kim, gardeners, &top, &top, "Old too", T0 - 31 * DAY);
         let recent = remark_at(&kim, gardeners, &top, &top, "Recent", T0 - DAY);
         let recent_too = remark_at(&kim, gardeners, &top, &recent, "Recent too", T0);
-        // Both deletes are signed today.
+        // Two deletes signed today, and one signed 35 days ago.
         let old_gone = delete(&kim, gardeners, &old);
         let recent_gone = delete(&kim, gardeners, &recent_too);
+        let long_gone = sign_dated(
+            &kim,
+            Some(gardeners),
+            CommunityBody::Delete(CommunityDelete {
+                object: old_too.id(),
+            }),
+            osp_proto::rfc3339_from_ms((T0 - 35 * DAY) as u64),
+        );
         let all = [
             &old,
             &old_too,
@@ -2734,6 +2765,7 @@ mod tests {
             &recent_too,
             &old_gone,
             &recent_gone,
+            &long_gone,
         ];
         for obj in all {
             receive(&db, obj, T0).unwrap();
@@ -2752,13 +2784,26 @@ mod tests {
         );
         assert_eq!(
             listed(Scope::Discussion, Some(T0 - 30 * DAY)),
-            [recent.id(), recent_too.id(), recent_gone.id()]
+            [
+                recent.id(),
+                recent_too.id(),
+                old_gone.id(),
+                recent_gone.id()
+            ]
         );
         // Dated after, not at: a horizon at a record's own date leaves it out.
         assert_eq!(
             listed(Scope::Discussion, Some(T0 - DAY)),
-            [recent_too.id(), recent_gone.id()]
+            [recent_too.id(), old_gone.id(), recent_gone.id()]
         );
+        // A delete's entry names what it deletes; a remark's names nothing.
+        let entries = db
+            .community_ids_by(&gardeners, Scope::Discussion, 0, 100, None, None)
+            .unwrap();
+        let named = |obj: &SignedObject| entries.iter().find(|r| r.id == obj.id()).unwrap().target;
+        assert_eq!(named(&old_gone), Some(old.id()));
+        assert_eq!(named(&long_gone), Some(old_too.id()));
+        assert_eq!(named(&recent), None);
         assert!(listed(Scope::Discussion, Some(T0)).is_empty());
         assert_eq!(listed(Scope::Content, Some(T0)), [top.id()]);
         // Of one author alone, as `osp-sim`'s node that serves only its
@@ -2769,7 +2814,7 @@ mod tests {
                 .unwrap()
                 .len()
         };
-        assert_eq!((by(&kim.public()), by(&alice)), (6, 0));
+        assert_eq!((by(&kim.public()), by(&alice)), (7, 0));
     }
 
     /// ADR 0049, 6.0f: a path of 250 comes in three pages. Jo's remark

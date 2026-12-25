@@ -641,31 +641,33 @@ The protocol, the store and the pull have what 6.0f and 6.0g ask of them. **Noth
 | Part | As built |
 | --- | --- |
 | Scope `discussion` | Sixth in the order of a pull: after content, before discovery |
-| `ids` with `since_ms` | Read for discussion only. The peer lists records dated after it, and a delete only when the record it deletes is. Other scopes are listed as before |
-| Hints | Each entry of a discussion list, a path or a thread gives `author` and `published_ms`. Entries of the other scopes don't |
+| `ids` with `since_ms` | Read for discussion only. The peer lists records dated after it, deletes of such records, and deletes that are themselves dated after it ([below](#a-delete-of-a-record-held-as-context)). Other scopes are listed as before |
+| Hints | Each entry of a discussion list, a path or a thread gives `author` and `published_ms`, and a delete's entry gives `target`, the record it deletes. Entries of the other scopes don't |
 | `get` with `beside` | A list beside the records, one entry for each record that comes with something. Today that's one thing: a deleted structure record's delete by its author. The text (6.2) and the post (6.1) will be further fields of the same entry |
 | `path { community, record }` | The records from `record`'s parent up to its thread's top, nearest first, 100 a page; the asker gives the last one it was listed to read on. Found a step a record by each record's own place (`community_places`), so nothing is stored about ancestry |
 | `thread { community, thread, after }` | One thread's records in the order the peer stored them, 100 a page, whatever their date |
 
 **A deleted structure record is still served** (change 7), by ID and in lists, when its own author's delete is here. A `get` sends that delete beside it. The asking node runs the delete through the checking path first and the record after it, so the record is never shown there. Every other kind is served only while live, as before.
 
-**What the cursor passes** (change 6). A node's cursor for a peer moves past a listed record it didn't fetch in three cases, and none of them marks the community behind:
+**What the cursor passes** (change 6). A node's cursor for a peer moves past a listed record it didn't fetch in four cases, and none of them marks the community behind:
 
 - **Outside the horizon:** a discussion entry dated at or before the date this node keeps discussion from. Never a delete.
 - **No room:** a discussion entry while the community has no room for another ordinary record. In the other scopes that still marks the community behind, as before; for discussion there's nothing to catch up on (6.0c).
+- **A delete of a record it doesn't hold:** a discussion delete whose entry names a record this node neither holds nor is fetching ([below](#a-delete-of-a-record-held-as-context)).
 - **Waited out:** a record that waited its 20 minutes in the pending table for something that peer didn't bring. This holds for discussion records and for deletes, in any scope. It's remembered for that peer and that record for an hour (`community_passed`), which is long enough for the cursor to move, and nothing is kept about the record itself: another peer's list offers it afresh.
 
 **A delete from anyone but the founder or a member that comes before its record waits for it,** in the pending table, in place of being refused for good. When the record comes the delete is checked against its author: taken if it's theirs, refused if not. A founder's or member's early delete is kept at once, as before.
 
 **The path.** When a listed record of discussion waits for the record it's under, the node reads the path above it, a page at a time, until it meets a record it holds or the path's end. Then it fetches the ones it lacks from that end down, so each is stored with its parent already there. A pull reads at most 10 pages of path for a community and peer, whatever number of records they're for. A path longer than that isn't fetched in part: the record waits and is tried again next round.
 
-**Hints are held against the record when it comes.** The kind and the author must be the record's. The date may be earlier than the one the record signs, never later: a node dates a record it stores no later than its arrival, so an honest peer can list an earlier date. A record that doesn't match isn't taken from that peer, the answer it came in credits nothing, and the pull counts it (`Pulled::false_hints`). The cursor moves past it as past any record refused, and another peer's list offers it.
+**Hints are held against the record when it comes.** The kind and the author must be the record's, and a delete must delete the record its entry named. The date may be earlier than the one the record signs, never later: a node dates a record it stores no later than its arrival, so an honest peer can list an earlier date. A record that doesn't match isn't taken from that peer, the answer it came in credits nothing, and the pull counts it (`Pulled::false_hints`). The cursor moves past it as past any record refused, and another peer's list offers it.
 
 **The tests.** A remark stands in for a reply in each.
 
 | 6.0f's and 6.0g's test | Held by |
 | --- | --- |
 | `since` lists nothing older | `since_lists_nothing_older` (`db/community.rs`) |
+| A delete reaches a node that holds its record as context older than its horizon, and a delete of a record it doesn't hold costs it a line (added) | `a_delete_reaches_a_node_that_holds_its_record_as_context` (`tests/community_discussion_sync.rs`); `a_delete_is_as_listed_only_if_it_deletes_what_its_entry_named` (`community.rs`) |
 | A flood is passed by without one `get` | `a_flood_is_passed_by_without_one_get` (`tests/community_discussion_sync.rs`): 300 old remarks, a peer that ignores `since` |
 | A path of 250 comes in three pages, each record stored with its parent already there | `a_path_of_250_comes_in_three_pages_each_record_under_its_parent`, and at the store `a_path_of_250_comes_in_three_pages_and_a_thread_in_stored_order` |
 | A pull reads no more than 10 pages of path | `a_pull_reads_no_more_than_10_pages_of_path` |
@@ -685,9 +687,35 @@ The protocol, the store and the pull have what 6.0f and 6.0g ask of them. **Noth
 - **Evidence that doesn't come passes discussion records and deletes only.** Any other kind that waits out its 20 minutes is fetched again, as before: the kinds that exist wait for records every honest peer holds, and passing them would only hide a slow peer's gap.
 - **An hour for what was waited out.** 6.0f doesn't say how long a peer's list passes such a record. An hour is three times the wait, and after it that peer's list offers the record again if its cursor hasn't moved.
 - **An early date in a list isn't bad data,** for the reason given above. It can only make a node pass a record by in that one peer's list, which leaving the record out does as well.
-- **A peer that has never answered for discussion ends the pull there without a failure.** A node built before this can't read the request and ends the connection. Without this, every pull from such a peer would count as failed after it had served everything it has, and the peer would be set aside for an hour each time. Once a peer has answered for discussion, an error there is a failure like any other. **A consequence:** discovery comes after discussion in a pull, so it isn't read from such a peer. No kind sits in discovery today. Before one does, either no node of the older build is left or discovery moves ahead of discussion.
+- **A peer that has never answered for discussion ends the pull there without a failure.** A node built before this can't read the request and ends the connection. Without this, every pull from such a peer would count as failed after it had served everything it has, and the peer would be set aside for an hour each time. Once a peer has answered for discussion, an error there is a failure like any other. **A consequence, to resolve before the discovery scope gains records:** discovery comes after discussion in a pull, so it isn't read from such a peer. No kind sits in discovery today. It's recorded in [Doc 43](../43-p12-community-distribution-as-built.md#discovery-isnt-read-from-a-node-built-before-discussion-2026-12-25-to-resolve-before-the-discovery-scope-gains-records).
 - **Between its delete and itself, a newcomer's deleted record is live for a moment.** The delete waits for the record, the record is stored, and the delete is woken in the next step of the same receipt, not the same database transaction. A structure record carries no content, so there's nothing to show in between. When replies bring text (6.2) the text must not be attached in that gap; the place to hold that is the test of 6.0b.
 - **`thread` sorts one thread's records for each page.** It reads the thread's places and each record by its key, so the work is the thread's size, not the community's. A thread of 10,000 replies read to its end in 100 pages sorts 10,000 rows 100 times. If the measured run (6.5) shows that it matters, the place gets its record's order as a column.
+
+#### A delete of a record held as context
+
+**Found by a test the maintainer asked for on 2026-12-25. The correction below is proposed and built on this branch; it isn't accepted yet.**
+
+**The case.** Jo's node keeps the last 30 days. Jimmy's reply of today sits under Kim's of 40 days ago, so Jo's node fetched Kim's too, as context. Then Kim deletes hers. Jo's node must hear of it in an ordinary pull, without anyone opening the thread.
+
+**What 6.0f said, and what it left out.** A peer asked with a horizon listed "only replies dated after it, and deletes of such replies". Kim's reply is older than the horizon, so her delete of it was never listed, and Jo's node went on showing it. The test showed it before the correction: after Kim's delete, Jo's pull was listed nothing, and the delete didn't come (CI run 51848199729, commit e50a755).
+
+**The correction, in three parts.**
+
+1. **A peer also lists the deletes that are themselves dated after the horizon,** whatever the date of the record they delete. Kim signs her delete today, so it's listed.
+2. **A delete's entry names the record it deletes** (`target`, one more hint).
+3. **A node takes a listed delete of discussion only for a record it holds, waits for, or is fetching from the same page.** Any other it passes by without fetching.
+
+**Why the third part.** Without it the first would bring old history in. A delete that comes before its record waits for it, and the node asks its peer for that record, and then for the records above it. Every delete of an old reply would pull that reply's ancestry onto a node that never wanted it.
+
+**The bound.** A node is listed one line for each delete signed since its horizon in the discussion its peer holds, once for each peer. It fetches only those of records it holds. Nothing dated before the horizon is listed that wasn't before, and no record is fetched that wasn't before.
+
+**What keeps the delete's guarantee for a record fetched later.** A node that passed a delete by, and later fetches the record (a path, or an opened thread), gets the delete beside it (6.0g; change 7).
+
+**What it leaves.**
+
+- **A delete its author dates before the horizon,** of a record older than the horizon, isn't listed. An honest node signs a delete with the time it's made. An author who backdates one fails only to delete their own record on some nodes.
+- **A node keeps nothing of a delete it passed by.** 6.0g has a node keep a tombstone for a record it "never wanted". That's change 10, with 6.2. The entry gives it what a tombstone needs: the record's ID and the delete's author.
+- **A false `target` is bad data when the delete comes,** like a false author. Naming a record the node doesn't hold only makes it pass the delete by in that peer's list.
 
 **Not built here, and where it comes:** `get` carrying text or a post, and serving a record only with what it's kept with (6.1, 6.2); the day's limits and the horizon's rule (change 9); tombstones for discussion (change 10); the proof in a delete and carried deletes (change 14); that a delete of a reply isn't essential (change 2); the viewing endpoint answering `thread` for a reader (change 11, 6.4).
 
