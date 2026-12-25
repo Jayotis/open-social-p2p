@@ -291,6 +291,15 @@ class CommunitySubscription {
   /// Nothing of it arrives, for want of a node to pull it from.
   bool get notReceiving => conditions.any((c) => c.notReceiving);
 
+  /// Why it shows nothing yet, as said beside its state. Of one that isn't
+  /// received the notice says how it is, and a paused one doesn't catch up
+  /// until it's resumed.
+  CatchUp? get catchUpShown =>
+      notReceiving ||
+          state == SubscriptionState.paused && catchUp != CatchUp.outOfDate
+      ? null
+      : catchUp;
+
   /// It arrives from 1 node.
   bool get fromOneNode =>
       conditions.contains(CommunityCondition.oneNodeToPullFrom);
@@ -743,13 +752,11 @@ String stateWord(SubscriptionState state) => switch (state) {
 };
 
 /// The state of one subscription, with why it shows nothing yet, or how
-/// long its check still has: `Checking · About 7 minutes left`. Of one that
-/// isn't received it doesn't say that it's catching up: the notice says how
-/// it is.
+/// long its check still has: `Checking · About 7 minutes left`.
 String stateLine(Communities c, CommunitySubscription s) => [
   stateWord(s.state),
   ?(s.isNew ? leftWords(c.timeLeft(s.id)) : null),
-  ?(s.notReceiving ? null : catchUpWords(s.catchUp)),
+  ?catchUpWords(s.catchUpShown),
 ].join(' · ');
 
 /// `About 7 minutes left`.
@@ -851,7 +858,8 @@ String sinceWords(CommunitySubscription s, DateTime now) {
 String conditionWords(CommunityCondition c, CommunitySubscription s) =>
     switch (c) {
       CommunityCondition.recordsNeedRoom =>
-        'Paused: its posts and records need more room than its share',
+        'Paused: its posts and records need more room than its share. It '
+            "resumes by itself when there's room.",
       CommunityCondition.outOfDate =>
         'Out of date: it needs more room to stay up to date',
       CommunityCondition.wantsRoom => 'Wants more room than its share',
@@ -901,7 +909,10 @@ String _lastedWords(Duration lasted) {
 
 /// What she can do about it.
 String conditionRemedy(CommunityCondition c) => switch (c) {
-  CommunityCondition.recordsNeedRoom || CommunityCondition.outOfDate =>
+  CommunityCondition.recordsNeedRoom =>
+    'For room sooner, raise the budget, raise its limit, or unsubscribe from '
+        'something.',
+  CommunityCondition.outOfDate =>
     'Raise the budget, raise its limit, or unsubscribe from something.',
   CommunityCondition.wantsRoom =>
     'Raise the budget, raise its limit, or unsubscribe from something. Or '

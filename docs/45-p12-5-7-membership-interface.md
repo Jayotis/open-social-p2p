@@ -57,7 +57,7 @@ Each once, in Activity and in the phone's notification, in the same words. Tappi
 | "Bob recognized you as a Writer in Gardeners. Accept?" | Kim, while the offer is open and there's something in it for her. Accepted, it says so |
 | "Lee was suggested as a Writer in Gardeners" | Somebody with an office there, once in 30 days for each person suggested. It says when a moderator has recognized them |
 | "You're a member of Gardeners now" | Kim, the first time. Not a founding member, and not when a membership comes back. It isn't shown while she isn't a member |
-| "Gardeners isn't arriving any more", and why | Kim, when her node has no node to pull it from, or no room for it, and she hadn't paused it. Once a day at most, and it goes when it's over |
+| "Gardeners isn't arriving any more", and why | Kim, when her node has no room for it, or has had no node to pull it from for 2 hours, and she hadn't paused it. Once a day at most, and it goes when it's over. Its page says so at once |
 | "Your leaving of Gardeners couldn't be delivered" | Kim, when no other node confirmed it in 30 days |
 | "Fewer than 3 nodes confirmed your leaving of Gardeners" | Kim, when 1 or 2 did in 30 days. It adds that it did reach the community |
 
@@ -83,10 +83,11 @@ What was missing is in the last column. The app and its node are the same projec
 
 **What it costs the node.** Each round reads the community's short list of peers and a few rows by their keys, as much in an old community as in a new one ([ADR 0052](decisions/0052-rounds-dont-read-history.md)). Where she stands is read when she looks.
 
-## Two defects found on the way
+## Three defects found on the way
 
 - **An offer outlived her leaving.** Bob offers Kim to be a Writer, she leaves publicly before answering, and comes back. Her node still showed the offer. Accepting it made her nothing, since leaving ends a recognition for good, and Bob was refused a new offer for 14 days. Now the offer ends when she leaves, and Bob can make another once she's a Reader again.
 - **A community's name was shown as its founder wrote it,** with any characters that act on a terminal or turn text around. It's cleaned on the node now, as people's names are.
+- **An offer was told a second time after a pause for room.** Kim's node lets go of a community's records when they don't fit its share. It took an offer among them for gone, and with the records back, for a new one. Her phone told her twice. Now the entry waits until the community is back. The device check showed it.
 
 ## For the maintainer
 
@@ -106,6 +107,14 @@ Preparing the device checklist showed it. Kim leaves a community of three people
 
 **The maintainer decided:** "For small-community withdrawals, retain the existing delivery objective. Correct the wording to distinguish incomplete confirmation from failed delivery. Do not change the network rules." Her node does as before, and she reads [the words above](#what-she-reads).
 
+### A few minutes without a connection, found 2026-12-24
+
+**It can leave a small community silent for an hour.** A node that didn't answer isn't asked again for an hour ([ADR 0047, 4.2](decisions/0047-community-subscriptions-and-hosting.md#42-community-peers-and-partners)). Kim's node keeps to that also when it was her own connection that dropped. In a round it tries at most 9 nodes for each community. So where it knows no more than about 9, some minutes offline can leave it nobody to ask for the rest of the hour.
+
+Measured with four nodes. The three others were off for 6 minutes, which is the same to Kim's node as being offline itself. All five of her communities came back an hour after they did. A post Bob wrote in that hour was on Cora's node after 20 seconds, and on Kim's after 39 minutes. Nothing was lost. Until then each community's page says that her node has no node to pull it from.
+
+This is a rule of stage 4, not of 5.7, and nothing about it was changed. The maintainer had it recorded on 2026-12-25 for investigation before the public alpha ([Doc 43](43-p12-community-distribution-as-built.md#some-minutes-offline-can-leave-a-small-community-silent-for-an-hour-2026-12-24-for-the-public-alpha)). No correction is authorized yet.
+
 ### Read this way, accepted 2026-12-24
 
 The maintainer accepted all six for the prototype.
@@ -114,7 +123,7 @@ The maintainer accepted all six for the prototype.
 - **Suggestions are told to the moderators,** not to the person suggested. §5.7 says only that nominations appear in Activity.
 - **Lapsing and coming back** show on the page and the list, not in Activity.
 - ***Stop being a Writer*** isn't in §5.7. The node could do it since 5.4b, and an offer that says she can stop needs somewhere to.
-- **If her own node loses its connection for hours,** each community she subscribes to gets an entry that it isn't arriving.
+- **If her own node loses its connection for hours,** each community she subscribes to gets an entry that it isn't arriving. As first built it did so within minutes: corrected the same day, to 2 hours.
 - **A leaving her node gave up on** stays on the list until she subscribes to that community again, whichever of the two it says.
 
 ## Not in 5.7

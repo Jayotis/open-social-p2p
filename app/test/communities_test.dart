@@ -735,7 +735,8 @@ void main() {
       // Doc 44, R2: the words as the requirements give them.
       const words = {
         CommunityCondition.recordsNeedRoom:
-            'Paused: its posts and records need more room than its share',
+            'Paused: its posts and records need more room than its share. It '
+            "resumes by itself when there's room.",
         CommunityCondition.outOfDate:
             'Out of date: it needs more room to stay up to date',
         CommunityCondition.wantsRoom: 'Wants more room than its share',
@@ -782,6 +783,38 @@ void main() {
       }
       expect(find.text('Free space on your node.'), findsOne);
       _expectHonestWords(tester);
+    });
+
+    testWidgets("a paused one doesn't say it's catching up", (tester) async {
+      // What her node asked for last stays noted while it's paused, but
+      // nothing is asked for until it's resumed.
+      for (final why in [CatchUp.synchronizing, CatchUp.unavailable]) {
+        node.subs = [_sub(state: SubscriptionState.paused, catchUp: why)];
+        await communities.refresh();
+        await show(tester, SubscriptionsScreen(communities: communities));
+        expect(find.textContaining('Paused'), findsOne);
+        expect(find.textContaining(catchUpWords(why)!), findsNothing);
+
+        await tester.tap(find.text('Gardeners'));
+        await tester.pumpAndSettle();
+        expect(find.text('Paused'), findsOne);
+        expect(find.text(catchUpWords(why)!), findsNothing);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+      // That it needs more room is why it's paused, and stays said.
+      expect(
+        stateLine(
+          communities,
+          _sub(state: SubscriptionState.paused, catchUp: CatchUp.outOfDate),
+        ),
+        'Paused · Out of date: it needs more room',
+      );
+      // An active one goes on saying it.
+      expect(
+        stateLine(communities, _sub(catchUp: CatchUp.synchronizing)),
+        'Active · Catching up',
+      );
     });
 
     testWidgets('a subscription catching up says why it shows nothing', (

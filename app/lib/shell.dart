@@ -36,10 +36,10 @@ class _AppShellState extends State<AppShell> {
 
   HomeNode get _node => widget.node;
 
-  void _open(Widget screen) {
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => screen))
-        .then((_) => _node.checkUnsent());
+  /// Opens [screen] over this one, done once it's closed.
+  Future<void> _open(Widget screen) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+    _node.checkUnsent();
   }
 
   /// Opens an OSP code from a link, or says what's wrong with it.

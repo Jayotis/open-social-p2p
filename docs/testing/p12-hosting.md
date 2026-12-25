@@ -2668,3 +2668,104 @@ With the rule on, the three also hold every post written before they were listed
 **Checked apart from the harness's report.** Every figure above was worked out again from the nodes' own databases, logs and lists. The two agree on every mark, on both sides.
 
 **Kept:** both runs, with every node's database and log, and a second copy on another drive. The harness is on the branch `asker-small-world`, which isn't merged.
+
+### Today's rules at 250 for eight days: variant A (2026-12-25)
+
+[The comparison of 2026-12-21](../decisions/0047-community-subscriptions-and-hosting.md#validation) sets changes to a node's list of peers beside today's rules. **A** is today's rules. **B** keeps peers that work, **C** lets an overlooked node introduce itself again, and **D** does both. The maintainer authorized A alone on 2026-12-24. On its results D alone was authorized, on 2026-12-25, and it gets a section of its own. So nothing is judged here. A gives the figures the others are held against, and shows how today's rules do where a mark is a fixed number.
+
+**In short:**
+- **What the authors post reaches everyone, and fast.** Each of their 289 posts reached every subscriber. The text took 6 minutes to reach 95% of them, and the file 33 (medians).
+- **What anyone else posts often reaches nobody.** 50 subscribers who aren't authors each wrote one note, and 28 of the notes reached everyone. Of the other 22, 14 reached nobody at all, 7 reached one or two nodes, and one stopped at 68.
+- **The lists decide who is heard.** A post travels only to nodes that have its author's node on their list. The 22 were on 0 to 2 lists, and the 28 on 7 or more.
+- **Fewer are heard each day, and those who drop out stay out.** At the end of the fifth day 160 of the 250 could be heard, and at the end of the eighth 140. Eleven members were among those who no longer could.
+- **The test that C and D rely on would find these nodes.** Read on A's own lists, it picks out every node that isn't heard at the last three days' ends, and 5 to 7 that are.
+
+**How it ran.** One build of the simulator, [#615](https://github.com/Jayotis/open-social-p2p/pull/615) at f509aff: main at c154748 (2026-12-23) with both parts in it, and both switched off at all 251 nodes, as each told the harness. It doesn't have [the asker rule](#the-asker-rule-the-small-world-off-and-on-2026-12-24), which is in force since 2026-12-24 and in none of the four variants. Seed 7, 250 subscribers and 8 days of test clock, with files of 4 MiB, uploads capped at 20 Mbit/s, and every node online from the time it joins. 225 subscribers join on day 0, and 25 join late, during day 3. 50 of day 0's are on slow lines: 5 Mbit/s, with 150 ms more delay each way. The notes are text. Each late joiner writes one 48 hours after joining, and 25 subscribers of day 0 each write one at hour 144. The maintainer accepted the harness's six readings, in #615, on 2026-12-24.
+
+**The figures:**
+
+| | A | B, C and D are held to | Two saved runs of 5 days |
+| --- | --- | --- | --- |
+| **Peers taken in from outside,** a node a day | 132 | At most 20 | 117 and 122 |
+| **Subscribers on 5 lists or fewer** at the end | 94 of 250 (38%) | At most 10% | 41 and 42% |
+| **Late joiners on more than 5 lists** after 48 hours | 11 of 25 | 22 of 25 | – |
+| **Newcomers with 3 peers** within a day | 250 of 250 | All | All |
+| **Members at hour 120,** of day 0's | 110 of 220 (50%) | 15 points above A | 48 and 52% |
+| **Credited days not allowed** | None of 73,719 | None | – |
+| **Alice's share of file bytes,** last day | 23.7% | No higher than A's | 18 to 19% |
+| **Minutes for a post's file to reach 95%:** median, 90th percentile | 33, 36 | At most 6 more than A | Medians 36 and 36, 90th percentiles 36 and 39 |
+| **Connections,** a subscriber a day | 1,974 | At most 5% over A | 1,930 to 1,980 |
+| **Failed asks,** a subscriber a day | 41 | At most 5% over A | 52 to 53 |
+| **File bytes sent by the busiest tenth,** authors apart | 24.7% | At most 2 points above A | 23 to 26% |
+| **Days' ends with nobody to pull from** | None | No more than in A | – |
+| **Subscribers holding under 95% of the regular authors' posts** | None of 250: everyone holds every one | No more than in A ([since 2026-12-25](../decisions/0047-community-subscriptions-and-hosting.md#posts-received-counted-on-the-regular-authors-posts-2026-12-25)) | – |
+| **The same, of all posts,** the count as first written | 250 of 250 ([why](#what-a-says-about-the-marks)) | Reported, no longer judged | – |
+| **Notes heard** by 95% within 6 hours | 28 of 50: 11 of the late joiners' 25, 17 of day 0's 25 | 45 of 50 | – |
+
+**The 50 nodes on slow lines,** beside the other 170 of day 0 that aren't authors. Today they are no worse off:
+
+| | Slow lines | The rest |
+| --- | --- | --- |
+| Members at hour 120 | 28 of 50 (56%) | 82 of 170 (48%) |
+| On more than 5 lists at the end | 33 of 50 (66%) | 109 of 170 (64%) |
+| Credited with work on 3 days by some node | 39 of 50 (78%) | 138 of 170 (81%) |
+| Holding under 95% of the regular authors' posts | None | None |
+
+#### Who is heard
+
+A day's lists say whom a post could reach: every node that lists its author's node, every node that lists one of those, and so on. A list counts for the peers on it that can be pulled from at that moment, and Alice's node counts like any other. A subscriber can be heard if that reaches 95% of the other nodes there. Taken at the day's end nearest each note, that is right about whether the note was heard for 49 of the 50. The other is the note that stopped at 68 nodes: its author's node had a way to everyone at the end of the day before, and to 67 nodes at the end of that day. So the same reading can be made for all 250:
+
+| At hour | 24 | 48 | 72 | 96 | 120 | 144 | 168 | 192 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Subscribers there | 225 | 225 | 225 | 250 | 250 | 250 | 250 | 250 |
+| **Whose post could reach 95% of the nodes** | 216 | 158 | 135 | 178 | 160 | 146 | 144 | 140 |
+| **The same, of those there** | 96% | 70% | 60% | 71% | 64% | 58% | 58% | 56% |
+| On 5 lists or fewer | 90 | 85 | 85 | 103 | 93 | 93 | 94 | 94 |
+| Members, the 5 founding members apart | 0 | 0 | 0 | 8 | 110 | 135 | 142 | 145 |
+
+- **Dropping out is nearly one way.** From hour 120 on, 21 nodes stopped being heard and 1 came back.
+- **Day 3 is the exception.** As the 25 late joiners came in, 22 of the 90 that weren't heard came back. Newcomers introduce themselves, and that changes lists. Whether it's the cause isn't traced.
+- **It's the same nodes every day.** 92 were on 5 lists or fewer at the end of each of the last four days.
+- **Being heard and being a member go together.** At the end, 139 of the 140 nodes that are heard are members, the founding ones included, and 11 of the 110 that aren't. None of the 94 on 5 lists or fewer became a member. The run doesn't show which causes which.
+- **The nodes that aren't heard do hear.** They hold every post of the authors, like everyone. 56 of the 110 could reach nobody, and the others only one another, 98 nodes at most.
+
+#### What A says about the marks
+
+1. **"Posts received" couldn't tell the variants apart as it was written.** It counts the subscribers that hold under 95% of the posts published while they were subscribed, and asks for no more than in A. The 22 notes that weren't heard are about 7% of those posts. So all 250 of A's subscribers fall short, and any variant would do. **Decided on 2026-12-25, before another variant ran:** it's judged on the regular authors' posts, for every variant alike, and the notes keep their own mark ([the decision](../decisions/0047-community-subscriptions-and-hosting.md#posts-received-counted-on-the-regular-authors-posts-2026-12-25)). Counted so from A's saved data, none of the 250 falls short. The 250 of 250 stays on record as the count first written.
+2. **Being on more than 5 lists isn't the same as being heard.** 16 of the 110 that aren't heard at the end are on 6 to 38 lists, all of them lists of nodes that aren't heard either. The mark on lists counts those 16 as included, and the mark on notes doesn't. The two have to be read together.
+3. **The test for an overlooked node finds them.** By [item 7 of the amendment](../decisions/0047-community-subscriptions-and-hosting.md#part-2-an-overlooked-node-introduces-itself-again), a node is overlooked when fewer than 8 of its peers count it, and fewer than a quarter. On A's lists:
+
+| At hour | 24 | 48 | 72 | 96 | 120 | 144 | 168 | 192 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Not heard | 9 | 67 | 90 | 72 | 90 | 104 | 106 | 110 |
+| Of those, found by the test | 6 | 67 | 90 | 71 | 90 | 104 | 106 | 110 |
+| Heard, and found all the same | 54 | 22 | 2 | 29 | 16 | 5 | 7 | 6 |
+
+- **This is the test's best case.** It reads the lists themselves. A node has to go by what its peers' answers tell it, and part 2 is what would show how well that works.
+- **A group that nobody outside lists did form:** 69 nodes, at the last three days' ends. The amendment names groups that count only themselves as something the test can't see. These it finds, because most of each one's peers are outside the group and don't count it.
+- **It says nothing of the cure.** Whether introducing itself again gets a node back in, and for how long, is what C and D would measure.
+
+4. **C can't meet every mark as they stand.** The first asks for at most 20 peers taken in from outside, a node a day. A takes in 132, because a full list lets go whoever has gone longest without bringing something new. Part 2 leaves that rule as it is, so C should stand near 132 too. So only B and D can be chosen, though C comes first in the order of choice. C would still show what introducing again does by itself. This is read from the rules and the code, not measured.
+
+#### What it took
+
+| | A | Estimated |
+| --- | --- | --- |
+| Wall time, alone on 16 hardware threads | 23.5 hours | 21 to 26 hours |
+| Disk at the most | 64.6 GB: 40.7 of files, 20.6 of databases, 3.0 of event logs | 50 to 80 GB |
+| Memory at the most | 9.1 GiB, at the very end, as the harness read its event logs. 5.3 GiB until then | 6 to 8 GiB |
+| Disk kept afterwards | 3.1 GB | 0.7 GB |
+
+- **The estimates that were too low have one cause:** 7.7 million events were recorded, three times what was reckoned with.
+- **Databases grow with the vouchers.** A node's went from about 7 MB at hour 96 to about 80 MB at hour 192, while the vouchers every node holds went from 55 to 8,643. One is 1.8 KB as a record and takes about 9 KB of database. That is the first of the [scaling concerns](p12-standing.md#scaling-concerns-outstanding-before-the-public-alpha) already recorded, seen in another world.
+
+#### What it doesn't show
+
+- **What B, C or D would do.**
+- **How much is chance.** It's one seed, run once. Six saved runs of this seed differ by up to 7 points in how many are on 5 lists or fewer.
+- **Why Alice's share is higher than in the saved runs.** On its fifth day A stood at 21.6%, where they had 18 to 19%. Slow lines, late joiners and a longer wait for silent peers all came in at once. From the third day on it rises by about half a point a day. One thing that adds to it: people open older files, and those come more and more from an author's own node, 63% of them on the third day and 75% on the eighth.
+- **The asker rule.** It acts only at a node with fewer than 4 usable peers. No subscriber was that short at any of the last four days' ends, so it should change little here. That isn't measured.
+
+**Checked apart from the harness's report.** A second script counted the figures of the first two tables again, from the raw hours, lists and posts. The credited days are the exception: those are the count of the harness's own judge, which read every event. The two agree but for one node on a slow line. It's on 6 lists, and one of those holds it as a peer that can't be pulled from at that moment. The second count leaves that list out, and so has 95 nodes on 5 or fewer, and 32 of the 50 slow ones on more. The harness's figures are given above.
+
+**Kept:** the run's results, read-only, with a checksum of every file. A second copy is on another drive, and all 266 files there match their checksums. The harness is on the branch `peer-places-harness`, which isn't merged.
