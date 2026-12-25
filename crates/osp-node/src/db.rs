@@ -2035,6 +2035,11 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, peer)
     );
     ALTER TABLE community_peers ADD COLUMN joined_ms INTEGER;",
+    // ADR 0049, 6.0a (change 1): links that make nothing essential, for
+    // stage 6's kinds, and the mark on a voucher standing let go while a
+    // held record is kept with it. The triggers that keep each
+    // community's record bytes are made again to read the mark.
+    community_budget::KEPT_WITH_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9728,6 +9733,7 @@ pub(crate) mod tests {
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
                      DROP TABLE community_contacts; DROP TABLE community_leads;
                      DROP TABLE community_anchors;
+                     DROP TABLE community_kept_with;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

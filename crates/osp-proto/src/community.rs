@@ -508,6 +508,18 @@ impl CommunityRecord {
         deps
     }
 
+    /// The records this one is kept with (ADR 0049, 6.0a): what it names
+    /// that a node holds while it holds this one, without any of it being
+    /// essential for that. A node lets such records go from the one
+    /// nothing names. [`Self::dependencies`] are the links that do make
+    /// what they name essential, and every kind before stage 6 has only
+    /// those. Stage 6's kinds have only these: a reply its parent and the
+    /// vouchers its basis names, a receipt the vouchers it names. None of
+    /// them exists yet, so this is empty for every record.
+    pub fn kept_with(&self) -> Vec<ObjectId> {
+        Vec::new()
+    }
+
     /// The files this record uses, each once (ADR 0047 §4.3).
     pub fn media(&self) -> Vec<CommunityMedia> {
         match &self.body {

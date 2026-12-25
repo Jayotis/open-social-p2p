@@ -789,13 +789,17 @@ impl Core {
             // Over with its essential records alone: the oldest expired
             // vouchers go first, chain links too, and the node is a partial
             // history carrier from then (ADR 0048, "Keeping the chain").
+            // One a held record is kept with stays, as an ordinary record
+            // (ADR 0049, 6.0a): it's among those removed next, after the
+            // record that names it.
             let trimmed = if s.records.essential > s.share {
                 self.db
                     .trim_voucher_chain(c, s.records.essential - s.share, now)?
             } else {
                 None
             };
-            if let Some(gone) = trimmed {
+            if let Some(trimmed) = trimmed {
+                let gone = trimmed.removed;
                 let rest = self.db.remove_ordinary_records(
                     c,
                     (s.records.all - gone).saturating_sub(s.share),

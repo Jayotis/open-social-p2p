@@ -573,6 +573,44 @@ They're in `tests/community_no_new_epoch.rs`, on the simulated network with real
 
 **A limit this leaves as it was.** A delete travels the way its target did (ADR 0045): a node that removed a record for room and is then offered that record's delete can't place it, and doesn't serve it. A peer that pulls only from that node, and still holds the record, doesn't learn of the delete from it. That was so before this change and is so after it. For discussion, 6.0g answers it: a delete is fetched with its record, and a node that let the record go keeps a tombstone.
 
+### Change 1: links that make nothing essential (2026-12-25)
+
+A record can now name another in two ways, and the node keeps them apart.
+
+- **It depends on it** (`community_deps`, as before). What a held record depends on is essential. Every kind that exists has only these links, and nothing about them changes.
+- **It's kept with it** (`community_kept_with`, new). What a held record is kept with stays while that record does, and is never essential for it. These are the links of stage 6's kinds. `ESSENTIAL` doesn't read the table, so no number of them adds an essential byte.
+
+`CommunityRecord::kept_with` in `osp-proto` says what a record is kept with, beside `dependencies`. It's empty for every kind there is today, and the store writes a row for each ID it gives. So nothing in a node writes such a link until placements (6.1) and replies (6.2) fill the function in for their kinds. Until then the tests write the rows themselves, on fixture notes that stand in for replies.
+
+**Letting go from the tip.** When room is wanted from a community's ordinary records, a record that a held one is kept with is passed over, and goes once the one that names it has gone. Of a chain of replies, each kept with its parent, the last goes first, whatever their dates.
+
+**A voucher a held record is kept with, once standing lets it go.** Standing lets a voucher go in two places: 60 days after its date, if no voucher's basis names it, and before that when the community's essential records don't fit and its expired vouchers are trimmed, oldest first. In both, a voucher that a held record is kept with now stays, marked as handed over (`community_walk.handed_over`). From then:
+
+- it isn't essential, whatever its walk found and even if another voucher's basis names it, since standing would have removed it all the same;
+- its verdict stays, so a record signed while it was valid is still checked by it;
+- the node is a partial history carrier from its date, exactly as if it had gone;
+- it goes when no held record is kept with it any more: as the next ordinary record if room is still wanted, and otherwise at the next sweep.
+
+**An addition to the accepted text: the 60 days.** 6.0a names only the trimming for room. The same is needed at 60 days, and is built. Without it a reply would either lose the voucher it names after 60 days, or keep a valid voucher past them as an essential record, and then "the essential records after stage 6 are the essential records before it" wouldn't hold. With it, a voucher leaves the essential records on the day it would have without stage 6.
+
+The byte totals a node keeps for each community are kept by triggers that say in SQL what `ESSENTIAL` says, so the migration that adds the table and the mark makes those triggers again. `the_kept_totals_are_the_sums_after_any_changes_in_any_order` compares the totals with the rows after each of 4,000 random changes to 5 databases, the mark and the new links among them.
+
+| 6.0a's test | Held now by |
+| --- | --- |
+| A chain of replies is never essential; letting it go takes it tip first | `records_kept_with_one_another_are_never_essential_and_go_from_the_tip` (`db/community.rs`), on notes |
+| Essential bytes are the same with and without a busy discussion | the same test: the bytes before and after the links are made |
+| An expired voucher that a held reply names survives the trimming and isn't essential | `the_trimming_passes_over_a_voucher_a_held_record_is_kept_with` (`db/community_walk.rs`) |
+| The same at 60 days (added) | `a_voucher_past_its_60_days_stays_for_the_record_kept_with_it_and_goes_after_it` |
+| A community full of them isn't paused | not yet: it needs replies taken in through the node's budget, and comes with 6.2 |
+| A sponsorship's vouchers are no longer kept for a confirmed placement | not yet: it's the placement's own rule, and comes with 6.1 |
+
+**Left for the kinds, on purpose:**
+
+- What a record waits for when it arrives. A reply's evidence waits in the pending table, and its parent must be here (6.0a). `kept_with` only says what's kept once the record is stored.
+- Serving a record only together with what it's kept with (6.0f; change 5's `get`).
+- **Letting in the voucher a waiting reply names.** A node takes in a voucher older than 60 days only if a held record depends on it or a walk waits for it, and none dated at or before the date it's a partial history carrier from. A reply that names such a voucher can't be checked on that node until this is settled, and 6.2 must settle it: the reply stays unknown there, as 6.2 already has it for evidence that can't be had, or the voucher is let in as handed over from the start.
+- Discussion's own room and its order of letting go (6.0c, 6.0d; change 9). Until then a record kept with others is an ordinary record of its community. The removal of ordinary records finds the tips by reading the community's ordinary records again for every 256 it removes, which is one read for each record of a chain. That's fine for the records a node holds today, which have no such links, and it isn't how a chain of 10,000 replies should be let go: discussion answers "what would you let go next" itself.
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
