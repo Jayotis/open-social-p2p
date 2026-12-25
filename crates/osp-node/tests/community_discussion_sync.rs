@@ -422,3 +422,70 @@ async fn a_delete_reaches_a_node_that_holds_its_record_as_context() {
     let pulled = pull(&jo).await;
     assert_eq!((pulled.listed, pulled.passed_by), (0, 0), "{pulled:?}");
 }
+
+/// A list that names a false record for a delete is bad data, whatever
+/// else it leaves out. Jo's node holds Kim's remark of 40 days ago as the
+/// context of Jimmy's, and not her other one of that day. Kim takes the
+/// other one back. Jo's one peer lists that delete as the delete of the
+/// remark Jo's node holds, and gives neither its author nor its date. Jo's
+/// node asks for it, as a delete of a record it holds. What comes deletes
+/// another record, so it isn't what the list said: Jo's node doesn't take
+/// it from this peer and notes the bad data. Nothing waits, and the remark
+/// Jo's node never wanted isn't asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_false_record_named_for_a_delete_is_bad_data_with_nothing_else_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(618);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let (alice, kim, jimmy) = (
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+    );
+    let gardeners = found(&alices_node, &alice, "Gardeners").await;
+    let top = note(&alice, gardeners, "Tomatoes are in", now() - 41 * DAY);
+    write(&alices_node, &top);
+    let old = remark(
+        &kim,
+        gardeners,
+        &top,
+        &top,
+        "Mine are late",
+        now() - 40 * DAY,
+    );
+    write(&alices_node, &old);
+    let aside = remark(&kim, gardeners, &top, &top, "Beans too", now() - 40 * DAY);
+    write(&alices_node, &aside);
+    let tip = remark(&jimmy, gardeners, &top, &old, "Still?", now());
+    write(&alices_node, &tip);
+
+    let (_router, liar) =
+        Liar::spawn(&net, media(&alices_node).await, Lie::Deletes(old.id())).await;
+    let jo = start(dir.path(), &net, "Jo").await;
+    jo.set_discussion_horizon(&gardeners, Some(now() - 30 * DAY));
+    jo.subscribe_community(&gardeners, Some(liar.id()))
+        .await
+        .unwrap();
+    let pulled = pull(&jo).await;
+    assert_eq!(pulled.false_hints, 0, "{pulled:?}");
+    assert!(shown(&jo, &gardeners, &old) && shown(&jo, &gardeners, &tip));
+    assert!(!stored(&jo, &aside));
+
+    let aside_back = delete(&kim, gardeners, &aside);
+    write(&alices_node, &aside_back);
+    let pulled = pull(&jo).await;
+    assert_eq!(
+        pulled.false_hints, 1,
+        "a delete that isn't of the record its entry named was taken: {pulled:?}"
+    );
+    let fetched = liar.fetched();
+    assert!(fetched.contains(&aside_back.id()));
+    assert!(!fetched.contains(&aside.id()));
+    assert!(!stored(&jo, &aside_back) && !stored(&jo, &aside));
+    assert!(
+        shown(&jo, &gardeners, &old),
+        "the remark it holds is as it was"
+    );
+    assert_eq!(rows(&jo, "community_pending"), 0);
+    assert!(!jo.community_behind(&gardeners).unwrap());
+}

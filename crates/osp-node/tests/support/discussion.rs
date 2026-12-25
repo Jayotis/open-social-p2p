@@ -221,6 +221,9 @@ pub enum Lie {
     Earlier(i64),
     /// It dates every remark this long after the date it's signed with.
     Later(i64),
+    /// It says every delete is of this record, and gives neither the
+    /// delete's author nor its date.
+    Deletes(ObjectId),
     /// No lie: a node built before stage 6. It can't read a request for
     /// discussion, a path or a thread, and ends the connection on one, as
     /// a node does with any request it can't read.
@@ -273,9 +276,15 @@ impl ProtocolHandler for Liar {
                 | CommunityRequest::Thread { .. } => {
                     let mut answer = self.pass_on(&req).await;
                     if discussion && let CommunityResponse::Ids { records, .. } = &mut answer {
-                        for r in records.iter_mut().filter(|r| r.kind != "delete") {
+                        for r in records.iter_mut() {
+                            let delete = r.kind == "delete";
                             match self.lie {
-                                Lie::IgnoresSince | Lie::OldBuild => {}
+                                Lie::Deletes(record) if delete => {
+                                    (r.author, r.published_ms) = (None, None);
+                                    r.target = Some(record);
+                                }
+                                _ if delete => {}
+                                Lie::IgnoresSince | Lie::OldBuild | Lie::Deletes(_) => {}
                                 Lie::Author(author) => r.author = Some(author),
                                 Lie::Earlier(by) => {
                                     r.published_ms = r.published_ms.map(|at| at - by)
