@@ -1,6 +1,6 @@
 # ADR 0049: Community threads and nested replies
 
-**Status:** Accepted (2026-12-16). The maintainer reviewed the first draft and asked for nine revisions ([the table below](#what-the-review-changed)), then decided the six choices that were left and asked for the clarifications made in this version ([Choices decided](#choices-decided)). Nothing here is built, and no number in it is measured. The spec for stage 6 of the [P12 build plan](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049). It carries out [Doc 25](../25-p12-5-thread-admission-and-nested-replies.md) and decisions 31 to 40 of [Doc 36](../36-p12-technical-thread-admission-and-replies.md), with **decision 35 amended by the maintainer** ([6.2](#62-replies)): a new subscriber takes part at once with emoji, and with text once a member's node has vouched for theirs. It amends [ADR 0045](0045-community-records-and-sync.md) (§2.2 to §2.4: a sixth scope, how discussion is listed and fetched, when a new epoch is made), [ADR 0047 §4.5](0047-community-subscriptions-and-hosting.md#45-one-budget) (where discussion sits in the order of room) and [ADR 0048](0048-community-standing-and-sponsorship.md) in three places (what counts as work, what a used sponsorship keeps, and which expired vouchers a node may trim), each as its part is built. Until then those records describe the code as it is. It changes nothing in how files are distributed.
+**Status:** Accepted (2026-12-16). The maintainer reviewed the first draft and asked for nine revisions ([the table below](#what-the-review-changed)), then decided the six choices that were left and asked for the clarifications made in this version ([Choices decided](#choices-decided)). The foundations before 6.1 are being built, each as its own change: [As built](#as-built) says which are, and where the code differs from this record. No number in it is measured. The spec for stage 6 of the [P12 build plan](../42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049). It carries out [Doc 25](../25-p12-5-thread-admission-and-nested-replies.md) and decisions 31 to 40 of [Doc 36](../36-p12-technical-thread-admission-and-replies.md), with **decision 35 amended by the maintainer** ([6.2](#62-replies)): a new subscriber takes part at once with emoji, and with text once a member's node has vouched for theirs. It amends [ADR 0045](0045-community-records-and-sync.md) (§2.2 to §2.4: a sixth scope, how discussion is listed and fetched, when a new epoch is made), [ADR 0047 §4.5](0047-community-subscriptions-and-hosting.md#45-one-budget) (where discussion sits in the order of room) and [ADR 0048](0048-community-standing-and-sponsorship.md) in three places (what counts as work, what a used sponsorship keeps, and which expired vouchers a node may trim), each as its part is built. Until then those records describe the code as it is. It changes nothing in how files are distributed.
 
 ## How to read this record
 
@@ -545,6 +545,33 @@ Decided with them:
 - When a reopening lets replies in, a node lists the community's discussion again (6.3).
 
 One thing offered and not taken up: with receipts, a sponsorship withdrawal can't matter more than 15 days after its sponsorship's date, since no honest witness signs for a placement later than that. It could stop being essential then, which would end the growth ADR 0048 states as a limit of its own. It's worth a look after 5.6 has measured that limit, not before.
+
+## As built
+
+What is built of this record, in the [order of building](#order-of-building), with what was found on the way. The sections above stay as accepted; where the code differs, it's said here.
+
+### Change 3: removals make no new epoch (2026-12-25)
+
+None of the seven places picks a new epoch now. The node's epoch changes only if its community tables are rebuilt. A node's own cursors for a community still start over when it removes that community's records, as before. The second half of change 3, that letting discussion go on purpose doesn't reset them, has nothing to act on until discussion exists: it comes with the part of the budget that lets discussion go.
+
+**Found while checking the reading against the code: one record could become listable behind a peer's cursor.** 6.0f's argument holds for removals. It rests on a rule the code didn't keep everywhere: whatever a node starts to serve gets a place after every cursor. A membership voucher is stored at once and served only when its walk finds it valid, and it kept the place it was stored at. If Kim's node read Bob's list past that place meanwhile, Bob's node never offered her the voucher again. Removals don't cause this, but every new epoch hid it, by starting Kim's list over. So the same change gives a voucher a new place when it's found valid, as a delete already gets one when its target comes. Nothing else a node serves changes from unserved to served at an old place: a community that is catching up serves only its founding record, which has the lowest place of its records, and everything it takes in meanwhile is placed after it.
+
+This was read in the code and is held by a test. It wasn't seen to fail in a run.
+
+The tests, in `osp-node`:
+
+| The maintainer's case | Test |
+| --- | --- |
+| Bob removes a record and takes it back, and Kim's cursor finds it with no new epoch | `a_record_bob_removed_and_took_back_reaches_kim_with_no_new_epoch` |
+| A delete reaches a node whose cursor passed its record | `a_delete_reaches_kim_after_her_cursor_passed_its_record` |
+| The same across Bob's and Kim's restarts | `removing_and_taking_back_across_restarts_of_bob_and_kim` |
+| Bob's budget under pressure, removing all day | `bob_removing_all_day_costs_kim_one_line_for_each_new_record` |
+| Kim catches up after room is given | `kim_catches_up_after_room_is_given_and_jo_finds_what_she_took_in` |
+| Bob carrying three communities and removing in one | `removing_in_one_of_three_communities_lists_nothing_in_any` |
+
+They're in `tests/community_no_new_epoch.rs`, on the simulated network with real nodes. Each counts the lines Kim's pulls read from Bob's list, so a list begun again from the start would fail it, whatever the cause. The voucher's new place is held by `a_voucher_found_valid_is_listed_after_the_cursors_that_passed_it` (`db/community_walk.rs`). The tests of removal that were there (`tests/community_budget.rs`, `db/community.rs`) now check that the epoch stays: for ordinary records, a pause for room, former subscriptions' remains and trimmed vouchers.
+
+**A limit this leaves as it was.** A delete travels the way its target did (ADR 0045): a node that removed a record for room and is then offered that record's delete can't place it, and doesn't serve it. A peer that pulls only from that node, and still holds the record, doesn't learn of the delete from it. That was so before this change and is so after it. For discussion, 6.0g answers it: a delete is fetched with its record, and a node that let the record go keeps a tombstone.
 
 ## Stated limits
 

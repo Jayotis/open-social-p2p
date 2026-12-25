@@ -7,7 +7,10 @@
 //! the pending table (ADR 0048, "Pending records"). It counts for nothing,
 //! and isn't served, until its walk finds it valid. Ordinary pulls bring
 //! the vouchers it names, since every peer lists the valid vouchers it
-//! holds.
+//! holds. A voucher found valid takes a new place at the end of this
+//! node's list (`keep`): a peer's cursor may have passed the place it was
+//! stored at while it wasn't served, and nothing else would offer it to
+//! that peer again (ADR 0049, 6.0f).
 //!
 //! The walk takes undecided vouchers oldest first. A basis names only
 //! strictly earlier vouchers, so by the time a voucher is walked those it
@@ -608,7 +611,7 @@ impl Db {
     /// partial history carrier, and says so to its owner. It still knows
     /// the standing it derived; it can't prove it to a newcomer. Removes
     /// nothing, and returns None, if they wouldn't free enough. One
-    /// transaction, one new epoch.
+    /// transaction, and no new epoch (ADR 0049, 6.0f).
     pub(crate) fn trim_voucher_chain(
         &self,
         community: &CommunityId,
@@ -648,7 +651,6 @@ impl Db {
              WHERE community = ?1",
             params![c, newest],
         )?;
-        super::community_budget::next_epoch(&tx)?;
         tx.commit()?;
         Ok(Some(freed))
     }
@@ -703,6 +705,18 @@ fn keep(
             tx.execute(
                 "UPDATE community_walk SET verdict = 'valid' WHERE id = ?1",
                 params![id_s],
+            )?;
+            // Served from now, so listed from now: after every cursor that
+            // passed it while it wasn't (ADR 0049, 6.0f). An early delete
+            // gets a new place the same way once its target is here.
+            let seq = super::community::next_seq(tx)?;
+            tx.execute(
+                "UPDATE community_records SET seq = ?2 WHERE id = ?1",
+                params![id_s, seq],
+            )?;
+            tx.execute(
+                "UPDATE community_live SET seq = ?2 WHERE id = ?1",
+                params![id_s, seq],
             )?;
         }
         Verdict::Waiting { missing } => {
@@ -1122,6 +1136,57 @@ pub(super) mod tests {
         assert_eq!(verdict(&db, &k).as_deref(), Some("todo"));
         walk_all(&db, &c);
         assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+    }
+
+    /// A voucher found valid takes a new place at the end of this node's
+    /// list (ADR 0049, 6.0f). Kim's voucher for Jimmy is stored first and
+    /// waits, unserved, for Alice's and Bob's for her. Alice's comes and is
+    /// served: a peer that lists now reads past the place Kim's was stored
+    /// at. When Bob's comes and Kim's is found valid, that peer's next
+    /// list still offers it. No new epoch is picked for it, and the views
+    /// keep the place the records have.
+    #[test]
+    fn a_voucher_found_valid_is_listed_after_the_cursors_that_passed_it() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jimmy) = (key(1), key(2), key(3), key(4));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let k = voucher(&kim, c, &jimmy, &[&a, &b], 10);
+        let epoch = db.community_epoch().unwrap();
+        receive(&db, &k).unwrap();
+        walk_all(&db, &c);
+        receive(&db, &a).unwrap();
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("waiting"));
+        // A peer lists the membership scope: Alice's voucher, stored after
+        // Kim's, is all this node serves there.
+        let listed = db.community_ids(&c, Scope::Membership, 0, 100).unwrap();
+        let ids: Vec<ObjectId> = listed.iter().map(|h| h.id).collect();
+        assert_eq!(ids, [a.id()]);
+        let cursor = listed[0].seq;
+
+        receive(&db, &b).unwrap();
+        walk_all(&db, &c);
+        assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
+        let mut after: Vec<ObjectId> = db
+            .community_ids(&c, Scope::Membership, cursor, 100)
+            .unwrap()
+            .iter()
+            .map(|h| h.id)
+            .collect();
+        after.sort();
+        let mut want = vec![b.id(), k.id()];
+        want.sort();
+        assert_eq!(
+            after, want,
+            "a voucher found valid stayed behind a peer's cursor"
+        );
+        assert_eq!(db.community_epoch().unwrap(), epoch);
+        let views = db.community_views().unwrap();
+        db.rebuild_community_views().unwrap();
+        assert_eq!(db.community_views().unwrap(), views);
     }
 
     /// What a walk waits for is what to ask a peer for: each missing

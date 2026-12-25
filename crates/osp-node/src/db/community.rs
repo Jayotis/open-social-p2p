@@ -27,8 +27,7 @@ use tracing::debug;
 use super::{
     COMMUNITY_VIEWS_SCHEMA, Db,
     community_budget::{
-        Admission, Admitted, Freed, next_epoch, release_copies_in, remove_former_in,
-        remove_ordinary_in,
+        Admission, Admitted, Freed, release_copies_in, remove_former_in, remove_ordinary_in,
     },
     community_sponsorship, community_standing, community_walk,
 };
@@ -326,9 +325,6 @@ impl Db {
                     return Ok((no_room, Freed::default()));
                 }
                 freed.records.push((*c, gone));
-            }
-            if !freed.records.is_empty() {
-                next_epoch(&tx)?;
             }
         }
 
@@ -633,8 +629,9 @@ impl Db {
             .query_row([], |r| r.get(0))?)
     }
 
-    /// Picks a new epoch, as a rebuild or trim of the records would, so
-    /// peers list from the start (§2.4).
+    /// Picks a new epoch, as a rebuild of the community tables would, so
+    /// peers list from the start (§2.4). Removing records picks none (ADR
+    /// 0049, 6.0f).
     #[cfg(feature = "community-fixtures")]
     pub(crate) fn new_community_epoch(&self) -> Result<()> {
         self.conn().execute(
@@ -842,7 +839,12 @@ fn stored(conn: &Connection, id: &ObjectId) -> Result<Option<Stored>> {
         .optional()?)
 }
 
-fn next_seq(tx: &Transaction) -> Result<i64> {
+/// The next place in this node's list. One counter for the whole node, and
+/// it only goes up: a record removed leaves a gap, and one that's taken
+/// back, or only now may be served, gets a place after every peer's
+/// cursor. That's why removing records needs no new epoch (ADR 0049,
+/// 6.0f).
+pub(super) fn next_seq(tx: &Transaction) -> Result<i64> {
     Ok(tx.query_row(
         "UPDATE community_state SET next_seq = next_seq + 1 RETURNING next_seq - 1",
         [],
@@ -2325,7 +2327,8 @@ mod tests {
     /// (as a reply will on its parent). One record at a time: note 2 goes
     /// first, as a deleted target; then note 3, the oldest nothing needs;
     /// then note 4, and only then note 1. The delete and the founding record
-    /// stay. Each removal picks one new epoch and resets Kim's cursors.
+    /// stay. Each removal resets Kim's cursors, and none picks a new epoch
+    /// (ADR 0049, 6.0f).
     #[test]
     fn removal_takes_deleted_targets_then_the_oldest_and_never_what_is_needed() {
         let (_dir, db) = open();
@@ -2368,9 +2371,8 @@ mod tests {
             order.push(left);
         }
         assert_eq!(order, [vec![0, 2, 3], vec![0, 3], vec![0], vec![]]);
-        assert_eq!(epochs(&db), 4);
         assert_eq!(db.remove_ordinary_records(&gardeners, 1, None).unwrap(), 0);
-        assert_eq!(epochs(&db), 4, "nothing removed, yet a new epoch");
+        assert_eq!(epochs(&db), 0, "a removal picked a new epoch");
         assert!(db.community_stored(&gone.id()).unwrap());
         assert!(db.community_founded(&gardeners).unwrap());
         let bytes = db.community_record_bytes(&gardeners).unwrap();
@@ -2428,11 +2430,10 @@ mod tests {
         assert!(!here(&kims), "the owner's last, but still ordinary");
     }
 
-    /// Many records removed together pick one epoch: a batch of notes, and
-    /// 101 former subscriptions where the oldest goes in the same
-    /// transaction as the newest's records.
+    /// A batch of notes removed together picks no new epoch (ADR 0049,
+    /// 6.0f).
     #[test]
-    fn a_batch_removed_together_picks_one_epoch() {
+    fn a_batch_removed_together_picks_no_epoch() {
         let (_dir, db) = open();
         let alice = key(1);
         let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
@@ -2444,7 +2445,7 @@ mod tests {
         count_epochs(&db);
         let all = db.community_record_bytes(&gardeners).unwrap().all;
         assert!(db.remove_ordinary_records(&gardeners, all, None).unwrap() > 0);
-        assert_eq!(epochs(&db), 1);
+        assert_eq!(epochs(&db), 0);
         assert_eq!(db.community_live(&gardeners).unwrap(), [founded.id()]);
     }
 
@@ -2716,6 +2717,7 @@ mod tests {
             .unwrap();
         assert_eq!(stored.received, Received::Stored { woke: 0 });
         assert!(!db.community_stored(&notes[0].id()).unwrap());
-        assert_ne!(db.community_epoch().unwrap(), epoch);
+        // Removing for a record's room picks no new epoch (ADR 0049, 6.0f).
+        assert_eq!(db.community_epoch().unwrap(), epoch);
     }
 }

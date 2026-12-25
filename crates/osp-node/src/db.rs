@@ -858,8 +858,9 @@ const MIGRATIONS: &[&str] = &[
     // community record, by `seq`, this node's own order of arrival, which
     // peers' cursors count along. `scope` is NULL only for a delete whose
     // target hasn't arrived; `target` is set only on deletes. `epoch` changes
-    // if the records are ever rebuilt or trimmed, and `next_seq` hands out
-    // `seq`, so a delete can be given a new one when its scope is learned.
+    // if the tables are ever rebuilt, never when records are removed (ADR
+    // 0049, 6.0f), and `next_seq` hands out `seq`, so a delete can be given
+    // a new one when its scope is learned.
     // Records missing something they depend on wait in `community_pending`,
     // with what each waits for in `community_waits`. `community_cursors` and
     // `community_carried` are for sync (§2.4); subscriptions replaced the

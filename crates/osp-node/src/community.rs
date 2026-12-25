@@ -3860,7 +3860,8 @@ impl Node {
         Ok(())
     }
 
-    /// Picks a new community epoch, as trimming the records will.
+    /// Picks a new community epoch, as rebuilding the community tables
+    /// would. Removing records picks none (ADR 0049, 6.0f).
     #[cfg(feature = "community-fixtures")]
     pub fn new_community_epoch(&self) -> Result<()> {
         self.core.db.new_community_epoch()
