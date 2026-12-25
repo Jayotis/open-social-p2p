@@ -385,6 +385,7 @@ Records are [ADR 0045](decisions/0045-community-records-and-sync.md)'s: signed, 
 - **A community whose records were removed shows nothing until it has caught up,** so a removed delete can't let old content back in.
 - **Removing records starts nobody's list over** (since 2026-12-25; [ADR 0049](decisions/0049-community-threads-and-replies.md#60f-sync-for-discussion), change 3). A record's place in a node's list comes from one counter that only goes up, so a removal leaves a gap, and a record taken back, or one the node may only serve from now, gets a later place. A peer's cursor stays right. Kim's own cursors for the community still start over when her node removes its records, so with room again it fetches what went.
 - **A record can be kept with another without making it essential** (since 2026-12-25; [ADR 0049](decisions/0049-community-threads-and-replies.md#change-1-links-that-make-nothing-essential-2026-12-25), change 1). That's a second kind of link, for stage 6's replies and placements: what such a record names stays while it does, and goes after it when room is wanted. A voucher standing lets go while such a record names it stays as an ordinary record until that record goes. No kind of record makes such a link yet.
+- **Sync is ready for discussion, and nothing uses it yet** (since 2026-12-25; [ADR 0049](decisions/0049-community-threads-and-replies.md#changes-5-to-7-sync-for-discussion-2026-12-25), changes 5 to 7). A sixth scope, pulled after content. A node asks for discussion from a date on, and each line of the list says who wrote the record and when, so it passes by what it won't keep without fetching it. It reads the records above a reply in pages and stores them top down. A record that waits 20 minutes for something its peer didn't bring is passed in that peer's list and offered again by the next. None of this marks a community behind. Replies (stage 6.2) are the first records in that scope.
 - **A community's history grows until it meets its share,** which is its bound: nothing trims records by age yet. Membership vouchers are most of the growth, about a third of a small subscriber's room after a week ([results](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12)). At the bound, ordinary records are passed over, as above. If the essential records alone are over the share, the expired vouchers go, the oldest first, when that frees enough, and the owner is told the node keeps only recent membership history. When it doesn't free enough, the subscription is paused and its records are removed, the founding record kept if it fits. The node resumes it by itself once the community's share has a quarter more room than those essential records took. It resumes at most one a round and each at most once a day, and never one the owner paused ([ADR 0047, amended 2026-12-17](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns)). Resumed, it catches up before it shows anything.
 - **Two later stages let history go.** Before stage 7.3 the only anchor of membership is the founding record, so the whole chain of vouchers back to it is kept. Stage 7.3's certified roster anchors will let the voucher evidence older than an anchor go. Stage 12 trims by age.
 
@@ -775,6 +776,24 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 **What to settle:**
 - Whether the founding record that a subscription's check brings should count as a served pull, so that the node introduces itself then. That is the smallest correction found. It's proposed, not decided.
 - Whether that is enough when many subscribe on a community's first day: a node takes 8 introductions a community a UTC day, from everyone together.
+
+### Discovery isn't read from a node built before discussion (2026-12-25, to resolve before the discovery scope gains records)
+
+**Recorded at the maintainer's request on 2026-12-25. It harms nothing today: no kind of record sits in the discovery scope.** It must be resolved before any stage puts one there.
+
+**What it is.** A pull reads a community's scopes in a fixed order: administration, moderation, membership, content, discussion, discovery. Discussion was added for stage 6 ([ADR 0049](decisions/0049-community-threads-and-replies.md#changes-5-to-7-sync-for-discussion-2026-12-25), changes 5 to 7). A node built before that can't read a request for discussion and ends the connection on it. The pulling node takes that as the end of the pull, not as a failure, so long as that peer has never answered for discussion. Without that, every pull from an older node would count as failed after the peer had served all it has, and the peer would be set aside for an hour each time.
+
+**The limitation.** Discovery comes after discussion. So Kim's node, on the new build, never asks Bob's node, on the older one, for discovery. If discovery held records, Kim's node wouldn't get them from Bob's, with no failure shown.
+
+**Who isn't affected.** Two nodes on the new build. A node on the older build that pulls from a newer one: it asks for the five scopes it knows and is answered as before.
+
+**What to settle, before discovery gains records.** One of these:
+
+- No node of the older build is left on the network. Before any public release that's a matter of updating the nodes that exist.
+- Discovery moves ahead of discussion in the order of a pull. No reply needs a discovery record to be checked. Whether a discovery record will need discussion depends on the kinds put there, and none is defined. It would change [ADR 0049](decisions/0049-community-threads-and-replies.md#60f-sync-for-discussion), 6.0f, which places discussion "before discovery".
+- The pulling node opens a second connection for the scopes after discussion.
+
+**Held by:** `a_peer_built_before_stage_6_is_pulled_as_it_was` (`tests/community_discussion_sync.rs`) shows the pull ending without a failure. Nothing tests discovery from such a peer: there is nothing to list.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 

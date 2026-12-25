@@ -23,8 +23,8 @@ use crate::{
     ObjectId, Payload, SecretKey, SignedObject,
     binding::{EndpointBinding, EndpointKind},
     community::{
-        CommunityDelete, CommunityRequest, CommunityResponse, HeldRecord, IntroductionOutcome,
-        Participation, Scope, Withdrawal,
+        Beside, CommunityDelete, CommunityRequest, CommunityResponse, HeldRecord,
+        IntroductionOutcome, Participation, Scope, Withdrawal,
     },
     governance::{
         Acceptance, Approval, Change, Entry, Proposal, Resignation, Revision, RevisionRef,
@@ -886,6 +886,7 @@ fn message_samples() -> Vec<Sample> {
     for (scope, name) in [
         (Scope::Discovery, "discovery"),
         (Scope::Content, "content"),
+        (Scope::Discussion, "discussion"),
         (Scope::Membership, "membership"),
         (Scope::Moderation, "moderation"),
         (Scope::Administration, "administration"),
@@ -897,15 +898,42 @@ fn message_samples() -> Vec<Sample> {
                 scope,
                 after: 3,
                 epoch: "e1".into(),
+                since_ms: None,
             },
         ));
     }
     out.extend([
+        // Discussion, from the asking node's horizon on (ADR 0049, 6.0f).
+        sent(
+            "Community Ids discussion since",
+            &Cq::Ids {
+                community: c,
+                scope: Scope::Discussion,
+                after: 3,
+                epoch: "e1".into(),
+                since_ms: Some(SINCE_MS as i64),
+            },
+        ),
         sent(
             "Community Get",
             &Cq::Get {
                 community: c,
                 ids: vec![id(33), id(34)],
+            },
+        ),
+        sent(
+            "Community Path",
+            &Cq::Path {
+                community: c,
+                record: id(33),
+            },
+        ),
+        sent(
+            "Community Thread",
+            &Cq::Thread {
+                community: c,
+                thread: id(34),
+                after: 3,
             },
         ),
         sent("Community Peers", &Cq::Peers { community: c }),
@@ -956,12 +984,23 @@ fn message_samples() -> Vec<Sample> {
             "Community answer Ids",
             &Cr::Ids {
                 epoch: "e1".into(),
-                records: vec![HeldRecord {
-                    seq: 4,
-                    id: id(33),
-                    kind: "participation".into(),
-                }],
+                records: vec![HeldRecord::bare(4, id(33), "participation")],
                 more: true,
+            },
+        ),
+        // A list of discussion, a path or a thread: each entry with its
+        // author and date, which are hints (ADR 0049, 6.0f).
+        sent(
+            "Community answer Ids hinted",
+            &Cr::Ids {
+                epoch: "e1".into(),
+                records: vec![HeldRecord {
+                    author: Some(endpoint(12)),
+                    published_ms: Some(SINCE_MS as i64),
+                    target: Some(id(33)),
+                    ..HeldRecord::bare(5, id(34), "delete")
+                }],
+                more: false,
             },
         ),
         sent(
@@ -970,6 +1009,29 @@ fn message_samples() -> Vec<Sample> {
                 records: vec![
                     record(KIM, Some(c), CommunityBody::Participation(Participation {})).unwrap(),
                 ],
+                beside: Vec::new(),
+            },
+        ),
+        // A deleted structure record comes with its author's delete beside
+        // it (ADR 0049, 6.0g). The record here stands in for one: no
+        // structure kind exists outside the tests yet.
+        sent(
+            "Community answer Records beside",
+            &Cr::Records {
+                records: vec![
+                    record(KIM, Some(c), CommunityBody::Participation(Participation {})).unwrap(),
+                ],
+                beside: vec![Beside {
+                    record: id(33),
+                    delete: Some(
+                        record(
+                            ALICE,
+                            Some(c),
+                            CommunityBody::Delete(CommunityDelete { object: id(33) }),
+                        )
+                        .unwrap(),
+                    ),
+                }],
             },
         ),
         sent(

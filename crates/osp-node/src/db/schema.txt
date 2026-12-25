@@ -17,6 +17,7 @@ index community_peers_by_peer on community_peers: CREATE INDEX community_peers_b
 index community_pending_by_arrival on community_pending: CREATE INDEX community_pending_by_arrival ON community_pending(arrived_ms)
 index community_pending_by_community on community_pending: CREATE INDEX community_pending_by_community ON community_pending(community)
 index community_pending_links_by_author on community_pending_links: CREATE INDEX community_pending_links_by_author ON community_pending_links(community, author)
+index community_places_by_thread on community_places: CREATE INDEX community_places_by_thread ON community_places (thread)
 index community_recognitions_by_moderator on community_recognitions: CREATE INDEX community_recognitions_by_moderator ON community_recognitions(community, moderator)
 index community_recognitions_by_subject on community_recognitions: CREATE INDEX community_recognitions_by_subject ON community_recognitions(community, subject)
 index community_records_answers on community_records: CREATE INDEX community_records_answers ON community_records(community, actor) WHERE kind IN ('writer_acceptance', 'writer_resignation')
@@ -152,12 +153,16 @@ table community_media on community_media: CREATE TABLE community_media ( record 
   index sqlite_autoindex_community_media_1 unique=1 origin=pk partial=0: record asc BINARY, blob asc BINARY
 table community_members on community_members: CREATE TABLE community_members ( community TEXT NOT NULL, member TEXT NOT NULL, PRIMARY KEY (community, member) )
   index sqlite_autoindex_community_members_1 unique=1 origin=pk partial=0: community asc BINARY, member asc BINARY
+table community_passed on community_passed: CREATE TABLE community_passed ( peer TEXT NOT NULL, id TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (peer, id) ) WITHOUT ROWID
+  index sqlite_autoindex_community_passed_1 unique=1 origin=pk partial=0: peer asc BINARY, id asc BINARY
 table community_peers on community_peers: CREATE TABLE community_peers ( community TEXT NOT NULL, peer TEXT NOT NULL, added_ms INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'potential' CHECK (kind IN ('potential', 'reachable')), source TEXT NOT NULL DEFAULT 'contact' CHECK (source IN ('contact', 'referral', 'introduction')), referrer TEXT, tries INTEGER NOT NULL DEFAULT 0, tried_ms INTEGER, served_ms INTEGER, asked_ms INTEGER, failed_ms INTEGER, have_ms INTEGER, busy_tries INTEGER NOT NULL DEFAULT 0, recheck_ms INTEGER, rechecks INTEGER, joined_ms INTEGER, PRIMARY KEY (community, peer) )
   index sqlite_autoindex_community_peers_1 unique=1 origin=pk partial=0: community asc BINARY, peer asc BINARY
 table community_pending on community_pending: CREATE TABLE community_pending ( id TEXT PRIMARY KEY, community TEXT NOT NULL, from_node TEXT, arrived_ms INTEGER NOT NULL, signed TEXT NOT NULL , bytes INTEGER NOT NULL DEFAULT 0, essential INTEGER NOT NULL DEFAULT 0)
   index sqlite_autoindex_community_pending_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_pending_links on community_pending_links: CREATE TABLE community_pending_links ( id TEXT PRIMARY KEY, community TEXT NOT NULL, author TEXT NOT NULL )
   index sqlite_autoindex_community_pending_links_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_places on community_places: CREATE TABLE community_places ( id TEXT PRIMARY KEY, thread TEXT NOT NULL, parent TEXT NOT NULL ) WITHOUT ROWID
+  index sqlite_autoindex_community_places_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_recognitions on community_recognitions: CREATE TABLE community_recognitions ( id TEXT PRIMARY KEY, community TEXT NOT NULL, moderator TEXT NOT NULL, subject TEXT NOT NULL, published_ms INTEGER NOT NULL )
   index sqlite_autoindex_community_recognitions_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_record_totals on community_record_totals: CREATE TABLE community_record_totals ( community TEXT PRIMARY KEY, records INTEGER NOT NULL DEFAULT 0, essential INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0, pending_essential INTEGER NOT NULL DEFAULT 0, tombstones INTEGER NOT NULL DEFAULT 0 ) WITHOUT ROWID

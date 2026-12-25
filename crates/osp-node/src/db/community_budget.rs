@@ -1515,6 +1515,7 @@ pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Resu
         "DELETE FROM community_kept_with WHERE record = ?1",
         params![id],
     )?;
+    tx.execute("DELETE FROM community_places WHERE id = ?1", params![id])?;
     if id == community {
         tx.execute(
             "DELETE FROM community_founding WHERE community = ?1",
