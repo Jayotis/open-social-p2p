@@ -735,7 +735,8 @@ void main() {
       // Doc 44, R2: the words as the requirements give them.
       const words = {
         CommunityCondition.recordsNeedRoom:
-            'Paused: its posts and records need more room than its share',
+            'Paused: its posts and records need more room than its share. It '
+            "resumes by itself when there's room.",
         CommunityCondition.outOfDate:
             'Out of date: it needs more room to stay up to date',
         CommunityCondition.wantsRoom: 'Wants more room than its share',

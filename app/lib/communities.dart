@@ -858,7 +858,8 @@ String sinceWords(CommunitySubscription s, DateTime now) {
 String conditionWords(CommunityCondition c, CommunitySubscription s) =>
     switch (c) {
       CommunityCondition.recordsNeedRoom =>
-        'Paused: its posts and records need more room than its share',
+        'Paused: its posts and records need more room than its share. It '
+            "resumes by itself when there's room.",
       CommunityCondition.outOfDate =>
         'Out of date: it needs more room to stay up to date',
       CommunityCondition.wantsRoom => 'Wants more room than its share',
@@ -908,7 +909,10 @@ String _lastedWords(Duration lasted) {
 
 /// What she can do about it.
 String conditionRemedy(CommunityCondition c) => switch (c) {
-  CommunityCondition.recordsNeedRoom || CommunityCondition.outOfDate =>
+  CommunityCondition.recordsNeedRoom =>
+    'For room sooner, raise the budget, raise its limit, or unsubscribe from '
+        'something.',
+  CommunityCondition.outOfDate =>
     'Raise the budget, raise its limit, or unsubscribe from something.',
   CommunityCondition.wantsRoom =>
     'Raise the budget, raise its limit, or unsubscribe from something. Or '
