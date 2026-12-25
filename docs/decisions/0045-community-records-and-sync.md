@@ -99,7 +99,9 @@ How Kim pulls from Bob:
 3. Each record goes through the checking path. Kim's cursor for Bob moves past a `seq` only once every record up to it is stored or pending. It's written in the same database transaction as the records.
 4. At most 10 pages a sync per community and peer, then the next community gets its turn, so a busy community can't take all of the node's sync time.
 
-**The epoch** is a random value Bob's node picks when its community tables are first made and picks again if they are ever rebuilt or trimmed. If Kim sees a new epoch, she starts from `after = 0`. The have/want comparison means she downloads only what she lacks.
+**The epoch** is a random value Bob's node picks when its community tables are first made and picks again if they are ever rebuilt. If Kim sees a new epoch, she starts from `after = 0`. The have/want comparison means she downloads only what she lacks.
+
+**Removing records picks no new epoch** (amended 2026-12-25 by [ADR 0049](0049-community-threads-and-replies.md#60f-sync-for-discussion), change 3; this section said "rebuilt or trimmed", and every removal picked one). `seq` comes from one counter for the whole node that only goes up. A record removed leaves a gap behind Kim's cursor. One Bob's node takes back gets a new, later `seq`, and so does a record it may only serve from now: a delete whose target has come, and a membership voucher its walk has found valid. So Kim's cursor is still right after a removal, and a new epoch would only have her list every community of Bob's node from the start.
 
 **Who Kim pulls from** in stage 2: the nodes listed for the community in `community_carried`, which tests and the fixture command fill in. Stage 4's community partners replace that.
 

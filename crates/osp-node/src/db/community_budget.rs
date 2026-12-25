@@ -13,10 +13,12 @@
 //! even the essential records don't fit, the subscription is paused and all
 //! the community's records go, the founding record last, and it too if it
 //! doesn't fit (`pause_for_room`).
-//! Each removal is one transaction and picks one new epoch, so peers
-//! pulling from this node list from the start, and resets this node's own
-//! cursors for the community, so with room again its pulls fetch only what
-//! went.
+//! Each removal is one transaction, and resets this node's own cursors
+//! for the community, so with room again its pulls fetch only what went.
+//! It picks no new epoch (ADR 0049, 6.0f): a record's place in this node's
+//! list comes from a counter that only goes up, so a removal leaves a gap
+//! behind a peer's cursor, and a record taken back gets a later place,
+//! ahead of it.
 //!
 //! **Copies for records** (`release_copies_in`): records come before
 //! copies (amended 2026-12-11), so a checked record that fits its
@@ -581,8 +583,7 @@ impl Db {
     /// Removes `community`'s ordinary records, others' before the owner's
     /// (`owner`), deleted targets first, then the oldest, never one a kept
     /// record depends on, until at least `need` bytes are freed or none is
-    /// left. One transaction and, if anything went, one new epoch. Returns
-    /// the bytes freed.
+    /// left. One transaction. Returns the bytes freed.
     pub(crate) fn remove_ordinary_records(
         &self,
         community: &CommunityId,
@@ -592,9 +593,6 @@ impl Db {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let freed = remove_ordinary_in(&tx, &community.to_string(), need, owner, false)?;
-        if freed > 0 {
-            next_epoch(&tx)?;
-        }
         tx.commit()?;
         Ok(freed)
     }
@@ -636,9 +634,6 @@ impl Db {
             "0"
         };
         let freed = remove_all_but(&tx, &c, keep, keep_founding)?;
-        if freed.is_some() {
-            next_epoch(&tx)?;
-        }
         begin_catch_up(&tx, &c)?;
         tx.commit()?;
         Ok(freed.unwrap_or(0))
@@ -712,7 +707,7 @@ impl Db {
             ),
             None => "r.id = r.community OR r.id IN (SELECT id FROM membership_own)".to_string(),
         };
-        let mut removed = remove_all_but(&tx, &c, &keep, true)?.is_some();
+        remove_all_but(&tx, &c, &keep, true)?;
         tx.execute(
             "INSERT INTO community_former (community, ended_ms) VALUES (?1, ?2)
              ON CONFLICT (community) DO UPDATE SET ended_ms = excluded.ended_ms",
@@ -730,10 +725,7 @@ impl Db {
                 "DELETE FROM community_former WHERE community = ?1",
                 params![o],
             )?;
-            removed |= remove_all_but(&tx, &o, "0", false)?.is_some();
-        }
-        if removed {
-            next_epoch(&tx)?;
+            remove_all_but(&tx, &o, "0", false)?;
         }
         tx.commit()?;
         Ok(())
@@ -758,12 +750,8 @@ impl Db {
             ))?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let mut removed = false;
         for c in untrimmed {
-            removed |= remove_all_but(&tx, &c, REMAINS, true)?.is_some();
-        }
-        if removed {
-            next_epoch(&tx)?;
+            remove_all_but(&tx, &c, REMAINS, true)?;
         }
         let rows: Vec<(String, i64)> = tx
             .prepare(
@@ -789,9 +777,7 @@ impl Db {
     pub(crate) fn remove_former(&self, community: &CommunityId) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        if remove_former_in(&tx, &community.to_string())?.is_some() {
-            next_epoch(&tx)?;
-        }
+        remove_former_in(&tx, &community.to_string())?;
         tx.commit()?;
         Ok(())
     }
@@ -951,8 +937,7 @@ fn begin_catch_up(tx: &Transaction, community: &str) -> Result<()> {
 /// last, and resets this node's cursors for it. With `tombstones`, each
 /// delete removed leaves its target's and author's IDs, so what it deleted
 /// never shows again; without, the community's tombstones go too. The
-/// bytes freed, if anything went: the caller picks the transaction's one
-/// new epoch.
+/// bytes freed, if anything went.
 fn remove_all_but(
     tx: &Transaction,
     community: &str,
@@ -1007,7 +992,7 @@ fn remove_all_but(
 
 /// Removes a former subscription's remains, and the bytes they freed, if
 /// any went; only a former one, never a community subscribed to
-/// meanwhile. The caller picks the new epoch.
+/// meanwhile.
 pub(super) fn remove_former_in(tx: &Transaction, community: &str) -> Result<Option<u64>> {
     let former = tx.execute(
         "DELETE FROM community_former WHERE community = ?1
@@ -1029,7 +1014,7 @@ pub(super) fn remove_former_in(tx: &Transaction, community: &str) -> Result<Opti
 /// Removes `community`'s ordinary records, deleted targets first, then the
 /// oldest, never one a kept record depends on, until at least `need` bytes
 /// are freed or none is left, and resets this node's cursors for it if any
-/// went. Returns the bytes freed; the caller picks the new epoch.
+/// went. Returns the bytes freed.
 pub(super) fn remove_ordinary_in(
     tx: &Transaction,
     community: &str,
@@ -1149,16 +1134,6 @@ pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Resu
             params![community],
         )?;
     }
-    Ok(())
-}
-
-/// A new epoch for the node, so peers list from the start: once a
-/// transaction, however much it removed.
-pub(super) fn next_epoch(tx: &Transaction) -> Result<()> {
-    tx.execute(
-        "UPDATE community_state SET epoch = lower(hex(randomblob(16)))",
-        [],
-    )?;
     Ok(())
 }
 
