@@ -336,3 +336,85 @@ async fn a_peer_built_before_stage_6_is_pulled_as_it_was() {
     assert!(stored(&jo, &second) && !stored(&jo, &said));
     assert!(!jo.community_behind(&gardeners).unwrap());
 }
+
+/// A delete reaches a node that holds its record as context. Jo's node
+/// keeps the last 30 days. Jimmy's remark of today sits under Kim's of 40
+/// days ago, so Jo's node fetched Kim's as well, as the context of
+/// Jimmy's: it's older than the horizon, and no list offered it. Then Kim
+/// takes hers back. Jo's node hears of that in an ordinary pull, with
+/// nobody opening the thread: Kim's remark isn't shown any more, its
+/// record stays, and Jimmy's still sits under it.
+///
+/// And no more than that comes. Kim takes back another remark of 40 days
+/// ago, which Jo's node never held. That delete costs Jo's node a line of
+/// a list: it's passed by, neither it nor the remark is fetched, and
+/// nothing waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_reaches_a_node_that_holds_its_record_as_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = SimNet::new(617);
+    let alices_node = start(dir.path(), &net, "Alice").await;
+    let (alice, kim, jimmy) = (
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+    );
+    let gardeners = found(&alices_node, &alice, "Gardeners").await;
+    let top = note(&alice, gardeners, "Tomatoes are in", now() - 41 * DAY);
+    write(&alices_node, &top);
+    let old = remark(
+        &kim,
+        gardeners,
+        &top,
+        &top,
+        "Mine are late",
+        now() - 40 * DAY,
+    );
+    write(&alices_node, &old);
+    let aside = remark(&kim, gardeners, &top, &top, "Beans too", now() - 40 * DAY);
+    write(&alices_node, &aside);
+    let tip = remark(&jimmy, gardeners, &top, &old, "Still?", now());
+    write(&alices_node, &tip);
+
+    let jo = start(dir.path(), &net, "Jo").await;
+    jo.set_discussion_horizon(&gardeners, Some(now() - 30 * DAY));
+    jo.subscribe_community(&gardeners, Some(media(&alices_node).await))
+        .await
+        .unwrap();
+    let pulled = pull(&jo).await;
+    assert_eq!(pulled.path_pages, 1, "{pulled:?}");
+    assert!(shown(&jo, &gardeners, &old) && shown(&jo, &gardeners, &tip));
+    assert!(
+        !stored(&jo, &aside),
+        "older than the horizon, nobody's context"
+    );
+
+    // Kim takes back the remark Jimmy answered.
+    let taken_back = delete(&kim, gardeners, &old);
+    write(&alices_node, &taken_back);
+    let pulled = pull(&jo).await;
+    assert!(
+        stored(&jo, &taken_back),
+        "the delete of a record held as context didn't come: {pulled:?}"
+    );
+    assert!(stored(&jo, &old) && !shown(&jo, &gardeners, &old));
+    assert!(shown(&jo, &gardeners, &tip));
+
+    // And the one Jo's node never held.
+    let aside_back = delete(&kim, gardeners, &aside);
+    write(&alices_node, &aside_back);
+    jo.take_standing_events();
+    let pulled = pull(&jo).await;
+    assert_eq!(pulled.passed_by, 1, "{pulled:?}");
+    assert!(
+        !came(&jo)
+            .iter()
+            .any(|(id, _)| *id == aside_back.id() || *id == aside.id()),
+        "neither was fetched"
+    );
+    assert!(!stored(&jo, &aside_back) && !stored(&jo, &aside));
+    assert_eq!(rows(&jo, "community_pending"), 0);
+    assert!(!jo.community_behind(&gardeners).unwrap());
+    let pulled = pull(&jo).await;
+    assert_eq!((pulled.listed, pulled.passed_by), (0, 0), "{pulled:?}");
+}
