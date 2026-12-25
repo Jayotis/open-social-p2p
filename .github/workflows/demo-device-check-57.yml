@@ -28,7 +28,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --locked -p osp-cli --features osp-cli/community-fixtures
         env:
-          OSP_RELEASE: check-59ee981
+          OSP_RELEASE: check-a0f0474
       - run: |
           target/release/osp --version
           target/release/osp community fixture --help > /dev/null
