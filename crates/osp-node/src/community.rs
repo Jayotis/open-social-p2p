@@ -50,9 +50,9 @@ use iroh::{
 use osp_proto::{
     CommunityBody, CommunityRecord, ObjectId, Payload, SignedObject,
     community::{
-        COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, HeldRecord,
-        IntroductionOutcome, MAX_GET_IDS, MAX_GET_PAGE_BYTES, MAX_HAVE_BLOBS, MAX_IDS_PAGE,
-        MAX_REFERRALS, Participation, Scope, Withdrawal,
+        Beside, COMMUNITY_ALPN, CommunityId, CommunityRequest, CommunityResponse, HeldRecord,
+        IntroductionOutcome, KindScope, MAX_GET_IDS, MAX_GET_PAGE_BYTES, MAX_HAVE_BLOBS,
+        MAX_IDS_PAGE, MAX_REFERRALS, MAX_THREAD_PAGE, Participation, Scope, Withdrawal,
     },
     framing::{read_frame_max, write_frame},
     rfc3339_from_ms,
@@ -120,6 +120,15 @@ pub struct Pulled {
     pub new_epochs: usize,
     /// Pulls that stopped on an error, such as a peer out of reach.
     pub failed: usize,
+    /// Records listed that weren't fetched and that the cursor moved past
+    /// (ADR 0049, 6.0f): discussion outside the horizon or with no room,
+    /// and what waited out its 20 minutes from that peer.
+    pub passed_by: usize,
+    /// Pages of `path` read.
+    pub path_pages: usize,
+    /// Records that came and weren't what the peer's list said of them:
+    /// bad data from that peer.
+    pub false_hints: usize,
 }
 
 /// What the owner is told when a record of her own finds no room: what the
@@ -140,6 +149,9 @@ const PULL_WAIT: Duration = Duration::from_secs(20);
 /// Largest answer Kim takes. A `get` page holds at least one record, even
 /// one past `MAX_GET_PAGE_BYTES`.
 const MAX_ANSWER_FRAME: u32 = 2 * MAX_GET_PAGE_BYTES as u32;
+/// Most `path` pages in one pull of a community from one peer, whatever
+/// number of replies they're for (ADR 0049, 6.0e).
+const MAX_PATH_PAGES: usize = 10;
 /// Most `ids` pages in one pull of a community from one peer, so a busy one
 /// can't take all of the node's sync time (§2.4).
 const MAX_PAGES: usize = 10;
@@ -403,7 +415,12 @@ impl Core {
             |o| self.verify_received(o),
             gate.admission().as_ref(),
         );
-        self.settle(&gate, &admitted)?;
+        let discussion = matches!(
+            obj.stored_payload(),
+            Ok(Payload::Community(record))
+                if record.body.scope() == KindScope::Is(Scope::Discussion)
+        );
+        self.settle(&gate, &admitted, discussion)?;
         let received = admitted?.received;
         // A delete, or records woken by one, may leave a file no live
         // record of the community uses: its hold goes at once (§4.3).
@@ -500,7 +517,9 @@ impl Core {
         let began = Instant::now();
         let answered = self.answer_community_unmeasured(req, asker);
         let kind = match req {
-            CommunityRequest::Ids { .. } => PhaseKind::ServeIds,
+            CommunityRequest::Ids { .. }
+            | CommunityRequest::Path { .. }
+            | CommunityRequest::Thread { .. } => PhaseKind::ServeIds,
             CommunityRequest::Get { .. } => PhaseKind::ServeGet,
             _ => PhaseKind::ServeOther,
         };
@@ -510,9 +529,10 @@ impl Core {
         let size = || serde_json::to_vec(&resp).map_or(0, |v| v.len());
         match &resp {
             CommunityResponse::Have { .. } => traffic.have(size()),
-            CommunityResponse::Records { records } => {
+            CommunityResponse::Records { records, beside } => {
                 let bytes: usize = records
                     .iter()
+                    .chain(beside.iter().filter_map(|b| b.delete.as_ref()))
                     .map(|r| serde_json::to_vec(r).map_or(0, |v| v.len()))
                     .sum();
                 traffic.records(bytes, records.len());
@@ -524,6 +544,18 @@ impl Core {
             _ => {}
         }
         Ok(resp)
+    }
+
+    /// The date `community`'s discussion is listed after on this node, its
+    /// horizon, if it has one (ADR 0049, 6.0c). Kept in memory and set by
+    /// nothing but tests until replies bring its rule (6.2).
+    pub(crate) fn discussion_since(&self, community: &CommunityId) -> Option<i64> {
+        self.community_room
+            .horizons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(community)
+            .copied()
     }
 
     /// Whether this node answers `asker` for its communities' records and
@@ -620,6 +652,7 @@ impl Core {
                 scope,
                 after,
                 epoch,
+                since_ms,
             } => {
                 let mine = self.db.community_epoch()?;
                 if !self.serves(asker) {
@@ -630,22 +663,56 @@ impl Core {
                     });
                 }
                 let after = if *epoch == mine { *after } else { 0 };
-                let mut records = match self.own_only() {
-                    Some(owner) => self.db.community_ids_by(
-                        community,
-                        *scope,
-                        after,
-                        MAX_IDS_PAGE + 1,
-                        Some(&owner),
-                    )?,
-                    None => self
-                        .db
-                        .community_ids(community, *scope, after, MAX_IDS_PAGE + 1)?,
-                };
+                let owner = self.own_only();
+                let mut records = self.db.community_ids_by(
+                    community,
+                    *scope,
+                    after,
+                    MAX_IDS_PAGE + 1,
+                    owner.as_ref(),
+                    *since_ms,
+                )?;
                 let more = records.len() > MAX_IDS_PAGE;
                 records.truncate(MAX_IDS_PAGE);
                 Ok(CommunityResponse::Ids {
                     epoch: mine,
+                    records,
+                    more,
+                })
+            }
+            // The records above one in its thread, and one thread's
+            // records (ADR 0049, 6.0f): lists, answered as `ids` is and
+            // under the limits it has. A node that serves only its
+            // owner's records (`osp-sim`) lists neither.
+            CommunityRequest::Path { community, record } => {
+                let epoch = self.db.community_epoch()?;
+                let (records, more) = match self.serves(asker) && !self.sim.serve_own_only {
+                    true => self.db.community_path(community, record, MAX_THREAD_PAGE)?,
+                    false => (Vec::new(), false),
+                };
+                Ok(CommunityResponse::Ids {
+                    epoch,
+                    records,
+                    more,
+                })
+            }
+            CommunityRequest::Thread {
+                community,
+                thread,
+                after,
+            } => {
+                let epoch = self.db.community_epoch()?;
+                let mut records = match self.serves(asker) && !self.sim.serve_own_only {
+                    true => {
+                        self.db
+                            .community_thread(community, thread, *after, MAX_THREAD_PAGE + 1)?
+                    }
+                    false => Vec::new(),
+                };
+                let more = records.len() > MAX_THREAD_PAGE;
+                records.truncate(MAX_THREAD_PAGE);
+                Ok(CommunityResponse::Ids {
+                    epoch,
                     records,
                     more,
                 })
@@ -658,10 +725,12 @@ impl Core {
                 if !self.serves(asker) {
                     return Ok(CommunityResponse::Records {
                         records: Vec::new(),
+                        beside: Vec::new(),
                     });
                 }
                 let owner = self.own_only();
                 let mut records = Vec::new();
+                let mut beside = Vec::new();
                 let mut bytes = 0;
                 for id in ids {
                     let Some(obj) = self.db.community_servable(community, id)? else {
@@ -672,12 +741,24 @@ impl Core {
                     {
                         continue;
                     }
-                    let size = serde_json::to_vec(&obj)?.len();
+                    // A deleted structure record goes with its delete, so
+                    // the asking node takes both together (ADR 0049, 6.0g).
+                    let delete = self.db.community_delete_beside(community, id)?;
+                    let mut size = serde_json::to_vec(&obj)?.len();
+                    if let Some(delete) = &delete {
+                        size += serde_json::to_vec(delete)?.len();
+                    }
                     if !records.is_empty() && bytes + size > MAX_GET_PAGE_BYTES {
                         break;
                     }
                     bytes += size;
                     records.push(obj);
+                    if delete.is_some() {
+                        beside.push(Beside {
+                            record: *id,
+                            delete,
+                        });
+                    }
                 }
                 // `osp-sim`'s pushy peer: its founding record, unasked.
                 if self.sim.send_unasked
@@ -688,7 +769,7 @@ impl Core {
                 {
                     records.push(founding);
                 }
-                Ok(CommunityResponse::Records { records })
+                Ok(CommunityResponse::Records { records, beside })
             }
         }
     }
@@ -2658,7 +2739,7 @@ async fn founding_records(conn: &Connection, community: &CommunityId) -> Result<
         },
     )
     .await?;
-    let CommunityResponse::Records { records } = asked else {
+    let CommunityResponse::Records { records, .. } = asked else {
         bail!("it answered `get` with something else");
     };
     Ok(records)
@@ -2774,7 +2855,14 @@ impl Pull<'_> {
         let db = &self.core.db;
         self.fetch_waited_for(pulled).await?;
         let mut pages = 0;
+        let mut path_pages = MAX_PATH_PAGES;
         for scope in Scope::SYNC_ORDER {
+            // Discussion is asked for from this node's horizon on, if it
+            // has one (ADR 0049, 6.0f).
+            let since = match scope {
+                Scope::Discussion => self.core.discussion_since(self.community),
+                _ => None,
+            };
             loop {
                 if pages == MAX_PAGES {
                     return Ok(());
@@ -2784,20 +2872,38 @@ impl Pull<'_> {
                     return Ok(());
                 }
                 pages += 1;
-                let (after, epoch) = db
-                    .community_cursor(&self.peer, self.community, scope)?
-                    .unwrap_or_default();
+                let known = db.community_cursor(&self.peer, self.community, scope)?;
+                let never_answered = known.is_none();
+                let (after, epoch) = known.unwrap_or_default();
                 let req = CommunityRequest::Ids {
                     community: *self.community,
                     scope,
                     after,
                     epoch: epoch.clone(),
+                    since_ms: since,
+                };
+                let answer = match self.ask(&req).await {
+                    Ok(answer) => answer,
+                    // A node built before stage 6 can't read a request
+                    // for discussion, and ends the connection on it. It
+                    // has served the scopes before it: the pull ends here
+                    // and isn't a failure. A peer that has answered for
+                    // discussion before fails as it does anywhere else,
+                    // and so does one that says it's busy.
+                    Err(e) if scope == Scope::Discussion && never_answered && !is_busy(&e) => {
+                        debug!(
+                            peer = %self.peer.fmt_short(),
+                            "no answer for discussion from a peer that never gave one: {e:#}"
+                        );
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
                 };
                 let CommunityResponse::Ids {
                     epoch: theirs,
                     records,
                     more,
-                } = self.ask(&req).await?
+                } = answer
                 else {
                     bail!("it answered `ids` with something else");
                 };
@@ -2820,10 +2926,17 @@ impl Pull<'_> {
                     last = r.seq;
                 }
                 pulled.listed += records.len();
-                let (held_back, fetch_error) = self.fetch_lacking(&records, pulled).await?;
-                // The cursor moves past a record only once it's stored, or
-                // was refused for good: one still waiting, dropped or not
+                let (held_back, fetch_error) = self
+                    .fetch_lacking(scope, since, &records, &mut path_pages, pulled)
+                    .await?;
+                // The cursor moves past a record once it's stored, or was
+                // refused for good: one still waiting, dropped or not
                 // fetched is listed again next time (§2.3: offered again).
+                // It also moves past what this node passed by without
+                // fetching it (ADR 0049, 6.0f): discussion outside its
+                // horizon or with no room, and a record that waited out
+                // its 20 minutes from this peer. None of those is held
+                // back, and none marks the community behind.
                 let cursor = cursor_after(after, &records, |id| {
                     Ok(held_back.contains(id) || db.community_pending(id)?)
                 })?;
@@ -2879,8 +2992,14 @@ impl Pull<'_> {
         }
         // None is held back for a list to offer again, and a voucher
         // waits for nothing but its founding record, which is here.
-        self.fetch(&waited, pulled, &mut HashSet::new(), &mut Vec::new())
-            .await
+        self.fetch(
+            &waited,
+            &HashMap::new(),
+            pulled,
+            &mut HashSet::new(),
+            &mut Vec::new(),
+        )
+        .await
     }
 
     /// Fetches the listed records this node lacks, deletes first, then the
@@ -2888,25 +3007,48 @@ impl Pull<'_> {
     /// what any of them waits for. Returns those held back: dropped as the
     /// pending table was full, or never fetched for an error, which comes
     /// too, after what came before it was kept.
+    ///
+    /// Some it passes by without fetching, and the cursor moves past them
+    /// (ADR 0049, 6.0f): in any scope, a record that waited out its 20
+    /// minutes after this peer sent it; in discussion, one the list dates
+    /// at or before `since`, this node's horizon, and any while there's no
+    /// room for another ordinary record. Only the last of these, in the
+    /// other scopes, marks the community behind.
     async fn fetch_lacking(
         &self,
+        scope: Scope,
+        since: Option<i64>,
         listed: &[HeldRecord],
+        path_pages: &mut usize,
         pulled: &mut Pulled,
     ) -> Result<(HashSet<ObjectId>, Option<anyhow::Error>)> {
         let db = &self.core.db;
+        let discussion = scope == Scope::Discussion;
         // With no room for another ordinary record, only essential ones
         // are fetched; the rest are passed over until room comes (§4.5).
         let full = self.core.ordinary_full(self.community);
+        let now = now_ms();
         let mut lacking = Vec::new();
         let mut passed_over = false;
         for r in listed {
             if db.community_has(&r.id)? {
                 continue;
             }
+            if db.community_waited_out(&self.peer, &r.id, now)? {
+                pulled.passed_by += 1;
+                continue;
+            }
+            if discussion && before_horizon(r, since) {
+                pulled.passed_by += 1;
+                continue;
+            }
             if full
                 && !crate::community_budget::essential_on_arrival(self.community, &r.id, &r.kind)
             {
-                passed_over = true;
+                match discussion {
+                    true => pulled.passed_by += 1,
+                    false => passed_over = true,
+                }
                 continue;
             }
             lacking.push(r);
@@ -2917,14 +3059,42 @@ impl Pull<'_> {
         // Stable: oldest first within each.
         lacking.sort_by_key(|r| r.kind != "delete");
         let ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
+        // What the list said of each, to hold what comes against.
+        let hints: HashMap<ObjectId, &HeldRecord> = lacking
+            .iter()
+            .filter(|r| r.author.is_some() || r.published_ms.is_some())
+            .map(|r| (r.id, *r))
+            .collect();
         let mut held_back = HashSet::new();
         let mut missing = Vec::new();
-        if let Err(e) = self.fetch(&ids, pulled, &mut held_back, &mut missing).await {
+        if let Err(e) = self
+            .fetch(&ids, &hints, pulled, &mut held_back, &mut missing)
+            .await
+        {
             return Ok((held_back, Some(e)));
         }
+        // A listed record of discussion that waits for the record it's
+        // under: the path above it is read and fetched from its far end
+        // down, in place of asking for one missing parent a round (ADR
+        // 0049, 6.0f). One still waiting from an earlier round is tried
+        // again, while this pull has pages of `path` left.
+        let mut parents = HashSet::new();
+        if discussion {
+            for r in listed {
+                let Some(parent) = db.community_waits_under(&r.id)? else {
+                    continue;
+                };
+                parents.insert(parent);
+                if let Err(e) = self.fetch_path(r.id, path_pages, pulled).await {
+                    return Ok((held_back, Some(e)));
+                }
+            }
+        }
         // What they wait for, from the peer that sent them (§2.3, step 3).
+        // Not a parent the path didn't bring: fetched alone it would wait
+        // too, for its own.
         let mut seen = HashSet::new();
-        missing.retain(|id| seen.insert(*id));
+        missing.retain(|id| seen.insert(*id) && !parents.contains(id));
         let mut wanted = Vec::new();
         for id in missing {
             if !db.community_has(&id)? {
@@ -2934,7 +3104,13 @@ impl Pull<'_> {
         wanted.truncate(MAX_GET_IDS);
         let mut ignored = Vec::new();
         if let Err(e) = self
-            .fetch(&wanted, pulled, &mut HashSet::new(), &mut ignored)
+            .fetch(
+                &wanted,
+                &HashMap::new(),
+                pulled,
+                &mut HashSet::new(),
+                &mut ignored,
+            )
             .await
         {
             return Ok((held_back, Some(e)));
@@ -2942,13 +3118,83 @@ impl Pull<'_> {
         Ok((held_back, None))
     }
 
+    /// Reads the path above `record`, which waits for the record it's
+    /// under, from this peer (ADR 0049, 6.0f): a page at a time, nearest
+    /// first, until a record this node holds or the path's end. Then
+    /// fetches the ones it lacks from that end down, so each is stored
+    /// with its parent already there and only `record` waits; it's woken
+    /// when the last of them is stored. The entries' hints pass nothing
+    /// by: context is taken whatever its date. A path not read to a held
+    /// record or its end within the pull's pages isn't fetched: `record`
+    /// waits on, and is tried again next round, until its 20 minutes end.
+    async fn fetch_path(
+        &self,
+        record: ObjectId,
+        pages: &mut usize,
+        pulled: &mut Pulled,
+    ) -> Result<()> {
+        let db = &self.core.db;
+        let mut lacking: Vec<HeldRecord> = Vec::new();
+        let mut from = record;
+        loop {
+            if *pages == 0 {
+                return Ok(());
+            }
+            *pages -= 1;
+            pulled.path_pages += 1;
+            let req = CommunityRequest::Path {
+                community: *self.community,
+                record: from,
+            };
+            let CommunityResponse::Ids { records, more, .. } = self.ask(&req).await? else {
+                bail!("it answered `path` with something else");
+            };
+            ensure!(
+                records.len() <= MAX_THREAD_PAGE,
+                "it listed more of a path than a page holds"
+            );
+            pulled.listed += records.len();
+            let mut met = records.is_empty();
+            for r in records {
+                if db.community_stored(&r.id)? {
+                    met = true;
+                    break;
+                }
+                // An ID is the hash of bytes that hold its parent's, so
+                // an honest path names no record twice.
+                ensure!(
+                    r.id != record && !lacking.iter().any(|l| l.id == r.id),
+                    "it listed a record twice in one path"
+                );
+                from = r.id;
+                lacking.push(r);
+            }
+            if met || !more {
+                break;
+            }
+        }
+        lacking.reverse();
+        let ids: Vec<ObjectId> = lacking.iter().map(|r| r.id).collect();
+        let hints: HashMap<ObjectId, &HeldRecord> = lacking.iter().map(|r| (r.id, r)).collect();
+        self.fetch(&ids, &hints, pulled, &mut HashSet::new(), &mut Vec::new())
+            .await
+    }
+
     /// Asks for `ids`, a `get` at a time, until each has come or been
     /// passed by. The peer goes through those asked in order, leaves out
     /// any it may not serve and stops at the page bound, so those asked up
     /// to the last that came are settled and the rest are asked again.
+    ///
+    /// `hints`: what this peer's list said of some of them. A record that
+    /// comes and isn't what its entry said is bad data from this peer (ADR
+    /// 0049, 6.0f): it isn't taken from it, and the answer counts for
+    /// nothing. A deleted structure record comes with its author's delete
+    /// beside it (6.0g): the delete goes through the checking path first,
+    /// so the record is never shown.
     async fn fetch(
         &self,
         ids: &[ObjectId],
+        hints: &HashMap<ObjectId, &HeldRecord>,
         pulled: &mut Pulled,
         held_back: &mut HashSet<ObjectId>,
         missing: &mut Vec<ObjectId>,
@@ -2961,12 +3207,16 @@ impl Pull<'_> {
                 ids: asked.to_vec(),
             };
             let request = self.core.log_asked(self.community, self.peer, asked);
-            let records = match self.ask(&req).await {
-                Ok(CommunityResponse::Records { records }) => Ok(records),
+            let (records, beside) = match self.ask(&req).await {
+                Ok(CommunityResponse::Records { records, beside }) => Ok((records, beside)),
                 Ok(_) => Err(anyhow!("it answered `get` with something else")),
                 Err(e) => Err(e),
             }
             .inspect_err(|_| held_back.extend(left.iter().copied()))?;
+            let deletes: HashMap<ObjectId, SignedObject> = beside
+                .into_iter()
+                .filter_map(|b| Some((b.record, b.delete?)))
+                .collect();
             let mut came: HashMap<ObjectId, SignedObject> =
                 records.into_iter().map(|obj| (obj.id(), obj)).collect();
             came.retain(|id, obj| {
@@ -2991,6 +3241,48 @@ impl Pull<'_> {
             let mut authors = BTreeSet::new();
             for id in &asked[..settled] {
                 let Some(obj) = came.get(id) else { continue };
+                if let Some(entry) = hints.get(id)
+                    && !as_listed(entry, obj)
+                {
+                    refused = true;
+                    pulled.false_hints += 1;
+                    let bad = Err(anyhow!("it isn't what this peer's list said of it"));
+                    self.core.log_came(request, self.peer, obj, &bad);
+                    debug!(
+                        id = %id.fmt_short(),
+                        peer = %self.peer.fmt_short(),
+                        "a record isn't what its peer's list said of it: bad data"
+                    );
+                    continue;
+                }
+                // Its author's delete, beside it: taken first. It waits
+                // for the record, or is kept if a member's, and either way
+                // the record that follows is never shown.
+                if let Some(delete) = deletes.get(id) {
+                    let its_own = matches!(
+                        delete.stored_payload(),
+                        Ok(Payload::Community(record)) if record.deletes() == Some(*id)
+                    );
+                    let taken = match its_own {
+                        true => self
+                            .core
+                            .receive_community_as(delete, Some(self.peer), request),
+                        false => Err(anyhow!("beside a record came what isn't its delete")),
+                    };
+                    pulled.fetched += 1;
+                    match taken {
+                        Ok(Received::Stored { woke }) => {
+                            pulled.stored += 1 + woke;
+                            new_bytes += serde_json::to_vec(delete)?.len() as u64;
+                            authors.insert(delete.signer());
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            refused = true;
+                            debug!("a delete beside a record was refused: {e:#}")
+                        }
+                    }
+                }
                 let began = Instant::now();
                 let received = self
                     .core
@@ -3168,6 +3460,36 @@ impl Drop for Fetching<'_> {
             .fetching
             .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// Whether a list's entry dates a record of discussion at or before this
+/// node's horizon, so it's passed by without being fetched (ADR 0049,
+/// 6.0f). A hint, never a fact: it only passes the record in this one
+/// peer's list. Never a delete, which is taken with the record it deletes
+/// whatever its own date. With no horizon, or no date in the entry,
+/// nothing is passed.
+///
+/// The day's limit for each author (6.0e) joins this with replies (6.2):
+/// counted from the records this node holds, never from what lists say.
+fn before_horizon(entry: &HeldRecord, since: Option<i64>) -> bool {
+    entry.kind != "delete"
+        && matches!((since, entry.published_ms), (Some(since), Some(at)) if at <= since)
+}
+
+/// Whether `obj` is what this peer's list said of it: its kind and its
+/// author, and a date no later than the one it signs. A node dates a
+/// record it stores no later than its arrival, so an honest peer may list
+/// a date before the signed one, never after it.
+fn as_listed(entry: &HeldRecord, obj: &SignedObject) -> bool {
+    let Ok(Payload::Community(record)) = obj.stored_payload() else {
+        return false;
+    };
+    let signed_ms = osp_proto::parse_rfc3339_ms(&record.published);
+    entry.kind == record.body.kind()
+        && entry.author.is_none_or(|author| author == record.actor)
+        && entry
+            .published_ms
+            .is_none_or(|at| signed_ms.is_some_and(|signed| at <= signed))
 }
 
 /// Where a cursor moves to after a page listed after `after`: past each
@@ -3866,6 +4188,24 @@ impl Node {
     pub fn new_community_epoch(&self) -> Result<()> {
         self.core.db.new_community_epoch()
     }
+
+    /// Sets `community`'s horizon for discussion on this node, or takes it
+    /// away (ADR 0049, 6.0c): its pulls ask for discussion dated after it
+    /// and pass by what a list dates at or before it. Replies bring the
+    /// rule that sets it (6.2); until then only tests do.
+    #[cfg(feature = "community-fixtures")]
+    pub fn set_discussion_horizon(&self, community: &CommunityId, since_ms: Option<i64>) {
+        let mut horizons = self
+            .core
+            .community_room
+            .horizons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match since_ms {
+            Some(since) => horizons.insert(*community, since),
+            None => horizons.remove(community),
+        };
+    }
 }
 
 /// Counts a fetch's attempts by what was `known` of each source as it
@@ -3995,8 +4335,11 @@ mod tests {
                     break;
                 }
                 self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let records = Vec::new();
-                let _ = write_frame(&mut send, &CommunityResponse::Records { records }).await;
+                let answer = CommunityResponse::Records {
+                    records: Vec::new(),
+                    beside: Vec::new(),
+                };
+                let _ = write_frame(&mut send, &answer).await;
                 let _ = send.finish();
             }
             Ok(())
@@ -4101,10 +4444,8 @@ mod tests {
 
     fn listed(seqs: &[u64]) -> Vec<HeldRecord> {
         seqs.iter()
-            .map(|&seq| HeldRecord {
-                seq,
-                id: ObjectId::from_bytes([seq as u8; 32]),
-                kind: "fixture_note".into(),
+            .map(|&seq| {
+                HeldRecord::bare(seq, ObjectId::from_bytes([seq as u8; 32]), "fixture_note")
             })
             .collect()
     }
@@ -4119,5 +4460,30 @@ mod tests {
         assert_eq!(cursor_after(2, &page, held(&[9, 12])).unwrap(), 5);
         assert_eq!(cursor_after(2, &page, held(&[3])).unwrap(), 2);
         assert_eq!(cursor_after(2, &[], held(&[])).unwrap(), 2);
+    }
+
+    /// ADR 0049, 6.0f: a list's entry passes a record of discussion by
+    /// only if it dates it at or before the horizon, and never a delete.
+    #[test]
+    fn only_a_date_at_or_before_the_horizon_passes_a_record_by() {
+        let entry = |kind: &str, at| HeldRecord {
+            published_ms: at,
+            ..HeldRecord::bare(1, ObjectId::from_bytes([1; 32]), kind)
+        };
+        assert!(before_horizon(
+            &entry("fixture_remark", Some(99)),
+            Some(100)
+        ));
+        assert!(before_horizon(
+            &entry("fixture_remark", Some(100)),
+            Some(100)
+        ));
+        assert!(!before_horizon(
+            &entry("fixture_remark", Some(101)),
+            Some(100)
+        ));
+        assert!(!before_horizon(&entry("delete", Some(99)), Some(100)));
+        assert!(!before_horizon(&entry("fixture_remark", Some(99)), None));
+        assert!(!before_horizon(&entry("fixture_remark", None), Some(100)));
     }
 }

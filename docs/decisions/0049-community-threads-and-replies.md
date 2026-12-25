@@ -630,6 +630,67 @@ The round's fit and a checked record that needs room both go through it (`Db::as
 
 **The second half of change 3** needs nothing more until discussion exists: whether a node's own cursors start again when a part lets go is that part's to say. The ordinary records do, standing doesn't, and discussion won't.
 
+### Changes 5 to 7: sync for discussion (2026-12-25)
+
+The protocol, the store and the pull have what 6.0f and 6.0g ask of them. **Nothing uses any of it yet:** no kind of record sits in the new scope before replies (6.2), so between nodes built from this the protocol carries what it carried before.
+
+**A stand-in for the reply.** The tests need a record that sits under another in a thread, and replies don't exist. So the `community-fixtures` feature gains a kind, `fixture_remark`: a structure record with a thread, a parent, up to 8 records it names as evidence, and no text. Anyone may write one. It's in the tests' builds only, like the fixture note. `CommunityRecord::place` says where a record sits and `kept_with` (change 1) names a remark's parent and evidence; stage 6.2 fills both in for the reply and the tests move to it.
+
+**What's added to `osp/community/0`,** each part optional, so a node that doesn't know it reads what it read before:
+
+| Part | As built |
+| --- | --- |
+| Scope `discussion` | Sixth in the order of a pull: after content, before discovery |
+| `ids` with `since_ms` | Read for discussion only. The peer lists records dated after it, and a delete only when the record it deletes is. Other scopes are listed as before |
+| Hints | Each entry of a discussion list, a path or a thread gives `author` and `published_ms`. Entries of the other scopes don't |
+| `get` with `beside` | A list beside the records, one entry for each record that comes with something. Today that's one thing: a deleted structure record's delete by its author. The text (6.2) and the post (6.1) will be further fields of the same entry |
+| `path { community, record }` | The records from `record`'s parent up to its thread's top, nearest first, 100 a page; the asker gives the last one it was listed to read on. Found a step a record by each record's own place (`community_places`), so nothing is stored about ancestry |
+| `thread { community, thread, after }` | One thread's records in the order the peer stored them, 100 a page, whatever their date |
+
+**A deleted structure record is still served** (change 7), by ID and in lists, when its own author's delete is here. A `get` sends that delete beside it. The asking node runs the delete through the checking path first and the record after it, so the record is never shown there. Every other kind is served only while live, as before.
+
+**What the cursor passes** (change 6). A node's cursor for a peer moves past a listed record it didn't fetch in three cases, and none of them marks the community behind:
+
+- **Outside the horizon:** a discussion entry dated at or before the date this node keeps discussion from. Never a delete.
+- **No room:** a discussion entry while the community has no room for another ordinary record. In the other scopes that still marks the community behind, as before; for discussion there's nothing to catch up on (6.0c).
+- **Waited out:** a record that waited its 20 minutes in the pending table for something that peer didn't bring. This holds for discussion records and for deletes, in any scope. It's remembered for that peer and that record for an hour (`community_passed`), which is long enough for the cursor to move, and nothing is kept about the record itself: another peer's list offers it afresh.
+
+**A delete from anyone but the founder or a member that comes before its record waits for it,** in the pending table, in place of being refused for good. When the record comes the delete is checked against its author: taken if it's theirs, refused if not. A founder's or member's early delete is kept at once, as before.
+
+**The path.** When a listed record of discussion waits for the record it's under, the node reads the path above it, a page at a time, until it meets a record it holds or the path's end. Then it fetches the ones it lacks from that end down, so each is stored with its parent already there. A pull reads at most 10 pages of path for a community and peer, whatever number of records they're for. A path longer than that isn't fetched in part: the record waits and is tried again next round.
+
+**Hints are held against the record when it comes.** The kind and the author must be the record's. The date may be earlier than the one the record signs, never later: a node dates a record it stores no later than its arrival, so an honest peer can list an earlier date. A record that doesn't match isn't taken from that peer, the answer it came in credits nothing, and the pull counts it (`Pulled::false_hints`). The cursor moves past it as past any record refused, and another peer's list offers it.
+
+**The tests.** A remark stands in for a reply in each.
+
+| 6.0f's and 6.0g's test | Held by |
+| --- | --- |
+| `since` lists nothing older | `since_lists_nothing_older` (`db/community.rs`) |
+| A flood is passed by without one `get` | `a_flood_is_passed_by_without_one_get` (`tests/community_discussion_sync.rs`): 300 old remarks, a peer that ignores `since` |
+| A path of 250 comes in three pages, each record stored with its parent already there | `a_path_of_250_comes_in_three_pages_each_record_under_its_parent`, and at the store `a_path_of_250_comes_in_three_pages_and_a_thread_in_stored_order` |
+| A pull reads no more than 10 pages of path | `a_pull_reads_no_more_than_10_pages_of_path` |
+| A false author or date is noted for bad data when the record comes | `a_false_author_in_a_list_is_bad_data_when_the_record_comes`, `a_later_date_in_a_list_is_bad_data_when_the_record_comes` |
+| A false date hides nothing from a node with one honest peer | `a_false_date_hides_nothing_from_a_node_with_one_honest_peer` (`tests/community_discussion_two_peers.rs`) |
+| A reply whose evidence no peer has doesn't stop the list | `a_remark_whose_evidence_never_comes_is_passed_after_its_20_minutes` (`tests/community_discussion_waits.rs`), and at the store `what_waited_out_is_passed_in_its_senders_list_alone` |
+| None of this marks a community behind | each of the above checks it |
+| Kim the newcomer's delete offered first | `a_newcomers_delete_that_comes_first_waits_and_its_record_is_never_shown` (`db/community.rs`) |
+| Each case of a delete before its record | `a_delete_that_comes_first_wins_but_only_its_authors`, amended: a stranger's early delete now waits |
+| A deleted record comes with its delete and never shows (6.0b, the record half) | in the test of the path of 250: the 101st was taken back |
+| A peer built before this change (added) | `a_peer_built_before_stage_6_is_pulled_as_it_was` |
+
+**Readings made while building, each open to correction:**
+
+- **The horizon is a place in memory that only tests set.** 6.0c's rule for where a node's horizon lies, 30 days and forward under pressure, belongs to discussion's room (change 9, with 6.2). Until then a node has none and asks for discussion in full, which is nothing.
+- **The day's limits aren't here.** 6.0f lets a hint pass a record by "over a limit" as well. The limits are counted from replies a node holds (6.0e; change 9), so the check joins where the horizon's is when they exist.
+- **Evidence that doesn't come passes discussion records and deletes only.** Any other kind that waits out its 20 minutes is fetched again, as before: the kinds that exist wait for records every honest peer holds, and passing them would only hide a slow peer's gap.
+- **An hour for what was waited out.** 6.0f doesn't say how long a peer's list passes such a record. An hour is three times the wait, and after it that peer's list offers the record again if its cursor hasn't moved.
+- **An early date in a list isn't bad data,** for the reason given above. It can only make a node pass a record by in that one peer's list, which leaving the record out does as well.
+- **A peer that has never answered for discussion ends the pull there without a failure.** A node built before this can't read the request and ends the connection. Without this, every pull from such a peer would count as failed after it had served everything it has, and the peer would be set aside for an hour each time. Once a peer has answered for discussion, an error there is a failure like any other. **A consequence:** discovery comes after discussion in a pull, so it isn't read from such a peer. No kind sits in discovery today. Before one does, either no node of the older build is left or discovery moves ahead of discussion.
+- **Between its delete and itself, a newcomer's deleted record is live for a moment.** The delete waits for the record, the record is stored, and the delete is woken in the next step of the same receipt, not the same database transaction. A structure record carries no content, so there's nothing to show in between. When replies bring text (6.2) the text must not be attached in that gap; the place to hold that is the test of 6.0b.
+- **`thread` sorts one thread's records for each page.** It reads the thread's places and each record by its key, so the work is the thread's size, not the community's. A thread of 10,000 replies read to its end in 100 pages sorts 10,000 rows 100 times. If the measured run (6.5) shows that it matters, the place gets its record's order as a column.
+
+**Not built here, and where it comes:** `get` carrying text or a post, and serving a record only with what it's kept with (6.1, 6.2); the day's limits and the horizon's rule (change 9); tombstones for discussion (change 10); the proof in a delete and carried deletes (change 14); that a delete of a reply isn't essential (change 2); the viewing endpoint answering `thread` for a reader (change 11, 6.4).
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.

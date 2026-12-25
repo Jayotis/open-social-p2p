@@ -74,6 +74,11 @@ pub(crate) struct Room {
     /// Communities where a record of the owner's own found no room since
     /// the budget or their limit last changed (Doc 44, R2).
     pub(crate) own_refused: Mutex<BTreeSet<CommunityId>>,
+    /// Each community's horizon for discussion, if it has one (ADR 0049,
+    /// 6.0c): the date its node lists discussion after. Where it starts
+    /// and how room moves it come with replies (6.2); until then no
+    /// community has one unless a test sets it.
+    pub(crate) horizons: Mutex<std::collections::BTreeMap<CommunityId, i64>>,
     /// Community files being fetched now, and the most there have been at
     /// once.
     pub(crate) fetching: AtomicUsize,
@@ -90,6 +95,7 @@ impl Room {
             records: Mutex::new(Default::default()),
             unanswered: Mutex::new(BTreeSet::new()),
             own_refused: Mutex::new(BTreeSet::new()),
+            horizons: Mutex::new(Default::default()),
             fetching: AtomicUsize::new(0),
             most_fetching: AtomicUsize::new(0),
         }

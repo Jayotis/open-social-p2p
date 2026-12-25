@@ -2040,6 +2040,10 @@ const MIGRATIONS: &[&str] = &[
     // held record is kept with it. The triggers that keep each
     // community's record bytes are made again to read the mark.
     community_budget::KEPT_WITH_STEP,
+    // ADR 0049, 6.0f (changes 5 and 6): where a structure record sits in
+    // its thread, for `path` and `thread`, and the records that waited
+    // out their 20 minutes from a peer, which that peer's list passes.
+    community::DISCUSSION_SYNC_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9734,6 +9738,7 @@ pub(crate) mod tests {
                      DROP TABLE community_contacts; DROP TABLE community_leads;
                      DROP TABLE community_anchors;
                      DROP TABLE community_kept_with;
+                     DROP TABLE community_places; DROP TABLE community_passed;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();
