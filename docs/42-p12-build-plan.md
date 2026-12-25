@@ -198,7 +198,7 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 ## Stage 6 — threads and nested replies (Docs 25, 36; ADR 0049)
 
-- **6.1 Placements.** The author signs the placement. It's eligible through Writer status or a sponsorship, checked against the community's state at publication. Two established members sign receipts automatically (decision 33).
+- **6.1 Placements.** The author signs the placement. It's eligible through Writer status or a sponsorship, checked against the community's state at publication. Two established members sign receipts automatically (decision 33). **To resolve first** (the maintainer, 2026-12-25): [a first post can wait a day](43-p12-community-distribution-as-built.md#a-first-post-can-wait-a-day-where-nothing-is-published-yet-2026-12-25-to-resolve-before-stage-61) in a community where nothing is published yet, and a receipt has to come within 24 hours.
 - **6.2 Replies.** A community reply record names community, thread, parent, author and text, within its limits. Parent and child links are indexed; replies waiting for a missing parent are bounded; cycles and links across threads are refused; deleted parents leave placeholders.
 - **6.3 Deletion and state.** A root delete applies across all placements, and a reply's author can delete their own reply. Authors can withdraw and reinstate a placement. Threads can be closed and reopened, by inherited moderator authority for now; stage 10 adds the full rules.
 - **6.4 Sync and reading.** Discussion priorities, recent threads first when joining, older history on demand. Visitors read through the private viewing endpoint, without showing their identity.
