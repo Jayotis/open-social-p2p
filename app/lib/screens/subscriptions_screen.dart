@@ -343,8 +343,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     if (s.isNew) return _beingChecked(c, s);
     final theme = Theme.of(context);
     final can = c.reachable && !_waiting;
-    // With no node to pull it from, the notice says how it is.
-    final catchUp = s.notReceiving ? null : catchUpWords(s.catchUp);
+    final catchUp = catchUpWords(s.catchUpShown);
     // With one node, or none that answers, her contacts aren't left to be
     // looked for under Advanced.
     final upFront =
