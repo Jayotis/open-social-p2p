@@ -842,7 +842,12 @@ fn stored(conn: &Connection, id: &ObjectId) -> Result<Option<Stored>> {
         .optional()?)
 }
 
-fn next_seq(tx: &Transaction) -> Result<i64> {
+/// The next place in this node's list. One counter for the whole node, and
+/// it only goes up: a record removed leaves a gap, and one that's taken
+/// back, or only now may be served, gets a place after every peer's
+/// cursor. That's why removing records needs no new epoch (ADR 0049,
+/// 6.0f).
+pub(super) fn next_seq(tx: &Transaction) -> Result<i64> {
     Ok(tx.query_row(
         "UPDATE community_state SET next_seq = next_seq + 1 RETURNING next_seq - 1",
         [],
