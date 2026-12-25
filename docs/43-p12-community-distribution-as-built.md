@@ -249,7 +249,7 @@ When it shows:
 - **A former subscriber who names no node** is active at once and short in its first round: it tries the nodes it worked with before. Until this, the community stayed unavailable to it.
 - **A community of fewer than 5 nodes** leaves each of its nodes short for good. Nothing more is sent for it: its turns find no anchor to take, and in a community of three with nothing published each node asks each peer for referrals once a day, as before. With 3 or 4 nodes no owner is told anything. With 2, each is told the community comes from 1 node, for as long as it has 2.
 - **A second contact in a community where nothing is published** brings 3 peers other than the first contact after 4 hours, with rounds an hour apart. Before the repeated ask it took 27.
-- **A new subscriber of a community that holds only its founding record** pulls from its contact alone until the next day's check, and is told so from its third hour. With any record to pull, it introduces itself in its first round.
+- **A new subscriber of a community that holds only its founding record** pulls from its contact alone until the next day's check, and is told so from its third hour. Nobody pulls from it either, so what its owner posts waits as long: [to resolve before stage 6.1](#a-first-post-can-wait-a-day-where-nothing-is-published-yet-2026-12-25-to-resolve-before-stage-61). With any record to pull, it introduces itself in its first round.
 
 #### A pair that knows only each other: an accepted limitation
 
@@ -726,6 +726,26 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - How a node can tell that its own connection was down. A round in which nobody at all answers is one sign.
 - Whether it should then leave those tries out of the hour's wait. That is proposed, not decided. What must stay is that a peer that is really gone isn't asked every round.
 - How often and for how long home connections drop, on real nodes.
+
+### A first post can wait a day where nothing is published yet (2026-12-25, to resolve before stage 6.1)
+
+**Recorded at the maintainer's request on 2026-12-25, to be resolved before [stage 6.1](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) enables placements.** A placement counts only with two receipts dated within 24 hours of it, and this wait can use those hours up. No correction is chosen or authorized.
+
+**What it is.** Kim subscribes, through Alice's node, to a community that holds only its founding record. Kim's node introduces itself only after a pull that brought a checked record ([Peers](#peers)). The founding record came with the subscription's check, which isn't a pull. Nothing else is published, so no pull brings a record until the founding record is asked for again a day later. Until then no node knows of Kim's, and nobody pulls what she posts. Neither an announcement nor an ask for referrals helps: a node drops an announcement from a sender it doesn't know, and her node's first ask follows such a pull too.
+
+**What ends it sooner.** Anything published by a node she pulls from: her node introduces itself in the round that brings it. Or Alice adds Kim's node as a contact.
+
+**Where it showed:** with two nodes, during stage 5.7's device check. Five rounds after Kim posted, Alice's node didn't have the post and knew of nobody. Then Alice posted. Kim's node had Alice's post after 15 seconds, and Alice's had Kim's a minute later. That the wait ends after a day is read in the code. An earlier sign fits it: in a small simulated community on 2026-12-17 ([#522](https://github.com/Jayotis/open-social-p2p/pull/522)), a founder who hadn't posted still had no peer a day after founding, and had one within six minutes more.
+
+**What it means for 6.1** ([placements and receipts](decisions/0049-community-threads-and-replies.md#61-placements-and-receipts)). Read from the rules, not tried: nothing of 6.1 is built.
+
+- **A first placement can fail.** A member's node signs a receipt only for a placement dated at most 24 hours back. Say Kim is a founder too, and places a post an hour after subscribing. The first other node hears of it 23 hours later, and about an hour is left for both receipts. Placed at once, it gets none. Her node may place the post again when the 24 hours are over, and is known by then. So the post isn't lost, but it counts a day late.
+- **Alice may be held up too.** Nobody has introduced themselves to her node, so it has nobody to pull from. Sponsoring a post and recognizing a Writer wait until her node has read a peer's membership list, and a witness must have read a peer's lists in the last hour. ADR 0049 doesn't say whether placing a post waits for that as well. If it does, she can't post and nobody hears the others: the community is silent for its first day.
+- **Who isn't affected.** Someone who replies, or places a post with a sponsorship, has pulled a record to do it, so their node has introduced itself.
+
+**What to settle:**
+- Whether the founding record that a subscription's check brings should count as a served pull, so that the node introduces itself then. That is the smallest correction found. It's proposed, not decided.
+- Whether that is enough when many subscribe on a community's first day: a node takes 8 introductions a community a UTC day, from everyone together.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
