@@ -27,7 +27,7 @@ use tracing::debug;
 use super::{
     COMMUNITY_VIEWS_SCHEMA, Db,
     community_budget::{
-        Admission, Admitted, Freed, release_copies_in, remove_former_in, remove_ordinary_in,
+        Admission, Admitted, Freed, GivesRoom, OrdinaryRecords, release_copies_in, remove_former_in,
     },
     community_sponsorship, community_standing, community_walk,
 };
@@ -318,9 +318,14 @@ impl Db {
                 }
                 freed.copies.push(gone);
             }
+            // The community's ordinary records are asked for the room, as
+            // the round's fit asks them (`GivesRoom`).
+            let ordinary = OrdinaryRecords {
+                owner: a.owner.as_deref(),
+                keep_owner: a.own,
+            };
             for (c, need) in &a.removals {
-                let gone =
-                    remove_ordinary_in(&tx, &c.to_string(), *need, a.owner.as_deref(), a.own)?;
+                let gone = ordinary.give(&tx, &c.to_string(), *need)?.removed;
                 if gone < *need {
                     return Ok((no_room, Freed::default()));
                 }
@@ -2485,9 +2490,15 @@ mod tests {
         let all = db.community_record_bytes(&gardeners).unwrap().all;
         let conn = db.conn();
         let tx = conn.unchecked_transaction().unwrap();
-        let freed =
-            remove_ordinary_in(&tx, &gardeners.to_string(), all, Some(owner.as_str()), true)
-                .unwrap();
+        // For a record of her own: hers are kept.
+        let for_her_own = OrdinaryRecords {
+            owner: Some(owner.as_str()),
+            keep_owner: true,
+        };
+        let freed = for_her_own
+            .give(&tx, &gardeners.to_string(), all)
+            .unwrap()
+            .removed;
         tx.commit().unwrap();
         drop(conn);
         assert!(freed > 0);

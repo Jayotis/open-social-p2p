@@ -25,7 +25,7 @@
 //! chain is kept. Any other voucher goes 60 days after its `published`
 //! (valid 30, then 30 more), and isn't taken in again after that unless a
 //! held record names it. At a full budget the oldest expired vouchers go
-//! before the community would be paused (`trim_voucher_chain`), and the
+//! before the community would be paused (`ExpiredVouchers`), and the
 //! node is a partial history carrier from then: it doesn't take in vouchers
 //! dated at or before the newest it dropped.
 //!
@@ -49,7 +49,10 @@ use osp_proto::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Db, community_budget::remove_record};
+use super::{
+    Db,
+    community_budget::{Given, GivesRoom, remove_record},
+};
 
 /// The voucher kind's name, as stored.
 pub(crate) const VOUCHER: &str = "membership_voucher";
@@ -63,17 +66,6 @@ const KEPT_MS: i64 = 2 * standing::VOUCHER_VALID_MS;
 /// so vouchers that will be refused are too; this keeps their rows to
 /// about 2 MB.
 const MAX_SETTLED: i64 = 10_000;
-
-/// What trimming a community's expired vouchers for room took from its
-/// essential records (`Db::trim_voucher_chain`).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TrimmedVouchers {
-    /// Bytes of the vouchers removed.
-    pub removed: u64,
-    /// Bytes of those handed over to the records kept with them: still
-    /// held, no longer essential.
-    pub handed_over: u64,
-}
 
 /// Where one batch of walking got to.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -343,6 +335,97 @@ fn swept_whole(tx: &Transaction, community: &str, cut: i64) -> Result<Vec<String
         )?
         .query_map(params![community, cut], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Standing's expired vouchers, as a part the budget asks for room
+/// (`GivesRoom`; ADR 0048, "Keeping the chain"). The budget asks when a
+/// community's essential records don't fit its share, before it would
+/// pause the community.
+///
+/// What standing gives is its vouchers past their 30 days at `now`, the
+/// oldest first, chain links included. The node then takes in no voucher
+/// dated at or before the newest that went: it's a partial history
+/// carrier, and says so to its owner. It still knows the standing it
+/// derived; it can't prove it to a newcomer. No new epoch (ADR 0049,
+/// 6.0f), and this node's cursors stay.
+///
+/// One that a held record is kept with is passed over: it's handed over
+/// instead (ADR 0049, 6.0a), which takes it from the essential records as
+/// removing it would, and leaves its bytes with the ordinary ones, to go
+/// after the record that names it. The node is a partial history carrier
+/// from its date all the same.
+///
+/// The 60 days after which an unnamed voucher goes, a refused voucher and
+/// a displaced one are standing's own rules, and nothing here: they
+/// aren't for room, and the budget isn't asked (`sweep_expired`, `keep`,
+/// `displace`).
+pub(crate) struct ExpiredVouchers {
+    pub now: i64,
+}
+
+impl ExpiredVouchers {
+    /// The vouchers standing still keeps that have expired, the oldest
+    /// first: each one's ID, bytes and date, and whether a held record is
+    /// kept with it. One handed over before isn't standing's to give, and
+    /// isn't essential.
+    fn expired(&self, tx: &Transaction, community: &str) -> Result<Vec<(String, u64, i64, bool)>> {
+        let rows = tx
+            .prepare(
+                "SELECT w.id, r.bytes, w.published_ms,
+                        EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = w.id)
+                 FROM community_walk w JOIN community_records r ON r.id = w.id
+                 WHERE w.community = ?1 AND w.published_ms <= ?2 AND NOT w.handed_over
+                 ORDER BY w.published_ms, w.id",
+            )?
+            .query_map(
+                params![community, self.now - standing::VOUCHER_VALID_MS],
+                |r| {
+                    let bytes: i64 = r.get(1)?;
+                    Ok((r.get(0)?, bytes.max(0) as u64, r.get(2)?, r.get(3)?))
+                },
+            )?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+}
+
+impl GivesRoom for ExpiredVouchers {
+    fn would_give(&self, tx: &Transaction, community: &str, need: u64) -> Result<u64> {
+        let mut would = 0u64;
+        for (_, bytes, _, _) in self.expired(tx, community)? {
+            if would >= need {
+                break;
+            }
+            would += bytes;
+        }
+        Ok(would)
+    }
+
+    fn give(&self, tx: &Transaction, community: &str, need: u64) -> Result<Given> {
+        let (mut given, mut newest) = (Given::default(), None);
+        for (id, bytes, published, named) in self.expired(tx, community)? {
+            if given.removed + given.handed_over >= need {
+                break;
+            }
+            if named {
+                hand_over(tx, &id)?;
+                given.handed_over += bytes;
+            } else {
+                remove_record(tx, community, &id)?;
+                given.removed += bytes;
+            }
+            newest = Some(published);
+        }
+        if let Some(newest) = newest {
+            tx.execute(
+                "UPDATE community_subscriptions
+                 SET history_from_ms = max(COALESCE(history_from_ms, ?2), ?2)
+                 WHERE community = ?1",
+                params![community, newest],
+            )?;
+        }
+        Ok(given)
+    }
 }
 
 /// Step 4's admission for a voucher about to be stored (ADR 0048, "One
@@ -656,70 +739,16 @@ impl Db {
         Ok(step)
     }
 
-    /// At a full budget, before `community` is paused for room: removes its
-    /// expired vouchers, the oldest first, until `need` bytes are freed,
-    /// chain links included (ADR 0048, "Keeping the chain"). The node then
-    /// takes in no voucher dated at or before the newest it removed: it's a
-    /// partial history carrier, and says so to its owner. It still knows
-    /// the standing it derived; it can't prove it to a newcomer. Removes
-    /// nothing, and returns None, if they wouldn't free enough. One
-    /// transaction, and no new epoch (ADR 0049, 6.0f).
-    ///
-    /// One that a held record is kept with is passed over: it's handed
-    /// over instead (ADR 0049, 6.0a), which takes it from the essential
-    /// records as removing it would, and leaves its bytes with the
-    /// ordinary ones, to go after the record that names it. The node is a
-    /// partial history carrier from its date all the same.
+    /// `ExpiredVouchers`, asked for `need` bytes or nothing, as the round's
+    /// fit asks it (`Db::ask_for_room`), for the tests.
+    #[cfg(test)]
     pub(crate) fn trim_voucher_chain(
         &self,
         community: &CommunityId,
         need: u64,
         now: i64,
-    ) -> Result<Option<TrimmedVouchers>> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        let c = community.to_string();
-        // Those standing still keeps: one handed over before isn't its to
-        // trim, and isn't essential.
-        let expired: Vec<(String, i64, i64, bool)> = tx
-            .prepare(
-                "SELECT w.id, r.bytes, w.published_ms,
-                        EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = w.id)
-                 FROM community_walk w JOIN community_records r ON r.id = w.id
-                 WHERE w.community = ?1 AND w.published_ms <= ?2 AND NOT w.handed_over
-                 ORDER BY w.published_ms, w.id",
-            )?
-            .query_map(params![c, now - standing::VOUCHER_VALID_MS], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let all: u64 = expired.iter().map(|(_, b, _, _)| (*b).max(0) as u64).sum();
-        if all < need || need == 0 {
-            return Ok(None);
-        }
-        let (mut trimmed, mut newest) = (TrimmedVouchers::default(), i64::MIN);
-        for (id, bytes, published, named) in expired {
-            if trimmed.removed + trimmed.handed_over >= need {
-                break;
-            }
-            let bytes = bytes.max(0) as u64;
-            if named {
-                hand_over(&tx, &id)?;
-                trimmed.handed_over += bytes;
-            } else {
-                remove_record(&tx, &c, &id)?;
-                trimmed.removed += bytes;
-            }
-            newest = published;
-        }
-        tx.execute(
-            "UPDATE community_subscriptions
-             SET history_from_ms = max(COALESCE(history_from_ms, ?2), ?2)
-             WHERE community = ?1",
-            params![c, newest],
-        )?;
-        tx.commit()?;
-        Ok(Some(trimmed))
+    ) -> Result<Option<Given>> {
+        self.ask_for_room(&ExpiredVouchers { now }, community, need, true)
     }
 
     /// A voucher's verdict as this node keeps it: `None` if it hasn't taken
@@ -2656,7 +2685,7 @@ pub(super) mod tests {
         assert!([&a, &b, &x, &k].iter().all(|v| held(&db, v)));
         // Enough for one: Alice's for Kim, the oldest, though Kim's names it.
         let gone = db.trim_voucher_chain(&c, 1, now).unwrap();
-        let removed = TrimmedVouchers {
+        let removed = Given {
             removed: size(&a),
             handed_over: 0,
         };
@@ -2742,7 +2771,7 @@ pub(super) mod tests {
 
         let now = T0 + 50 * DAY_MS;
         let trimmed = db.trim_voucher_chain(&c, 1, now).unwrap();
-        let handed = TrimmedVouchers {
+        let handed = Given {
             removed: 0,
             handed_over: size(&a),
         };
@@ -2759,7 +2788,7 @@ pub(super) mod tests {
         // Standing has only Bob's left to trim.
         assert_eq!(db.trim_voucher_chain(&c, size(&b) + 1, now).unwrap(), None);
         let trimmed = db.trim_voucher_chain(&c, 1, now).unwrap();
-        let removed = TrimmedVouchers {
+        let removed = Given {
             removed: size(&b),
             handed_over: 0,
         };
@@ -2827,6 +2856,99 @@ pub(super) mod tests {
         // Nothing is kept with it now: the next sweep takes it.
         db.walk_vouchers(&c, WALK, T0 + 67 * DAY_MS).unwrap();
         assert!(!held(&db, &x));
+        let left = db.community_record_bytes(&c).unwrap();
+        assert_eq!(left.all, left.essential, "only the founding record is left");
+    }
+
+    /// ADR 0049, 6.0d: the budget asks, and each part of a community's
+    /// records answers by its own rules. Gardeners holds Alice's and Bob's
+    /// vouchers for Kim, both expired at day 50, and two notes of Alice's.
+    ///
+    /// Asked what it would give, standing names its oldest vouchers up to
+    /// what's wanted, and all it has when that's short. The ordinary
+    /// records name all they hold. Asking removes nothing.
+    ///
+    /// Asked for more than it has, with only the whole of it any use, a
+    /// part gives nothing, as when the community would be paused anyway.
+    /// Asked for what it can, it gives that: standing its oldest voucher
+    /// first, the ordinary records their oldest. Hers are kept when the
+    /// room is for a record of the owner's own.
+    #[test]
+    fn standing_and_the_ordinary_records_answer_before_anything_goes() {
+        use crate::db::community_budget::OrdinaryRecords;
+
+        let (_dir, db) = open();
+        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let first = note(&alice, c, "First", 20);
+        let second = note(&alice, c, "Second", 21);
+        for r in [&a, &b, &first, &second] {
+            receive(&db, r).unwrap();
+        }
+        walk_all(&db, &c);
+        let now = T0 + 50 * DAY_MS;
+        let standing = ExpiredVouchers { now };
+        let others = OrdinaryRecords {
+            owner: None,
+            keep_owner: false,
+        };
+        let alices_own = alice.public().to_string();
+        let for_alices_own = OrdinaryRecords {
+            owner: Some(alices_own.as_str()),
+            keep_owner: true,
+        };
+        let would = |part: &dyn GivesRoom, need: u64| {
+            let conn = db.conn();
+            let tx = conn.unchecked_transaction().unwrap();
+            part.would_give(&tx, &c.to_string(), need).unwrap()
+        };
+        let vouchers = size(&a) + size(&b);
+        let notes = size(&first) + size(&second);
+
+        assert_eq!(would(&standing, 1), size(&a));
+        assert_eq!(would(&standing, size(&a) + 1), vouchers);
+        assert_eq!(would(&standing, vouchers + 1), vouchers);
+        assert_eq!(would(&others, 1), notes);
+        assert_eq!(would(&for_alices_own, 1), 0);
+        // Before their 30 days are over, standing has nothing to give.
+        let early = ExpiredVouchers {
+            now: T0 + 20 * DAY_MS,
+        };
+        assert_eq!(would(&early, 1), 0);
+        let all = [&a, &b, &first, &second];
+        assert!(all.iter().all(|r| held(&db, r)), "asking removed a record");
+
+        // The whole of it or nothing.
+        let ask = |part: &dyn GivesRoom, need: u64, whole: bool| {
+            db.ask_for_room(part, &c, need, whole).unwrap()
+        };
+        assert_eq!(ask(&standing, vouchers + 1, true), None);
+        assert_eq!(ask(&others, notes + 1, true), None);
+        assert_eq!(ask(&early, 1, false), None);
+        assert_eq!(ask(&for_alices_own, 1, false), None);
+        assert_eq!(ask(&standing, 0, false), None);
+        assert!(
+            all.iter().all(|r| held(&db, r)),
+            "a part gave what it lacked"
+        );
+
+        // What it can.
+        let gave = |removed: u64| {
+            Some(Given {
+                removed,
+                handed_over: 0,
+            })
+        };
+        assert_eq!(ask(&standing, 1, true), gave(size(&a)));
+        assert!(!held(&db, &a) && held(&db, &b));
+        assert_eq!(ask(&others, 1, false), gave(size(&first)));
+        assert!(!held(&db, &first) && held(&db, &second));
+        // More than is left, and any of it will do: all that's left.
+        assert_eq!(ask(&standing, vouchers, false), gave(size(&b)));
+        assert_eq!(ask(&others, notes, false), gave(size(&second)));
         let left = db.community_record_bytes(&c).unwrap();
         assert_eq!(left.all, left.essential, "only the founding record is left");
     }

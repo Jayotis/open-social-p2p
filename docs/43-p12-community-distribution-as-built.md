@@ -520,7 +520,34 @@ Stage 5 ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md)) reads
 - Bad data in a community's file ends that endpoint's work eligibility with Kim's node for 30 days.
 - Membership vouchers and the records standing is derived from are community records: they take room in the budget as records do.
 
-**A dependency to review.** The budget and standing call into each other. Fitting the shares, which is distribution's, lets the oldest expired vouchers go when a community's essential records don't fit. Standing's own upkeep of the voucher chain removes records, and so changes what the budget counts. It's correct today, and the cleanup after stage 4.6 leaves it as it is (the maintainer, 2026-12-16). It's to have an architectural review of its own before threads (stage 6) and governance (stage 7) add record kinds that must also make room or give it up. One direction for that review to weigh: the budget owns making room, and asks each domain what it can let go.
+### The budget asks, each part answers (reviewed 2026-12-25)
+
+The budget and standing called into each other, and this document asked for a review of that before threads (stage 6) and governance (stage 7) add kinds of record that must also make room or give it up. The review was done with [ADR 0049](decisions/0049-community-threads-and-replies.md#change-4-the-budget-asks-each-part-answers-2026-12-25)'s change 4. It took the direction suggested here: the budget owns making room, and asks each part of a community's records what it can let go.
+
+**The rule now.** Only the budget decides that room is wanted, and how much. It never picks what goes. It asks a part, and the part answers by its own rules. There are three questions.
+
+1. **How many bytes do you hold, and in which part?** The store keeps this for every community as its records change: all its records' bytes, and the essential ones among them. Whatever a part holds is in those two numbers, so no part is asked again and no round adds records up to know them.
+2. **What would you let go next?**
+3. **Let go of this many bytes.**
+
+Two parts answer today. **The community's ordinary records** give their deleted targets first, then the oldest, others' before the owner's, and hers not at all when the room is for a record of her own. **Standing** gives its expired vouchers, the oldest first. Stage 6's discussion will be the third.
+
+**What the review looked at, and what became of each.**
+
+| Where the two met | What was found | Now |
+| --- | --- | --- |
+| The round's fit let standing's oldest expired vouchers go when a community's essential records didn't fit its share | The budget called standing's own removal, and the rule "enough to fit, or nothing and the community is paused" sat inside standing | Changed. The budget asks standing what it would give, decides, and then asks it to let go. The rule is the budget's |
+| A checked record that needs room removes ordinary records in its own transaction | It reached the removal directly, beside the round's fit | Changed. It asks the same part the round's fit asks |
+| Standing removes vouchers by rules of its own: one its walk refused, one that lost its period to a lower ID, one that no voucher names 60 days after its date | These aren't for room. Nobody but standing can say when they apply | Kept as standing's own. The budget isn't asked and needn't be told: each community's byte totals are kept in the transaction of any change to its records, whoever makes it |
+| The room each community has for records in a round is worked out once a round and held in memory | Between rounds, a removal by standing leaves it counting more than is held | Kept. Until the next round it may pass over a record that would have fit, or let an ordinary record go for an essential one when it needn't have. It never lets a community go over |
+| A voucher comes in as an ordinary record and becomes essential when its walk finds it valid | So essential bytes grow without passing the gate, and the reserve of a fifth doesn't bound them | Kept, as ADR 0048 has it. The share bounds them: past it, the round's fit asks standing, and pauses the community if that isn't enough |
+| The condition that says which records are essential reads standing's walk: its verdict and, since change 1, whether standing handed the voucher over | One condition in one place, and the kept totals follow it by triggers | Kept. A change to it needs a migration that makes the triggers again |
+| The owner is told when a node keeps only recent membership history | The budget's report reads a date on the subscription, which standing sets when it gives vouchers up and a pause for room clears | Kept |
+| A record with no room in the budget may take it from what other communities hold past their shares | It counts all of that as removable. Where part of it is essential the removal comes short, and the record is refused room until the round's fit has dealt with that community | Not changed. It corrects itself within a round, and nothing is lost or over the budget meanwhile |
+
+**What a part does beside removing is its own to say.** The ordinary records start the node's own cursors for the community again, so with room they're fetched back. Standing doesn't: the node keeps only recent membership history from then. Discussion won't either: its horizon moves forward instead ([ADR 0049](decisions/0049-community-threads-and-replies.md#60c-what-a-node-keeps), 6.0c).
+
+**Pausing a community for room, leaving one, and a former subscription's remains** aren't a part's to answer: they remove everything but what's named to stay, and stay the budget's own.
 
 ## The numbers in one place
 
@@ -870,7 +897,7 @@ Stage 4.6 closes with a smaller implementation, not another investigation. The m
 
 The plan is settled but for the conditional rows, and its scope isn't widened.
 
-**Not in this cleanup:** follower and community distribution stay two paths; the tables of evidence and the four waits aren't merged; and the relation between the budget and standing isn't redesigned ([above](#what-standing-reads-from-it)).
+**Not in this cleanup:** follower and community distribution stay two paths; the tables of evidence and the four waits aren't merged; and the relation between the budget and standing isn't redesigned ([above](#what-standing-reads-from-it)). It was reviewed on 2026-12-25, with stage 6's foundations ([The budget asks, each part answers](#the-budget-asks-each-part-answers-reviewed-2026-12-25)).
 
 **How it's done.**
 

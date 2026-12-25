@@ -611,6 +611,25 @@ The byte totals a node keeps for each community are kept by triggers that say in
 - **Letting in the voucher a waiting reply names.** A node takes in a voucher older than 60 days only if a held record depends on it or a walk waits for it, and none dated at or before the date it's a partial history carrier from. A reply that names such a voucher can't be checked on that node until this is settled, and 6.2 must settle it: the reply stays unknown there, as 6.2 already has it for evidence that can't be had, or the voucher is let in as handed over from the start.
 - Discussion's own room and its order of letting go (6.0c, 6.0d; change 9). Until then a record kept with others is an ordinary record of its community. The removal of ordinary records finds the tips by reading the community's ordinary records again for every 256 it removes, which is one read for each record of a chain. That's fine for the records a node holds today, which have no such links, and it isn't how a chain of 10,000 replies should be let go: discussion answers "what would you let go next" itself.
 
+### Change 4: the budget asks, each part answers (2026-12-25)
+
+Doc 43's review is done and written up there: [The budget asks, each part answers](../43-p12-community-distribution-as-built.md#the-budget-asks-each-part-answers-reviewed-2026-12-25). It lists each place where the budget and standing met, what was found, and what became of it.
+
+**What's built.** One interface, `GivesRoom` (`db/community_budget.rs`), for a part of a community's records that gives room back. The budget decides that room is wanted and how much, and asks; the part picks what goes. Two parts answer today:
+
+- `OrdinaryRecords`: the community's ordinary records, in the order they've always gone.
+- `ExpiredVouchers` (`db/community_walk.rs`): standing's expired vouchers, oldest first, with the handing over of change 1.
+
+The round's fit and a checked record that needs room both go through it (`Db::ask_for_room`, and the part's `give` inside the record's own transaction). The rule that standing's vouchers go only if they free all of what's over, and that the community is paused otherwise, was inside standing's removal. It's the budget's now, said in the asking. What a node does is unchanged, and the tests that were there hold it; `standing_and_the_ordinary_records_answer_before_anything_goes` holds the questions themselves.
+
+**Three readings made in the review, each open to correction:**
+
+- **Only letting go for room is behind the questions.** Standing's other removals stay standing's own: a voucher its walk refused, one that lost its period to a lower ID, and one that no voucher names 60 days after its date. They aren't for room, and making the budget decide when they happen would change ADR 0048.
+- **The first question is the kept totals, not a call to each part.** 6.0d has a part say how many bytes it holds, and in which part. For records, the store already keeps that for every community as its records change, and a round may not add records up to learn it again ([ADR 0052](0052-rounds-dont-read-history.md)). So a part is asked the second and third questions, and the totals answer the first. Discussion will have parts of its own (members', newcomers', opened threads; 6.0d) and keeps its totals the same way when it's built.
+- **"What would you let go next" is answered in bytes.** The budget needs it to decide between asking a part and pausing a community. Nothing yet needs to know which records.
+
+**The second half of change 3** needs nothing more until discussion exists: whether a node's own cursors start again when a part lets go is that part's to say. The ordinary records do, standing doesn't, and discussion won't.
+
 ## Stated limits
 
 - **Two members who collude with an author can confirm a placement that shouldn't count.** Decision 33 accepted this. It costs two recognized members' keys, and the receipts name them. Two members who share one dishonest node are the same case.
