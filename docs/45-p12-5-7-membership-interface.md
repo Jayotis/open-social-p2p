@@ -83,10 +83,11 @@ What was missing is in the last column. The app and its node are the same projec
 
 **What it costs the node.** Each round reads the community's short list of peers and a few rows by their keys, as much in an old community as in a new one ([ADR 0052](decisions/0052-rounds-dont-read-history.md)). Where she stands is read when she looks.
 
-## Two defects found on the way
+## Three defects found on the way
 
 - **An offer outlived her leaving.** Bob offers Kim to be a Writer, she leaves publicly before answering, and comes back. Her node still showed the offer. Accepting it made her nothing, since leaving ends a recognition for good, and Bob was refused a new offer for 14 days. Now the offer ends when she leaves, and Bob can make another once she's a Reader again.
 - **A community's name was shown as its founder wrote it,** with any characters that act on a terminal or turn text around. It's cleaned on the node now, as people's names are.
+- **An offer was told a second time after a pause for room.** Kim's node lets go of a community's records when they don't fit its share. It took an offer among them for gone, and with the records back, for a new one. Her phone told her twice. Now the entry waits until the community is back. The device check showed it.
 
 ## For the maintainer
 
@@ -112,7 +113,7 @@ Preparing the device checklist showed it. Kim leaves a community of three people
 
 Measured with four nodes. The three others were off for 6 minutes, which is the same to Kim's node as being offline itself. All five of her communities came back an hour after they did. A post Bob wrote in that hour was on Cora's node after 20 seconds, and on Kim's after 39 minutes. Nothing was lost. Until then each community's page says that her node has no node to pull it from.
 
-This is a rule of stage 4, not of 5.7, and nothing about it was changed. Whether a node should hold a failed try against another while its own connection is down is the maintainer's to decide.
+This is a rule of stage 4, not of 5.7, and nothing about it was changed. The maintainer had it recorded on 2026-12-25 for investigation before the public alpha ([Doc 43](43-p12-community-distribution-as-built.md#some-minutes-offline-can-leave-a-small-community-silent-for-an-hour-2026-12-24-for-the-public-alpha)). No correction is authorized yet.
 
 ### Read this way, accepted 2026-12-24
 
