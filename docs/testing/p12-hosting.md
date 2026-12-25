@@ -2742,6 +2742,8 @@ A day's lists say whom a post could reach: every node that lists its author's no
 - **A group that nobody outside lists did form:** 69 nodes, at the last three days' ends. The amendment names groups that count only themselves as something the test can't see. These it finds, because most of each one's peers are outside the group and don't count it.
 - **It says nothing of the cure.** Whether introducing itself again gets a node back in, and for how long, is what C and D would measure.
 
+4. **C can't meet every mark as they stand.** The first asks for at most 20 peers taken in from outside, a node a day. A takes in 132, because a full list lets go whoever has gone longest without bringing something new. Part 2 leaves that rule as it is, so C should stand near 132 too. So only B and D can be chosen, though C comes first in the order of choice. C would still show what introducing again does by itself. This is read from the rules and the code, not measured.
+
 #### What it took
 
 | | A | Estimated |
