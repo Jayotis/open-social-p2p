@@ -690,20 +690,6 @@ pub struct Standing {
 /// and founding standing, never a role.
 pub fn standing(identity: &PublicKey, t: i64, facts: &Facts) -> Standing {
     let withdrawn = withdrawn_since(facts.chain, t);
-    // A withdrawal dated from `since` to `t` ends a role held from `since`.
-    let left_after = |since: i64| {
-        facts.chain.iter().any(|l| {
-            l.kind == LinkKind::Withdrawal && since <= l.published_ms && l.published_ms <= t
-        })
-    };
-    let office = facts
-        .office
-        .filter(|(_, since)| !left_after(*since))
-        .map(|(o, _)| o);
-    let writer = facts
-        .writer
-        .iter()
-        .any(|term| term.covers(t) && !left_after(term.recognized));
     let basis = valid_until(identity, t, facts.founding, facts.vouchers);
 
     // A link waiting for the one it names may change any of what the chain
@@ -729,20 +715,51 @@ pub fn standing(identity: &PublicKey, t: i64, facts: &Facts) -> Standing {
         }
     };
     let level = match status {
-        Status::Member { .. } => match office {
-            Some(Office::Founder) => Level::Founder,
-            Some(Office::Moderator) => Level::Moderator,
-            None if writer => Level::Writer,
-            None => Level::Reader,
-        },
+        Status::Member { .. } => role(t, facts),
         _ if facts.subscribed => Level::Subscriber,
         _ => Level::Visitor,
     };
     Standing {
         level,
         status,
-        office,
+        office: office_held(t, facts),
     }
+}
+
+/// The level someone with `facts` has at `t` while they're a member: Reader,
+/// or what an office or a Writer recognition not ended by leaving makes it.
+/// While they aren't one it's what comes back with their membership, for
+/// their node to tell them (ADR 0048 §5.7). It says nothing of whether they
+/// are one: [`standing`] does.
+pub fn role(t: i64, facts: &Facts) -> Level {
+    match office_held(t, facts) {
+        Some(Office::Founder) => Level::Founder,
+        Some(Office::Moderator) => Level::Moderator,
+        None if facts
+            .writer
+            .iter()
+            .any(|term| term.covers(t) && !left_since(facts.chain, term.recognized, t)) =>
+        {
+            Level::Writer
+        }
+        None => Level::Reader,
+    }
+}
+
+/// The office held at `t`, exercised only while its holder is a member.
+fn office_held(t: i64, facts: &Facts) -> Option<Office> {
+    facts
+        .office
+        .filter(|(_, since)| !left_since(facts.chain, *since, t))
+        .map(|(o, _)| o)
+}
+
+/// Whether `chain` has a withdrawal dated from `since` to `t`: it ends a
+/// role held from `since`, for good.
+fn left_since(chain: &[LinkFacts], since: i64, t: i64) -> bool {
+    chain
+        .iter()
+        .any(|l| l.kind == LinkKind::Withdrawal && since <= l.published_ms && l.published_ms <= t)
 }
 
 /// When `identity` last stopped being a member, at or before `t`: the
@@ -1668,6 +1685,8 @@ mod tests {
         let s = standing(&kim, at(40), &f);
         assert_eq!((s.level, s.office), (Level::Visitor, Some(Office::Founder)));
         assert_eq!(s.status, Status::Lapsed { at: at(30) });
+        // Her node can still tell her what comes back with her membership.
+        assert_eq!(role(at(40), &f), Level::Founder);
         // A recognition with no standing grants nothing.
         let s = standing(
             &kim,
@@ -1724,6 +1743,7 @@ mod tests {
             (s.level, s.status, s.office),
             (Level::Visitor, Status::Withdrawn { since: at(10) }, None)
         );
+        assert_eq!(role(at(10), &f), Level::Reader);
         // Back on day 12: her unexpired vouchers count again; Writer and
         // the office don't return.
         let s = standing(&kim, at(12), &f);
@@ -1873,6 +1893,7 @@ mod tests {
             (s.level, s.status),
             (Level::Visitor, Status::Lapsed { at: at(30) })
         );
+        assert_eq!(role(at(35), &f), Level::Writer);
         assert_eq!(standing(&kim, at(41), &f).level, Level::Writer);
 
         let term = [WriterTerm {
@@ -1882,6 +1903,7 @@ mod tests {
         let f = Facts { writer: &term, ..f };
         assert_eq!(standing(&kim, at(19), &f).level, Level::Writer);
         assert_eq!(standing(&kim, at(20), &f).level, Level::Reader);
+        assert_eq!(role(at(35), &f), Level::Reader);
         assert_eq!(standing(&kim, at(41), &f).level, Level::Reader);
         assert_eq!(next_change(at(10), &f), Some(at(20)));
     }

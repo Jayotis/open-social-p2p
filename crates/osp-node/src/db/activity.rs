@@ -4,12 +4,49 @@
 //! a like taken back or a reply deleted needs nothing here.
 
 use anyhow::Result;
+use iroh::PublicKey;
+use osp_proto::{ObjectId, community::CommunityId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Db;
 
 /// Most entries kept. Past this, the oldest change goes.
 pub const MAX_ACTIVITY: i64 = 1_000;
+
+/// How the key of every entry about a community begins (ADR 0048 §5.7): an
+/// app is given those only if it asks for them.
+pub(crate) const ABOUT_COMMUNITIES: &str = "community:";
+
+/// The owner became a member of `community`.
+pub(crate) fn earned_key(community: &CommunityId) -> String {
+    format!("{ABOUT_COMMUNITIES}member:{community}")
+}
+
+/// `community` stopped arriving, and the owner didn't pause it.
+pub(crate) fn stopped_key(community: &CommunityId) -> String {
+    format!("{ABOUT_COMMUNITIES}stopped:{community}")
+}
+
+/// The node stopped sending the owner's leaving of `community`, with fewer
+/// than 3 nodes having confirmed it.
+pub(crate) fn given_up_key(community: &CommunityId) -> String {
+    format!("{ABOUT_COMMUNITIES}given_up:{community}")
+}
+
+/// A Writer offer to the owner: what the key begins with, and then the
+/// recognition's ID.
+pub(crate) fn offer_key_start(community: &CommunityId) -> String {
+    format!("{ABOUT_COMMUNITIES}offer:{community}:")
+}
+
+pub(crate) fn offer_key(community: &CommunityId, recognition: &ObjectId) -> String {
+    format!("{}{recognition}", offer_key_start(community))
+}
+
+/// `subject` was suggested as a Writer, for the owner, a moderator.
+pub(crate) fn suggested_key(community: &CommunityId, subject: &PublicKey) -> String {
+    format!("{ABOUT_COMMUNITIES}suggested:{community}:{subject}")
+}
 
 /// An Activity entry, as it's kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +56,12 @@ pub(crate) struct ActivityRow {
     pub first_ms: i64,
     pub last_ms: i64,
     pub read: bool,
+}
+
+impl ActivityRow {
+    pub(crate) fn about_a_community(&self) -> bool {
+        self.key.starts_with(ABOUT_COMMUNITIES)
+    }
 }
 
 /// Notes something for the owner's Activity under `key`. A key new here
@@ -107,8 +150,14 @@ impl Db {
     }
 
     /// Marks read the entries named, and with `through` every one whose
-    /// `seq` is no later.
-    pub(crate) fn mark_activity_read(&self, keys: &[String], through: Option<u64>) -> Result<()> {
+    /// `seq` is no later, but for those about communities unless
+    /// `communities`: the page they weren't on doesn't read them.
+    pub(crate) fn mark_activity_read(
+        &self,
+        keys: &[String],
+        through: Option<u64>,
+        communities: bool,
+    ) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         for key in keys {
@@ -116,8 +165,13 @@ impl Db {
         }
         if let Some(through) = through {
             tx.execute(
-                "UPDATE activity SET read = 1 WHERE seq <= ?1",
-                params![through.min(i64::MAX as u64) as i64],
+                "UPDATE activity SET read = 1
+                 WHERE seq <= ?1 AND (?2 OR substr(key, 1, length(?3)) != ?3)",
+                params![
+                    through.min(i64::MAX as u64) as i64,
+                    communities,
+                    ABOUT_COMMUNITIES
+                ],
             )?;
         }
         tx.commit()?;
@@ -151,7 +205,7 @@ mod tests {
         let (_dir, db) = open();
         db.note_activity("liked:p", true, false, 1).unwrap();
         db.note_activity("reply:r", false, false, 2).unwrap();
-        db.mark_activity_read(&[], Some(u64::MAX)).unwrap();
+        db.mark_activity_read(&[], Some(u64::MAX), false).unwrap();
         assert!(db.unread_activity().unwrap().is_empty());
 
         // A one-off entry noted again stays as it was.
@@ -177,9 +231,27 @@ mod tests {
         let seen = db.activity_rows(None, 10).unwrap()[0].seq;
         db.note_activity("c", false, false, 3).unwrap();
         db.note_activity("d", false, true, 4).unwrap();
-        db.mark_activity_read(&[], Some(seen)).unwrap();
+        db.mark_activity_read(&[], Some(seen), false).unwrap();
         assert_eq!(keys(&db.unread_activity().unwrap()), ["c"]);
-        db.mark_activity_read(&["c".to_string()], None).unwrap();
+        db.mark_activity_read(&["c".to_string()], None, false)
+            .unwrap();
+        assert!(db.unread_activity().unwrap().is_empty());
+    }
+
+    /// An app that didn't ask for entries about communities marks what it
+    /// showed read, and leaves those unread for one that will show them.
+    #[test]
+    fn reading_through_leaves_communities_unread_unless_they_were_shown() {
+        let (_dir, db) = open();
+        let gardeners = CommunityId::from_bytes([1; 32]);
+        db.note_activity("liked:p", true, false, 1).unwrap();
+        db.note_activity(&earned_key(&gardeners), false, false, 2)
+            .unwrap();
+        db.mark_activity_read(&[], Some(u64::MAX), false).unwrap();
+        let unread = db.unread_activity().unwrap();
+        assert_eq!(keys(&unread), [earned_key(&gardeners)]);
+        assert!(unread[0].about_a_community());
+        db.mark_activity_read(&[], Some(u64::MAX), true).unwrap();
         assert!(db.unread_activity().unwrap().is_empty());
     }
 

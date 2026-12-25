@@ -43,8 +43,8 @@ use osp_proto::{
     Payload, SignedObject,
     community::CommunityId,
     rpc::{
-        CatchUp, CommunityBudgetInfo, CommunitySubscription, SubscriptionCondition,
-        SubscriptionState,
+        CatchUp, CommunityBudgetInfo, CommunityMembership, CommunitySubscription, MemberRole,
+        MembershipStatus, SubscriptionCondition, SubscriptionState,
     },
 };
 use tracing::{debug, info};
@@ -782,37 +782,81 @@ impl Core {
             check,
             contacts: self.db.contacts(&c)?,
             short_of_nodes,
+            // Read only for the owner's answers too.
+            membership: None,
         })
     }
 
     /// `sub` as the owner's answers give it: with whether unsubscribing
-    /// would sign a public withdrawal, which brings the standing it's read
-    /// from up to date first, so it isn't read on every round.
+    /// would sign a public withdrawal, and where the owner's membership
+    /// stands (ADR 0048 §5.7). That brings the standing it's read from up to
+    /// date first, so it isn't read on every round.
     pub(crate) fn for_owner(
         &self,
         mut sub: CommunitySubscription,
     ) -> Result<CommunitySubscription> {
-        sub.recognized_member =
-            self.db
-                .leaving_would_be_public(&sub.community, &self.signer.identity(), now_ms())?;
+        let c = sub.community;
+        let view = self.db.owner_view(&c, &self.signer.identity(), now_ms())?;
+        sub.recognized_member = view.leaving_public;
+        // Ended since it was read: nothing to say of a membership.
+        let Some(kept) = self.db.subscription(&c)? else {
+            return Ok(sub);
+        };
+        // Until its records are here, and the owner's own among them, what
+        // they'd say isn't known: "never a member" may only be a voucher
+        // not come yet.
+        let known = sub.state != SubscriptionState::Checking
+            && sub.catch_up.is_none()
+            && self.db.membership_settled(&c)?;
+        let status = match view.status {
+            _ if !known => MembershipStatus::Pending,
+            // Paused, its node signs no reactivation: there's no hour to
+            // give.
+            MembershipStatus::Withdrawn { since_ms, .. }
+                if sub.state != SubscriptionState::Active =>
+            {
+                MembershipStatus::Withdrawn {
+                    since_ms,
+                    again_ms: None,
+                }
+            }
+            status => status,
+        };
+        // Nothing in one for someone who's a Writer or above now, as in
+        // their Activity (`Db::writer_offer_told`).
+        let more_than_a_reader = status == MembershipStatus::Member
+            && view.role.is_some_and(|role| role != MemberRole::Reader);
+        sub.membership = Some(CommunityMembership {
+            status,
+            role: view.role.filter(|_| known),
+            vouching: kept.vouching,
+            offers: if known && !more_than_a_reader {
+                self.writer_offers(&c)?
+            } else {
+                Vec::new()
+            },
+        });
         Ok(sub)
     }
 
-    /// `community`'s name, from its founding record if this node holds it.
-    /// Only fixtures found communities so far: a release build names none.
+    /// `community`'s name, from its founding record if this node holds it, as
+    /// `plain` text: whoever founded it wrote it. Only fixtures found
+    /// communities so far: a release build names none.
     #[cfg(not(feature = "community-fixtures"))]
-    fn community_name(&self, _community: &CommunityId) -> Result<Option<String>> {
+    pub(crate) fn community_name(&self, _community: &CommunityId) -> Result<Option<String>> {
         Ok(None)
     }
 
     #[cfg(feature = "community-fixtures")]
-    fn community_name(&self, community: &CommunityId) -> Result<Option<String>> {
+    pub(crate) fn community_name(&self, community: &CommunityId) -> Result<Option<String>> {
         let Some(founding) = self.db.community_record(&community.founding())? else {
             return Ok(None);
         };
         Ok(match founding.stored_payload() {
             Ok(Payload::Community(record)) => match record.body {
-                osp_proto::CommunityBody::FixtureFounding(f) => Some(f.name),
+                osp_proto::CommunityBody::FixtureFounding(f) => {
+                    Some(crate::trust::plain(&f.name)).filter(|name| !name.is_empty())
+                }
                 _ => None,
             },
             _ => None,

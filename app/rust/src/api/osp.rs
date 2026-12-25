@@ -1573,7 +1573,7 @@ impl OspApp {
     /// The communities the node subscribes to, as it answers for its owner
     /// (Doc 44, R2).
     pub async fn community_subscriptions(&self) -> Result<Vec<CommunitySub>> {
-        let ClientResponse::Subscriptions { subscriptions } = self
+        let ClientResponse::Subscriptions { subscriptions, .. } = self
             .client
             .request(&ClientRequest::CommunitySubscriptions)
             .await?
@@ -1883,6 +1883,7 @@ impl OspApp {
             .request(&ClientRequest::Activity {
                 before: before.map(|b| b.max(0) as u64),
                 limit: Some(limit),
+                communities: false,
             })
             .await?
         else {
@@ -1902,6 +1903,7 @@ impl OspApp {
             .request(&ClientRequest::ActivityRead {
                 keys,
                 through: through.map(|t| t.max(0) as u64),
+                communities: false,
             })
             .await?;
         Ok(())
@@ -2355,6 +2357,13 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
             }];
             item.text = content;
         }
+        // About communities: not asked for until the app shows them.
+        ActivityWhat::WriterOffered { .. }
+        | ActivityWhat::WriterSuggested { .. }
+        | ActivityWhat::MembershipEarned { .. }
+        | ActivityWhat::SubscriptionStopped { .. }
+        | ActivityWhat::LeavingGivenUp { .. }
+        | ActivityWhat::Unknown => item.kind = "unknown".into(),
     }
     item
 }
@@ -3197,6 +3206,7 @@ mod tests {
             }),
             contacts: vec![],
             short_of_nodes: None,
+            membership: None,
         });
         assert!(sub.conditions == [CommunityConditionKind::NoNodeToAsk]);
         assert!(sub.contacts.is_empty() && sub.short_of_nodes.is_none());
@@ -3236,6 +3246,7 @@ mod tests {
                 check: None,
                 contacts: contacts.clone(),
                 short_of_nodes,
+                membership: None,
             })
         };
         let short = |nodes, tried| {

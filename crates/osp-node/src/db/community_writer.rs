@@ -82,6 +82,45 @@ pub(super) fn answers_by(
     )
 }
 
+/// The recognitions of `subject` they haven't answered and can still accept
+/// at `now`: open offers. Not one from before they last left: leaving ended
+/// it, so accepting it would make them nothing.
+fn open_offers(
+    tx: &Transaction,
+    community: &CommunityId,
+    subject: &PublicKey,
+    now: i64,
+) -> Result<Vec<RecognitionFacts>> {
+    let mut made = recognitions_of(tx, community, subject)?;
+    made.retain(|r| r.published_ms <= now && now <= open_until(r));
+    if made.is_empty() {
+        return Ok(made);
+    }
+    let answered: BTreeSet<ObjectId> = answers_by(tx, community, subject)?
+        .into_iter()
+        .map(|a| a.recognition)
+        .collect();
+    let left = community_standing::last_left(tx, community, subject, now)?;
+    made.retain(|r| !answered.contains(&r.id) && left.is_none_or(|left| r.published_ms > left));
+    Ok(made)
+}
+
+/// The last moment `r` can be accepted.
+fn open_until(r: &RecognitionFacts) -> i64 {
+    r.published_ms + writer::ACCEPT_WITHIN_MS
+}
+
+/// `r` as its subject is shown it. Their node adds the moderator's name.
+fn offer(r: &RecognitionFacts) -> WriterOffer {
+    WriterOffer {
+        recognition: r.id,
+        moderator: r.moderator,
+        moderator_name: None,
+        published_ms: r.published_ms,
+        open_until_ms: open_until(r),
+    }
+}
+
 /// Whether `s` lets its holder act as a member: a member now, whatever
 /// level.
 fn is_member(s: &osp_proto::standing::Standing) -> bool {
@@ -156,12 +195,10 @@ impl Db {
             "{} is already a Writer there",
             subject.fmt_short()
         );
-        let open = recognitions_of(&tx, community, subject)?
-            .into_iter()
-            .filter(|r| r.moderator == *owner && now - r.published_ms <= writer::ACCEPT_WITHIN_MS)
-            .count();
         ensure!(
-            open == 0,
+            open_offers(&tx, community, subject, now)?
+                .iter()
+                .all(|r| r.moderator != *owner),
             "you've already offered {} Writer there: they have 14 days to accept",
             subject.fmt_short()
         );
@@ -182,23 +219,75 @@ impl Db {
     ) -> Result<Vec<WriterOffer>> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        let answered: BTreeSet<ObjectId> = answers_by(&tx, community, owner)?
-            .into_iter()
-            .map(|a| a.recognition)
-            .collect();
-        let mut offers: Vec<WriterOffer> = recognitions_of(&tx, community, owner)?
-            .into_iter()
-            .filter(|r| !answered.contains(&r.id))
-            .map(|r| WriterOffer {
-                recognition: r.id,
-                moderator: r.moderator,
-                published_ms: r.published_ms,
-                open_until_ms: r.published_ms + writer::ACCEPT_WITHIN_MS,
-            })
-            .filter(|o| o.published_ms <= now && now <= o.open_until_ms)
+        let mut offers: Vec<WriterOffer> = open_offers(&tx, community, owner, now)?
+            .iter()
+            .map(offer)
             .collect();
         offers.sort_by_key(|o| (std::cmp::Reverse(o.published_ms), o.recognition));
         Ok(offers)
+    }
+
+    /// The offer `recognition` made `owner` in `community`, for their
+    /// Activity, and whether they accepted it (ADR 0048 §5.7). None once it
+    /// ran out, if there's nothing in it for them (they're a Writer by
+    /// another), or if it isn't held here any more.
+    pub(crate) fn writer_offer_told(
+        &self,
+        community: &CommunityId,
+        owner: &PublicKey,
+        recognition: &ObjectId,
+        now: i64,
+    ) -> Result<Option<(WriterOffer, bool)>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let made = recognitions_of(&tx, community, owner)?;
+        let Some(made) = made.iter().find(|r| r.id == *recognition) else {
+            return Ok(None);
+        };
+        let accepted = answers_by(&tx, community, owner)?
+            .iter()
+            .any(|a| a.recognition == made.id && a.kind == AnswerKind::Acceptance);
+        let open = accepted
+            || (community_standing::read(&tx, community, owner)?.level <= Level::Reader
+                && open_offers(&tx, community, owner, now)?
+                    .iter()
+                    .any(|r| r.id == made.id));
+        Ok(open.then(|| (offer(made), accepted)))
+    }
+
+    /// What a moderator's Activity says of `subject`, suggested as a Writer
+    /// in `community`: whether a moderator has recognized them, so nothing's
+    /// left to do (ADR 0048 §5.7). None if `owner` holds no office there, or
+    /// they aren't a member any more. It reads their standing as last
+    /// brought up to date, and not every nomination.
+    pub(crate) fn writer_suggested_told(
+        &self,
+        community: &CommunityId,
+        owner: &PublicKey,
+        subject: &PublicKey,
+        now: i64,
+    ) -> Result<Option<bool>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        if community_standing::read(&tx, community, owner)?
+            .office
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let them = community_standing::read(&tx, community, subject)?;
+        Ok(match them.status {
+            Status::Member { .. } => Some(
+                them.level != Level::Reader
+                    || !open_offers(&tx, community, subject, now)?.is_empty(),
+            ),
+            // Their own records are still being checked here.
+            Status::Pending => Some(false),
+            Status::Lapsed { .. }
+            | Status::Withdrawn { .. }
+            | Status::Restricted
+            | Status::Never => None,
+        })
     }
 
     /// Before the owner accepts `recognition`: an offer to them, held here,
@@ -214,7 +303,7 @@ impl Db {
         ensure!(
             offers.iter().any(|o| o.recognition == *recognition),
             "there's no open Writer offer to you with that ID: it may have been answered, \
-             run out after 14 days, or not reached this node"
+             run out after 14 days, ended when you left, or not reached this node"
         );
         Ok(())
     }
@@ -246,7 +335,8 @@ impl Db {
     /// with live nominations, each nominator a member when they nominated,
     /// ordered by how many distinct ones; then Readers whose nodes have
     /// served this one in the last 30 days. Only Readers who aren't Writers
-    /// already, and never the owner. For the owner to look at, on this
+    /// already, and never the owner. One a moderator has made an offer they
+    /// can still accept says until when. For the owner to look at, on this
     /// node: nothing here is sent.
     pub(crate) fn writer_suggestions(
         &self,
@@ -314,6 +404,11 @@ impl Db {
                 subject: *subject,
                 nominators: nominators.get(subject).map_or(0, |n| n.len() as u32),
                 served_here: served.contains(subject),
+                name: None,
+                offered_until_ms: open_offers(&tx, community, subject, now)?
+                    .iter()
+                    .map(open_until)
+                    .max(),
             });
         }
         tx.commit()?;
@@ -395,6 +490,8 @@ mod tests {
                 subject: k.public(),
                 nominators,
                 served_here,
+                name: None,
+                offered_until_ms: None,
             },
         );
         assert_eq!(list, want);

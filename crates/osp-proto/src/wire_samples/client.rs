@@ -7,14 +7,16 @@ use crate::{
     rpc::{
         ActivityEntry, ActivityPerson, ActivityWhat, AttachmentInfo, BackupInfo, BlockInfo,
         BlockTarget, CarrierStatus, CatchUp, CheckEnd, ClientRequest, ClientResponse,
-        CommunityBudgetInfo, CommunityCheck, CommunitySubscription, ContactAnswer, ContactStatus,
-        DeviceInfo, Direction, DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus,
-        FeedItem, FetchedFile, FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo,
-        IconChange, LikeInfo, NatKind, PeerCounts, PeerInfo, PeerRecord, PersonInfo, ProfileInfo,
-        ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy,
-        SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes, SideInfo, StatusInfo, StorageInfo,
-        SubscriptionCondition, SubscriptionState, TorStatus, TrustInfo, Upload, UploadId,
-        UploadStatus, VoucherInfo, WriterOffer, WriterSuggestion,
+        CommunityBudgetInfo, CommunityCheck, CommunityLeaving, CommunityMembership,
+        CommunitySubscription, ContactAnswer, ContactStatus, DeviceInfo, Direction,
+        DirectoryStatus, DismissedGroup, EmergingGroup, EndpointsStatus, FeedItem, FetchedFile,
+        FollowInfo, FollowerInfo, GroupAnswer, HideException, HideListInfo, IconChange,
+        LeavingState, LikeInfo, MemberRole, MembershipStatus, NatKind, PeerCounts, PeerInfo,
+        PeerRecord, PersonInfo, ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer,
+        ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo, SentStatus, SharedStatus, ShortOfNodes,
+        SideInfo, StatusInfo, StoppedBy, StorageInfo, SubscriptionCondition, SubscriptionState,
+        TorStatus, TrustInfo, Upload, UploadId, UploadStatus, VoucherInfo, WriterOffer,
+        WriterSuggestion,
     },
     share::{CardPoint, ShareCard},
     social::ReplyPolicy,
@@ -198,6 +200,7 @@ fn status_full() -> StatusInfo {
         trust_requests: 1,
         reply_requests: 2,
         activity_unread: 3,
+        community_activity_unread: 1,
         tor: Some(TorStatus {
             state: "ready".into(),
             ready: true,
@@ -287,6 +290,7 @@ fn status_bare() -> StatusInfo {
         trust_requests: 0,
         reply_requests: 0,
         activity_unread: 0,
+        community_activity_unread: 0,
         tor: None,
         endpoints: None,
         machine: false,
@@ -320,6 +324,33 @@ fn subscription(state: SubscriptionState, catch_up: Option<CatchUp>) -> Communit
         check: None,
         contacts: Vec::new(),
         short_of_nodes: None,
+        membership: None,
+    }
+}
+
+/// An active subscription whose owner's membership is `status`: with an open
+/// offer to be a Writer for a member who's a Reader.
+fn membership(status: MembershipStatus, role: Option<MemberRole>) -> CommunitySubscription {
+    let offered = (status, role) == (MembershipStatus::Member, Some(MemberRole::Reader));
+    CommunitySubscription {
+        membership: Some(CommunityMembership {
+            status,
+            role,
+            vouching: true,
+            offers: offered.then(offer).into_iter().collect(),
+        }),
+        ..subscription(SubscriptionState::Active, None)
+    }
+}
+
+/// Alice's offer to be a Writer.
+fn offer() -> WriterOffer {
+    WriterOffer {
+        recognition: id(48),
+        moderator: key(ALICE).public(),
+        moderator_name: Some("Alice".into()),
+        published_ms: SINCE_MS as i64,
+        open_until_ms: SINCE_MS as i64 + 86_400_000,
     }
 }
 
@@ -434,6 +465,13 @@ fn requests() -> Vec<Sample> {
             },
         ),
         sent(
+            "App CommunityVouching",
+            &Q::CommunityVouching {
+                community: c,
+                on: false,
+            },
+        ),
+        sent(
             "App CommunityNominate",
             &Q::CommunityNominate {
                 community: c,
@@ -446,10 +484,6 @@ fn requests() -> Vec<Sample> {
                 community: c,
                 subject: kim,
             },
-        ),
-        sent(
-            "App CommunityWriterOffers",
-            &Q::CommunityWriterOffers { community: c },
         ),
         sent(
             "App CommunityAcceptWriter",
@@ -704,6 +738,7 @@ fn requests() -> Vec<Sample> {
             &Q::Activity {
                 before: Some(40),
                 limit: Some(20),
+                communities: true,
             },
         ),
         sent(
@@ -711,6 +746,7 @@ fn requests() -> Vec<Sample> {
             &Q::Activity {
                 before: None,
                 limit: None,
+                communities: false,
             },
         ),
         sent(
@@ -718,6 +754,7 @@ fn requests() -> Vec<Sample> {
             &Q::ActivityRead {
                 keys: vec!["reply:1".into()],
                 through: Some(40),
+                communities: true,
             },
         ),
         sent("App SentReplies", &Q::SentReplies),
@@ -978,6 +1015,45 @@ fn answers() -> Vec<Sample> {
                     subscription(SubscriptionState::Paused, Some(CatchUp::Unavailable)),
                     subscription(SubscriptionState::Active, Some(CatchUp::OutOfDate)),
                 ],
+                leavings: Vec::new(),
+            },
+        ),
+        sent(
+            "App answer Subscriptions membership",
+            &A::Subscriptions {
+                subscriptions: vec![
+                    membership(MembershipStatus::Member, Some(MemberRole::Reader)),
+                    membership(
+                        MembershipStatus::Lapsed {
+                            at_ms: SINCE_MS as i64,
+                        },
+                        Some(MemberRole::Writer),
+                    ),
+                    membership(
+                        MembershipStatus::Withdrawn {
+                            since_ms: SINCE_MS as i64,
+                            again_ms: Some(SINCE_MS as i64 + 86_400_000),
+                        },
+                        Some(MemberRole::Reader),
+                    ),
+                    membership(MembershipStatus::Restricted, Some(MemberRole::Moderator)),
+                    membership(MembershipStatus::Pending, None),
+                    membership(MembershipStatus::Never, None),
+                    membership(MembershipStatus::Member, Some(MemberRole::Founder)),
+                ],
+                leavings: [
+                    (LeavingState::Delivering, 0),
+                    (LeavingState::GaveUp, 2),
+                    (LeavingState::Unsettled, 0),
+                ]
+                .into_iter()
+                .map(|(state, confirmed)| CommunityLeaving {
+                    community: c,
+                    name: (state != LeavingState::Unsettled).then(|| "Gardeners".into()),
+                    state,
+                    confirmed,
+                })
+                .collect(),
             },
         ),
         sent(
@@ -989,23 +1065,14 @@ fn answers() -> Vec<Sample> {
             }),
         ),
         sent(
-            "App answer WriterOffers",
-            &A::WriterOffers {
-                offers: vec![WriterOffer {
-                    recognition: id(48),
-                    moderator: alice,
-                    published_ms: SINCE_MS as i64,
-                    open_until_ms: SINCE_MS as i64 + 86_400_000,
-                }],
-            },
-        ),
-        sent(
             "App answer WriterSuggestions",
             &A::WriterSuggestions {
                 suggestions: vec![WriterSuggestion {
                     subject: kim,
                     nominators: 2,
                     served_here: true,
+                    name: Some("Kim".into()),
+                    offered_until_ms: Some(SINCE_MS as i64 + 86_400_000),
                 }],
             },
         ),
@@ -1354,6 +1421,58 @@ fn answers() -> Vec<Sample> {
                 .collect(),
                 unread: 4,
                 more: true,
+            },
+        ),
+        sent(
+            "App answer Activity communities",
+            &A::Activity {
+                entries: [
+                    ActivityWhat::WriterOffered {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        recognition: id(48),
+                        moderator: person(ALICE),
+                        open_until_ms: SINCE_MS as i64 + 86_400_000,
+                        accepted: false,
+                    },
+                    ActivityWhat::WriterSuggested {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        subject: person(KIM),
+                        recognized: true,
+                    },
+                    ActivityWhat::MembershipEarned {
+                        community: c,
+                        community_name: None,
+                    },
+                    ActivityWhat::SubscriptionStopped {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        why: StoppedBy::NoNode,
+                    },
+                    ActivityWhat::SubscriptionStopped {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        why: StoppedBy::NoRoom,
+                    },
+                    ActivityWhat::LeavingGivenUp {
+                        community: c,
+                        community_name: Some("Gardeners".into()),
+                        confirmed: 2,
+                    },
+                ]
+                .into_iter()
+                .zip(1..)
+                .map(|(what, seq)| ActivityEntry {
+                    key: format!("community:{seq}"),
+                    seq,
+                    at_ms: SINCE_MS as i64 + seq as i64,
+                    read: false,
+                    what,
+                })
+                .collect(),
+                unread: 6,
+                more: false,
             },
         ),
         sent(

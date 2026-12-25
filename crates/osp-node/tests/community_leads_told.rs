@@ -24,8 +24,13 @@
 //! - **Each is told within the 3 hours,** and those with a node only after
 //!   the 2 hours: a newcomer in an ordinary first hour is told nothing.
 //! - **Once told it stays told,** round after round, while nothing changes.
+//! - **Her Activity has the four that don't arrive at all,** each once (ADR
+//!   0048 §5.7), for an app that asks, and only once that has lasted 2
+//!   hours: some minutes without a connection aren't worth telling her. One
+//!   she still receives, from 1 node, is on its page alone.
 //! - **Her node starts again an hour in,** as after an update. The 2 hours
-//!   go on from when they began.
+//!   go on from when they began, but for Activity's, which begin again. It
+//!   starts again a day later too, and she isn't told anew of the same stop.
 //! - **Alice, who founded them,** is told nothing of a community nobody
 //!   else carries, and nothing false when Kim's node first turns up: her
 //!   node hasn't tried it yet.
@@ -38,7 +43,9 @@ use osp_node::{Node, simnet::SimNet};
 use osp_proto::{
     CommunityId, SecretKey,
     clock::now_ms,
-    rpc::{ClientRequest, ShortOfNodes, SubscriptionState},
+    rpc::{
+        ActivityWhat, ClientRequest, ClientResponse, ShortOfNodes, StoppedBy, SubscriptionState,
+    },
 };
 
 #[path = "support/stand_in.rs"]
@@ -65,6 +72,41 @@ fn told(node: &Node, community: &CommunityId) -> Option<(String, ShortOfNodes)> 
         .cloned();
     assert_eq!(words.is_some(), sub.short_of_nodes.is_some(), "{sub:?}");
     Some((words?, sub.short_of_nodes?))
+}
+
+/// The communities `node`'s owner is told in Activity stopped arriving
+/// because it has no node to pull them from, by name: an unread entry for
+/// each, and nothing else there.
+async fn stopped(node: &Node) -> Vec<String> {
+    let page = |communities| ClientRequest::Activity {
+        before: None,
+        limit: None,
+        communities,
+    };
+    let ClientResponse::Activity { entries, .. } = node.handle(page(false)).await else {
+        panic!("no Activity");
+    };
+    assert!(entries.is_empty(), "for an app from before: {entries:?}");
+    let ClientResponse::Activity {
+        entries, unread, ..
+    } = node.handle(page(true)).await
+    else {
+        panic!("no Activity");
+    };
+    assert_eq!(unread as usize, entries.len());
+    let mut names: Vec<String> = entries
+        .into_iter()
+        .map(|e| match e.what {
+            ActivityWhat::SubscriptionStopped {
+                community_name: Some(name),
+                why: StoppedBy::NoNode,
+                ..
+            } => name,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 /// One community, and what its owner is to be told of it.
@@ -216,14 +258,20 @@ async fn an_owner_with_no_way_in_is_told_within_3_hours() {
 
     // Three hours of rounds.
     let mut started_again = false;
+    let mut up_since = began;
     let mut alice_told_ms = None;
     while now_ms() - began < 3 * HOUR {
         if !started_again && now_ms() - began >= HOUR {
             kim.shutdown().await.unwrap();
+            up_since = now_ms();
             kim = start_again(root, &net, "Kim").await;
             started_again = true;
         }
         kim.pull_communities().await.unwrap();
+        let in_activity = stopped(&kim).await;
+        if now_ms() - up_since < 2 * HOUR {
+            assert!(in_activity.is_empty(), "too soon: {in_activity:?}");
+        }
         for case in &mut cases {
             let since = now_ms() - began;
             let said = told(&kim, &case.community);
@@ -298,5 +346,21 @@ async fn an_owner_with_no_way_in_is_told_within_3_hours() {
         at / MINUTE
     );
     assert!(at <= 2 * HOUR + 5 * ROUND, "{} minutes", at / MINUTE);
+
+    // Once her node has been up for 2 hours, her Activity has the four too.
+    while now_ms() - up_since < 2 * HOUR + 2 * ROUND {
+        kim.pull_communities().await.unwrap();
+        pass(ROUND);
+    }
+    let gone = ["Ferns", "Lichens", "Mosses", "Orchids"];
+    assert_eq!(stopped(&kim).await, gone);
+    assert!(stopped(&alice).await.is_empty());
+    // A day later her node starts again and waits its 2 hours anew. The
+    // entries of the same stop stay meanwhile: gone, they'd be told again.
+    pass(25 * HOUR);
+    kim.shutdown().await.unwrap();
+    kim = start_again(root, &net, "Kim").await;
+    kim.pull_communities().await.unwrap();
+    assert_eq!(stopped(&kim).await, gone);
     osp_proto::clock::reset();
 }

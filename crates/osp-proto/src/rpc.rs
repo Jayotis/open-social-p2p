@@ -46,6 +46,15 @@ pub enum ClientRequest {
         name: String,
         members: Vec<PublicKey>,
     },
+    /// `CommunityFixture` with founders, each one of its members: they may
+    /// recognize Writers (ADR 0048 §5.4), which nobody may in a community
+    /// made without them. For checking the app on lab nodes.
+    #[cfg(feature = "community-fixtures")]
+    CommunityFixtureFounded {
+        name: String,
+        members: Vec<PublicKey>,
+        founders: Vec<PublicKey>,
+    },
     /// Signs a test-only note in a community the node carries, as its
     /// owner, with the file at `attach` on the node's machine if given (an
     /// absolute path). Only in a build with `community-fixtures`, for
@@ -162,6 +171,14 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         endpoint: EndpointId,
     },
+    /// Whether the owner's node vouches for members of a subscribed
+    /// community whose nodes help it (ADR 0048 §5.2). On unless turned off.
+    /// Off, it signs no more vouchers there; those it signed stand until
+    /// they run out. `CommunityMembership` says which it is.
+    CommunityVouching {
+        community: crate::community::CommunityId,
+        on: bool,
+    },
     /// Suggests `subject` to the community's moderators (ADR 0048 §5.4): a
     /// nomination, which grants nothing. The owner must be a member; one
     /// live a subject, and 10 at once.
@@ -175,12 +192,8 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         subject: PublicKey,
     },
-    /// The Writer offers to the owner not yet answered and still open.
-    /// Answered with `WriterOffers`.
-    CommunityWriterOffers {
-        community: crate::community::CommunityId,
-    },
-    /// Accepts a Writer offer, within 14 days of it.
+    /// Accepts a Writer offer, within 14 days of it. The open ones come with
+    /// the owner's membership (`CommunityMembership::offers`).
     CommunityAcceptWriter {
         community: crate::community::CommunityId,
         recognition: ObjectId,
@@ -503,21 +516,31 @@ pub enum ClientRequest {
     /// people who say they know them, and their own replies published.
     /// `before` an entry's `seq` reads on past it; `limit` is at most
     /// `MAX_ACTIVITY_PAGE`. Answered from the node alone.
+    ///
+    /// With `communities`, entries about communities too (ADR 0048 §5.7).
+    /// Without, they're left out of the page and of its count: an app from
+    /// before them can't read a page with one, and an app whose owner has
+    /// the Front Page switched off shows none.
     Activity {
         #[serde(default)]
         before: Option<u64>,
         #[serde(default)]
         limit: Option<u32>,
+        #[serde(default)]
+        communities: bool,
     },
     /// Marks Activity entries read, on the node, so the owner's devices
     /// agree: the entries named by `keys`, and with `through` every entry
     /// whose `seq` is no later. An entry that changes after takes a new `seq`
-    /// and is unread again.
+    /// and is unread again. Without `communities`, `through` leaves entries
+    /// about communities as they are: the page didn't show them.
     ActivityRead {
         #[serde(default)]
         keys: Vec<String>,
         #[serde(default)]
         through: Option<u64>,
+        #[serde(default)]
+        communities: bool,
     },
     /// The owner's replies to others' posts, newest first, and where each
     /// stands.
@@ -859,11 +882,13 @@ pub enum ClientResponse {
     },
     Subscriptions {
         subscriptions: Vec<CommunitySubscription>,
+        /// Communities the owner left as a recognized member and isn't
+        /// subscribed to, whose other members may not all know yet (ADR
+        /// 0048, "Delivering the withdrawal").
+        #[serde(default)]
+        leavings: Vec<CommunityLeaving>,
     },
     CommunityBudget(CommunityBudgetInfo),
-    WriterOffers {
-        offers: Vec<WriterOffer>,
-    },
     WriterSuggestions {
         suggestions: Vec<WriterSuggestion>,
     },
@@ -1160,9 +1185,14 @@ pub struct StatusInfo {
     /// Replies waiting among the requests (ADR 0028).
     #[serde(default)]
     pub reply_requests: usize,
-    /// Activity entries the owner hasn't read (ADR 0038 §3).
+    /// Activity entries the owner hasn't read (ADR 0038 §3), but for those
+    /// about communities, which `community_activity_unread` counts.
     #[serde(default)]
     pub activity_unread: u64,
+    /// Entries about communities the owner hasn't read (ADR 0048 §5.7),
+    /// apart because an app shows them only if it asks for them.
+    #[serde(default)]
+    pub community_activity_unread: u64,
     /// The node's Tor, when it's on (ADR 0014).
     #[serde(default)]
     pub tor: Option<TorStatus>,
@@ -1664,12 +1694,77 @@ pub enum ActivityWhat {
         creator_name: Option<String>,
         content: String,
     },
+    /// A moderator recognized the owner as a Writer: an offer, open until
+    /// `open_until_ms` unless they accept it (ADR 0048 §5.4). These, on
+    /// communities, only for an app that asks for them.
+    WriterOffered {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        community_name: Option<String>,
+        recognition: ObjectId,
+        moderator: ActivityPerson,
+        open_until_ms: i64,
+        accepted: bool,
+    },
+    /// For a moderator: members suggested someone as a Writer (ADR 0048
+    /// §5.4).
+    WriterSuggested {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        community_name: Option<String>,
+        subject: ActivityPerson,
+        /// A moderator has recognized them since: nothing's left to do.
+        recognized: bool,
+    },
+    /// The owner became a recognized member. Said once, and only while they
+    /// are one; renewing is silent.
+    MembershipEarned {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        community_name: Option<String>,
+    },
+    /// A community the owner subscribes to stopped arriving, and they didn't
+    /// pause it. With no node to pull it from, once that has lasted 2 hours.
+    /// Gone once it arrives again.
+    SubscriptionStopped {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        community_name: Option<String>,
+        why: StoppedBy,
+    },
+    /// The owner's node stopped sending their leaving of a community: 30
+    /// days passed and fewer than 3 other nodes confirmed it.
+    LeavingGivenUp {
+        community: crate::community::CommunityId,
+        #[serde(default)]
+        community_name: Option<String>,
+        /// How many did (`CommunityLeaving::confirmed`).
+        confirmed: u32,
+    },
+    /// An entry from a later version, which a reader passes over. A node
+    /// never sends it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What stopped a community from arriving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoppedBy {
+    /// The node has no node to pull it from.
+    NoNode,
+    /// It needs more room than its share of the community budget.
+    NoRoom,
+    /// Something a later version tells of.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Someone named in an Activity entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityPerson {
     pub actor: PublicKey,
+    /// Not checked; empty where the node has no profile of theirs.
     pub name: String,
 }
 
@@ -2034,6 +2129,109 @@ pub struct CommunitySubscription {
     /// list with a condition it doesn't know, and passes over a field.
     #[serde(default)]
     pub short_of_nodes: Option<ShortOfNodes>,
+    /// The owner's membership here (ADR 0048 §5.7). Read for the owner's
+    /// requests only. None from a node of before it, whose owner is told
+    /// nothing of it rather than something untrue.
+    #[serde(default)]
+    pub membership: Option<CommunityMembership>,
+}
+
+/// The owner's membership of a community they subscribe to, for plain words
+/// (ADR 0048 §5.7): where they stand and why, and what they're offered.
+/// Never how far along they are, nor who vouched for them: there's no score,
+/// count or progress here for an app to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityMembership {
+    pub status: MembershipStatus,
+    /// What they may do as a member: now if they're one, and once their
+    /// membership is back if it lapsed or they left. None if they've never
+    /// been one, are restricted, or it isn't known yet.
+    #[serde(default)]
+    pub role: Option<MemberRole>,
+    /// Their node vouches for members whose nodes help it
+    /// (`CommunityVouching`).
+    pub vouching: bool,
+    /// The offers to be a Writer they can accept now. None if they're a Writer
+    /// or above already, or until their own membership is settled here, as
+    /// accepting one waits for that.
+    #[serde(default)]
+    pub offers: Vec<WriterOffer>,
+}
+
+/// Whether the owner is a recognized member now, and if not, why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum MembershipStatus {
+    /// A member. It renews by itself while their node goes on helping.
+    Member,
+    /// It ran out at `at_ms`. It comes back by itself once their node has
+    /// helped other members again.
+    Lapsed { at_ms: i64 },
+    /// They left, publicly, at `since_ms`, and have subscribed again.
+    /// `again_ms` is when their node takes it back, 24 hours after, set only
+    /// if they'll be a member then by what it holds now.
+    Withdrawn {
+        since_ms: i64,
+        #[serde(default)]
+        again_ms: Option<i64>,
+    },
+    /// Under the community's discipline (stage 10; a test community's
+    /// founding record until then).
+    Restricted,
+    /// Not known yet: the node is still reading or checking the records that
+    /// would say.
+    Pending,
+    /// Never a member, by the records the node holds.
+    Never,
+    /// Something a later version tells of.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What a member may do, each including those before it (ADR 0048 §5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberRole {
+    Reader,
+    Writer,
+    Moderator,
+    Founder,
+    /// Something a later version tells of: whoever has it is at least a
+    /// Reader.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A community the owner left, and whether its other members know (ADR 0048,
+/// "Delivering the withdrawal").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommunityLeaving {
+    pub community: crate::community::CommunityId,
+    /// Its name, while the node still holds its founding record.
+    #[serde(default)]
+    pub name: Option<String>,
+    pub state: LeavingState,
+    /// How many other nodes have confirmed that they hold it. The rest get
+    /// it from those: with one, it has reached the community.
+    pub confirmed: u32,
+}
+
+/// Where an owner's leaving stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeavingState {
+    /// Still going out to other members' nodes, until 3 have confirmed it.
+    Delivering,
+    /// 30 days passed without 3 nodes confirming it. It goes out again if
+    /// the owner subscribes again.
+    GaveUp,
+    /// A membership record signed on another of the owner's devices hasn't
+    /// reached this node, so whether leaving was public isn't known. It's
+    /// settled once they subscribe again and it's here.
+    Unsettled,
+    /// Something a later version tells of.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a node with no node to pull a community from, or one, saw (ADR
@@ -2184,6 +2382,9 @@ pub struct CommunityBudgetInfo {
 pub struct WriterOffer {
     pub recognition: ObjectId,
     pub moderator: PublicKey,
+    /// Their name, where the node has their profile. Not checked.
+    #[serde(default)]
+    pub moderator_name: Option<String>,
     /// When it was made, in Unix milliseconds.
     pub published_ms: i64,
     /// The last moment it can be accepted.
@@ -2200,6 +2401,13 @@ pub struct WriterSuggestion {
     pub nominators: u32,
     /// Their node has served this one in the last 30 days.
     pub served_here: bool,
+    /// Their name, where the node has their profile. Not checked.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Until when an offer a moderator made them is open, if one is: there's
+    /// nothing more to do for them till then.
+    #[serde(default)]
+    pub offered_until_ms: Option<i64>,
 }
 
 /// Why a subscription shows nothing yet (ADR 0047 §4.5).
@@ -2213,4 +2421,100 @@ pub enum CatchUp {
     /// An essential record found no room: it needs more room than its share
     /// to be up to date again.
     OutOfDate,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GARDENERS: &str = "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e";
+    const ALICE: &str = "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c";
+
+    /// What an app of before stage 5.7 asks still means what it did: a page
+    /// of Activity without entries about communities, which it couldn't
+    /// read, and none of them marked read behind its owner's back.
+    #[test]
+    fn an_app_from_before_membership_gets_activity_without_communities() {
+        let asked = r#"{"op":"activity","before":40,"limit":20}"#;
+        assert!(matches!(
+            serde_json::from_str(asked).unwrap(),
+            ClientRequest::Activity {
+                before: Some(40),
+                limit: Some(20),
+                communities: false
+            }
+        ));
+        let read = r#"{"op":"activity_read","keys":[],"through":40}"#;
+        assert!(matches!(
+            serde_json::from_str(read).unwrap(),
+            ClientRequest::ActivityRead {
+                through: Some(40),
+                communities: false,
+                ..
+            }
+        ));
+    }
+
+    /// A node of before stage 5.7 answers without membership, leavings or
+    /// names, and an app of now reads that as not told, never as "not a
+    /// member".
+    #[test]
+    fn a_node_from_before_membership_says_nothing_of_it() {
+        let answer = format!(
+            r#"{{"result":"subscriptions","subscriptions":[{{"community":"{GARDENERS}","state":"active","since_ms":5}}]}}"#
+        );
+        let ClientResponse::Subscriptions {
+            subscriptions,
+            leavings,
+        } = serde_json::from_str(&answer).unwrap()
+        else {
+            panic!("not a list of subscriptions");
+        };
+        assert_eq!(subscriptions[0].membership, None);
+        assert!(leavings.is_empty());
+
+        let offer = format!(
+            r#"{{"recognition":"{GARDENERS}","moderator":"{ALICE}","published_ms":5,"open_until_ms":9}}"#
+        );
+        let offer: WriterOffer = serde_json::from_str(&offer).unwrap();
+        assert_eq!(offer.moderator_name, None);
+        let suggestion = format!(r#"{{"subject":"{ALICE}","nominators":2,"served_here":true}}"#);
+        let suggestion: WriterSuggestion = serde_json::from_str(&suggestion).unwrap();
+        assert_eq!((suggestion.name, suggestion.offered_until_ms), (None, None));
+    }
+
+    /// Later stages add entries and statuses. An app of now passes over one
+    /// it doesn't know and still reads the rest of the answer.
+    #[test]
+    fn what_a_later_node_adds_is_passed_over() {
+        let page = format!(
+            r#"{{"result":"activity","unread":2,"more":false,"entries":[
+                {{"key":"community:later:1","seq":9,"at_ms":2,"read":false,
+                  "what":{{"kind":"thread_opened","community":"{GARDENERS}","posts":[1,2]}}}},
+                {{"key":"community:stopped:1","seq":8,"at_ms":1,"read":false,
+                  "what":{{"kind":"subscription_stopped","community":"{GARDENERS}",
+                           "why":"frozen_by_a_later_rule"}}}}]}}"#
+        );
+        let ClientResponse::Activity { entries, .. } = serde_json::from_str(&page).unwrap() else {
+            panic!("not a page of Activity");
+        };
+        assert_eq!(entries[0].what, ActivityWhat::Unknown);
+        assert!(matches!(
+            entries[1].what,
+            ActivityWhat::SubscriptionStopped {
+                why: StoppedBy::Unknown,
+                ..
+            }
+        ));
+
+        let membership =
+            r#"{"status":{"is":"suspended","until_ms":9},"role":"elder","vouching":true}"#;
+        let membership: CommunityMembership = serde_json::from_str(membership).unwrap();
+        assert_eq!(membership.status, MembershipStatus::Unknown);
+        assert_eq!(membership.role, Some(MemberRole::Unknown));
+        assert!(membership.offers.is_empty());
+        let leaving = format!(r#"{{"community":"{GARDENERS}","state":"forwarded","confirmed":1}}"#);
+        let leaving: CommunityLeaving = serde_json::from_str(&leaving).unwrap();
+        assert_eq!(leaving.state, LeavingState::Unknown);
+    }
 }

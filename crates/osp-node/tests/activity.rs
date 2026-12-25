@@ -79,6 +79,7 @@ async fn activity(node: &Node) -> (Vec<ActivityEntry>, u64) {
     let req = ClientRequest::Activity {
         before: None,
         limit: None,
+        communities: false,
     };
     match call(node, req).await {
         ClientResponse::Activity {
@@ -248,6 +249,7 @@ async fn kim_sees_followers_likes_replies_and_reshares_in_one_place() {
     let read = ClientRequest::ActivityRead {
         keys: vec![],
         through: Some(entries[0].seq),
+        communities: false,
     };
     call(&kim, read).await;
     let (entries, unread) = activity(&kim).await;
@@ -295,6 +297,7 @@ async fn activity_pages_read_on_and_a_deleted_post_takes_its_entries() {
     let page = |before| ClientRequest::Activity {
         before,
         limit: Some(2),
+        communities: false,
     };
     let ClientResponse::Activity { entries, more, .. } = call(&kim, page(None)).await else {
         panic!()

@@ -14,7 +14,13 @@ use osp_proto::{
 };
 use tracing::info;
 
-use crate::{db::now_ms, node::Core};
+use crate::{
+    db::{
+        activity::{offer_key, suggested_key},
+        now_ms,
+    },
+    node::Core,
+};
 
 impl Core {
     /// Writer actions need the community active here, so its records are
@@ -69,13 +75,22 @@ impl Core {
                 member_basis,
             }),
         )?;
+        self.db
+            .mark_activity_read(&[suggested_key(community, &subject)], None, true)?;
         info!(%community, subject = %subject.fmt_short(), "offered Writer");
         Ok(id)
     }
 
+    /// The offers made to the owner they can still accept, each with its
+    /// moderator's name where the node has it.
     pub(crate) fn writer_offers(&self, community: &CommunityId) -> Result<Vec<WriterOffer>> {
-        self.db
-            .writer_offers(community, &self.signer.identity(), now_ms())
+        let mut offers = self
+            .db
+            .writer_offers(community, &self.signer.identity(), now_ms())?;
+        for offer in &mut offers {
+            offer.moderator_name = self.community_person_name(&offer.moderator)?;
+        }
+        Ok(offers)
     }
 
     /// The owner accepts an offer to be a Writer.
@@ -91,6 +106,8 @@ impl Core {
             community,
             CommunityBody::WriterAcceptance(WriterAcceptance { recognition }),
         )?;
+        self.db
+            .mark_activity_read(&[offer_key(community, &recognition)], None, true)?;
         info!(%community, "accepted being a Writer");
         Ok(())
     }
@@ -121,7 +138,12 @@ impl Core {
         community: &CommunityId,
     ) -> Result<Vec<WriterSuggestion>> {
         self.writer_ready(community)?;
-        self.db
-            .writer_suggestions(community, &self.signer.identity(), now_ms())
+        let mut suggestions =
+            self.db
+                .writer_suggestions(community, &self.signer.identity(), now_ms())?;
+        for s in &mut suggestions {
+            s.name = self.community_person_name(&s.subject)?;
+        }
+        Ok(suggestions)
     }
 }

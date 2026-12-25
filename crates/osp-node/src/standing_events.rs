@@ -21,8 +21,9 @@
 //! is an incomplete stream, and no integrity mark may pass on one.
 //!
 //! Nothing here decides anything: a node behaves the same with the log on
-//! or off. Off, which is always so outside `osp-sim`, each place that
-//! would log costs one check of a flag.
+//! or off. Off, each place that would log costs one check of a flag. A build
+//! without the simulator (the `sim` feature), as every release is, can't turn
+//! it on, and the compiler leaves those places out.
 
 use std::{
     borrow::Cow,
@@ -577,7 +578,7 @@ impl EventLog {
     }
 
     pub(crate) fn on(&self) -> bool {
-        self.on.load(Ordering::Relaxed)
+        cfg!(feature = "sim") && self.on.load(Ordering::Relaxed)
     }
 
     /// Keeps `event`, if the log is on.

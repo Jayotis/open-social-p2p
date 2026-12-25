@@ -44,7 +44,7 @@ use osp_proto::{
         ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest, ClientResponse,
         DeviceInfo, Direction, FeedItem, FollowerInfo, GroupAnswer, IconChange, PeerRecord,
         ProfileInfo, ProfileItemKind, Reached, ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus,
-        SentReplyInfo, SentStatus, StatusInfo, TrustInfo,
+        SentReplyInfo, SentStatus, StatusInfo, StoppedBy, TrustInfo,
     },
     social::ReplyPolicy,
 };
@@ -520,6 +520,11 @@ enum CommunityCommand {
         /// Identities that may post in it, one per `--member`
         #[arg(long = "member", required = true)]
         members: Vec<PublicKey>,
+        /// Its founders, each one of its members, one per `--founder`: they
+        /// may recognize Writers, which nobody may in a community made
+        /// without any
+        #[arg(long = "founder")]
+        founders: Vec<PublicKey>,
     },
     /// Post a test note in a community your node carries, as yourself, with
     /// a file from this machine if --attach names one. Only in a test build
@@ -581,6 +586,14 @@ enum CommunityCommand {
     /// in megabytes, set it. A new budget applies at once, letting go of
     /// copies over it, and is kept in config.toml
     Budget { mb: Option<u64> },
+    /// Whether your node vouches for members of a community whose nodes help
+    /// yours: on unless you turn it off. Your vouches are public; what your
+    /// node received stays private. Off, those it has signed stand until
+    /// they run out
+    Vouch {
+        community: osp_proto::CommunityId,
+        vouch: OnOff,
+    },
     /// Suggest someone to the community's moderators as a Writer. It grants
     /// nothing; you can have one live a person, and 10 at once
     Nominate {
@@ -593,9 +606,7 @@ enum CommunityCommand {
         community: osp_proto::CommunityId,
         subject: PublicKey,
     },
-    /// Writer offers made to you that you can still accept
-    Offers { community: osp_proto::CommunityId },
-    /// Accept an offer to be a Writer, by the ID `osp community offers` shows
+    /// Accept an offer to be a Writer, by the ID `osp community list` shows
     Accept {
         community: osp_proto::CommunityId,
         recognition: osp_proto::ObjectId,
@@ -642,6 +653,13 @@ enum GroupAnswerArg {
 enum YesNo {
     Yes,
     No,
+}
+
+#[cfg(feature = "community-fixtures")]
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -1027,9 +1045,18 @@ async fn main() -> Result<()> {
         },
         Command::Carrier { change } => return carrier(&home, change, cli.json).await,
         #[cfg(feature = "community-fixtures")]
-        Command::Community(CommunityCommand::Fixture { name, members }) => {
-            ClientRequest::CommunityFixture { name, members }
-        }
+        Command::Community(CommunityCommand::Fixture {
+            name,
+            members,
+            founders,
+        }) => match founders.is_empty() {
+            true => ClientRequest::CommunityFixture { name, members },
+            false => ClientRequest::CommunityFixtureFounded {
+                name,
+                members,
+                founders,
+            },
+        },
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Note {
             community,
@@ -1091,16 +1118,19 @@ async fn main() -> Result<()> {
             None => ClientRequest::CommunityBudget,
         },
         #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Vouch { community, vouch }) => {
+            ClientRequest::CommunityVouching {
+                community,
+                on: matches!(vouch, OnOff::On),
+            }
+        }
+        #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Nominate { community, subject }) => {
             ClientRequest::CommunityNominate { community, subject }
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Recognize { community, subject }) => {
             ClientRequest::CommunityRecognizeWriter { community, subject }
-        }
-        #[cfg(feature = "community-fixtures")]
-        Command::Community(CommunityCommand::Offers { community }) => {
-            ClientRequest::CommunityWriterOffers { community }
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Accept {
@@ -1274,8 +1304,16 @@ async fn main() -> Result<()> {
         Command::Like { post } => ClientRequest::Like { post, liked: true },
         Command::Unlike { post } => ClientRequest::Like { post, liked: false },
         Command::Likes { post } => ClientRequest::Likes { post },
-        Command::Activity { before, limit } => ClientRequest::Activity { before, limit },
-        Command::ActivityRead { through, keys } => ClientRequest::ActivityRead { keys, through },
+        Command::Activity { before, limit } => ClientRequest::Activity {
+            before,
+            limit,
+            communities: true,
+        },
+        Command::ActivityRead { through, keys } => ClientRequest::ActivityRead {
+            keys,
+            through,
+            communities: true,
+        },
         Command::Replies { post, after } => ClientRequest::Thread { post, after },
         Command::SentReplies => ClientRequest::SentReplies,
         Command::ReplyRequests => ClientRequest::ReplyRequests,
@@ -2702,25 +2740,18 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 );
             }
         }
-        ClientResponse::Subscriptions { subscriptions } => {
+        ClientResponse::Subscriptions {
+            subscriptions,
+            leavings,
+        } => {
             if subscriptions.is_empty() {
                 println!("No subscriptions.");
             }
             for sub in &subscriptions {
                 println!("{}", subscription_line(sub));
             }
-        }
-        ClientResponse::WriterOffers { offers } => {
-            if offers.is_empty() {
-                println!("No Writer offers to answer.");
-            }
-            for o in &offers {
-                println!(
-                    "{}  from {}, open until {}",
-                    o.recognition,
-                    o.moderator.fmt_short(),
-                    osp_proto::rfc3339_from_ms(o.open_until_ms as u64)
-                );
+            for left in &leavings {
+                println!("{}", leaving_line(left));
             }
         }
         ClientResponse::WriterSuggestions { suggestions } => {
@@ -2735,7 +2766,18 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                 if s.served_here {
                     why.push("their node served yours".to_string());
                 }
-                println!("{}  {}", s.subject, why.join("; "));
+                if let Some(until) = s.offered_until_ms {
+                    why.push(format!(
+                        "offered, and can accept until {}",
+                        osp_proto::rfc3339_from_ms(until as u64)
+                    ));
+                }
+                let name = s
+                    .name
+                    .as_ref()
+                    .map(|n| format!("  {n}"))
+                    .unwrap_or_default();
+                println!("{}{name}  {}", s.subject, why.join("; "));
             }
         }
         ClientResponse::Sponsored { sponsorship } => {
@@ -3249,7 +3291,7 @@ async fn change_contact(
         return Ok(());
     }
     let subscriptions = match send(home, ClientRequest::CommunitySubscriptions).await? {
-        ClientResponse::Subscriptions { subscriptions } => subscriptions,
+        ClientResponse::Subscriptions { subscriptions, .. } => subscriptions,
         other => return done(other),
     };
     let kept = subscriptions
@@ -3296,6 +3338,9 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
     if let Some(limit) = sub.limit_mb {
         line.push_str(&format!(", limit {limit} MB"));
     }
+    if let Some(membership) = &sub.membership {
+        line.push_str(&membership_lines(membership));
+    }
     if sub.recognized_member {
         line.push_str("\n    you're a recognized member: unsubscribing signs a public withdrawal");
     }
@@ -3316,6 +3361,99 @@ fn subscription_line(sub: &osp_proto::rpc::CommunitySubscription) -> String {
         line.push_str(&check_lines(check));
     }
     line
+}
+
+/// The owner's membership of a community, and whether their node vouches
+/// there: where they stand and why, never how far along. Then a line for each
+/// offer to be a Writer they can accept, with the ID that takes it.
+fn membership_lines(m: &osp_proto::rpc::CommunityMembership) -> String {
+    use osp_proto::rpc::{MemberRole, MembershipStatus};
+    let when = |ms: i64| osp_proto::rfc3339_from_ms(ms as u64);
+    let role = match m.role {
+        Some(MemberRole::Founder) => "Founder",
+        Some(MemberRole::Moderator) => "Moderator",
+        Some(MemberRole::Writer) => "Writer",
+        Some(MemberRole::Reader | MemberRole::Unknown) | None => "Reader",
+    };
+    let status = match m.status {
+        MembershipStatus::Member => format!("{role}; it renews while your node keeps helping"),
+        MembershipStatus::Lapsed { at_ms } => format!(
+            "lapsed {}; {role} again once your node has helped other members again",
+            when(at_ms)
+        ),
+        MembershipStatus::Withdrawn {
+            since_ms,
+            again_ms: Some(again),
+        } => format!(
+            "you left {}; {role} again from {}",
+            when(since_ms),
+            when(again)
+        ),
+        MembershipStatus::Withdrawn {
+            since_ms,
+            again_ms: None,
+        } => format!("you left {}, and aren't a member now", when(since_ms)),
+        MembershipStatus::Restricted => "restricted by the community".to_string(),
+        MembershipStatus::Pending => "being checked".to_string(),
+        MembershipStatus::Never => "not a member".to_string(),
+        MembershipStatus::Unknown => "something this osp doesn't know; update it".to_string(),
+    };
+    let vouching = if m.vouching { "on" } else { "off" };
+    let mut lines = format!("\n    membership: {status}; vouching {vouching}");
+    for o in &m.offers {
+        let from = match &o.moderator_name {
+            Some(name) => format!("{name} ({})", o.moderator.fmt_short()),
+            None => o.moderator.fmt_short().to_string(),
+        };
+        lines.push_str(&format!(
+            "\n    offer to be a Writer from {from}, open until {}: {}",
+            when(o.open_until_ms),
+            o.recognition
+        ));
+    }
+    lines
+}
+
+/// A community the owner left whose other members may not all know yet (ADR
+/// 0048, "Delivering the withdrawal").
+fn leaving_line(left: &osp_proto::rpc::CommunityLeaving) -> String {
+    use osp_proto::rpc::LeavingState;
+    let said = match (left.state, left.confirmed) {
+        (LeavingState::Delivering, 0) => {
+            "no other node has confirmed your leaving yet; yours goes on sending it".to_string()
+        }
+        (LeavingState::Delivering, n) => format!(
+            "your leaving has reached the community; yours goes on sending it until 3 nodes \
+             have confirmed it, for 30 days at most ({n} so far)"
+        ),
+        (LeavingState::GaveUp, n) => given_up_words(n),
+        (LeavingState::Unsettled, _) => "your leaving isn't settled: a membership record signed \
+             on another of your devices hasn't reached this node; subscribe again to settle it"
+            .to_string(),
+        (LeavingState::Unknown, _) => {
+            "something this osp doesn't know of your leaving; update it".to_string()
+        }
+    };
+    match &left.name {
+        Some(name) => format!("{}  {name}  left: {said}", left.community),
+        None => format!("{}  left: {said}", left.community),
+    }
+}
+
+/// What came of a leaving the node no longer sends, `confirmed` nodes having
+/// confirmed it: with none it couldn't be delivered, and with 1 or 2 the
+/// community has it.
+fn given_up_words(confirmed: u32) -> String {
+    match confirmed {
+        0 => "your leaving couldn't be delivered: no other node confirmed it in 30 days; it'll \
+              go out if you subscribe again"
+            .to_string(),
+        n => format!(
+            "your leaving reached the community, though only {n} node{} confirmed it in 30 \
+             days; there's nothing you need to do",
+            plural(n as usize)
+        ),
+    }
 }
 
 /// A check of a community's founding record: how it stands, then what each
@@ -3669,6 +3807,10 @@ fn print_activity(entry: &ActivityEntry) {
             name.to_string()
         }
     };
+    let place = |community: &osp_proto::CommunityId, name: &Option<String>| {
+        name.clone()
+            .unwrap_or_else(|| format!("community {}", community.fmt_short()))
+    };
     let line = match &entry.what {
         ActivityWhat::Reply {
             post_text,
@@ -3727,6 +3869,76 @@ fn print_activity(entry: &ActivityEntry) {
             };
             format!("Your reply is in {whose} thread: {}", said(content))
         }
+        ActivityWhat::WriterOffered {
+            community,
+            community_name,
+            moderator,
+            accepted: true,
+            ..
+        } => format!(
+            "You accepted being a Writer in {}; {} recognized you",
+            place(community, community_name),
+            who(&moderator.name)
+        ),
+        ActivityWhat::WriterOffered {
+            community,
+            community_name,
+            recognition,
+            moderator,
+            open_until_ms,
+            accepted: false,
+        } => format!(
+            "{} recognized you as a Writer in {}. Until {}: osp community accept {community} \
+             {recognition}",
+            who(&moderator.name),
+            place(community, community_name),
+            osp_proto::rfc3339_from_ms(*open_until_ms as u64)
+        ),
+        ActivityWhat::WriterSuggested {
+            community,
+            community_name,
+            subject,
+            recognized,
+        } => {
+            let done = match recognized {
+                true => "; a moderator has recognized them",
+                false => "",
+            };
+            format!(
+                "{} was suggested as a Writer in {}{done}",
+                who(&subject.name),
+                place(community, community_name)
+            )
+        }
+        ActivityWhat::MembershipEarned {
+            community,
+            community_name,
+        } => format!(
+            "You became a member of {}",
+            place(community, community_name)
+        ),
+        ActivityWhat::SubscriptionStopped {
+            community,
+            community_name,
+            why,
+        } => {
+            let why = match why {
+                StoppedBy::NoNode => ": your node has no node to pull it from",
+                StoppedBy::NoRoom => ": it needs more room than its share",
+                StoppedBy::Unknown => "",
+            };
+            format!("{} stopped arriving{why}", place(community, community_name))
+        }
+        ActivityWhat::LeavingGivenUp {
+            community,
+            community_name,
+            confirmed,
+        } => format!(
+            "You left {}: {}",
+            place(community, community_name),
+            given_up_words(*confirmed)
+        ),
+        ActivityWhat::Unknown => "Something this osp can't show; update it".to_string(),
     };
     println!("{dot} {:>5}  {line}", entry.seq);
 }
@@ -4150,6 +4362,7 @@ mod tests {
             check: None,
             contacts: vec![node(3), node(1)],
             short_of_nodes: None,
+            membership: None,
         };
         let said = subscription_line(&sub);
         let lines: Vec<&str> = said.lines().map(str::trim).collect();
@@ -4187,6 +4400,131 @@ mod tests {
             assert_eq!(said.matches(&start).count(), 1, "{said}");
         }
         assert!(!said.contains("contacts:"), "{said}");
+    }
+
+    /// Where the owner stands in a community, and what they left: the words
+    /// say what they are, since when not, and what brings it back, and never
+    /// how far along they are.
+    #[test]
+    fn a_subscription_says_where_its_owner_stands() {
+        use osp_proto::rpc::{
+            CommunityLeaving, CommunityMembership, LeavingState, MemberRole,
+            MembershipStatus as Status, WriterOffer,
+        };
+        let said = |status, role| {
+            membership_lines(&CommunityMembership {
+                status,
+                role,
+                vouching: true,
+                offers: Vec::new(),
+            })
+        };
+        let writer = Some(MemberRole::Writer);
+        let (then, later) = (
+            osp_proto::rfc3339_from_ms(5_000),
+            osp_proto::rfc3339_from_ms(9_000),
+        );
+        let left = |again_ms| Status::Withdrawn {
+            since_ms: 5_000,
+            again_ms,
+        };
+        for (status, role, words) in [
+            (
+                Status::Member,
+                writer,
+                "Writer; it renews while your node keeps helping".to_string(),
+            ),
+            (
+                Status::Lapsed { at_ms: 5_000 },
+                writer,
+                format!(
+                    "lapsed {then}; Writer again once your node has helped other members again"
+                ),
+            ),
+            (
+                left(Some(9_000)),
+                Some(MemberRole::Reader),
+                format!("you left {then}; Reader again from {later}"),
+            ),
+            (
+                left(None),
+                Some(MemberRole::Reader),
+                format!("you left {then}, and aren't a member now"),
+            ),
+            (Status::Pending, None, "being checked".to_string()),
+            (Status::Never, None, "not a member".to_string()),
+        ] {
+            assert_eq!(
+                said(status, role),
+                format!("\n    membership: {words}; vouching on")
+            );
+        }
+
+        // An offer to be a Writer comes with the ID that accepts it, from
+        // Bob, or from a moderator whose name isn't known here.
+        let bob = osp_proto::SecretKey::from_bytes(&[2; 32]).public();
+        let recognition = osp_proto::ObjectId::from_bytes([48; 32]);
+        let offered = |moderator_name| WriterOffer {
+            recognition,
+            moderator: bob,
+            moderator_name,
+            published_ms: 5_000,
+            open_until_ms: 9_000,
+        };
+        let lines = membership_lines(&CommunityMembership {
+            status: Status::Member,
+            role: Some(MemberRole::Reader),
+            vouching: false,
+            offers: vec![offered(Some("Bob".into())), offered(None)],
+        });
+        let short = bob.fmt_short();
+        assert_eq!(
+            lines.lines().skip(1).map(str::trim).collect::<Vec<_>>(),
+            [
+                "membership: Reader; it renews while your node keeps helping; vouching off",
+                &format!(
+                    "offer to be a Writer from Bob ({short}), open until {later}: {recognition}"
+                ),
+                &format!("offer to be a Writer from {short}, open until {later}: {recognition}"),
+            ]
+        );
+
+        // A leaving nobody has confirmed is told apart from one that 1 or 2
+        // nodes have, while it's sent and once it isn't any more.
+        let community = osp_proto::CommunityId::from_bytes([30; 32]);
+        for (state, confirmed, words) in [
+            (
+                LeavingState::Delivering,
+                0,
+                "no other node has confirmed your leaving yet; yours goes on sending it",
+            ),
+            (
+                LeavingState::Delivering,
+                2,
+                "your leaving has reached the community; yours goes on sending it until 3 nodes \
+                 have confirmed it, for 30 days at most (2 so far)",
+            ),
+            (
+                LeavingState::GaveUp,
+                0,
+                "your leaving couldn't be delivered: no other node confirmed it in 30 days; \
+                 it'll go out if you subscribe again",
+            ),
+            (
+                LeavingState::GaveUp,
+                1,
+                "your leaving reached the community, though only 1 node confirmed it in 30 \
+                 days; there's nothing you need to do",
+            ),
+        ] {
+            let line = leaving_line(&CommunityLeaving {
+                community,
+                name: Some("Gardeners".into()),
+                state,
+                confirmed,
+            });
+            assert_eq!(line, format!("{community}  Gardeners  left: {words}"));
+        }
     }
 
     #[test]

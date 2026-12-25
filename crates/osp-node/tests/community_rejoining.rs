@@ -16,8 +16,11 @@ use osp_node::{
 use osp_proto::{
     CommunityBody, CommunityId, CommunityRecord, Payload, PublicKey, SecretKey, SignedObject,
     community::FixtureFounding,
-    rpc::{ClientRequest, ClientResponse},
-    standing::{Level, Status},
+    rpc::{
+        ClientRequest, ClientResponse, CommunityMembership, LeavingState, MemberRole,
+        MembershipStatus,
+    },
+    standing::{Level, REJOIN_AFTER_MS, Status},
 };
 
 fn home(root: &Path, name: &str) -> PathBuf {
@@ -96,10 +99,42 @@ async fn unsubscribe(node: &Node, community: CommunityId) {
     assert!(matches!(resp, ClientResponse::Ok), "{resp:?}");
 }
 
+/// Where `node`'s owner is told they stand in `community` (ADR 0048 §5.7),
+/// if subscribed, and the leavings they're told of, with how many nodes
+/// confirmed each.
+async fn told(
+    node: &Node,
+    community: &CommunityId,
+) -> (Option<CommunityMembership>, Vec<(LeavingState, u32)>) {
+    match node.handle(ClientRequest::CommunitySubscriptions).await {
+        ClientResponse::Subscriptions {
+            subscriptions,
+            leavings,
+        } => (
+            subscriptions
+                .iter()
+                .find(|s| s.community == *community)
+                .and_then(|s| s.membership.clone()),
+            leavings.iter().map(|l| (l.state, l.confirmed)).collect(),
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn stands(status: MembershipStatus, role: Option<MemberRole>) -> Option<CommunityMembership> {
+    Some(CommunityMembership {
+        status,
+        role,
+        vouching: true,
+        offers: Vec::new(),
+    })
+}
+
 /// Kim leaves, and her withdrawal reaches Alice's node. She subscribes
 /// again: nothing is signed until her node has caught up and read the
 /// membership list, nor before 24 hours after her withdrawal. Then her
-/// node signs the reactivation, and the outbox empties.
+/// node signs the reactivation, and the outbox empties. All along she's told
+/// where she stands, with the hour she'll be a member again.
 #[tokio::test(flavor = "multi_thread")]
 async fn rejoining_signs_the_reactivation_after_catch_up_and_24_hours() {
     let dir = tempfile::tempdir().unwrap();
@@ -113,19 +148,43 @@ async fn rejoining_signs_the_reactivation_after_catch_up_and_24_hours() {
         .await
         .unwrap();
     kim.pull_communities().await.unwrap();
+    let reader = Some(MemberRole::Reader);
+    let member = (stands(MembershipStatus::Member, reader), Vec::new());
+    assert_eq!(told(&kim, &gardeners).await, member);
     unsubscribe(&kim, gardeners).await;
     kim.deliver_withdrawals_now().await.unwrap();
     assert_eq!(withdrawals(&alice, &gardeners), [kim.identity()]);
     assert_eq!(kim.membership_leaving().unwrap()[0].held, 1);
+    assert_eq!(
+        told(&kim, &gardeners).await,
+        (None, vec![(LeavingState::Delivering, 1)])
+    );
 
     // Back: caught up and its membership read, but not 24 hours yet.
     kim.subscribe_community(&gardeners, Some(alices))
         .await
         .unwrap();
+    let pending = (stands(MembershipStatus::Pending, None), Vec::new());
+    assert_eq!(told(&kim, &gardeners).await, pending);
     kim.rejoin_community_now(&gardeners).unwrap();
     assert!(reactivations(&kim, &gardeners).is_empty(), "not caught up");
     kim.pull_communities().await.unwrap();
     assert_eq!(withdrawals(&kim, &gardeners), [kim.identity()]);
+    let (now, leaving) = told(&kim, &gardeners).await;
+    let Some(CommunityMembership {
+        status:
+            MembershipStatus::Withdrawn {
+                since_ms,
+                again_ms: Some(again),
+            },
+        role,
+        ..
+    }) = now
+    else {
+        panic!("{now:?}");
+    };
+    assert_eq!((again - since_ms, role), (REJOIN_AFTER_MS, reader));
+    assert!(leaving.is_empty(), "her page says where she stands");
     kim.rejoin_community_now(&gardeners).unwrap();
     assert!(
         reactivations(&kim, &gardeners).is_empty(),
@@ -137,6 +196,7 @@ async fn rejoining_signs_the_reactivation_after_catch_up_and_24_hours() {
     kim.rejoin_community_now(&gardeners).unwrap();
     assert_eq!(reactivations(&kim, &gardeners), [kim.identity()]);
     assert!(kim.membership_leaving().unwrap().is_empty(), "emptied");
+    assert_eq!(told(&kim, &gardeners).await, member);
     // Once is enough.
     kim.rejoin_community_now(&gardeners).unwrap();
     assert_eq!(reactivations(&kim, &gardeners).len(), 1);
