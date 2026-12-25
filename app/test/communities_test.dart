@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:osp_app/communities.dart';
+import 'package:osp_app/community_membership.dart';
 import 'package:osp_app/screens/community_budget_screen.dart';
 import 'package:osp_app/screens/subscribe_sheet.dart';
 import 'package:osp_app/screens/subscriptions_screen.dart';
@@ -789,11 +790,20 @@ void main() {
       // What her node asked for last stays noted while it's paused, but
       // nothing is asked for until it's resumed.
       for (final why in [CatchUp.synchronizing, CatchUp.unavailable]) {
-        node.subs = [_sub(state: SubscriptionState.paused, catchUp: why)];
+        node.subs = [
+          _sub(
+            state: SubscriptionState.paused,
+            catchUp: why,
+            membership: const CommunityMembership(
+              standing: MembershipStanding.pending,
+            ),
+          ),
+        ];
         await communities.refresh();
         await show(tester, SubscriptionsScreen(communities: communities));
         expect(find.textContaining('Paused'), findsOne);
         expect(find.textContaining(catchUpWords(why)!), findsNothing);
+        expect(find.textContaining('Checking'), findsNothing);
 
         await tester.tap(find.text('Gardeners'));
         await tester.pumpAndSettle();

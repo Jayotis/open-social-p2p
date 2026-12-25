@@ -122,7 +122,12 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
     final membership = s.isNew ? null : s.membership;
     return [
       stateLine(c, s),
-      if (membership != null) ?membershipLine(membership, now: c.now),
+      if (membership != null)
+        ?membershipLine(
+          membership,
+          paused: s.state == SubscriptionState.paused,
+          now: c.now,
+        ),
       if (membership?.offers.isNotEmpty ?? false) offerWaitsWords,
       if (!s.isNew) heldWords(s),
       for (final condition in s.conditions) conditionWords(condition, s),
