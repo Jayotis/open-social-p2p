@@ -364,6 +364,14 @@ impl Db {
                 )?;
             }
         }
+        // What it's kept with: here while it is too, and never essential
+        // for it (ADR 0049, 6.0a). No kind names any before stage 6.1.
+        for needs in record.kept_with() {
+            tx.execute(
+                "INSERT OR IGNORE INTO community_kept_with (record, needs) VALUES (?1, ?2)",
+                params![id.to_string(), needs.to_string()],
+            )?;
+        }
         if let Some(v) = &voucher {
             community_walk::stored(&tx, &community, v)?;
         }
@@ -2377,6 +2385,79 @@ mod tests {
         assert!(db.community_founded(&gardeners).unwrap());
         let bytes = db.community_record_bytes(&gardeners).unwrap();
         assert_eq!(bytes.all, bytes.essential);
+        assert_eq!(db.community_live(&gardeners).unwrap(), [founded.id()]);
+    }
+
+    /// ADR 0049, 6.0a: records kept with one another make nothing
+    /// essential, and go from the tip. Notes 1 to 4 stand in for a thread,
+    /// each kept with the one before as a reply will be with its parent,
+    /// and note 5 stands alone, the newest. The community's essential bytes
+    /// are what they were before the links. One record at a time: note 4
+    /// goes first, the tip, then 3, 2 and 1 as each becomes one, and note 5
+    /// last, though note 1 is the oldest of them all. The same four notes
+    /// linked by `community_deps`, as the test above has one, would have
+    /// made three of them essential.
+    #[test]
+    fn records_kept_with_one_another_are_never_essential_and_go_from_the_tip() {
+        let (_dir, db) = open();
+        let alice = key(1);
+        let (founded, gardeners) = founding(&alice, "Gardeners", &[&alice]);
+        receive(&db, &founded, T0).unwrap();
+        db.activate_subscription(&gardeners, T0).unwrap();
+        let notes: Vec<SignedObject> = (1..=5)
+            .map(|i| note_at(&alice, gardeners, &format!("Note {i}"), i))
+            .collect();
+        for n in &notes {
+            receive(&db, n, T0).unwrap();
+        }
+        let before = db.community_record_bytes(&gardeners).unwrap();
+        // Each of notes 2 to 4 is kept with the one before it.
+        let link = || {
+            for pair in notes[..4].windows(2) {
+                db.conn()
+                    .execute(
+                        "INSERT INTO community_kept_with (record, needs) VALUES (?1, ?2)",
+                        params![pair[1].id().to_string(), pair[0].id().to_string()],
+                    )
+                    .unwrap();
+            }
+        };
+        link();
+        assert_eq!(db.community_record_bytes(&gardeners).unwrap(), before);
+
+        let mut order = Vec::new();
+        for _ in 0..5 {
+            assert!(db.remove_ordinary_records(&gardeners, 1, None).unwrap() > 0);
+            let left: Vec<usize> = (0..5)
+                .filter(|&i| db.community_stored(&notes[i].id()).unwrap())
+                .collect();
+            order.push(left);
+        }
+        assert_eq!(
+            order,
+            [vec![0, 1, 2, 4], vec![0, 1, 4], vec![0, 4], vec![4], vec![]]
+        );
+        assert_eq!(db.remove_ordinary_records(&gardeners, 1, None).unwrap(), 0);
+        let links: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM community_kept_with", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 0, "a link outlived the record that had it");
+        let bytes = db.community_record_bytes(&gardeners).unwrap();
+        assert_eq!(bytes.all, bytes.essential);
+        assert_eq!(db.community_live(&gardeners).unwrap(), [founded.id()]);
+
+        // Asked for all the room at once, the whole chain goes in one call.
+        for n in &notes {
+            receive(&db, n, T0).unwrap();
+        }
+        link();
+        let ordinary = before.all - before.essential;
+        assert_eq!(
+            db.remove_ordinary_records(&gardeners, ordinary, None)
+                .unwrap(),
+            ordinary
+        );
         assert_eq!(db.community_live(&gardeners).unwrap(), [founded.id()]);
     }
 

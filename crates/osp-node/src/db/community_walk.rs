@@ -28,6 +28,14 @@
 //! before the community would be paused (`trim_voucher_chain`), and the
 //! node is a partial history carrier from then: it doesn't take in vouchers
 //! dated at or before the newest it dropped.
+//!
+//! **Handed over** (ADR 0049, 6.0a). A voucher that would go either way
+//! stays while a held record is kept with it (`community_kept_with`), as
+//! a reply will be with the vouchers it names: a record signed while the
+//! voucher was valid stays checkable. Standing has let it go all the same.
+//! Its row is marked `handed_over`, it isn't essential from then, its
+//! verdict stays, and it goes once nothing is kept with it. No kind writes
+//! such a link before stage 6.1.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -55,6 +63,17 @@ const KEPT_MS: i64 = 2 * standing::VOUCHER_VALID_MS;
 /// so vouchers that will be refused are too; this keeps their rows to
 /// about 2 MB.
 const MAX_SETTLED: i64 = 10_000;
+
+/// What trimming a community's expired vouchers for room took from its
+/// essential records (`Db::trim_voucher_chain`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrimmedVouchers {
+    /// Bytes of the vouchers removed.
+    pub removed: u64,
+    /// Bytes of those handed over to the records kept with them: still
+    /// held, no longer essential.
+    pub handed_over: u64,
+}
 
 /// Where one batch of walking got to.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -198,15 +217,40 @@ pub(super) const IDLE_ROUNDS_STEP: &str = "
 const SWEEP_STEP_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// A voucher to sweep, `w` its walk row, `?2` the newest date to go: its
-/// record is here, and no held record names it.
-const SWEEPABLE: &str = "w.published_ms <= ?2
-    AND EXISTS (SELECT 1 FROM community_records r WHERE r.id = w.id)
-    AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = w.id)";
+/// record is here, and either standing still keeps it and no held record
+/// depends on it, or standing handed it over and no held record is kept
+/// with it any more.
+const SWEEPABLE: &str = "EXISTS (SELECT 1 FROM community_records r WHERE r.id = w.id)
+    AND CASE WHEN w.handed_over
+        THEN NOT EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = w.id)
+        ELSE w.published_ms <= ?2
+             AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = w.id) END";
+
+/// Whether a held record is kept with `id` (ADR 0049, 6.0a).
+fn kept_with(tx: &Transaction, id: &str) -> Result<bool> {
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM community_kept_with WHERE needs = ?1 LIMIT 1")?
+        .query_row(params![id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Standing lets the voucher `id` go while a held record is kept with it:
+/// it stays, not essential, until that record goes.
+fn hand_over(tx: &Transaction, id: &str) -> Result<()> {
+    tx.prepare_cached("UPDATE community_walk SET handed_over = 1 WHERE id = ?1")?
+        .execute(params![id])?;
+    Ok(())
+}
 
 /// Removes `community`'s vouchers 60 days past their `published` that no
 /// held record names, and then those only they named, and so on. Returns
 /// how many went. No new epoch: a peer that pulls one again finds it
 /// unneeded, as here.
+///
+/// One that a held record is kept with is handed over instead of removed
+/// (ADR 0049, 6.0a), and goes in a later sweep, once that record has gone
+/// (a trigger of `KEPT_WITH_STEP` notes it).
 ///
 /// Which vouchers go is as it was when every round read all of the
 /// community's old vouchers to find them (`swept_whole`, which debug builds
@@ -228,7 +272,7 @@ fn sweep_expired(tx: &Transaction, community: &CommunityId, now: i64) -> Result<
         .prepare_cached(&format!(
             "SELECT w.id FROM community_walk w INDEXED BY community_walk_by_verdict
              WHERE w.community = ?1 AND w.verdict IN ('todo', 'waiting', 'valid')
-               AND w.published_ms > ?3 AND {SWEEPABLE}"
+               AND w.published_ms > ?3 AND w.published_ms <= ?2 AND {SWEEPABLE}"
         ))?
         .query_map(params![c, cut, through.unwrap_or(i64::MIN)], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -257,8 +301,12 @@ fn sweep_expired(tx: &Transaction, community: &CommunityId, now: i64) -> Result<
             break;
         }
         for id in old.drain(..) {
-            remove_record(tx, &c, &id)?;
-            gone += 1;
+            if kept_with(tx, &id)? {
+                hand_over(tx, &id)?;
+            } else {
+                remove_record(tx, &c, &id)?;
+                gone += 1;
+            }
         }
     }
     if through.is_none_or(|t| cut - t >= SWEEP_STEP_MS) {
@@ -286,8 +334,12 @@ fn swept_whole(tx: &Transaction, community: &str, cut: i64) -> Result<Vec<String
     Ok(tx
         .prepare_cached(
             "/* check */ SELECT w.id FROM community_walk w JOIN community_records r ON r.id = w.id
-             WHERE w.community = ?1 AND w.published_ms <= ?2
-               AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = w.id)",
+             WHERE w.community = ?1
+               AND CASE WHEN w.handed_over
+                   THEN NOT EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = w.id)
+                   ELSE w.published_ms <= ?2
+                        AND NOT EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = w.id)
+                   END",
         )?
         .query_map(params![community, cut], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?)
@@ -612,37 +664,52 @@ impl Db {
     /// the standing it derived; it can't prove it to a newcomer. Removes
     /// nothing, and returns None, if they wouldn't free enough. One
     /// transaction, and no new epoch (ADR 0049, 6.0f).
+    ///
+    /// One that a held record is kept with is passed over: it's handed
+    /// over instead (ADR 0049, 6.0a), which takes it from the essential
+    /// records as removing it would, and leaves its bytes with the
+    /// ordinary ones, to go after the record that names it. The node is a
+    /// partial history carrier from its date all the same.
     pub(crate) fn trim_voucher_chain(
         &self,
         community: &CommunityId,
         need: u64,
         now: i64,
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<TrimmedVouchers>> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
         let c = community.to_string();
-        let expired: Vec<(String, i64, i64)> = tx
+        // Those standing still keeps: one handed over before isn't its to
+        // trim, and isn't essential.
+        let expired: Vec<(String, i64, i64, bool)> = tx
             .prepare(
-                "SELECT w.id, r.bytes, w.published_ms
+                "SELECT w.id, r.bytes, w.published_ms,
+                        EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = w.id)
                  FROM community_walk w JOIN community_records r ON r.id = w.id
-                 WHERE w.community = ?1 AND w.published_ms <= ?2
+                 WHERE w.community = ?1 AND w.published_ms <= ?2 AND NOT w.handed_over
                  ORDER BY w.published_ms, w.id",
             )?
             .query_map(params![c, now - standing::VOUCHER_VALID_MS], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        let all: u64 = expired.iter().map(|(_, b, _)| (*b).max(0) as u64).sum();
+        let all: u64 = expired.iter().map(|(_, b, _, _)| (*b).max(0) as u64).sum();
         if all < need || need == 0 {
             return Ok(None);
         }
-        let (mut freed, mut newest) = (0u64, i64::MIN);
-        for (id, bytes, published) in expired {
-            if freed >= need {
+        let (mut trimmed, mut newest) = (TrimmedVouchers::default(), i64::MIN);
+        for (id, bytes, published, named) in expired {
+            if trimmed.removed + trimmed.handed_over >= need {
                 break;
             }
-            remove_record(&tx, &c, &id)?;
-            freed += bytes.max(0) as u64;
+            let bytes = bytes.max(0) as u64;
+            if named {
+                hand_over(&tx, &id)?;
+                trimmed.handed_over += bytes;
+            } else {
+                remove_record(&tx, &c, &id)?;
+                trimmed.removed += bytes;
+            }
             newest = published;
         }
         tx.execute(
@@ -652,7 +719,7 @@ impl Db {
             params![c, newest],
         )?;
         tx.commit()?;
-        Ok(Some(freed))
+        Ok(Some(trimmed))
     }
 
     /// A voucher's verdict as this node keeps it: `None` if it hasn't taken
@@ -2589,7 +2656,11 @@ pub(super) mod tests {
         assert!([&a, &b, &x, &k].iter().all(|v| held(&db, v)));
         // Enough for one: Alice's for Kim, the oldest, though Kim's names it.
         let gone = db.trim_voucher_chain(&c, 1, now).unwrap();
-        assert_eq!(gone, Some(size(&a)));
+        let removed = TrimmedVouchers {
+            removed: size(&a),
+            handed_over: 0,
+        };
+        assert_eq!(gone, Some(removed));
         assert!(!held(&db, &a));
         assert!([&b, &x, &k].iter().all(|v| held(&db, v)));
         let sub = db.subscription(&c).unwrap().unwrap();
@@ -2602,5 +2673,161 @@ pub(super) mod tests {
         db.pause_for_room(&c, true, 1, T0).unwrap();
         let sub = db.subscription(&c).unwrap().unwrap();
         assert_eq!(sub.history_from_ms, None);
+    }
+
+    /// A note by Alice, standing in for a record of stage 6, which no build
+    /// has yet.
+    fn note(alice: &SecretKey, c: CommunityId, text: &str, day: i64) -> SignedObject {
+        let body = CommunityBody::FixtureNote(osp_proto::community::FixtureNote {
+            content: text.into(),
+            media: Vec::new(),
+        });
+        sign_at(alice, Some(c), body, T0 + day * DAY_MS)
+    }
+
+    /// `record` is kept with `needs`, as a reply will be with a voucher it
+    /// names: the row its kind would write when it's stored.
+    fn keep_with(db: &Db, record: &SignedObject, needs: &SignedObject) {
+        db.conn()
+            .execute(
+                "INSERT INTO community_kept_with (record, needs) VALUES (?1, ?2)",
+                params![record.id().to_string(), needs.id().to_string()],
+            )
+            .unwrap();
+    }
+
+    fn handed_over(db: &Db, v: &SignedObject) -> bool {
+        db.conn()
+            .query_row(
+                "SELECT handed_over FROM community_walk WHERE id = ?1",
+                params![v.id().to_string()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn size(record: &SignedObject) -> u64 {
+        serde_json::to_string(record).unwrap().len() as u64
+    }
+
+    /// ADR 0049, 6.0a: the trimming of expired vouchers passes over one a
+    /// held record is kept with. A reply names the voucher Alice gave Kim
+    /// (a note stands in for the reply). At day 50 both of Kim's vouchers
+    /// have expired and room is wanted from the essential records. Alice's,
+    /// the oldest, is handed over: it stays for the reply, valid as the
+    /// walk found it, and isn't essential, which gives the essential
+    /// records the room its removal would have. The node is a partial
+    /// history carrier from its date all the same. It isn't trimmed a
+    /// second time: Bob's goes next. When room is wanted from the ordinary
+    /// records the reply goes first, though the voucher is older, and then
+    /// the voucher.
+    #[test]
+    fn the_trimming_passes_over_a_voucher_a_held_record_is_kept_with() {
+        let (_dir, db) = open();
+        let (alice, bob, kim) = (key(1), key(2), key(3));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let a = voucher(&alice, c, &kim, &[], 3);
+        let b = voucher(&bob, c, &kim, &[], 4);
+        let reply = note(&alice, c, "A reply", 20);
+        for r in [&a, &b, &reply] {
+            receive(&db, r).unwrap();
+        }
+        keep_with(&db, &reply, &a);
+        walk_all(&db, &c);
+        let before = db.community_record_bytes(&c).unwrap();
+        // Founding and both vouchers are essential, and the reply isn't:
+        // being kept with a voucher makes neither of them essential.
+        assert_eq!(before.all - before.essential, size(&reply));
+
+        let now = T0 + 50 * DAY_MS;
+        let trimmed = db.trim_voucher_chain(&c, 1, now).unwrap();
+        let handed = TrimmedVouchers {
+            removed: 0,
+            handed_over: size(&a),
+        };
+        assert_eq!(trimmed, Some(handed));
+        assert!(held(&db, &a) && held(&db, &b));
+        assert!(handed_over(&db, &a) && !handed_over(&db, &b));
+        assert_eq!(verdict(&db, &a).as_deref(), Some("valid"));
+        let after = db.community_record_bytes(&c).unwrap();
+        assert_eq!(after.all, before.all);
+        assert_eq!(after.essential, before.essential - size(&a));
+        let sub = db.subscription(&c).unwrap().unwrap();
+        assert_eq!(sub.history_from_ms, Some(T0 + 3 * DAY_MS));
+
+        // Standing has only Bob's left to trim.
+        assert_eq!(db.trim_voucher_chain(&c, size(&b) + 1, now).unwrap(), None);
+        let trimmed = db.trim_voucher_chain(&c, 1, now).unwrap();
+        let removed = TrimmedVouchers {
+            removed: size(&b),
+            handed_over: 0,
+        };
+        assert_eq!(trimmed, Some(removed));
+        assert!(held(&db, &a) && !held(&db, &b));
+
+        // One ordinary record at a time: the reply, then what it named.
+        assert_eq!(
+            db.remove_ordinary_records(&c, 1, None).unwrap(),
+            size(&reply)
+        );
+        assert!(held(&db, &a) && !held(&db, &reply));
+        assert_eq!(db.remove_ordinary_records(&c, 1, None).unwrap(), size(&a));
+        assert!(!held(&db, &a));
+        let left = db.community_record_bytes(&c).unwrap();
+        assert_eq!(left.all, left.essential, "only the founding record is left");
+    }
+
+    /// ADR 0049, 6.0a: the same at a voucher's 60 days. Alice's voucher for
+    /// Jo and hers for Kim are named by no other voucher. A reply names the
+    /// one for Jo (a note stands in). At day 66 the one for Kim goes, as
+    /// ever. The one for Jo is handed over: held, valid as the walk found
+    /// it, not essential. Sweeps leave it while the reply is held. Once the
+    /// reply has gone for room, the next sweep takes it.
+    #[test]
+    fn a_voucher_past_its_60_days_stays_for_the_record_kept_with_it_and_goes_after_it() {
+        let (_dir, db) = open();
+        let (alice, bob, kim, jo) = (key(1), key(2), key(3), key(7));
+        let (found, c) = gardeners(&alice, &bob);
+        subscribed(&db, &found, &c);
+        let x = voucher(&alice, c, &jo, &[], 5);
+        let y = voucher(&alice, c, &kim, &[], 5);
+        let reply = note(&alice, c, "A reply", 20);
+        for r in [&x, &y, &reply] {
+            receive(&db, r).unwrap();
+        }
+        keep_with(&db, &reply, &x);
+        walk_all(&db, &c);
+        let before = db.community_record_bytes(&c).unwrap();
+        assert_eq!(before.all - before.essential, size(&reply));
+
+        // Day 64: both inside their 60 days.
+        db.walk_vouchers(&c, WALK, T0 + 64 * DAY_MS).unwrap();
+        assert!(held(&db, &x) && held(&db, &y) && !handed_over(&db, &x));
+        assert_eq!(db.community_record_bytes(&c).unwrap(), before);
+
+        // Day 66: both past them.
+        db.walk_vouchers(&c, WALK, T0 + 66 * DAY_MS).unwrap();
+        assert!(held(&db, &x) && !held(&db, &y));
+        assert!(handed_over(&db, &x));
+        assert_eq!(verdict(&db, &x).as_deref(), Some("valid"));
+        let after = db.community_record_bytes(&c).unwrap();
+        assert_eq!(after.all, before.all - size(&y));
+        assert_eq!(after.essential, before.essential - size(&x) - size(&y));
+
+        // It stays while the reply does, and can't go for room before it.
+        db.walk_vouchers(&c, WALK, T0 + 67 * DAY_MS).unwrap();
+        assert!(held(&db, &x));
+        assert_eq!(
+            db.remove_ordinary_records(&c, 1, None).unwrap(),
+            size(&reply)
+        );
+        assert!(held(&db, &x) && !held(&db, &reply));
+
+        // Nothing is kept with it now: the next sweep takes it.
+        db.walk_vouchers(&c, WALK, T0 + 67 * DAY_MS).unwrap();
+        assert!(!held(&db, &x));
+        let left = db.community_record_bytes(&c).unwrap();
+        assert_eq!(left.all, left.essential, "only the founding record is left");
     }
 }
