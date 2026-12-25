@@ -17,9 +17,9 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
-| [2026-12-23: a node asked for names may take the asker as a lead, and what the comparison must also count](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count) | A node short of leads takes a node that asks it for names as an ordinary lead, counted in the 8 strangers a day, with no answer changed. Five points settled for building the amendment of 2026-12-21. Three more things its comparison counts: nodes with nobody to pull from, posts received, posts heard | **Accepted.** The rule for the prototype on 2026-12-24, after its small world ([the acceptance](#the-asker-rule-accepted-for-the-prototype-2026-12-24)), and in force since [#611](https://github.com/Jayotis/open-social-p2p/pull/611). The five points and the three counts on 2026-12-23, for the comparison, which hasn't run |
+| [2026-12-23: a node asked for names may take the asker as a lead, and what the comparison must also count](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count) | A node short of leads takes a node that asks it for names as an ordinary lead, counted in the 8 strangers a day, with no answer changed. Five points settled for building the amendment of 2026-12-21. Three more things its comparison counts: nodes with nobody to pull from, posts received, posts heard | **Accepted.** The rule for the prototype on 2026-12-24, after its small world ([the acceptance](#the-asker-rule-accepted-for-the-prototype-2026-12-24)), and in force since [#611](https://github.com/Jayotis/open-social-p2p/pull/611). The five points and the three counts on 2026-12-23, for the comparison. How posts received are counted was [revised on 2026-12-25](#posts-received-counted-on-the-regular-authors-posts-2026-12-25), on the results of the first variant |
 | [2026-12-22: a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) | Seven corrections to the amendment of 2026-12-21. A peer that answers without the founding record is left alone and dropped after three more checks. A subscriber back from a pause keeps its peers and introduces itself for a day. A subscription is checked through several contacts. The owner's contacts last, and a node short of leads tries them and its partners of before. The owner is told when nothing can be done | **Accepted 2026-12-22,** with its starting values as proposed. Part 2 is built ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)), part 3 with its contact scheduler ([at the node](#part-3-built-at-the-node-2026-12-22), [in the app](#part-3-built-in-the-app-2026-12-22)), and parts 4 and 5 ([at the node](#parts-4-and-5-built-at-the-node-2026-12-23), [in the app](#parts-4-and-5-built-in-the-app-2026-12-23)), accepted for the prototype on 2026-12-23 ([the acceptance](#parts-4-and-5-accepted-for-the-prototype-2026-12-23)). Nothing else |
-| [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Nothing of it is built. It takes effect only if its measured comparison supports it, and its numbers are starting values until then |
+| [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Both parts are built as drafts, not merged. It takes effect only if its measured comparison supports it, and its numbers are starting values until then. Of that comparison, variant A, today's rules, [ran on 2026-12-24 and 25](../testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25). Variant D, both parts, was authorized on 2026-12-25. B and C aren't |
 | [2026-12-18: a file is picked only when its fetch would have a source](#amendment-2026-12-18-a-file-is-picked-only-when-its-fetch-would-have-a-source) | What picks a round's files judges a new post's sources as its fetch does: only peers known to hold it and its authors' nodes count. No new wait | In force since the cleanup of 2026-12-18 |
 | [2026-12-17: holders of the files the owner opened](#amendment-2026-12-17-holders-of-the-files-the-owner-opened) | Before a file the owner opened goes to its authors' nodes, a few established peers are asked whether they hold it, from the viewing endpoint for opened files | In force since the cleanup of 2026-12-18, with the five changes the maintainer asked for |
 | [2026-12-17: a file imported to post](#amendment-2026-12-17-a-file-imported-to-post-is-its-owners-from-the-import) | A file its owner imports to post is hers from the import. One never posted is let go after a day. | In force |
@@ -262,7 +262,7 @@ A note has no file, so it adds nothing to the upload that the other marks measur
 | | Mark at 250 | Today |
 | --- | --- | --- |
 | **Nobody to pull from** | Day's ends at which a subscriber has no usable peer, summed over the nodes and the days after each node's first: no more than in A. None is the aim, and is reported as it reads | Not counted in the saved runs |
-| **Posts received** | Subscribers that hold under 95% of the posts published while they were subscribed, those of the last 6 hours apart: no more than in A. None is the aim, reported as it reads | Not counted for each node |
+| **Posts received** (judged on the regular authors' posts [since 2026-12-25](#posts-received-counted-on-the-regular-authors-posts-2026-12-25)) | Subscribers that hold under 95% of the posts published while they were subscribed, those of the last 6 hours apart: no more than in A. None is the aim, reported as it reads | Not counted for each node |
 | **Posts heard** | At least 45 of the 50 notes are held by 95% of the subscribers within 6 hours. The 25 of each kind are also reported apart | Not measured |
 
 - **Why two of them are judged against A.** No saved run counted them, so a fixed number would be a guess. A variant must not make them worse, and the aim is stated so that a shortfall shows.
@@ -279,6 +279,23 @@ A note has no file, so it adds nothing to the upload that the other marks measur
 
 **In the comparison at 250 the rule is off in all four variants,** so that parts 1 and 2 are judged as they were approved. Its counts of nodes with nobody to pull from say whether the case arises there.
 
+#### Posts received, counted on the regular authors' posts (2026-12-25)
+
+**The maintainer's decision, on [variant A's results](../testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25) and before another variant ran.** As written, the count couldn't tell the variants apart. It takes in the 50 notes, and 22 of A's weren't heard. They are about 7% of the posts due to a subscriber, so all 250 fell under 95%, and any variant would do as well.
+
+**From now on "posts received" is judged on the regular authors' posts only.** The notes keep [their own mark](#what-the-comparison-must-also-count).
+
+- **What counts:** the subscribers that hold under 95% of the regular authors' posts published while they were subscribed, their own and those of the last 6 hours apart.
+- **The regular authors** are Alice, the four other authors, and Tom, who posts once. Their posts are all but the 50 notes: 289 in A.
+- **The mark is the same:** no more than in A. In A it's none of the 250, so it's now none for the others too.
+- **One definition for every variant.** Only which posts are counted has changed.
+- **The count as first written stays,** and is reported beside it for every variant: 250 of 250 in A.
+- **No node behaves differently for it.** Both counts are worked out from the posts and holders each run saves. The simulator, its build and its settings stay A's, and its own report still gives the count as first written.
+
+**Also reported of every variant,** beside the marks and with none of its own: at each day's end, the share of the subscribers whose post could reach 95% of the network, [read from the lists as in A](../testing/p12-hosting.md#who-is-heard). What came of the 50 notes themselves is still reported apart.
+
+**Variant D alone was authorized with it,** with A's build, world, seed, settings and guards, and both parts on. B and C aren't authorized, and D's results go to the maintainer first.
+
 ### Order of work (2026-12-23)
 
 | | What | Merges |
@@ -287,7 +304,7 @@ A note has no file, so it adds nothing to the upload that the other marks measur
 | **2** | **The asker as a lead,** with its node tests, in a PR of its own, behind a setting for tests so one binary runs both sides. **Built on 2026-12-23,** in [#611](https://github.com/Jayotis/open-social-p2p/pull/611) | Not before the small world has run again, as parts 4 and 5 did. **It ran on 2026-12-24,** and the maintainer [accepted the rule](#the-asker-rule-accepted-for-the-prototype-2026-12-24). It changes nothing for a node that has its peers |
 | **3** | **Part 1 of 2026-12-21,** kept and open places, with corrections A and C and its node tests. **Part 2,** an overlooked node, with corrections B, E, F and G and its node tests. A PR each, each behind a setting. **Built on 2026-12-23,** as drafts [#613](https://github.com/Jayotis/open-social-p2p/pull/613) and [#614](https://github.com/Jayotis/open-social-p2p/pull/614) | Not before the comparison |
 | **4** | The harness's additions: those of 2026-12-21 and the three above. **Built on 2026-12-23:** [#615](https://github.com/Jayotis/open-social-p2p/pull/615) for the comparison, [#616](https://github.com/Jayotis/open-social-p2p/pull/616) for the small world | Never |
-| **5** | The small world again, and the comparison, each on the maintainer's separate authorization. **The small world ran on 2026-12-24.** Of the comparison, variant A alone is authorized (2026-12-24) | – |
+| **5** | The small world again, and the comparison, each on the maintainer's separate authorization. **The small world ran on 2026-12-24.** Of the comparison, variant A alone was authorized (2026-12-24). **It ended on 2026-12-25** ([results](../testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25)), and variant D alone was authorized that day | – |
 
 ### Choices for the maintainer (2026-12-23)
 
@@ -319,7 +336,7 @@ The maintainer accepted the harness's four readings and authorized the small wor
 **What the acceptance covers:** the rule as [written above](#the-rule-an-asker-as-a-lead), on at every node, for the prototype.
 
 **What it doesn't:**
-- **The amendment of 2026-12-21.** Its parts stay drafts until the comparison. Of that, the maintainer authorized variant A alone on 2026-12-24: today's rules, with seed 7, 250 subscribers and 8 days. The rule is off in it, as [said above](#what-the-comparison-must-also-count).
+- **The amendment of 2026-12-21.** Its parts stay drafts until the comparison. Of that, the maintainer authorized variant A alone on 2026-12-24: today's rules, with seed 7, 250 subscribers and 8 days. The rule is off in it, as [said above](#what-the-comparison-must-also-count). It ended on 2026-12-25 ([results](../testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25)).
 - **A larger community.** The small world has 30 nodes, and one seed was run once a side. Nothing is measured where lists are full.
 
 **What the rule leaves:**
@@ -801,6 +818,7 @@ The maintainer approved this division on 2026-12-22. The **prototype** is P12 bu
 | | Membership at larger sizes, measured with the chosen rules in force |
 | | Whether locally measured quality should do more than the floor of 2026-12-21: decided on measurements from real nodes. Direct connections keep [ADR 0018](0018-earned-direct-connections.md)'s own eligibility and consent, whatever is decided |
 | | How a community hands out a code that names several nodes: with stage 9's doors |
+| | Whether some minutes without a connection should cost a node an hour's asking (added on 2026-12-25, [the finding](../43-p12-community-distribution-as-built.md#some-minutes-offline-can-leave-a-small-community-silent-for-an-hour-2026-12-24-for-the-public-alpha)) |
 | **The public release** | Sybil resistance in discovery (P15) |
 | | Doors that depend on no single operator |
 | | Kept places over months, on real data |
