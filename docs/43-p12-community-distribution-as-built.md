@@ -710,6 +710,23 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 
 **Built** in [#611](https://github.com/Jayotis/open-social-p2p/pull/611). In its node test Iris's node holds a post within the hour in which another node first lists it. Without the rule it holds none 72 hours on, with 6 nodes pulling from it.
 
+### Some minutes offline can leave a small community silent for an hour (2026-12-24, for the public alpha)
+
+**Recorded at the maintainer's request on 2026-12-25, to be investigated before the public alpha.** No correction is chosen or authorized.
+
+**What it is.** A peer that didn't answer isn't asked again for an hour ([Peers](#peers)). Kim's node keeps to that also when it was her own connection that was down: every peer it tried in those minutes counts as one that didn't answer. It tries at most 9 a round for each community. So where it knows no more than about 9, some minutes offline can leave it nobody to ask for the rest of the hour.
+
+**Where it showed:** with four nodes, while stage 5.7's device check was prepared. Three of them were off for 6 minutes, which is the same to Kim's node as being offline itself. All five of her communities came back an hour after the three did. A post Bob wrote in that hour was on Cora's node after 20 seconds, and on Kim's after 39 minutes.
+
+**What it costs.** Nothing was lost: the posts come late. Until then the community's page says that her node has no node to pull it from, and offers *Add a contact*. A contact she adds is asked in the next round, unless it's a peer her node has just tried: that one waits out its hour.
+
+**Not only small communities, by the rules.** With 64 peers and a round every 3 minutes, 25 minutes or more offline would use up a full list the same way. That isn't measured.
+
+**What to find out:**
+- How a node can tell that its own connection was down. A round in which nobody at all answers is one sign.
+- Whether it should then leave those tries out of the hour's wait. That is proposed, not decided. What must stay is that a peer that is really gone isn't asked every round.
+- How often and for how long home connections drop, on real nodes.
+
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
 Recorded at the maintainer's request, beside the founder's mark and newcomers short of peers (above).
@@ -812,7 +829,7 @@ Recorded at the maintainer's request, beside the founder's mark and newcomers sh
 
 **The result (2026-12-21): the question isn't answered** ([the comparison](testing/p12-hosting.md#newcomer-assisted-distribution-step-1-before-and-after-2026-12-21)). Step 1 barely cut the announcements dropped, from 70% to 65% at 250 subscribers and from 34% to 30% at 100. Alice's first-hour copies a post went from 84 to 79 and from 30 to 27. Its signs go stale: at 250 a node replaces its whole list of peers about twice a day, while a sign is trusted for two days. #590 stays an open draft, not merged (the maintainer, 2026-12-21).
 
-**What came of it: [peer turnover](testing/p12-hosting.md#peer-turnover-what-the-saved-results-say-2026-12-21)** (2026-12-21, from saved results, at the maintainer's request). A full list of peers pushes out peers that work, within about 7 to 9 hours at 250 subscribers. About four nodes in ten there end up on almost nobody's list, with no way back, and almost none of them become members. Dropped announcements don't look like the main cause of Alice's part. Approved as a design on 2026-12-21, and built only as drafts: keep proven peers beside a rotating part for discovery, together with a way back in for a node few others list ([the amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in)). This document describes it only once it's in the code. Of its comparison, today's rules alone [have run](testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25), to 2026-12-25: at the end 110 of 250 subscribers couldn't be heard.
+**What came of it: [peer turnover](testing/p12-hosting.md#peer-turnover-what-the-saved-results-say-2026-12-21)** (2026-12-21, from saved results, at the maintainer's request). A full list of peers pushes out peers that work, within about 7 to 9 hours at 250 subscribers. About four nodes in ten there end up on almost nobody's list, with no way back, and almost none of them become members. Dropped announcements don't look like the main cause of Alice's part. Approved as a design on 2026-12-21, and built only as drafts: keep proven peers beside a rotating part for discovery, together with a way back in for a node few others list ([the amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in)). This document describes it only once it's in the code. Of its comparison, today's rules alone [have run](testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25), to 2026-12-25: at the end 110 of 250 subscribers couldn't be heard. Both parts together were authorized that day, as variant D.
 
 ### Consolidation decisions
 

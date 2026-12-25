@@ -2671,7 +2671,7 @@ With the rule on, the three also hold every post written before they were listed
 
 ### Today's rules at 250 for eight days: variant A (2026-12-25)
 
-[The comparison of 2026-12-21](../decisions/0047-community-subscriptions-and-hosting.md#validation) sets changes to a node's list of peers beside today's rules. **A** is today's rules. **B** keeps peers that work, **C** lets an overlooked node introduce itself again, and **D** does both. The maintainer authorized A alone on 2026-12-24, and B, C and D haven't run. So nothing is judged here. A gives the figures the others are held against, and shows how today's rules do where a mark is a fixed number.
+[The comparison of 2026-12-21](../decisions/0047-community-subscriptions-and-hosting.md#validation) sets changes to a node's list of peers beside today's rules. **A** is today's rules. **B** keeps peers that work, **C** lets an overlooked node introduce itself again, and **D** does both. The maintainer authorized A alone on 2026-12-24. On its results D alone was authorized, on 2026-12-25, and it gets a section of its own. So nothing is judged here. A gives the figures the others are held against, and shows how today's rules do where a mark is a fixed number.
 
 **In short:**
 - **What the authors post reaches everyone, and fast.** Each of their 289 posts reached every subscriber. The text took 6 minutes to reach 95% of them, and the file 33 (medians).
@@ -2698,7 +2698,8 @@ With the rule on, the three also hold every post written before they were listed
 | **Failed asks,** a subscriber a day | 41 | At most 5% over A | 52 to 53 |
 | **File bytes sent by the busiest tenth,** authors apart | 24.7% | At most 2 points above A | 23 to 26% |
 | **Days' ends with nobody to pull from** | None | No more than in A | – |
-| **Subscribers holding under 95% of the posts** | 250 of 250 ([why](#what-a-says-about-the-marks)) | No more than in A | – |
+| **Subscribers holding under 95% of the regular authors' posts** | None of 250: everyone holds every one | No more than in A ([since 2026-12-25](../decisions/0047-community-subscriptions-and-hosting.md#posts-received-counted-on-the-regular-authors-posts-2026-12-25)) | – |
+| **The same, of all posts,** the count as first written | 250 of 250 ([why](#what-a-says-about-the-marks)) | Reported, no longer judged | – |
 | **Notes heard** by 95% within 6 hours | 28 of 50: 11 of the late joiners' 25, 17 of day 0's 25 | 45 of 50 | – |
 
 **The 50 nodes on slow lines,** beside the other 170 of day 0 that aren't authors. Today they are no worse off:
@@ -2708,15 +2709,17 @@ With the rule on, the three also hold every post written before they were listed
 | Members at hour 120 | 28 of 50 (56%) | 82 of 170 (48%) |
 | On more than 5 lists at the end | 33 of 50 (66%) | 109 of 170 (64%) |
 | Credited with work on 3 days by some node | 39 of 50 (78%) | 138 of 170 (81%) |
+| Holding under 95% of the regular authors' posts | None | None |
 
 #### Who is heard
 
-A day's lists say whom a post could reach: every node that lists its author's node, every node that lists one of those, and so on. Taken at the day's end nearest each note, that is right about whether the note was heard for 49 of the 50. The other is the note that stopped at 68 nodes: its author's node had a way to everyone at the end of the day before, and to 67 nodes at the end of that day. So the same reading can be made for all 250:
+A day's lists say whom a post could reach: every node that lists its author's node, every node that lists one of those, and so on. A list counts for the peers on it that can be pulled from at that moment, and Alice's node counts like any other. A subscriber can be heard if that reaches 95% of the other nodes there. Taken at the day's end nearest each note, that is right about whether the note was heard for 49 of the 50. The other is the note that stopped at 68 nodes: its author's node had a way to everyone at the end of the day before, and to 67 nodes at the end of that day. So the same reading can be made for all 250:
 
 | At hour | 24 | 48 | 72 | 96 | 120 | 144 | 168 | 192 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Subscribers there | 225 | 225 | 225 | 250 | 250 | 250 | 250 | 250 |
 | **Whose post could reach 95% of the nodes** | 216 | 158 | 135 | 178 | 160 | 146 | 144 | 140 |
+| **The same, of those there** | 96% | 70% | 60% | 71% | 64% | 58% | 58% | 56% |
 | On 5 lists or fewer | 90 | 85 | 85 | 103 | 93 | 93 | 94 | 94 |
 | Members, the 5 founding members apart | 0 | 0 | 0 | 8 | 110 | 135 | 142 | 145 |
 
@@ -2728,7 +2731,7 @@ A day's lists say whom a post could reach: every node that lists its author's no
 
 #### What A says about the marks
 
-1. **"Posts received" can't tell the variants apart as it's written.** It counts the subscribers that hold under 95% of the posts published while they were subscribed, and asks for no more than in A. The 22 notes that weren't heard are about 7% of those posts. So all 250 of A's subscribers fall short, and any variant would do. Without the notes, none of the 250 does. **Proposed, for the maintainer, before another variant runs:** judge it on the authors' posts, since the notes have a mark of their own.
+1. **"Posts received" couldn't tell the variants apart as it was written.** It counts the subscribers that hold under 95% of the posts published while they were subscribed, and asks for no more than in A. The 22 notes that weren't heard are about 7% of those posts. So all 250 of A's subscribers fall short, and any variant would do. **Decided on 2026-12-25, before another variant ran:** it's judged on the regular authors' posts, for every variant alike, and the notes keep their own mark ([the decision](../decisions/0047-community-subscriptions-and-hosting.md#posts-received-counted-on-the-regular-authors-posts-2026-12-25)). Counted so from A's saved data, none of the 250 falls short. The 250 of 250 stays on record as the count first written.
 2. **Being on more than 5 lists isn't the same as being heard.** 16 of the 110 that aren't heard at the end are on 6 to 38 lists, all of them lists of nodes that aren't heard either. The mark on lists counts those 16 as included, and the mark on notes doesn't. The two have to be read together.
 3. **The test for an overlooked node finds them.** By [item 7 of the amendment](../decisions/0047-community-subscriptions-and-hosting.md#part-2-an-overlooked-node-introduces-itself-again), a node is overlooked when fewer than 8 of its peers count it, and fewer than a quarter. On A's lists:
 
@@ -2765,4 +2768,4 @@ A day's lists say whom a post could reach: every node that lists its author's no
 
 **Checked apart from the harness's report.** A second script counted the figures of the first two tables again, from the raw hours, lists and posts. The credited days are the exception: those are the count of the harness's own judge, which read every event. The two agree but for one node on a slow line. It's on 6 lists, and one of those holds it as a peer that can't be pulled from at that moment. The second count leaves that list out, and so has 95 nodes on 5 or fewer, and 32 of the 50 slow ones on more. The harness's figures are given above.
 
-**Kept:** the run's results, read-only, with a checksum of every file. The harness is on the branch `peer-places-harness`, which isn't merged.
+**Kept:** the run's results, read-only, with a checksum of every file. A second copy is on another drive, and all 266 files there match their checksums. The harness is on the branch `peer-places-harness`, which isn't merged.
