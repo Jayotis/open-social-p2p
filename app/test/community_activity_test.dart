@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -25,11 +26,12 @@ ActivityItem _about(
   String kind, {
   String? who,
   int seq = 1,
+  String? key,
   bool done = false,
   DateTime? openUntil,
   String? name = 'Gardeners',
 }) => ActivityItem(
-  key: 'community:$kind:$seq',
+  key: key ?? 'community:$kind:$seq',
   seq: seq,
   atMs: _now.millisecondsSinceEpoch,
   read: false,
@@ -249,6 +251,8 @@ void main() {
     late FakeApp app;
     late HomeNode node;
     Widget? opened;
+    // Done once she closes the page Activity opened.
+    late Completer<void> closed;
 
     setUp(() {
       root = Directory.systemTemp.createTempSync('community_activity_test');
@@ -278,7 +282,10 @@ void main() {
           home: ActivityScreen(
             key: UniqueKey(),
             node: node,
-            open: (screen) => opened = screen,
+            open: (screen) {
+              opened = screen;
+              return (closed = Completer()).future;
+            },
           ),
         ),
       );
@@ -341,6 +348,93 @@ void main() {
       ]) {
         expect(await opens(line), isA<SubscriptionsScreen>(), reason: line);
       }
+    });
+
+    testWidgets('is read again once she is back from a page it opened', (
+      tester,
+    ) async {
+      node.setFrontPage(true);
+      ActivityItem offer({int seq = 10, bool done = false}) => _about(
+        'writer_offer',
+        seq: seq,
+        key: 'offer',
+        who: 'Bob',
+        openUntil: _open,
+        done: done,
+      );
+      app.entries = [offer(), _liked];
+      await open(tester);
+      await tester.tap(find.textContaining('Accept?'));
+      await tester.pump();
+      expect(opened, isA<SubscriptionScreen>());
+
+      // She accepts it there. The node isn't asked until she's back.
+      app.entries = [offer(done: true), _liked];
+      await tester.pumpAndSettle();
+      expect(app.asked, [true]);
+      closed.complete();
+      await tester.pumpAndSettle();
+      expect(app.asked, [true, true]);
+      expect(find.textContaining('Accept?'), findsNothing);
+      expect(find.text('You accepted being a Writer in Gardeners'), findsOne);
+      expect(find.textContaining('Jimmy liked your post'), findsOne);
+    });
+
+    testWidgets('keeps the earlier entries she asked for when it is read '
+        'again, and each of them once', (tester) async {
+      node.setFrontPage(true);
+      ActivityItem entry(int seq, {String? key, bool done = false}) => _about(
+        key == null ? 'membership_earned' : 'writer_offer',
+        seq: seq,
+        key: key,
+        name: 'Garden $seq',
+        who: key == null ? null : 'Bob',
+        openUntil: _open,
+        done: done,
+      );
+      // The offer is among the earlier ones: 50 are shown at first.
+      app.entries = [
+        for (var seq = 60; seq > 0; seq--)
+          entry(seq, key: seq == 2 ? 'offer' : null),
+      ];
+      await open(tester);
+      final list = find.byType(Scrollable).first;
+      await tester.scrollUntilVisible(
+        find.text('Earlier'),
+        300,
+        scrollable: list,
+      );
+      await tester.tap(find.text('Earlier'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.textContaining('Accept?'),
+        300,
+        scrollable: list,
+      );
+      await tester.tap(find.textContaining('Accept?'));
+      await tester.pump();
+
+      // What changed takes a later place.
+      app.entries = [
+        entry(61, key: 'offer', done: true),
+        for (final e in app.entries)
+          if (e.key != 'offer') e,
+      ];
+      closed.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Accept?'), findsNothing);
+      // The oldest is still there, and nothing earlier is left to ask for.
+      await tester.scrollUntilVisible(
+        find.text("You're a member of Garden 1 now"),
+        300,
+        scrollable: list,
+      );
+      expect(find.text('Earlier'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('You accepted being a Writer in Garden 61'),
+        -300,
+        scrollable: list,
+      );
     });
 
     testWidgets("one a newer node sends says it can't be shown, and opens "

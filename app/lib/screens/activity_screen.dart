@@ -32,7 +32,9 @@ class ActivityScreen extends StatefulWidget {
   const ActivityScreen({super.key, required this.node, required this.open});
 
   final HomeNode node;
-  final void Function(Widget screen) open;
+
+  /// Opens a page over this one, done once it's closed.
+  final Future<void> Function(Widget screen) open;
 
   @override
   State<ActivityScreen> createState() => _ActivityScreenState();
@@ -54,7 +56,9 @@ class _ActivityScreenState extends State<ActivityScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  /// Reads the newest entries. With [keepEarlier], the ones after them that
+  /// she had asked for stay.
+  Future<void> _load({bool keepEarlier = false}) async {
     setState(() => _loading = true);
     try {
       final page = await _node.app.activity(
@@ -62,9 +66,17 @@ class _ActivityScreenState extends State<ActivityScreen> {
         communities: _node.frontPage,
       );
       if (!mounted) return;
+      // One of them that changed is among the newest now.
+      final keys = {for (final e in page.entries) e.key};
+      final last = page.entries.lastOrNull?.seq;
+      final earlier = [
+        if (keepEarlier && last != null)
+          for (final e in _entries)
+            if (e.seq < last && !keys.contains(e.key)) e,
+      ];
       setState(() {
-        _entries = page.entries;
-        _more = page.more;
+        _entries = [...page.entries, ...earlier];
+        if (earlier.isEmpty) _more = page.more;
         _error = null;
       });
       await _markShown(page.entries);
@@ -113,32 +125,45 @@ class _ActivityScreenState extends State<ActivityScreen> {
     }
   }
 
+  /// Opens [screen], and reads the list again once she's back: what she did
+  /// there can change what's said here, an offer she accepted for one.
+  Future<void> _go(Widget screen) async {
+    await widget.open(screen);
+    if (mounted) await _load(keepEarlier: true);
+  }
+
   /// Opens what [e] is about.
   Future<void> _openEntry(ActivityItem e) async {
+    if (await _screenOf(e) case final screen?) await _go(screen);
+  }
+
+  /// Where [e] is dealt with, if anywhere.
+  Future<Widget?> _screenOf(ActivityItem e) async {
     final node = _node;
-    if (e.community case final about?) {
-      return widget.open(_community(e.kind, about.id));
-    }
+    if (e.community case final about?) return _community(e.kind, about.id);
     switch (e.kind) {
       case 'reply' when e.waiting:
-        widget.open(ReplyRequestsScreen(node: node));
+        return ReplyRequestsScreen(node: node);
       case 'knows_you':
-        widget.open(TrustScreen(node: node));
+        return TrustScreen(node: node);
       case 'followed' when e.people.isNotEmpty:
-        widget.open(_profile(e.people.first));
+        return _profile(e.people.first);
       case 'followed':
-        break;
+        return null;
       default:
         final id = e.post;
-        if (id == null) return;
+        if (id == null) return null;
         final messenger = ScaffoldMessenger.of(context);
         try {
-          final post = await node.app.showPost(id: id);
-          widget.open(ThreadScreen(node: node, post: post));
+          return ThreadScreen(
+            node: node,
+            post: await node.app.showPost(id: id),
+          );
         } catch (_) {
           messenger.showSnackBar(
             const SnackBar(content: Text("That post isn't on your node.")),
           );
+          return null;
         }
     }
   }
@@ -183,14 +208,14 @@ class _ActivityScreenState extends State<ActivityScreen> {
                     icon: Icons.forum_outlined,
                     title: 'Replies waiting for you',
                     count: replies,
-                    onTap: () => widget.open(ReplyRequestsScreen(node: node)),
+                    onTap: () => _go(ReplyRequestsScreen(node: node)),
                   ),
                 if (knows > 0)
                   _Waiting(
                     icon: Icons.handshake_outlined,
                     title: 'People who say they know you',
                     count: knows,
-                    onTap: () => widget.open(TrustScreen(node: node)),
+                    onTap: () => _go(TrustScreen(node: node)),
                   ),
                 if (replies + knows > 0) const Divider(),
                 if (_loading && _entries.isEmpty)
