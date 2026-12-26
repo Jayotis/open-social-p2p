@@ -39,6 +39,7 @@ use crate::{
         CarriedVouch, CircuitOffer, HostingReshare, OutboxEntry, PlacedAt, ReplyState,
         SocialRequest, SocialResponse,
     },
+    placement::{Authority, Placement, Receipt},
     sponsorship::{Sponsorship, SponsorshipWithdrawal, WriterBasis},
     standing::{IssuerBasis, MembershipReactivation, MembershipVoucher, MembershipWithdrawal},
     types::{
@@ -563,6 +564,47 @@ fn community_samples() -> Vec<Sample> {
                 sponsorship: id(51),
             }),
         ),
+        // A Writer's placement of her own post (ADR 0049, 6.1), with the
+        // files the post uses.
+        (
+            "Placement writer",
+            ALICE,
+            CommunityBody::Placement(Placement {
+                post: id(52),
+                media: vec![crate::community::CommunityMedia {
+                    blob: blob(3),
+                    size: 1_024,
+                }],
+                authority: Authority::Writer {
+                    writer_basis: WriterBasis::Founding,
+                    member_basis: vouchers.clone(),
+                },
+                after: None,
+            }),
+        ),
+        // Kim's, by Alice's sponsorship, after one of hers that wasn't
+        // confirmed.
+        (
+            "Placement sponsored",
+            KIM,
+            CommunityBody::Placement(Placement {
+                post: id(49),
+                media: Vec::new(),
+                authority: Authority::Sponsorship {
+                    sponsorship: id(51),
+                    sponsor: key(ALICE).public(),
+                },
+                after: Some(id(53)),
+            }),
+        ),
+        (
+            "Receipt",
+            ALICE,
+            CommunityBody::Receipt(Receipt {
+                placement: id(54),
+                member_basis: IssuerBasis::Founding,
+            }),
+        ),
     ];
     bodies
         .into_iter()
@@ -1028,6 +1070,34 @@ fn message_samples() -> Vec<Sample> {
                             ALICE,
                             Some(c),
                             CommunityBody::Delete(CommunityDelete { object: id(33) }),
+                        )
+                        .unwrap(),
+                    ),
+                    post: None,
+                }],
+            },
+        ),
+        // A placement comes with its post beside it (ADR 0049, 6.1). The
+        // record here stands in for the placement.
+        sent(
+            "Community answer Records beside post",
+            &Cr::Records {
+                records: vec![
+                    record(KIM, Some(c), CommunityBody::Participation(Participation {})).unwrap(),
+                ],
+                beside: vec![Beside {
+                    record: id(33),
+                    delete: None,
+                    post: Some(
+                        SignedObject::sign(
+                            &key(KIM),
+                            &Payload::Note(Note {
+                                actor: key(KIM).public(),
+                                content: "The first crocuses are out.".into(),
+                                published: at(0),
+                                attachment: Vec::new(),
+                                in_reply_to: None,
+                            }),
                         )
                         .unwrap(),
                     ),
