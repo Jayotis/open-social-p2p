@@ -156,15 +156,22 @@ class FakeApp implements OspApp {
   final readThrough = <int?>[];
 
   @override
-  Future<ActivityPage> activity({int? before, required int limit}) async =>
-      ActivityPage(
-        entries: activityEntries,
-        unread: activityEntries.where((e) => !e.read).length,
-        more: false,
-      );
+  Future<ActivityPage> activity({
+    int? before,
+    required int limit,
+    required bool communities,
+  }) async => ActivityPage(
+    entries: activityEntries,
+    unread: activityEntries.where((e) => !e.read).length,
+    more: false,
+  );
 
   @override
-  Future<void> activityRead({required List<String> keys, int? through}) async {
+  Future<void> activityRead({
+    required List<String> keys,
+    int? through,
+    required bool communities,
+  }) async {
     readThrough.add(through);
     activityEntries = [
       for (final e in activityEntries)
@@ -227,6 +234,7 @@ NodeStatus nodeStatus({
   int trustRequests = 0,
   int replyRequests = 0,
   int activityUnread = 0,
+  int communityActivityUnread = 0,
   int hostedPosts = 0,
   int servedLatelyBytes = 0,
   bool torStarting = false,
@@ -245,6 +253,7 @@ NodeStatus nodeStatus({
   trustRequests: trustRequests,
   replyRequests: replyRequests,
   activityUnread: activityUnread,
+  communityActivityUnread: communityActivityUnread,
   overTor: false,
   torStarting: torStarting,
   hostedPosts: hostedPosts,
@@ -563,6 +572,20 @@ void main() {
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('2'), findsNothing);
+  });
+
+  testWidgets('the bell counts what waits in communities only while the '
+      'Front Page shows', (tester) async {
+    app.status_ = nodeStatus(activityUnread: 2, communityActivityUnread: 3);
+    node.status = app.status_;
+    await start(tester, Place.home);
+    expect(find.text('2'), findsOne);
+    node.setFrontPage(true);
+    await tester.pumpAndSettle();
+    expect(find.text('5'), findsOne);
+    node.setFrontPage(false);
+    await tester.pumpAndSettle();
+    expect(find.text('2'), findsOne);
   });
 
   testWidgets('You leads to invites and people you know', (tester) async {

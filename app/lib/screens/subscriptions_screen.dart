@@ -2,16 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../communities.dart';
+import '../community_membership.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets/community_check.dart';
+import '../widgets/community_membership.dart';
+import '../widgets/confirm.dart';
 import '../widgets/sky_bar.dart';
 import 'community_budget_screen.dart';
 import 'subscribe_sheet.dart';
+import 'suggested_writers_screen.dart';
 
-/// Her subscriptions (Doc 44, R2): each one's state, what it holds, and
-/// anything she should know. Opened from the Front Page. It's never a
-/// scoreboard: no ranks, no counts of what was sent, no comparison.
+/// Her subscriptions (Doc 44, R2): each one's state, where she stands in it
+/// (stage 5.7), what it holds, and anything she should know; under them the
+/// communities she left whose other members may not know yet. Opened from
+/// the Front Page. It's never a scoreboard: no ranks, no counts of what was
+/// sent, no comparison.
 class SubscriptionsScreen extends StatefulWidget {
   const SubscriptionsScreen({super.key, required this.communities});
 
@@ -49,7 +55,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
       return ListView(
         padding: const EdgeInsets.symmetric(vertical: Space.s),
         children: [
-          if (c.old) _LastRead(c),
+          if (c.old) LastRead(c),
           if (subs == null && !c.stale)
             const Padding(
               padding: EdgeInsets.all(Space.m),
@@ -67,7 +73,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
             ListTile(
               title: Text(s.name),
               subtitle: Text(_summary(c, s)),
-              isThreeLine: s.conditions.isNotEmpty,
+              isThreeLine: s.conditions.isNotEmpty || s.membership != null,
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.push(
                 context,
@@ -75,6 +81,22 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
                   builder: (_) => SubscriptionScreen(communities: c, id: s.id),
                 ),
               ),
+            ),
+          if (c.leavings.isNotEmpty) ...[
+            const Divider(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(Space.m, Space.s, Space.m, 0),
+              child: Text(
+                'Communities you left',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+          ],
+          for (final left in c.leavings)
+            ListTile(
+              leading: const Icon(Icons.logout),
+              title: Text(left.name),
+              subtitle: Text(leavingWords(left)),
             ),
         ],
       );
@@ -93,13 +115,24 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
     await Navigator.push(context, _sheet(widget.communities, code));
   }
 
-  /// The state, what it holds, and what she should know, one to a line. A
-  /// new one being checked holds nothing yet.
-  static String _summary(Communities c, CommunitySubscription s) => [
-    stateLine(c, s),
-    if (!s.isNew) heldWords(s),
-    for (final condition in s.conditions) conditionWords(condition, s),
-  ].join('\n');
+  /// The state, where she stands, what it holds, and what she should know,
+  /// one to a line. A new one being checked holds nothing yet, and nothing
+  /// of her is known there.
+  static String _summary(Communities c, CommunitySubscription s) {
+    final membership = s.isNew ? null : s.membership;
+    return [
+      stateLine(c, s),
+      if (membership != null)
+        ?membershipLine(
+          membership,
+          paused: s.state == SubscriptionState.paused,
+          now: c.now,
+        ),
+      if (membership?.offers.isNotEmpty ?? false) offerWaitsWords,
+      if (!s.isNew) heldWords(s),
+      for (final condition in s.conditions) conditionWords(condition, s),
+    ].join('\n');
+  }
 }
 
 /// The subscribe sheet for [code].
@@ -153,49 +186,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     }
   }
 
-  /// Asks her first. With [code], a node's whole code under what's said, to
-  /// copy.
-  Future<bool> _confirm({
-    required String title,
-    required List<String> says,
-    required String action,
-    String? code,
-  }) async {
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        // With large text it doesn't all fit.
-        scrollable: true,
-        title: Text(title),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (final (i, line) in says.indexed)
-              Padding(
-                padding: EdgeInsets.only(top: i == 0 ? 0 : Space.m),
-                child: Text(line),
-              ),
-            if (code != null) SelectableText(code),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(action),
-          ),
-        ],
-      ),
-    );
-    return yes ?? false;
-  }
-
   Future<void> _pause(CommunitySubscription s) async {
-    if (await _confirm(
+    if (await confirm(
+      context,
       title: 'Pause ${s.name}?',
       says: const [pauseWords],
       action: 'Pause',
@@ -215,9 +208,16 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     setState(() => _waiting = false);
     final s = c.find(widget.id);
     if (!answered || s == null) return;
-    final yes = await _confirm(
+    final yes = await confirm(
+      context,
       title: 'Unsubscribe from ${s.name}?',
-      says: [unsubscribeWords, if (s.recognizedMember) leavingIsPublicWords],
+      says: [
+        unsubscribeWords,
+        if (s.recognizedMember) ...[
+          leavingIsPublicWords,
+          ?leavingEndsRoleWords(s.membership?.role),
+        ],
+      ],
       action: 'Unsubscribe',
     );
     if (!yes) return;
@@ -238,13 +238,25 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Future<void> _removeContact(CommunitySubscription s, String node) async {
-    if (await _confirm(
+    if (await confirm(
+      context,
       title: 'Remove ${nodeName(node)}?',
       says: const [removeContactWords, contactCodeWords],
       code: node,
       action: 'Remove',
     )) {
       await _change(() => widget.communities.removeContact(s.id, node));
+    }
+  }
+
+  Future<void> _stopWriting(CommunitySubscription s) async {
+    if (await confirm(
+      context,
+      title: 'Stop being a Writer in ${s.name}?',
+      says: stopWritingWords,
+      action: 'Stop',
+    )) {
+      await _change(() => widget.communities.resignWriter(s.id));
     }
   }
 
@@ -336,17 +348,31 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     if (s.isNew) return _beingChecked(c, s);
     final theme = Theme.of(context);
     final can = c.reachable && !_waiting;
-    // With no node to pull it from, the notice says how it is.
-    final catchUp = s.notReceiving ? null : catchUpWords(s.catchUp);
+    final catchUp = catchUpWords(s.catchUpShown);
     // With one node, or none that answers, her contacts aren't left to be
     // looked for under Advanced.
     final upFront =
         s.notReceiving || s.fromOneNode || s.catchUp == CatchUp.unavailable;
     final served = c.servedCheck(s.id);
+    final paused = s.state == SubscriptionState.paused;
+    final membership = s.membership;
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: Space.s),
       children: [
-        if (c.old) _LastRead(c),
+        if (c.old) LastRead(c),
+        // First, as it waits for her.
+        if (membership != null)
+          for (final offer in membership.offers)
+            WriterOfferCard(
+              offer,
+              community: s.name,
+              membership: membership,
+              paused: paused,
+              now: c.now,
+              accept: can
+                  ? () => _change(() => c.acceptWriter(s.id, offer))
+                  : null,
+            ),
         Padding(
           padding: const EdgeInsets.all(Space.m),
           child: Column(
@@ -372,7 +398,26 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         // Right under the notice that asks for it.
         if (s.notReceiving) ..._contacts(s, can),
         const Divider(),
-        if (s.state == SubscriptionState.paused)
+        if (membership != null) ...[
+          MembershipSection(
+            membership,
+            community: s.name,
+            paused: paused,
+            now: c.now,
+            can: can,
+            setVouching: (on) => _change(() => c.setVouching(s.id, on)),
+            openSuggested: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    SuggestedWritersScreen(communities: c, id: s.id),
+              ),
+            ),
+            stopWriting: () => _stopWriting(s),
+          ),
+          const Divider(),
+        ],
+        if (paused)
           ListTile(
             leading: const Icon(Icons.play_arrow),
             title: const Text('Resume'),
@@ -467,21 +512,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         ),
       ),
   ];
-}
-
-/// The line over a state that isn't current.
-class _LastRead extends StatelessWidget {
-  const _LastRead(this.communities);
-
-  final Communities communities;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: const Icon(Icons.cloud_off),
-      title: Text(lastReadWords(communities)),
-    );
-  }
 }
 
 /// A community's code, as someone gave it to her. It's read here, so a

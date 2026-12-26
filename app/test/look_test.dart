@@ -57,11 +57,18 @@ class FakeApp implements OspApp {
   );
 
   @override
-  Future<ActivityPage> activity({int? before, required int limit}) async =>
-      ActivityPage(entries: activity_, unread: 2, more: false);
+  Future<ActivityPage> activity({
+    int? before,
+    required int limit,
+    required bool communities,
+  }) async => ActivityPage(entries: activity_, unread: 2, more: false);
 
   @override
-  Future<void> activityRead({required List<String> keys, int? through}) async {}
+  Future<void> activityRead({
+    required List<String> keys,
+    int? through,
+    required bool communities,
+  }) async {}
 
   @override
   Future<List<FoundPerson>> people({required int limit}) async => [];
@@ -99,6 +106,7 @@ final status_ = NodeStatus(
   trustRequests: 0,
   replyRequests: 0,
   activityUnread: 2,
+  communityActivityUnread: 0,
   overTor: true,
   torStarting: false,
   hostedPosts: 4,

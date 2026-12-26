@@ -127,7 +127,7 @@ A "Subscriptions" row on the Front Page tab, where stage 6's Joined view will be
 | Her node has no node to pull it from, and its first tries didn't help (added 2026-12-23) | The same words. "Your node also goes on trying by itself" | The same |
 | Her node has pulled it from 1 node only, or none, for 2 hours, and its first tries didn't help (added 2026-12-23) | "Receiving this community from 1 node only. Your node has found no other for 5 hours" | "Nothing you need to do: your node goes on looking. If you know another node that carries this community, you can add it as a contact" |
 
-**Two kinds of notice** (added 2026-12-23). That nothing arrives is a warning: a warning sign, in the colour the app uses for errors. That it arrives from 1 node is something to know, like the others, with an information sign: in a community of two nodes it's so for good, and nothing is wrong. Both come within 3 hours. The warning gives way to the plain notice once 1 node serves the community, and with 2 both are gone, also from a page she has open. With 2 or 3 nodes her node goes on looking for more, and the app says nothing of it. While nothing arrives, the page and the list don't say "Catching up".
+**Two kinds of notice** (added 2026-12-23). That nothing arrives is a warning: a warning sign, in the colour the app uses for errors. That it arrives from 1 node is something to know, like the others, with an information sign: in a community of two nodes it's so for good, and nothing is wrong. Both come within 3 hours. The warning gives way to the plain notice once 1 node serves the community, and with 2 both are gone, also from a page she has open. With 2 or 3 nodes her node goes on looking for more, and the app says nothing of it. While nothing arrives, or while it's paused, the page and the list don't say "Catching up".
 
 **Actions:**
 
@@ -196,8 +196,8 @@ The app–node interface is the project's own and versioned with the app. None o
 | --- | --- |
 | Finding a community to subscribe to; the community page | Stages 6 and 9: until then a subscription starts from a code or a test fixture |
 | Joined and New views, reading and opening posts | Stage 6 |
-| Membership status, in plain words with no score or progress bar; the vouching switch | Stage 5.7 |
-| Activity entries for subscriptions | With stage 5.7's |
+| Membership status, in plain words with no score or progress bar; the vouching switch | Stage 5.7: [built on 2026-12-24](45-p12-5-7-membership-interface.md) |
+| Activity entries for subscriptions | With stage 5.7's: [built on 2026-12-24](45-p12-5-7-membership-interface.md#what-activity-tells-her) |
 | Offering preservation storage | Stage 9b |
 | Priorities between communities beyond a limit | Not built on the node; Doc 28 lists it as optional |
 | Any measure of how much a node is on | Not planned. The node is meant to stay on |
@@ -235,7 +235,7 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 **What acceptance rests on.** The checks above, made on 2026-12-23 on two Android phones (Pixel 3 XL and 4 XL) against temporary nodes, with the node's own answers read back. The first round found two faults: after *Subscribe* the check was below the edge of the screen, and an open page didn't follow the node. #607 corrected both, and a second round confirmed the corrections on both phones, with a separate test copy of the app. The app's tests cover each state and message from fixed answers.
 
-**Still to be seen on a device.** These don't wait for a later stage. The first two need a test community with more than 1 MB of essential records:
+**Still to be seen on a device.** These don't wait for a later stage. The first two need a test community with more than 1 MB of essential records. (**Corrected 2026-12-24:** they don't. 1 MB is the smallest budget, and a community's own limit may be 0, which pauses it for room. The steps for each row but the iPhone's are in [stage 5.7's device checklist](testing/p12-5-7-device-checklist.md), with those for [the notices added after](#contacts-and-the-two-notices-added-2026-12-23).)
 
 | What | Why it wasn't seen | What covers it now |
 | --- | --- | --- |
@@ -250,9 +250,9 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 | Condition | Waits for |
 | --- | --- |
-| "Out of date: it needs more room to stay up to date" | Real essential records of some size (stages 5.7 and 9) |
+| "Out of date: it needs more room to stay up to date" | A deletion that finds no room, so stage 6.3, which brings deleting to the screens (corrected 2026-12-24; this said real essential records of some size, stages 5.7 and 9) |
 | "Keeps only recent membership history" | Real membership history (stages 5.7 and 9) |
-| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7 |
+| The two conditions for membership records not settled on this node | Their wording and screens, stage 5.7: built on 2026-12-24. One is on [the checklist](testing/p12-5-7-device-checklist.md). The other needs a record she signed on a second machine, and an identity lives on one node today |
 
 **Also to verify later:** an older app has no cancel of its own ([Doc 43](43-p12-community-distribution-as-built.md#how-a-subscription-is-checked)).
 
@@ -260,7 +260,7 @@ The maintainer accepted stage 4.7 for the prototype on 2026-12-23, with [#607](h
 
 - "No room for your post" says to raise the budget, also when the community's own limit is the cause.
 - A file of her own post counts in the number of files and not in the size, so a page can say "0 B in 2 files".
-- The Front Page switch's text says it shows only groups.
+- The Front Page switch's text says it shows only groups. (Corrected with stage 5.7.)
 - A community's disk warning waits for the node's next round. The node's general warning shows at once.
 - The app takes the budget in whole gigabytes only.
 - The app learns that the node is gone when a request fails, which took 24 and 29 seconds on the phones.

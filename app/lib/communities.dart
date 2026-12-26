@@ -1,6 +1,8 @@
 /// Communities as the phone knows them (P12 stage 4.7, Doc 44): the owner's
-/// subscriptions and her one budget for them. The node does all the work;
-/// the phone shows what the node last said and carries her decisions.
+/// subscriptions, her membership in each (stage 5.7, whose words are in
+/// `community_membership.dart`) and her one budget for them. The node does
+/// all the work; the phone shows what the node last said and carries her
+/// decisions.
 ///
 /// Nothing here talks to the node itself. [CommunityNode] is what the
 /// screens need from it (Doc 44, R4); `community_bridge.dart` provides it
@@ -9,6 +11,7 @@ library;
 
 import 'package:flutter/foundation.dart';
 
+import 'community_membership.dart';
 import 'format.dart';
 
 /// What a subscription's node does for its community.
@@ -58,11 +61,10 @@ enum CommunityCondition {
   diskNearlyFull,
 
   /// A membership record signed on another of her devices hasn't reached
-  /// this node. Stage 5.7 words it.
+  /// this node.
   earlierLeavingUnsettled,
 
-  /// Her own membership records aren't all back on this node. Stage 5.7
-  /// words it.
+  /// Her own membership records aren't all back on this node.
   membershipRecordsNotBack,
 
   /// Its node is asking for the community again after a pause for room, and
@@ -226,6 +228,7 @@ class CommunitySubscription {
     this.check,
     this.contacts = const [],
     this.shortOfNodes,
+    this.membership,
   });
 
   final String id;
@@ -272,6 +275,9 @@ class CommunitySubscription {
   /// [CommunityCondition.oneNodeToPullFrom].
   final ShortOfNodes? shortOfNodes;
 
+  /// Where she stands there. An older node doesn't say.
+  final CommunityMembership? membership;
+
   /// It's a new subscription still being checked, so there's nothing to
   /// leave yet: it's cancelled, not unsubscribed from.
   bool get isNew =>
@@ -285,9 +291,35 @@ class CommunitySubscription {
   /// Nothing of it arrives, for want of a node to pull it from.
   bool get notReceiving => conditions.any((c) => c.notReceiving);
 
+  /// Why it shows nothing yet, as said beside its state. Of one that isn't
+  /// received the notice says how it is, and a paused one doesn't catch up
+  /// until it's resumed.
+  CatchUp? get catchUpShown =>
+      notReceiving ||
+          state == SubscriptionState.paused && catchUp != CatchUp.outOfDate
+      ? null
+      : catchUp;
+
   /// It arrives from 1 node.
   bool get fromOneNode =>
       conditions.contains(CommunityCondition.oneNodeToPullFrom);
+}
+
+/// A community as a screen names it. Until its founding record is on her
+/// node, the start of its code stands in for the name.
+String communityName(String id, String? name) =>
+    name ?? (id.length > 10 ? id.substring(0, 10) : id);
+
+/// Her communities, as the node's one answer gives them.
+@immutable
+class CommunityList {
+  const CommunityList(this.subscriptions, [this.leavings = const []]);
+
+  final List<CommunitySubscription> subscriptions;
+
+  /// Those she left whose other members may not know yet. An older node
+  /// doesn't say.
+  final List<CommunityLeaving> leavings;
 }
 
 /// Megabytes as the node counts a limit, in bytes.
@@ -328,7 +360,7 @@ class CommunityBudget {
 /// one request; it returns when the node answered and throws when the node
 /// refused or couldn't be reached. Nothing is queued.
 abstract class CommunityNode {
-  Future<List<CommunitySubscription>> subscriptions();
+  Future<CommunityList> list();
 
   /// Reads a community's code. Nothing is sent. It throws what's wrong with
   /// it.
@@ -363,6 +395,22 @@ abstract class CommunityNode {
   /// Her cap on one community, in megabytes. Null: none.
   Future<void> setLimit(String id, int? megabytes);
 
+  /// Whether her node vouches for members whose nodes help it. An older
+  /// node refuses it, as it does the rest about membership.
+  Future<void> setVouching(String id, bool on);
+
+  /// Accepts an offer to be a Writer, by its [WriterOffer.recognition].
+  Future<void> acceptWriter(String id, String recognition);
+
+  /// Gives up being a Writer.
+  Future<void> resignWriter(String id);
+
+  /// For a moderator: who might be a Writer.
+  Future<List<WriterSuggestion>> writerSuggestions(String id);
+
+  /// Offers someone, by their identity, to be a Writer.
+  Future<void> recognizeWriter(String id, String identity);
+
   Future<CommunityBudget> budget();
 
   /// Applied at once on the node, and saved there.
@@ -383,6 +431,9 @@ class Communities extends ChangeNotifier {
 
   /// Null until the node answered once.
   List<CommunitySubscription>? subscriptions;
+
+  /// The communities she left that her node isn't done with.
+  List<CommunityLeaving> leavings = const [];
   CommunityBudget? budget;
 
   /// When the node last answered.
@@ -423,6 +474,10 @@ class Communities extends ChangeNotifier {
 
   /// A read is under way, so a screen that keeps itself current waits.
   bool get reading => _underWay > 0;
+
+  /// The latest read the node answered, for a screen that reads something
+  /// more each time.
+  int get lastRead => _taken;
 
   /// The app's own view of the node may have changed: what's shown is
   /// marked, or no longer, at once.
@@ -503,12 +558,14 @@ class Communities extends ChangeNotifier {
     final read = ++_reads;
     _underWay++;
     try {
-      final subs = await _node.subscriptions();
+      final list = await _node.list();
+      final subs = list.subscriptions;
       final b = await _node.budget();
       // Two reads can be under way, and the later answered first.
       if (read < _taken) return !stale;
       _taken = read;
       subscriptions = subs;
+      leavings = list.leavings;
       budget = b;
       readAt = now;
       stale = false;
@@ -652,6 +709,18 @@ class Communities extends ChangeNotifier {
       _change(() => _node.removeContact(id, node));
   Future<void> setLimit(String id, int? megabytes) =>
       _change(() => _node.setLimit(id, megabytes));
+  Future<void> setVouching(String id, bool on) =>
+      _change(() => _node.setVouching(id, on));
+  Future<void> acceptWriter(String id, WriterOffer offer) =>
+      _change(() => _node.acceptWriter(id, offer.recognition));
+  Future<void> resignWriter(String id) => _change(() => _node.resignWriter(id));
+
+  /// Who might be a Writer, for a moderator. It throws what the node
+  /// answered when it refused.
+  Future<List<WriterSuggestion>> writerSuggestions(String id) =>
+      _node.writerSuggestions(id);
+  Future<void> recognizeWriter(String id, WriterSuggestion s) =>
+      _change(() => _node.recognizeWriter(id, s.identity));
   Future<void> setBudget(int megabytes) =>
       _change(() => _node.setBudget(megabytes));
 }
@@ -683,13 +752,11 @@ String stateWord(SubscriptionState state) => switch (state) {
 };
 
 /// The state of one subscription, with why it shows nothing yet, or how
-/// long its check still has: `Checking · About 7 minutes left`. Of one that
-/// isn't received it doesn't say that it's catching up: the notice says how
-/// it is.
+/// long its check still has: `Checking · About 7 minutes left`.
 String stateLine(Communities c, CommunitySubscription s) => [
   stateWord(s.state),
   ?(s.isNew ? leftWords(c.timeLeft(s.id)) : null),
-  ?(s.notReceiving ? null : catchUpWords(s.catchUp)),
+  ?catchUpWords(s.catchUpShown),
 ].join(' · ');
 
 /// `About 7 minutes left`.
@@ -791,7 +858,8 @@ String sinceWords(CommunitySubscription s, DateTime now) {
 String conditionWords(CommunityCondition c, CommunitySubscription s) =>
     switch (c) {
       CommunityCondition.recordsNeedRoom =>
-        'Paused: its posts and records need more room than its share',
+        'Paused: its posts and records need more room than its share. It '
+            "resumes by itself when there's room.",
       CommunityCondition.outOfDate =>
         'Out of date: it needs more room to stay up to date',
       CommunityCondition.wantsRoom => 'Wants more room than its share',
@@ -803,10 +871,11 @@ String conditionWords(CommunityCondition c, CommunitySubscription s) =>
       CommunityCondition.diskNearlyFull =>
         "Your node's disk is nearly full: community copies were let go, and "
             "nothing is fetched until there's space",
-      // Stage 5.7 writes these two; until then one plain line serves both.
-      CommunityCondition.earlierLeavingUnsettled ||
+      CommunityCondition.earlierLeavingUnsettled =>
+        "Your earlier leaving isn't settled: a membership record signed on "
+            "another of your devices hasn't reached this node",
       CommunityCondition.membershipRecordsNotBack =>
-        "Your membership here isn't settled on this node yet",
+        "Your own membership records aren't all back on this node",
       CommunityCondition.noNodeToAsk => _notReceivingWords(s.check?.asked),
       CommunityCondition.noNodeToPullFrom => _notReceivingWords(
         s.shortOfNodes?.tried,
@@ -840,7 +909,10 @@ String _lastedWords(Duration lasted) {
 
 /// What she can do about it.
 String conditionRemedy(CommunityCondition c) => switch (c) {
-  CommunityCondition.recordsNeedRoom || CommunityCondition.outOfDate =>
+  CommunityCondition.recordsNeedRoom =>
+    'For room sooner, raise the budget, raise its limit, or unsubscribe from '
+        'something.',
+  CommunityCondition.outOfDate =>
     'Raise the budget, raise its limit, or unsubscribe from something.',
   CommunityCondition.wantsRoom =>
     'Raise the budget, raise its limit, or unsubscribe from something. Or '
@@ -849,7 +921,9 @@ String conditionRemedy(CommunityCondition c) => switch (c) {
   CommunityCondition.ownPostNoRoom => 'Raise the budget.',
   CommunityCondition.diskNearlyFull => 'Free space on your node.',
   CommunityCondition.earlierLeavingUnsettled ||
-  CommunityCondition.membershipRecordsNotBack => 'Nothing to do but wait.',
+  CommunityCondition.membershipRecordsNotBack =>
+    "Nothing to do but wait. Until then you can't act as a member here, and "
+        'your node vouches for nobody.',
   CommunityCondition.noNodeToAsk =>
     'Add a contact: a node that carries this community.',
   CommunityCondition.noNodeToPullFrom =>

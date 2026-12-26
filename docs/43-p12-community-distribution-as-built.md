@@ -448,7 +448,7 @@ Taking an announcement:
 
 Added 2026-12-17 ([ADR 0047's amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-holders-of-the-files-the-owner-opened)), after the run at 1,000 showed owners' opened files going to the author's node while their own peers held them. The maintainer accepted it the same day with five changes, made here. It merges with the cleanup, after copy counting and hosting notifications are removed.
 
-**Reaching the author.** A post's signature names its author, and her signed profile names her node's media endpoint. Kim's node gets the profile from its peers, with the posts: after a round's pulls it asks one reachable peer about up to 16 authors whose profile it lacks. A node answers only a question from a bound community media endpoint, and only about someone with a live post in the community there. Posting in a community is consent to that, and to nothing wider.
+**Reaching the author.** A post's signature names its author, and her signed profile names her node's media endpoint. Kim's node gets the profile from its peers, with the posts: after a round's pulls it asks one reachable peer about up to 16 authors whose profile it lacks. A node answers only a question from a bound community media endpoint, and only about someone with a live post in the community there. Posting in a community is consent to that, and to nothing wider. (Decided on 2026-12-24, and not built: [holding a public office there](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-24-holding-a-public-office-is-consent-to-have-ones-profile-passed-on-there) is consent as well, for as long as it's held.)
 
 ### Waits after a failed ask
 
@@ -844,7 +844,7 @@ Stage 4.6 closes with a smaller implementation, not another investigation. The m
 | Hosting notifications | **Removed** with the author's help (the maintainer, 2026-12-17). They weren't kept for stage 9b's sake. The piece check itself stays in the node; nothing in community distribution makes one now ([above](#removed)). | Settled |
 | Short waits | **Kept** (the maintainer, 2026-12-18). The last runs didn't confirm that none ever begins: 488 began in the run at 1,000 ([below](#what-settles-each-conditional-removal)). They stay as built, with their settings of 15 minutes and 3 a file, and so do the [four waits](#waits-after-a-failed-ask). | Settled |
 | Counters kept for finished experiments | Removed. Detailed instrumentation for simulations moves behind a test-only feature. A node keeps small, local diagnostics for troubleshooting: connectivity, synchronization, storage pressure, busy conditions, invalid data, transfers and failed background tasks. No telemetry, no public rankings, no reading histories. | Each with the removal it follows |
-| Test settings that nothing sets | Become constants where what they govern stays. One, written for standing's measured run (stage 5.6), stays until that run. | The first removal |
+| Test settings that nothing sets | Become constants where what they govern stays. One, written for standing's measured run (stage 5.6), stays until that run. (Kept after it, with that run's other settings: [stage 5's closing review](45-p12-5-7-membership-interface.md#stage-5s-closing-review).) | The first removal |
 
 The plan is settled but for the conditional rows, and its scope isn't widened.
 

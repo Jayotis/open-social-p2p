@@ -4,12 +4,15 @@ import 'package:flutter/material.dart';
 
 import '../activity_notifications.dart';
 import '../activity_words.dart';
+import '../communities.dart';
 import '../format.dart';
 import '../node.dart';
 import '../src/rust/api/osp.dart';
 import '../theme.dart';
 import 'profile_screen.dart';
 import 'reply_requests_screen.dart';
+import 'subscriptions_screen.dart';
+import 'suggested_writers_screen.dart';
 import 'thread_screen.dart';
 import 'trust_screen.dart';
 import '../widgets/empty_state.dart';
@@ -20,15 +23,18 @@ import '../widgets/sky_bar.dart';
 const activityPage = 50;
 
 /// Activity (ADR 0038 §3): replies, likes, reshares, new followers, people
-/// who say they know you, and your replies published, in one place. What's
-/// read is kept on the node, so every phone agrees: what's shown here is
-/// marked read once it's shown, and stays marked unread on screen until the
-/// next time.
+/// who say they know you, and your replies published, in one place; and,
+/// while the Front Page shows, what your communities need you to know (ADR
+/// 0048 §5.7). What's read is kept on the node, so every phone agrees:
+/// what's shown here is marked read once it's shown, and stays marked unread
+/// on screen until the next time.
 class ActivityScreen extends StatefulWidget {
   const ActivityScreen({super.key, required this.node, required this.open});
 
   final HomeNode node;
-  final void Function(Widget screen) open;
+
+  /// Opens a page over this one, done once it's closed.
+  final Future<void> Function(Widget screen) open;
 
   @override
   State<ActivityScreen> createState() => _ActivityScreenState();
@@ -50,14 +56,27 @@ class _ActivityScreenState extends State<ActivityScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  /// Reads the newest entries. With [keepEarlier], the ones after them that
+  /// she had asked for stay.
+  Future<void> _load({bool keepEarlier = false}) async {
     setState(() => _loading = true);
     try {
-      final page = await _node.app.activity(limit: activityPage);
+      final page = await _node.app.activity(
+        limit: activityPage,
+        communities: _node.frontPage,
+      );
       if (!mounted) return;
+      // One of them that changed is among the newest now.
+      final keys = {for (final e in page.entries) e.key};
+      final last = page.entries.lastOrNull?.seq;
+      final earlier = [
+        if (keepEarlier && last != null)
+          for (final e in _entries)
+            if (e.seq < last && !keys.contains(e.key)) e,
+      ];
       setState(() {
-        _entries = page.entries;
-        _more = page.more;
+        _entries = [...page.entries, ...earlier];
+        if (earlier.isEmpty) _more = page.more;
         _error = null;
       });
       await _markShown(page.entries);
@@ -76,6 +95,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
       final page = await _node.app.activity(
         before: _entries.last.seq,
         limit: activityPage,
+        communities: _node.frontPage,
       );
       if (!mounted) return;
       setState(() {
@@ -94,42 +114,78 @@ class _ActivityScreenState extends State<ActivityScreen> {
   Future<void> _markShown(List<ActivityItem> shown) async {
     if (shown.every((e) => e.read)) return;
     try {
-      await _node.app.activityRead(keys: const [], through: shown.first.seq);
+      await _node.app.activityRead(
+        keys: const [],
+        through: shown.first.seq,
+        communities: _node.frontPage,
+      );
       await _node.checkStatus();
     } catch (_) {
       // Unread still; it's marked the next time it's shown.
     }
   }
 
+  /// Opens [screen], and reads the list again once she's back: what she did
+  /// there can change what's said here, an offer she accepted for one.
+  Future<void> _go(Widget screen) async {
+    await widget.open(screen);
+    if (mounted) await _load(keepEarlier: true);
+  }
+
   /// Opens what [e] is about.
   Future<void> _openEntry(ActivityItem e) async {
+    if (await _screenOf(e) case final screen?) await _go(screen);
+  }
+
+  /// Where [e] is dealt with, if anywhere.
+  Future<Widget?> _screenOf(ActivityItem e) async {
     final node = _node;
+    if (e.community case final about?) return _community(e.kind, about.id);
     switch (e.kind) {
       case 'reply' when e.waiting:
-        widget.open(ReplyRequestsScreen(node: node));
+        return ReplyRequestsScreen(node: node);
       case 'knows_you':
-        widget.open(TrustScreen(node: node));
+        return TrustScreen(node: node);
       case 'followed' when e.people.isNotEmpty:
-        widget.open(_profile(e.people.first));
+        return _profile(e.people.first);
       case 'followed':
-        break;
+        return null;
       default:
         final id = e.post;
-        if (id == null) return;
+        if (id == null) return null;
         final messenger = ScaffoldMessenger.of(context);
         try {
-          final post = await node.app.showPost(id: id);
-          widget.open(ThreadScreen(node: node, post: post));
+          return ThreadScreen(
+            node: node,
+            post: await node.app.showPost(id: id),
+          );
         } catch (_) {
           messenger.showSnackBar(
             const SnackBar(content: Text("That post isn't on your node.")),
           );
+          return null;
         }
     }
   }
 
   Widget _profile(ActivityName p) =>
       ProfileScreen(node: _node, identity: p.identity, name: p.name);
+
+  /// Where an entry about the community [id] is dealt with: its page, but
+  /// for those with a place of their own.
+  Widget _community(String kind, String id) {
+    final communities = _node.communities;
+    return switch (kind) {
+      'writer_suggested' => SuggestedWritersScreen(
+        communities: communities,
+        id: id,
+      ),
+      // She isn't subscribed any more, so it has no page.
+      'leaving_undelivered' ||
+      'leaving_few_confirmed' => SubscriptionsScreen(communities: communities),
+      _ => SubscriptionScreen(communities: communities, id: id),
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -152,14 +208,14 @@ class _ActivityScreenState extends State<ActivityScreen> {
                     icon: Icons.forum_outlined,
                     title: 'Replies waiting for you',
                     count: replies,
-                    onTap: () => widget.open(ReplyRequestsScreen(node: node)),
+                    onTap: () => _go(ReplyRequestsScreen(node: node)),
                   ),
                 if (knows > 0)
                   _Waiting(
                     icon: Icons.handshake_outlined,
                     title: 'People who say they know you',
                     count: knows,
-                    onTap: () => widget.open(TrustScreen(node: node)),
+                    onTap: () => _go(TrustScreen(node: node)),
                   ),
                 if (replies + knows > 0) const Divider(),
                 if (_loading && _entries.isEmpty)
@@ -203,6 +259,13 @@ IconData _icon(ActivityItem e) => switch (e.kind) {
   'reshared' => Icons.repeat,
   'followed' => Icons.person_add_alt,
   'knows_you' => Icons.handshake_outlined,
+  'writer_offer' => Icons.edit_outlined,
+  'writer_suggested' => Icons.how_to_reg_outlined,
+  'membership_earned' => Icons.groups_outlined,
+  'community_no_node' ||
+  'community_no_room' ||
+  'community_stopped' => Icons.warning_amber,
+  'leaving_undelivered' || 'leaving_few_confirmed' => Icons.logout,
   _ => Icons.notifications_outlined,
 };
 
@@ -219,9 +282,12 @@ class _EntryTile extends StatelessWidget {
     final when = formatAgo(
       DateTime.fromMillisecondsSinceEpoch(entry.atMs.toInt()),
     );
-    final opens = !(entry.kind == 'followed' && entry.people.isEmpty);
+    final opens =
+        entry.kind != 'unknown' &&
+        !(entry.kind == 'followed' && entry.people.isEmpty);
     final scheme = theme.colorScheme;
     final first = entry.people.firstOrNull;
+    final about = entry.community;
     return ListTile(
       tileColor: entry.read ? null : scheme.primary.withValues(alpha: 0.07),
       leading: SizedBox(
@@ -230,10 +296,13 @@ class _EntryTile extends StatelessWidget {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            // Who it's from, as their star; someone unnamed, as a plain one.
+            // Who it's from, as their star, or the community it's about;
+            // someone unnamed, as a plain one.
             InitialAvatar(
-              name: first?.name ?? '',
-              seed: first?.identity ?? entry.kind,
+              name:
+                  first?.name ??
+                  (about == null ? '' : communityName(about.id, about.name)),
+              seed: first?.identity ?? about?.id ?? entry.kind,
               radius: 20,
             ),
             // What happened, small at the corner.

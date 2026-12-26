@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'activity_notifications.dart';
 import 'format.dart';
 import 'node.dart';
 import 'osp_codes.dart';
@@ -35,10 +36,10 @@ class _AppShellState extends State<AppShell> {
 
   HomeNode get _node => widget.node;
 
-  void _open(Widget screen) {
-    Navigator.of(context)
-        .push(MaterialPageRoute(builder: (_) => screen))
-        .then((_) => _node.checkUnsent());
+  /// Opens [screen] over this one, done once it's closed.
+  Future<void> _open(Widget screen) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+    _node.checkUnsent();
   }
 
   /// Opens an OSP code from a link, or says what's wrong with it.
@@ -94,7 +95,10 @@ class _AppShellState extends State<AppShell> {
       });
     }
     final online = node.reachability == Reachability.online;
-    final waiting = node.status?.activityUnread ?? 0;
+    final waiting = switch (node.status) {
+      null => 0,
+      final s => unreadActivity(s, communities: node.frontPage),
+    };
     // The Front Page turned off while it was open.
     if (_place == Place.frontPage && !node.frontPage) _place = Place.home;
     final places = [

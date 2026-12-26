@@ -22,7 +22,7 @@ use osp_client::{
             ActivityEntry, ActivityPerson, ActivityWhat, BlockTarget, ClientRequest,
             ClientResponse, FeedItem, GroupAnswer, LikeInfo, ProfileInfo, ProfileItemKind, Reached,
             ReplierChoice, ReplyAnswer, ReplyInfo, ReplyStatus, ResharedBy, SentReplyInfo,
-            SentStatus, TrustInfo,
+            SentStatus, StoppedBy, TrustInfo,
         },
         social::ReplyPolicy,
         universe, BlobHash, CommunityId, EndpointId, FollowTicket, MediaKind, ObjectId, OspCode,
@@ -142,8 +142,12 @@ pub struct NodeStatus {
     pub trust_requests: u32,
     /// Replies to the owner's posts waiting for an answer (ADR 0028).
     pub reply_requests: u32,
-    /// Activity entries the owner hasn't read (ADR 0038).
+    /// Activity entries the owner hasn't read (ADR 0038), but for those
+    /// about communities.
     pub activity_unread: u32,
+    /// Those about communities (ADR 0048 §5.7), which show only with the
+    /// Front Page.
+    pub community_activity_unread: u32,
     /// Messages between nodes go through Tor, so they take seconds, and a
     /// first contact up to a few minutes.
     pub over_tor: bool,
@@ -345,9 +349,14 @@ pub struct ActivityItem {
     pub at_ms: i64,
     pub read: bool,
     /// `reply`, `liked`, `reshared`, `followed`, `knows_you` or
-    /// `reply_published`.
+    /// `reply_published`. About a community: `writer_offer`,
+    /// `writer_suggested`, `membership_earned`, `community_no_node`,
+    /// `community_no_room`, `community_stopped`, `leaving_undelivered` (no
+    /// other node confirmed it) or `leaving_few_confirmed` (fewer than 3
+    /// did). `unknown` for one from a later node.
     pub kind: String,
-    /// The post it's about, for all but `followed` and `knows_you`.
+    /// The post it's about, for all but `followed`, `knows_you` and those
+    /// about a community.
     pub post: Option<String>,
     /// The start of the owner's post's text (`reply`, `liked`, `reshared`).
     pub post_text: String,
@@ -356,6 +365,8 @@ pub struct ActivityItem {
     /// Who: the replier, the latest likers or resharers, the follower if
     /// their node is known for sure (else none), the person who says they
     /// know the owner, or the creator whose thread has the owner's reply.
+    /// About a community: the moderator who made the offer, or whom members
+    /// suggested.
     pub people: Vec<ActivityName>,
     /// How many like or reshared it; 1 for the rest.
     pub count: u32,
@@ -365,6 +376,20 @@ pub struct ActivityItem {
     pub waiting: bool,
     /// The node, for `followed` and `knows_you`.
     pub node: Option<String>,
+    /// For those about a community.
+    pub community: Option<ActivityCommunity>,
+}
+
+/// What an entry about a community says of it (ADR 0048 §5.7).
+pub struct ActivityCommunity {
+    pub id: String,
+    pub name: Option<String>,
+    /// For `writer_offer`: the last moment it can be accepted, in Unix
+    /// milliseconds.
+    pub open_until_ms: Option<i64>,
+    /// Nothing's left to do about it: the owner accepted the offer, or a
+    /// moderator has recognized the one members suggested.
+    pub done: bool,
 }
 
 /// A page of Activity, and how many entries are unread in all.
@@ -973,6 +998,7 @@ impl OspApp {
             trust_requests: s.trust_requests as u32,
             reply_requests: s.reply_requests as u32,
             activity_unread: s.activity_unread.min(u32::MAX as u64) as u32,
+            community_activity_unread: s.community_activity_unread.min(u32::MAX as u64) as u32,
             over_tor: s.tor.is_some(),
             tor_starting: s.tor.as_ref().is_some_and(|t| !t.dialled),
             hosted_posts: s.shared.posts as u32,
@@ -1571,16 +1597,22 @@ impl OspApp {
     }
 
     /// The communities the node subscribes to, as it answers for its owner
-    /// (Doc 44, R2).
-    pub async fn community_subscriptions(&self) -> Result<Vec<CommunitySub>> {
-        let ClientResponse::Subscriptions { subscriptions, .. } = self
+    /// (Doc 44, R2), and those she left that aren't done with.
+    pub async fn community_subscriptions(&self) -> Result<CommunityList> {
+        let ClientResponse::Subscriptions {
+            subscriptions,
+            leavings,
+        } = self
             .client
             .request(&ClientRequest::CommunitySubscriptions)
             .await?
         else {
             bail!("unexpected reply to CommunitySubscriptions");
         };
-        Ok(subscriptions.into_iter().map(CommunitySub::from).collect())
+        Ok(CommunityList {
+            subscriptions: subscriptions.into_iter().map(CommunitySub::from).collect(),
+            leavings: leavings.into_iter().map(CommunityLeft::from).collect(),
+        })
     }
 
     /// Reads a community's code: its ID, then the media endpoints of up to 8
@@ -1711,6 +1743,81 @@ impl OspApp {
                 community,
                 mb: mb.map(u64::from),
             })
+            .await?;
+        Ok(())
+    }
+
+    /// Whether her node vouches for members of this community whose nodes
+    /// help it (ADR 0048 §5.2). An older node refuses it.
+    pub async fn community_set_vouching(&self, id: String, vouch: bool) -> Result<()> {
+        let community = community_id(&id)?;
+        self.client
+            .request(&ClientRequest::CommunityVouching {
+                community,
+                on: vouch,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Accepts an offer to be a Writer, within 14 days of it (ADR 0048
+    /// §5.4). It's public: the app says so before it asks.
+    pub async fn community_accept_writer(&self, id: String, recognition: String) -> Result<()> {
+        let community = community_id(&id)?;
+        let recognition: ObjectId = recognition.parse()?;
+        self.client
+            .request(&ClientRequest::CommunityAcceptWriter {
+                community,
+                recognition,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Gives up being a Writer there. Only another offer she accepts makes
+    /// her one again.
+    pub async fn community_resign_writer(&self, id: String) -> Result<()> {
+        let community = community_id(&id)?;
+        self.client
+            .request(&ClientRequest::CommunityResignWriter { community })
+            .await?;
+        Ok(())
+    }
+
+    /// For a moderator: the Readers members suggested as Writers, and those
+    /// whose nodes served hers. The list is her node's own, and goes to
+    /// nobody else.
+    pub async fn community_writer_suggestions(
+        &self,
+        id: String,
+    ) -> Result<Vec<CommunityWriterSuggestion>> {
+        let community = community_id(&id)?;
+        let ClientResponse::WriterSuggestions { suggestions } = self
+            .client
+            .request(&ClientRequest::CommunityWriterSuggestions { community })
+            .await?
+        else {
+            bail!("unexpected reply to CommunityWriterSuggestions");
+        };
+        Ok(suggestions
+            .into_iter()
+            .map(|s| CommunityWriterSuggestion {
+                identity: s.subject.to_string(),
+                name: s.name,
+                nominators: s.nominators,
+                served_here: s.served_here,
+                offered_until_ms: s.offered_until_ms,
+            })
+            .collect())
+    }
+
+    /// Offers `identity`, a Reader, to be a Writer. It's public and can't be
+    /// taken back: the app says so before it asks.
+    pub async fn community_recognize_writer(&self, id: String, identity: String) -> Result<()> {
+        let community = community_id(&id)?;
+        let subject: PublicKey = identity.parse()?;
+        self.client
+            .request(&ClientRequest::CommunityRecognizeWriter { community, subject })
             .await?;
         Ok(())
     }
@@ -1872,8 +1979,14 @@ impl OspApp {
     }
 
     /// A page of the owner's Activity, the latest change first: before the
-    /// entry `before` (its `seq`), or from the top.
-    pub async fn activity(&self, before: Option<i64>, limit: u32) -> Result<ActivityPage> {
+    /// entry `before` (its `seq`), or from the top. With `communities`, the
+    /// entries about them are in it, and in its count of unread.
+    pub async fn activity(
+        &self,
+        before: Option<i64>,
+        limit: u32,
+        communities: bool,
+    ) -> Result<ActivityPage> {
         let ClientResponse::Activity {
             entries,
             unread,
@@ -1883,7 +1996,7 @@ impl OspApp {
             .request(&ClientRequest::Activity {
                 before: before.map(|b| b.max(0) as u64),
                 limit: Some(limit),
-                communities: false,
+                communities,
             })
             .await?
         else {
@@ -1897,13 +2010,19 @@ impl OspApp {
     }
 
     /// Marks Activity entries read on the node, so every device agrees: those
-    /// named, and every one up to `through` (a `seq`).
-    pub async fn activity_read(&self, keys: Vec<String>, through: Option<i64>) -> Result<()> {
+    /// named, and every one up to `through` (a `seq`), those about
+    /// communities only with `communities`, as for a page that had them.
+    pub async fn activity_read(
+        &self,
+        keys: Vec<String>,
+        through: Option<i64>,
+        communities: bool,
+    ) -> Result<()> {
         self.client
             .request(&ClientRequest::ActivityRead {
                 keys,
                 through: through.map(|t| t.max(0) as u64),
-                communities: false,
+                communities,
             })
             .await?;
         Ok(())
@@ -2287,6 +2406,15 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
         text: String::new(),
         waiting: false,
         node: None,
+        community: None,
+    };
+    let about = |id: CommunityId, name: Option<String>| {
+        Some(ActivityCommunity {
+            id: id.to_string(),
+            name,
+            open_until_ms: None,
+            done: false,
+        })
     };
     match e.what {
         ActivityWhat::Reply {
@@ -2357,13 +2485,71 @@ fn activity_item(e: ActivityEntry) -> ActivityItem {
             }];
             item.text = content;
         }
-        // About communities: not asked for until the app shows them.
-        ActivityWhat::WriterOffered { .. }
-        | ActivityWhat::WriterSuggested { .. }
-        | ActivityWhat::MembershipEarned { .. }
-        | ActivityWhat::SubscriptionStopped { .. }
-        | ActivityWhat::LeavingGivenUp { .. }
-        | ActivityWhat::Unknown => item.kind = "unknown".into(),
+        ActivityWhat::WriterOffered {
+            community,
+            community_name,
+            moderator,
+            open_until_ms,
+            accepted,
+            ..
+        } => {
+            item.kind = "writer_offer".into();
+            item.people = vec![named(moderator)];
+            item.community = Some(ActivityCommunity {
+                id: community.to_string(),
+                name: community_name,
+                open_until_ms: Some(open_until_ms),
+                done: accepted,
+            });
+        }
+        ActivityWhat::WriterSuggested {
+            community,
+            community_name,
+            subject,
+            recognized,
+        } => {
+            item.kind = "writer_suggested".into();
+            item.people = vec![named(subject)];
+            item.community = Some(ActivityCommunity {
+                id: community.to_string(),
+                name: community_name,
+                open_until_ms: None,
+                done: recognized,
+            });
+        }
+        ActivityWhat::MembershipEarned {
+            community,
+            community_name,
+        } => {
+            item.kind = "membership_earned".into();
+            item.community = about(community, community_name);
+        }
+        ActivityWhat::SubscriptionStopped {
+            community,
+            community_name,
+            why,
+        } => {
+            item.kind = match why {
+                StoppedBy::NoNode => "community_no_node",
+                StoppedBy::NoRoom => "community_no_room",
+                StoppedBy::Unknown => "community_stopped",
+            }
+            .into();
+            item.community = about(community, community_name);
+        }
+        ActivityWhat::LeavingGivenUp {
+            community,
+            community_name,
+            confirmed,
+        } => {
+            item.kind = match confirmed {
+                0 => "leaving_undelivered",
+                _ => "leaving_few_confirmed",
+            }
+            .into();
+            item.community = about(community, community_name);
+        }
+        ActivityWhat::Unknown => item.kind = "unknown".into(),
     }
     item
 }
@@ -2843,6 +3029,113 @@ pub struct CommunityCheckState {
     pub ended: Option<CommunityCheckEnd>,
 }
 
+/// Her communities, as one answer gives them.
+pub struct CommunityList {
+    pub subscriptions: Vec<CommunitySub>,
+    /// Those she left whose other members may not all know yet. None from an
+    /// older node.
+    pub leavings: Vec<CommunityLeft>,
+}
+
+/// A community she left, and where her leaving stands (ADR 0048, "Delivering
+/// the withdrawal").
+pub struct CommunityLeft {
+    pub id: String,
+    /// While the node still holds its founding record.
+    pub name: Option<String>,
+    pub state: CommunityLeavingState,
+    /// How many other nodes have confirmed it. With one, it has reached the
+    /// community.
+    pub confirmed: u32,
+}
+
+/// Where a leaving stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityLeavingState {
+    /// Still going out to other members' nodes, until 3 have confirmed it.
+    Delivering,
+    /// 30 days passed without 3 nodes confirming it. It goes out again if
+    /// she subscribes again.
+    GaveUp,
+    /// A membership record signed on another of her devices hasn't reached
+    /// this node, so whether leaving was public isn't known.
+    Unsettled,
+    /// Something a later node says.
+    Unknown,
+}
+
+/// Her membership of a community (ADR 0048 §5.7), which the app says in
+/// plain words. It has no score, no count and nothing of how far along she
+/// is.
+pub struct CommunityMembershipState {
+    pub standing: CommunityStanding,
+    /// When it lapsed, or when she left, in Unix milliseconds.
+    pub since_ms: Option<i64>,
+    /// When she's a member again after leaving, in Unix milliseconds. None
+    /// if she won't be one then, by what her node holds now.
+    pub again_ms: Option<i64>,
+    /// What she may do as a member: now, or once her membership is back.
+    pub role: Option<CommunityRole>,
+    /// Her node vouches for members whose nodes help it.
+    pub vouching: bool,
+    /// The offers to be a Writer she can accept now.
+    pub offers: Vec<CommunityWriterOffer>,
+}
+
+/// Whether she's a recognized member now, and if not, why not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityStanding {
+    Member,
+    /// It ran out. It comes back by itself once her node has helped other
+    /// members again.
+    Lapsed,
+    /// She left, publicly, and has subscribed again.
+    Withdrawn,
+    /// Under the community's discipline.
+    Restricted,
+    /// Not known yet.
+    Pending,
+    /// Never a member, by the records her node holds.
+    Never,
+    /// Something a later node says.
+    Unknown,
+}
+
+/// What a member may do, each including those before it (ADR 0048 §5.3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommunityRole {
+    Reader,
+    Writer,
+    Moderator,
+    Founder,
+}
+
+/// A moderator's offer to her to be a Writer (ADR 0048 §5.4).
+pub struct CommunityWriterOffer {
+    /// For `community_accept_writer`.
+    pub recognition: String,
+    /// The moderator's identity.
+    pub moderator: String,
+    /// The name they give themselves, where her node has it. Not checked.
+    pub moderator_name: Option<String>,
+    /// The last moment it can be accepted, in Unix milliseconds.
+    pub open_until_ms: i64,
+}
+
+/// A Reader a moderator might make a Writer (ADR 0048 §5.4).
+pub struct CommunityWriterSuggestion {
+    pub identity: String,
+    /// The name they give themselves, where her node has it. Not checked.
+    pub name: Option<String>,
+    /// Members who suggested them. The app says whether there's one or more,
+    /// and never how many: it's no tally of votes.
+    pub nominators: u32,
+    /// Their node has served hers in the last 30 days.
+    pub served_here: bool,
+    /// Until when an offer made to them is open, in Unix milliseconds.
+    pub offered_until_ms: Option<i64>,
+}
+
 /// One community subscribed to. Every figure is the node's.
 pub struct CommunitySub {
     pub id: String,
@@ -2869,6 +3162,8 @@ pub struct CommunitySub {
     pub contacts: Vec<String>,
     /// Set with `NoNodeToPullFrom` or `OneNodeToPullFrom`.
     pub short_of_nodes: Option<CommunityShortOfNodes>,
+    /// Where she stands there. An older node leaves it out.
+    pub membership: Option<CommunityMembershipState>,
 }
 
 /// What a node with no node to pull a community from, or one, saw. How many
@@ -2941,6 +3236,66 @@ impl From<osp_client::osp_proto::rpc::CommunitySubscription> for CommunitySub {
                 for_ms: seen.for_ms,
                 tried: seen.tried,
             }),
+            membership: s.membership.map(CommunityMembershipState::from),
+        }
+    }
+}
+
+impl From<osp_client::osp_proto::rpc::CommunityMembership> for CommunityMembershipState {
+    fn from(m: osp_client::osp_proto::rpc::CommunityMembership) -> Self {
+        use osp_client::osp_proto::rpc::{MemberRole, MembershipStatus as S};
+        let (standing, since_ms, again_ms) = match m.status {
+            S::Member => (CommunityStanding::Member, None, None),
+            S::Lapsed { at_ms } => (CommunityStanding::Lapsed, Some(at_ms), None),
+            S::Withdrawn { since_ms, again_ms } => {
+                (CommunityStanding::Withdrawn, Some(since_ms), again_ms)
+            }
+            S::Restricted => (CommunityStanding::Restricted, None, None),
+            S::Pending => (CommunityStanding::Pending, None, None),
+            S::Never => (CommunityStanding::Never, None, None),
+            S::Unknown => (CommunityStanding::Unknown, None, None),
+        };
+        Self {
+            standing,
+            since_ms,
+            again_ms,
+            role: m.role.and_then(|role| match role {
+                MemberRole::Reader => Some(CommunityRole::Reader),
+                MemberRole::Writer => Some(CommunityRole::Writer),
+                MemberRole::Moderator => Some(CommunityRole::Moderator),
+                MemberRole::Founder => Some(CommunityRole::Founder),
+                // The app says Reader where none is given, which is true of
+                // every member.
+                MemberRole::Unknown => None,
+            }),
+            vouching: m.vouching,
+            offers: m
+                .offers
+                .into_iter()
+                .map(|o| CommunityWriterOffer {
+                    recognition: o.recognition.to_string(),
+                    moderator: o.moderator.to_string(),
+                    moderator_name: o.moderator_name,
+                    open_until_ms: o.open_until_ms,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<osp_client::osp_proto::rpc::CommunityLeaving> for CommunityLeft {
+    fn from(left: osp_client::osp_proto::rpc::CommunityLeaving) -> Self {
+        use osp_client::osp_proto::rpc::LeavingState as L;
+        Self {
+            id: left.community.to_string(),
+            name: left.name,
+            confirmed: left.confirmed,
+            state: match left.state {
+                L::Delivering => CommunityLeavingState::Delivering,
+                L::GaveUp => CommunityLeavingState::GaveUp,
+                L::Unsettled => CommunityLeavingState::Unsettled,
+                L::Unknown => CommunityLeavingState::Unknown,
+            },
         }
     }
 }
@@ -3271,5 +3626,157 @@ mod tests {
 
         let enough = sub(vec![], None);
         assert!(enough.conditions.is_empty() && enough.short_of_nodes.is_none());
+        assert!(enough.membership.is_none(), "an older node doesn't say");
+    }
+
+    /// Where she stands comes as the node says it: since when, until when,
+    /// what she is there, and an offer with who made it.
+    #[test]
+    fn membership_is_passed_on_as_the_node_says_it() {
+        use osp_client::osp_proto::rpc::{
+            CommunityMembership, MemberRole, MembershipStatus, WriterOffer,
+        };
+        let bob = SecretKey::from_bytes(&[2; 32]).public();
+        let recognition = ObjectId::from_bytes([48; 32]);
+        let said = |status, role, offers| {
+            CommunityMembershipState::from(CommunityMembership {
+                status,
+                role,
+                vouching: false,
+                offers,
+            })
+        };
+
+        let member = said(
+            MembershipStatus::Member,
+            Some(MemberRole::Reader),
+            vec![WriterOffer {
+                recognition,
+                moderator: bob,
+                moderator_name: Some("Bob".into()),
+                published_ms: 5,
+                open_until_ms: 9,
+            }],
+        );
+        assert!(member.standing == CommunityStanding::Member && !member.vouching);
+        assert!(member.role == Some(CommunityRole::Reader));
+        let [offer] = &member.offers[..] else {
+            panic!("one offer");
+        };
+        assert_eq!(offer.recognition, recognition.to_string());
+        assert_eq!(offer.moderator, bob.to_string());
+        assert_eq!(offer.moderator_name.as_deref(), Some("Bob"));
+        assert_eq!(offer.open_until_ms, 9);
+
+        let lapsed = said(
+            MembershipStatus::Lapsed { at_ms: 7 },
+            Some(MemberRole::Writer),
+            vec![],
+        );
+        assert!(lapsed.standing == CommunityStanding::Lapsed);
+        assert!(lapsed.role == Some(CommunityRole::Writer));
+        assert_eq!((lapsed.since_ms, lapsed.again_ms), (Some(7), None));
+        let left = said(
+            MembershipStatus::Withdrawn {
+                since_ms: 7,
+                again_ms: Some(8),
+            },
+            Some(MemberRole::Founder),
+            vec![],
+        );
+        assert!(left.standing == CommunityStanding::Withdrawn);
+        assert_eq!((left.since_ms, left.again_ms), (Some(7), Some(8)));
+        for (status, standing) in [
+            (MembershipStatus::Restricted, CommunityStanding::Restricted),
+            (MembershipStatus::Pending, CommunityStanding::Pending),
+            (MembershipStatus::Never, CommunityStanding::Never),
+            (MembershipStatus::Unknown, CommunityStanding::Unknown),
+        ] {
+            let m = said(status, None, vec![]);
+            assert!(m.standing == standing && m.role.is_none() && m.since_ms.is_none());
+        }
+        let newer = said(MembershipStatus::Member, Some(MemberRole::Unknown), vec![]);
+        assert!(newer.standing == CommunityStanding::Member && newer.role.is_none());
+    }
+
+    /// An entry about a community names it, whoever it's about, and whether
+    /// anything's left to do. One a later node adds is passed on as unknown.
+    #[test]
+    fn activity_about_a_community_is_passed_on() {
+        let community = CommunityId::from_bytes([30; 32]);
+        let community_name = Some("Gardeners".to_string());
+        let bob = SecretKey::from_bytes(&[2; 32]).public();
+        let person = ActivityPerson {
+            actor: bob,
+            name: "Bob".into(),
+        };
+        let item = |what| {
+            activity_item(ActivityEntry {
+                key: "community:1".into(),
+                seq: 1,
+                at_ms: 2,
+                read: false,
+                what,
+            })
+        };
+
+        let offer = item(ActivityWhat::WriterOffered {
+            community,
+            community_name: community_name.clone(),
+            recognition: ObjectId::from_bytes([48; 32]),
+            moderator: person.clone(),
+            open_until_ms: 9,
+            accepted: true,
+        });
+        assert_eq!(offer.kind, "writer_offer");
+        assert_eq!(offer.people[0].name, "Bob");
+        let about = offer.community.expect("the community");
+        assert_eq!(about.id, community.to_string());
+        assert_eq!(about.name, community_name);
+        assert!(about.open_until_ms == Some(9) && about.done);
+
+        let suggested = item(ActivityWhat::WriterSuggested {
+            community,
+            community_name: None,
+            subject: person,
+            recognized: false,
+        });
+        assert_eq!(suggested.kind, "writer_suggested");
+        assert_eq!(suggested.people[0].identity, bob.to_string());
+        assert!(!suggested.community.expect("the community").done);
+
+        let stopped = |why| ActivityWhat::SubscriptionStopped {
+            community,
+            community_name: None,
+            why,
+        };
+        let given_up = |confirmed| ActivityWhat::LeavingGivenUp {
+            community,
+            community_name: None,
+            confirmed,
+        };
+        for (what, kind) in [
+            (
+                ActivityWhat::MembershipEarned {
+                    community,
+                    community_name: None,
+                },
+                "membership_earned",
+            ),
+            (stopped(StoppedBy::NoNode), "community_no_node"),
+            (stopped(StoppedBy::NoRoom), "community_no_room"),
+            (stopped(StoppedBy::Unknown), "community_stopped"),
+            (given_up(0), "leaving_undelivered"),
+            (given_up(1), "leaving_few_confirmed"),
+        ] {
+            let said = item(what);
+            assert_eq!(said.kind, kind);
+            assert_eq!(
+                said.community.expect("the community").id,
+                community.to_string()
+            );
+        }
+        let later = item(ActivityWhat::Unknown);
+        assert!(later.kind == "unknown" && later.community.is_none());
     }
 }

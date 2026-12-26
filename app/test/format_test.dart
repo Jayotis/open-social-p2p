@@ -42,6 +42,34 @@ void main() {
     );
   });
 
+  test('a day, with its year when that is another', () {
+    final now = DateTime(2026, 12, 16, 12);
+    expect(formatDay(DateTime(2026, 3, 3, 23, 59), now: now), '3 March');
+    expect(formatDay(DateTime(2026, 12, 31), now: now), '31 December');
+    expect(formatDay(DateTime(2025, 12, 31), now: now), '31 December 2025');
+    expect(formatDay(DateTime(2027, 1, 1), now: now), '1 January 2027');
+    // In her own time zone, whatever the node's record is in.
+    final utc = DateTime.utc(2026, 6, 15, 12);
+    expect(formatDay(utc, now: now), formatDay(utc.toLocal(), now: now));
+  });
+
+  test('a moment to come, today, tomorrow or on its day', () {
+    final now = DateTime(2026, 12, 31, 12);
+    expect(formatWhen(DateTime(2026, 12, 31, 21, 5), now: now), '21:05 today');
+    expect(formatWhen(DateTime(2027, 1, 1, 9), now: now), '09:00 tomorrow');
+    expect(
+      formatWhen(DateTime(2027, 1, 2), now: now),
+      '00:00 on 2 January 2027',
+    );
+    final march = DateTime(2026, 3, 1, 9);
+    expect(
+      formatWhen(DateTime(2026, 3, 15, 9), now: march),
+      '09:00 on 15 March',
+    );
+    // Tomorrow is the next day, not 24 hours from now.
+    expect(formatWhen(DateTime(2026, 3, 2, 23), now: march), '23:00 tomorrow');
+  });
+
   test('errors from Rust become one line', () {
     final e = AnyhowException(
       "can't reach the home node\n\nCaused by:\n    0: connecting\n    1: timed out\n\nStack backtrace:\n   0: foo",
