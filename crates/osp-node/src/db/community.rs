@@ -662,9 +662,11 @@ impl Db {
             scope.as_deref(),
             published_ms,
             seq,
-            // A placement's files are wanted while it's shown (6.1).
-            placed.is_none() || shown,
         )?;
+        // A placement's files are wanted while it's shown (6.1).
+        if placed.is_some() && shown {
+            add_media(&tx, &id, &record, &community)?;
+        }
         if let Some(r) = &receipt {
             if let Some(other) = in_place_of {
                 super::community_budget::remove_record(
@@ -1929,7 +1931,6 @@ fn update_views(
     scope: Option<&str>,
     published_ms: i64,
     seq: i64,
-    media: bool,
 ) -> Result<()> {
     if let Some(target) = record.deletes() {
         // Taken out of the live records if it's here, and its author's, with
@@ -1986,7 +1987,9 @@ fn update_views(
                 seq
             ],
         )?;
-        if media {
+        // A placement's are wanted only while it's shown or confirmed,
+        // which its caller knows (6.1).
+        if record.body.kind() != community_placements::PLACEMENT {
             add_media(tx, id, record, community)?;
         }
     }

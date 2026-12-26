@@ -775,7 +775,7 @@ impl Db {
             !earlier.iter().any(|p| p.confirmed),
             "that post is already placed there"
         );
-        let last = earlier.iter().filter(|p| p.author == *owner).next_back();
+        let last = earlier.iter().rfind(|p| p.author == *owner);
         if let Some(last) = last {
             anyhow::ensure!(
                 now - last.published_ms >= placement::PLACE_AGAIN_AFTER_MS,
