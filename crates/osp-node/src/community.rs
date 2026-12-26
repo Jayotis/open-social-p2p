@@ -528,7 +528,7 @@ impl Core {
     /// 0047 §4.2). So does a request for referrals, at a node short of
     /// leads (`take_asker`). Both come from the asker's community media
     /// endpoint. Nothing asked from a viewing endpoint notes anyone.
-    fn answer_community(
+    pub(crate) fn answer_community(
         &self,
         req: &CommunityRequest,
         asker: &EndpointId,

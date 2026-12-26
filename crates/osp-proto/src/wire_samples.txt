@@ -147,6 +147,8 @@ App CommunityAcceptWriter	{"op":"community_accept_writer","community":"1e1e1e1e1
 App CommunityResignWriter	{"op":"community_resign_writer","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"}
 App CommunityWriterSuggestions	{"op":"community_writer_suggestions","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"}
 App CommunitySponsor	{"op":"community_sponsor","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","post":"3131313131313131313131313131313131313131313131313131313131313131","author":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"}
+App CommunityPlace	{"op":"community_place","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","post":"3131313131313131313131313131313131313131313131313131313131313131"}
+App CommunityPlacements	{"op":"community_placements","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","post":"3131313131313131313131313131313131313131313131313131313131313131"}
 App CommunityWithdrawSponsorship	{"op":"community_withdraw_sponsorship","community":"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","sponsorship":"3333333333333333333333333333333333333333333333333333333333333333"}
 App Invite	{"op":"invite"}
 App InviteFor	{"op":"invite_for","actor":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"}
@@ -272,6 +274,8 @@ App answer CommunityBudget	{"result":"community_budget","budget_mb":2048,"counte
 App answer WriterOffers	{"result":"writer_offers","offers":[{"recognition":"3030303030303030303030303030303030303030303030303030303030303030","moderator":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","published_ms":1796904000000,"open_until_ms":1796990400000}]}
 App answer WriterSuggestions	{"result":"writer_suggestions","suggestions":[{"subject":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","nominators":2,"served_here":true}]}
 App answer Sponsored	{"result":"sponsored","sponsorship":"3333333333333333333333333333333333333333333333333333333333333333"}
+App answer Placed	{"result":"placed","placement":"3434343434343434343434343434343434343434343434343434343434343434"}
+App answer Placements	{"result":"placements","placements":[{"placement":"3434343434343434343434343434343434343434343434343434343434343434","published_ms":1767225600000,"confirmed":false,"shown":true,"receipts":1}]}
 App answer Ok	{"result":"ok"}
 App answer Posted	{"result":"posted","id":"0909090909090909090909090909090909090909090909090909090909090909"}
 App answer Following	{"result":"following","follows":[{"actor":"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c","name":"Alice","cursor":7,"last_sync":"2026-12-10T12:10:00.000Z","last_error":"timed out"},{"actor":"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394","name":null,"cursor":0,"last_sync":null,"last_error":null}]}
