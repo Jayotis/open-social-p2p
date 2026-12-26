@@ -777,9 +777,11 @@ String shareWords(CommunitySubscription s) {
 
 /// `Subscribed 3 weeks ago`.
 String sinceWords(CommunitySubscription s, DateTime now) {
-  final days = now
-      .difference(DateTime.fromMillisecondsSinceEpoch(s.sinceMs))
-      .inDays;
+  // Dates on the phone's calendar, not periods of 24 hours: the next morning
+  // it was yesterday. Counted in UTC, where no day has 23 or 25 hours.
+  DateTime date(DateTime t) => DateTime.utc(t.year, t.month, t.day);
+  final since = DateTime.fromMillisecondsSinceEpoch(s.sinceMs);
+  final days = date(now.toLocal()).difference(date(since)).inDays;
   if (days < 1) return 'Subscribed today';
   if (days == 1) return 'Subscribed yesterday';
   if (days < 14) return 'Subscribed $days days ago';
