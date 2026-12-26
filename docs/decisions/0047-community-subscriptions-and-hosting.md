@@ -17,6 +17,7 @@ The table says what holds today of each part. *In force* means the code on main 
 
 | Part | What it decided | Today |
 | --- | --- | --- |
+| [2026-12-26: the founding record a check brought counts as served](#amendment-2026-12-26-the-founding-record-a-check-brought-counts-as-served) | A new subscriber's node introduces itself and asks for names in its first round, also where nothing is published yet. No limit changes | In force since [#630](https://github.com/Jayotis/open-social-p2p/pull/630) |
 | [2026-12-23: a node asked for names may take the asker as a lead, and what the comparison must also count](#amendment-2026-12-23-a-node-asked-for-names-may-take-the-asker-as-a-lead-and-what-the-comparison-must-also-count) | A node short of leads takes a node that asks it for names as an ordinary lead, counted in the 8 strangers a day, with no answer changed. Five points settled for building the amendment of 2026-12-21. Three more things its comparison counts: nodes with nobody to pull from, posts received, posts heard | **Accepted.** The rule for the prototype on 2026-12-24, after its small world ([the acceptance](#the-asker-rule-accepted-for-the-prototype-2026-12-24)), and in force since [#611](https://github.com/Jayotis/open-social-p2p/pull/611). The five points and the three counts on 2026-12-23, for the comparison. How posts received are counted was [revised on 2026-12-25](#posts-received-counted-on-the-regular-authors-posts-2026-12-25), on the results of the first variant |
 | [2026-12-22: a peer that has left, contacts that last, and a way out for a node with nobody to ask](#amendment-2026-12-22-a-peer-that-has-left-contacts-that-last-and-a-way-out-for-a-node-with-nobody-to-ask) | Seven corrections to the amendment of 2026-12-21. A peer that answers without the founding record is left alone and dropped after three more checks. A subscriber back from a pause keeps its peers and introduces itself for a day. A subscription is checked through several contacts. The owner's contacts last, and a node short of leads tries them and its partners of before. The owner is told when nothing can be done | **Accepted 2026-12-22,** with its starting values as proposed. Part 2 is built ([#603](https://github.com/Jayotis/open-social-p2p/pull/603)), part 3 with its contact scheduler ([at the node](#part-3-built-at-the-node-2026-12-22), [in the app](#part-3-built-in-the-app-2026-12-22)), and parts 4 and 5 ([at the node](#parts-4-and-5-built-at-the-node-2026-12-23), [in the app](#parts-4-and-5-built-in-the-app-2026-12-23)), accepted for the prototype on 2026-12-23 ([the acceptance](#parts-4-and-5-accepted-for-the-prototype-2026-12-23)). Nothing else |
 | [2026-12-21: peers that work are kept, and an overlooked node gets back in](#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) | Kept and open places in the list of peers. Reliability, usefulness and quality kept apart. Introductions sent again, with growing waits, by a node few others count | **Approved as a design 2026-12-21, not in force.** Both parts are built as drafts, not merged. It takes effect only if its measured comparison supports it, and its numbers are starting values until then. Of that comparison, variant A, today's rules, [ran on 2026-12-24 and 25](../testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25). Variant D, both parts, was authorized on 2026-12-25. B and C aren't |
@@ -46,12 +47,65 @@ The table says what holds today of each part. *In force* means the code on main 
 | The same, [hosting notifications](#hosting-notifications) | Subscribers tell the author's node what they hold, and a busy author's node names holders | Removed 2026-12-17, with the author's help ([Doc 43](../43-p12-community-distribution-as-built.md#removed)) |
 | The same, [the preservation stage](#the-preservation-stage) | What stage 9b is to decide | Not built. It isn't committed to bringing copy counting back |
 | [4.1 Subscriptions](#41-subscriptions) | States, declarations, leaving | In force, as amended 2026-12-04 |
-| [4.2 Community peers and partners](#42-community-peers-and-partners) | Potential and reachable peers, partners, referrals, introductions, busy peers | In force, as amended 2026-12-07 and 2026-12-16 |
+| [4.2 Community peers and partners](#42-community-peers-and-partners) | Potential and reachable peers, partners, referrals, introductions, busy peers | In force, as amended 2026-12-07, 2026-12-16 and 2026-12-26 |
 | [4.3 Community holds](#43-community-holds) | Holds, and what's served | In force |
 | [4.4 Scarcity first](#44-scarcity-first) | Every subscriber counts copies, fetches the scarcest first and checks before letting go | Superseded for stage 4 on 2026-12-10. The code is off. Picking sources by what's known of each copy, and bad data's penalty, stay |
 | [4.5 One budget](#45-one-budget) | One budget, level shares, records within it, the disk floor | In force, as amended 2026-12-11, 2026-12-12 and 2026-12-17. Letting go "the scarcest last" is superseded: the least recently used go first |
 | [4.6 The measured run](#46-the-measured-run) | The run and its marks | Marks amended 2026-12-10. Not yet accepted |
 | [4.7 The app](#47-the-app) | The subscribe sheet, subscriptions and the budget in the app | Built on 2026-12-19, accepted for the prototype on 2026-12-23 ([the acceptance](../44-p12-4-7-app-requirements.md#stage-47-accepted-for-the-prototype-2026-12-23)). Its wording on releases and "files under the target" is superseded. Its requirements are [Doc 44](../44-p12-4-7-app-requirements.md)'s, accepted 2026-12-16 |
+
+## Amendment (2026-12-26): the founding record a check brought counts as served
+
+**Authorized by the maintainer on 2026-12-26,** after the wait it ends was seen on real nodes. [Doc 43](../43-p12-community-distribution-as-built.md#a-first-post-could-wait-a-day-where-nothing-was-published-yet-2026-12-25-corrected-2026-12-26) has the case, and what is left of it for stage 6.1.
+
+### What was wrong (first post)
+
+A node introduces itself to a peer, and asks it for names, after a pull from it that brought a checked record. A new subscription starts with a check, which asks for the founding record alone ([2026-12-22](#part-2-a-peer-that-no-longer-carries-the-community)). A check isn't a pull.
+
+So where nothing else is published, no pull brings a record until the founding record is asked for again, a day later. Until then no node knows of the new subscriber's. Nobody pulls from a node they don't know, so what its owner posts reaches nobody.
+
+Seen on 2026-12-26: Kim's node subscribed to Walks through Bob's, where nothing was published, and nothing was for a day. Bob's node first knew of hers after 24 hours and 2 minutes.
+
+### The rule (first post)
+
+**The first pull from a peer after a check in which it served the founding record counts as served,** if the peer answers it to its end. It counts even when it brings nothing new. What follows is what follows any served pull.
+
+- **"First" means that the node has never asked that peer for names.** That is already noted beside the peer in the database, so a restart in between changes nothing. An ask always follows, so it holds once at most. A peer that left the list and came back counts as never asked only once the last ask of it is a day old.
+- **It covers one more case:** a peer that was busy when its first ask was due. That ask is still to be made, and is made after the next pull the peer answers, whatever the pull brings.
+- **Nothing is added:** no message, number, setting or column.
+
+### The limits stay as they are
+
+| Limit | With this amendment |
+| --- | --- |
+| Who introduces itself | A node with fewer than 4 usable peers, or in the day after a pause. No other |
+| How often, to one peer | At most 7 times a UTC day, an hour apart, and not for 24 hours to a peer that took it. Only this first pull is new: any further introduction follows a pull that brought a record, as before |
+| How many a node takes | 8 strangers a community a UTC day, askers included, in 32 places |
+| Asks for names | One a peer a day and 6 retries, 64 retries a node. A node names nobody to one it hasn't pulled from |
+| From which endpoint | Both go from the community media endpoint, the one that names the node, as always. Checks and pulls go from viewing endpoints. Nothing goes from the media endpoint during a check |
+| A contact that didn't serve the founding record | It is told nothing. It sees requests for that record alone, from viewing endpoints |
+
+**What a peer learns, and when.** Alice's node learns that Kim's carries Walks. It learns that from the same message, in the same round, as in any community where something is published. In a silent one it learns it up to a day sooner than before. So Kim no longer has a day in which she can subscribe to a silent community and leave it again unnoticed. She never had that anywhere else.
+
+### What it doesn't solve (first post)
+
+- **The ninth subscriber through one node in a day.** Alice's node takes 8 and puts off the rest, and it names nobody to those. In `community_first_day` twelve subscribe through her node at the same time, and all post. With a round an hour, she has the first eight's posts after 1 to 8 hours, and the other four's after 33 to 36. Without this amendment it took 25 to 32 hours and 57 to 60. That limit is the same at any node many subscribe through, and [goes to stage 9](#decided-a-popular-door-goes-to-stage-9).
+- **A file can come later than its post.** A post's file comes from its author's node at first, which her profile names. A node that lacks the profile asks one peer, at random, and asks again an hour later at the earliest. A new subscriber's node can't have the profile, and is a peer sooner now. So in a new community's first hours that question can miss, as it can wherever newcomers have introduced themselves. The post itself isn't held up.
+
+### Tests (first post)
+
+| Test | What it shows |
+| --- | --- |
+| `community_first_post` | Kim and Bob subscribe through Alice's node, and Kim posts first. After one round of each node, Alice's and Bob's have the post. Also when Kim's node restarts between the check and its first round. Both fail without the amendment |
+| `community_first_post_limits` | What Kim's node sends, seen by a peer that puts her off and names nobody: during the check nothing from the media endpoint; in the first round one introduction and one ask, the same as in a community with a post in it; in 9 rounds an hour apart no second introduction, and 6 repeated asks |
+| `community_first_day` | Twelve subscribers: 8 taken that UTC day, no more, and the rest the next |
+| `a_peer_is_never_asked_until_its_first_ask` | When a pull counts as the first, and that an ask always follows |
+
+Four earlier tests changed, none of them in what it demands:
+
+- **`community_asker_lead`** needs a node to which nobody has introduced itself. Vera subscribed through that node, and now introduces herself to it. She subscribes through one of the five instead, and is given that node once hers has its 4 peers. The [description of 2026-12-23](#tests-at-a-node-askers) has her first way in.
+- **`community_short_waits` and `community_file_wait`** need Alice's profile on Bob's node. With newcomers known sooner, his question for it can go to one of them. It did in 16 of 38 runs of the two, and those 16 were the ones that failed. Alice now posts a note before the newcomers subscribe, so he has it.
+- **`community_leads_quiet`** said that three nodes in a silent community take until the second day to know each other. They now take 4 rounds, and the test asks for it by the seventh.
 
 ## Amendment (2026-12-23): a node asked for names may take the asker as a lead, and what the comparison must also count
 

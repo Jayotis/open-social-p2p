@@ -1660,6 +1660,10 @@ impl Core {
     /// in is over, and a new peer's names until the day after it was
     /// reached.
     ///
+    /// The first pull from a peer that served the founding record in a
+    /// check counts as `served`, whatever it brings (amended 2026-12-26):
+    /// the check asked for that record in the pull's place.
+    ///
     /// `run` is the stretch of being active the pull began in
     /// (`subscription_run`): once a pause has ended it nothing is sent,
     /// and no turn is taken (§4.1).
@@ -2693,8 +2697,15 @@ impl Core {
         // record needed no check: it carries the community, and has served
         // that record since this node last resumed (`needs_check`).
         let quiet = !served && !check && done.is_ok();
+        // The founding record a check brought (`founding_served`) counts as
+        // served in the first pull after it: where nothing else is
+        // published, no pull brings a record for a day, and until then no
+        // node would know of this one (amended 2026-12-26).
+        let first = quiet && self.db.never_asked(community, &peer, now_ms())?;
         if (served || quiet)
-            && let Err(e) = self.ask_referrals(community, peer, served, run).await
+            && let Err(e) = self
+                .ask_referrals(community, peer, served || first, run)
+                .await
         {
             debug!("no referrals from {}: {e:#}", peer.fmt_short());
         }
