@@ -29,6 +29,7 @@ CommunitySubscription _sub({
   int shareBytes = 5 * _gb,
   int? limitMb,
   int days = 21,
+  DateTime? since,
   List<CommunityCondition> conditions = const [],
   bool member = false,
   CommunityCheck? check,
@@ -38,7 +39,7 @@ CommunitySubscription _sub({
   id: id,
   name: name,
   state: state,
-  sinceMs: _daysAgo(days),
+  sinceMs: since?.millisecondsSinceEpoch ?? _daysAgo(days),
   catchUp: catchUp,
   heldBytes: heldBytes,
   files: files,
@@ -1136,6 +1137,35 @@ void main() {
       expect(sinceWords(_sub(days: 1), _now), 'Subscribed yesterday');
       expect(sinceWords(_sub(days: 9), _now), 'Subscribed 9 days ago');
       expect(sinceWords(_sub(days: 90), _now), 'Subscribed 3 months ago');
+    });
+
+    test('since when is told by the date, not by 24 hours', () {
+      String words(DateTime since, DateTime now) =>
+          sinceWords(_sub(since: since), now);
+      final evening = DateTime(2026, 12, 25, 23, 50);
+      // Minutes or hours later, and the day after all the same.
+      expect(
+        words(evening, DateTime(2026, 12, 26, 0, 10)),
+        'Subscribed yesterday',
+      );
+      expect(
+        words(DateTime(2026, 12, 25, 9, 43), DateTime(2026, 12, 26, 9, 36)),
+        'Subscribed yesterday',
+      );
+      expect(
+        words(evening, DateTime(2026, 12, 25, 23, 59)),
+        'Subscribed today',
+      );
+      // 47 hours, and two dates on.
+      expect(
+        words(DateTime(2026, 12, 24, 23), DateTime(2026, 12, 26, 22)),
+        'Subscribed 2 days ago',
+      );
+      // Through a day of 23 hours, where clocks go forward.
+      expect(
+        words(DateTime(2026, 3, 7, 12), DateTime(2026, 3, 9, 1)),
+        'Subscribed 2 days ago',
+      );
     });
 
     testWidgets('each condition the node names has its words, and what she '
