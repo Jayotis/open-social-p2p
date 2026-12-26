@@ -748,6 +748,17 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 
 **Where it showed:** with four nodes, while stage 5.7's device check was prepared. Three of them were off for 6 minutes, which is the same to Kim's node as being offline itself. All five of her communities came back an hour after the three did. A post Bob wrote in that hour was on Cora's node after 20 seconds, and on Kim's after 39 minutes.
 
+**Seen again on a phone, 2026-12-25,** during stage 5.7's device check. One step switches off the two nodes that Kim's pulls Birds from, in turn: Cora's for half a minute, Bob's for 5 minutes, then Cora's for 4. Her node asked each of them while it was off. Bob's was back at 18:06:22 and Cora's at 18:10:08. After that nobody did anything, and both communities came back by themselves:
+
+| Community | Who else carries it | Didn't answer | Could be asked again from | Arrived again | Nobody to ask for |
+| --- | --- | --- | --- | --- | --- |
+| Walks | Bob | 18:02:00 | 19:02:00 | 19:04:23 | 62 minutes |
+| Birds | Bob and Cora | Bob's 18:06:21, Cora's 18:10:02 | 19:06:21, Bob's | 19:07:28, from Bob's | 57 minutes |
+
+The last minutes are the wait for her node's next round. When each arrived again was read every 10 seconds. The warning for Birds went from the page she had open. Activity and notifications said nothing of it, as they wait for 2 hours. The same step that morning had left Walks and Bees with nobody to ask from about 10:46 to 11:47.
+
+**What that adds:** her own connection needn't drop, and the others needn't all be off at once. One of Birds' two was on at almost every moment. It's enough that each is off for some minutes within the same hour, as when both restart for an update.
+
 **What it costs.** Nothing was lost: the posts come late. Until then the community's page says that her node has no node to pull it from, and offers *Add a contact*. A contact she adds is asked in the next round, unless it's a peer her node has just tried: that one waits out its hour.
 
 **Not only small communities, by the rules.** With 64 peers and a round every 3 minutes, 25 minutes or more offline would use up a full list the same way. That isn't measured.
