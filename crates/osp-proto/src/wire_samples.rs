@@ -35,11 +35,11 @@ use crate::{
         MachineRequest, MachineResponse,
     },
     object::CertifiedKey,
+    placement::{Authority, Placement, Receipt},
     social::{
         CarriedVouch, CircuitOffer, HostingReshare, OutboxEntry, PlacedAt, ReplyState,
         SocialRequest, SocialResponse,
     },
-    placement::{Authority, Placement, Receipt},
     sponsorship::{Sponsorship, SponsorshipWithdrawal, WriterBasis},
     standing::{IssuerBasis, MembershipReactivation, MembershipVoucher, MembershipWithdrawal},
     types::{

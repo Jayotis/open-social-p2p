@@ -211,6 +211,22 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         sponsorship: ObjectId,
     },
+    /// Places the owner's `post` in the community as a thread (ADR 0049,
+    /// 6.1). The owner must be a Writer, moderator or founder with
+    /// standing, or hold a sponsorship of the post from the last 14 days.
+    /// It's confirmed once two other members' nodes have seen it. A post
+    /// whose placement wasn't confirmed can be placed again after 24
+    /// hours. Answered with `Placed`.
+    CommunityPlace {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
+    /// The placements of `post` this node holds in the community, oldest
+    /// first. Answered with `Placements`.
+    CommunityPlacements {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -870,6 +886,13 @@ pub enum ClientResponse {
     /// A sponsorship just signed.
     Sponsored {
         sponsorship: ObjectId,
+    },
+    /// A placement just signed: not confirmed yet.
+    Placed {
+        placement: ObjectId,
+    },
+    Placements {
+        placements: Vec<PlacementInfo>,
     },
     Ok,
     Posted {
@@ -2188,6 +2211,22 @@ pub struct WriterOffer {
     pub published_ms: i64,
     /// The last moment it can be accepted.
     pub open_until_ms: i64,
+}
+
+/// A placement of a post in a community, as this node holds it (ADR 0049,
+/// 6.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementInfo {
+    pub placement: ObjectId,
+    /// Its signed date, in Unix milliseconds.
+    pub published_ms: i64,
+    /// Two members' receipts for it count here: it stays.
+    pub confirmed: bool,
+    /// Not confirmed, and shown meanwhile: this node took it in its first
+    /// day and found its authority good, less than 72 hours ago.
+    pub shown: bool,
+    /// Receipts held for it here.
+    pub receipts: u32,
 }
 
 /// Someone a moderator might recognize as a Writer (ADR 0048 §5.4): a

@@ -37,6 +37,7 @@ pub(crate) mod community_holds;
 pub(crate) mod community_lacked;
 pub(crate) mod community_leads;
 pub(crate) mod community_peers;
+pub(crate) mod community_placements;
 pub(crate) mod community_sponsorship;
 pub(crate) mod community_standing;
 pub(crate) mod community_vouching;
@@ -2044,6 +2045,8 @@ const MIGRATIONS: &[&str] = &[
     // its thread, for `path` and `thread`, and the records that waited
     // out their 20 minutes from a peer, which that peer's list passes.
     community::DISCUSSION_SYNC_STEP,
+    // Placements and receipts (ADR 0049, 6.1).
+    community_placements::PLACEMENTS_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR

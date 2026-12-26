@@ -475,6 +475,20 @@ fn requests() -> Vec<Sample> {
             },
         ),
         sent(
+            "App CommunityPlace",
+            &Q::CommunityPlace {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
+            "App CommunityPlacements",
+            &Q::CommunityPlacements {
+                community: c,
+                post: id(49),
+            },
+        ),
+        sent(
             "App CommunityWithdrawSponsorship",
             &Q::CommunityWithdrawSponsorship {
                 community: c,
@@ -1013,6 +1027,19 @@ fn answers() -> Vec<Sample> {
             "App answer Sponsored",
             &A::Sponsored {
                 sponsorship: id(51),
+            },
+        ),
+        sent("App answer Placed", &A::Placed { placement: id(52) }),
+        sent(
+            "App answer Placements",
+            &A::Placements {
+                placements: vec![PlacementInfo {
+                    placement: id(52),
+                    published_ms: 1_767_225_600_000,
+                    confirmed: false,
+                    shown: true,
+                    receipts: 1,
+                }],
             },
         ),
         sent("App answer Ok", &A::Ok),

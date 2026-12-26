@@ -518,7 +518,10 @@ mod tests {
         };
         assert!(with(vec![file(1, 10), file(2, 10)], writer()).is_ok());
         let twice = with(vec![file(1, 10), file(1, 10)], writer()).unwrap_err();
-        assert!(format!("{twice:#}").contains("same file twice"), "{twice:#}");
+        assert!(
+            format!("{twice:#}").contains("same file twice"),
+            "{twice:#}"
+        );
         assert!(with(vec![file(1, 0)], writer()).is_err());
         let many = (0..=MAX_PLACEMENT_MEDIA as u8)
             .map(|b| file(b, 10))

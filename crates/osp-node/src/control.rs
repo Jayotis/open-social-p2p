@@ -193,6 +193,12 @@ impl Core {
             } => ClientResponse::Sponsored {
                 sponsorship: self.sponsor(&community, post, author)?,
             },
+            ClientRequest::CommunityPlace { community, post } => ClientResponse::Placed {
+                placement: self.place(&community, post)?,
+            },
+            ClientRequest::CommunityPlacements { community, post } => ClientResponse::Placements {
+                placements: self.placements(&community, &post)?,
+            },
             ClientRequest::CommunityWithdrawSponsorship {
                 community,
                 sponsorship,

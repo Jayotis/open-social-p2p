@@ -134,7 +134,7 @@ pub struct Pulled {
 /// What the owner is told when a record of her own finds no room: what the
 /// community holds is hers or essential (ADR 0047, amended 2026-12-11).
 /// Copies and others' ordinary records already went for it.
-const NO_ROOM_FOR_OWN: &str = "no room for it: this community's share holds only your own \
+pub(crate) const NO_ROOM_FOR_OWN: &str = "no room for it: this community's share holds only your own \
      posts and records it can't do without; raise its budget";
 /// Most pulls served at once, from everyone together. Viewing endpoints are
 /// new keys, so a limit per key would hold nobody back.
@@ -382,7 +382,20 @@ impl Core {
         from: Option<EndpointId>,
         request: Option<u64>,
     ) -> Result<Received> {
-        let received = self.receive_community_unlogged(obj, from);
+        self.receive_community_beside(obj, None, from, request)
+    }
+
+    /// `receive_community_as`, with the post that came beside a placement
+    /// (ADR 0049, 6.1): checked with it, taken only with it, and counted
+    /// in its room.
+    pub(crate) fn receive_community_beside(
+        &self,
+        obj: &SignedObject,
+        post: Option<&SignedObject>,
+        from: Option<EndpointId>,
+        request: Option<u64>,
+    ) -> Result<Received> {
+        let received = self.receive_community_unlogged(obj, post, from);
         if let Some(peer) = from {
             self.log_came(request, peer, obj, &received);
         }
@@ -392,6 +405,7 @@ impl Core {
     fn receive_community_unlogged(
         &self,
         obj: &SignedObject,
+        post: Option<&SignedObject>,
         from: Option<EndpointId>,
     ) -> Result<Received> {
         // A delete takes the own holds of the post it names only if it's by
@@ -407,9 +421,14 @@ impl Core {
         // Every record, the owner's own too, comes in only within its
         // community's room (§4.5), taken before it's checked; anything
         // removed for it goes only once it has passed its checks.
-        let gate = self.gate(obj, from.is_none())?;
-        let admitted = self.db.receive_admitted(
+        let beside = match post {
+            Some(post) => serde_json::to_string(post)?.len() as u64,
+            None => 0,
+        };
+        let gate = self.gate(obj, beside, from.is_none())?;
+        let admitted = self.db.receive_admitted_with(
             obj,
+            post,
             from,
             now_ms(),
             |o| self.verify_received(o),
@@ -533,6 +552,7 @@ impl Core {
                 let bytes: usize = records
                     .iter()
                     .chain(beside.iter().filter_map(|b| b.delete.as_ref()))
+                    .chain(beside.iter().filter_map(|b| b.post.as_ref()))
                     .map(|r| serde_json::to_vec(r).map_or(0, |v| v.len()))
                     .sum();
                 traffic.records(bytes, records.len());
@@ -744,19 +764,23 @@ impl Core {
                     // A deleted structure record goes with its delete, so
                     // the asking node takes both together (ADR 0049, 6.0g).
                     let delete = self.db.community_delete_beside(community, id)?;
+                    // A placement goes with its post (6.1): the asking
+                    // node takes neither without the other.
+                    let post = self.db.community_post_beside(id)?;
                     let mut size = serde_json::to_vec(&obj)?.len();
-                    if let Some(delete) = &delete {
-                        size += serde_json::to_vec(delete)?.len();
+                    for with in [&delete, &post].into_iter().flatten() {
+                        size += serde_json::to_vec(with)?.len();
                     }
                     if !records.is_empty() && bytes + size > MAX_GET_PAGE_BYTES {
                         break;
                     }
                     bytes += size;
                     records.push(obj);
-                    if delete.is_some() {
+                    if delete.is_some() || post.is_some() {
                         beside.push(Beside {
                             record: *id,
                             delete,
+                            post,
                         });
                     }
                 }
@@ -925,6 +949,12 @@ impl Core {
             self.db
                 .note_owner_held(community, &self.signer.identity(), now_ms())?;
             self.rejoin_if_due(community)?;
+            // Its placements: those that wait for their receipts looked at
+            // again, those unconfirmed for 72 hours no longer shown, and
+            // the owner's own receipts signed (ADR 0049, 6.1).
+            if let Err(e) = self.placements_round(community) {
+                debug!("placements: {e:#}");
+            }
             timer.lap(PhaseKind::Standing);
         }
         // Work waiting for its day's worker: its endpoints asked, on new
@@ -2961,6 +2991,9 @@ impl Pull<'_> {
                 // This peer's list read to its end: one is enough to
                 // catch up in this scope (§4.5).
                 if !more {
+                    // When each scope was last read to its end: a witness
+                    // signs nothing on older news (ADR 0049, 6.1).
+                    db.list_read(self.community, scope, now_ms())?;
                     if scope == Scope::Membership {
                         db.membership_read(self.community)?;
                     }
@@ -3250,10 +3283,17 @@ impl Pull<'_> {
                 Err(e) => Err(e),
             }
             .inspect_err(|_| held_back.extend(left.iter().copied()))?;
-            let deletes: HashMap<ObjectId, SignedObject> = beside
-                .into_iter()
-                .filter_map(|b| Some((b.record, b.delete?)))
-                .collect();
+            let mut deletes: HashMap<ObjectId, SignedObject> = HashMap::new();
+            // A placement's post, beside it (ADR 0049, 6.1).
+            let mut posts: HashMap<ObjectId, SignedObject> = HashMap::new();
+            for b in beside {
+                if let Some(delete) = b.delete {
+                    deletes.insert(b.record, delete);
+                }
+                if let Some(post) = b.post {
+                    posts.insert(b.record, post);
+                }
+            }
             let mut came: HashMap<ObjectId, SignedObject> =
                 records.into_iter().map(|obj| (obj.id(), obj)).collect();
             came.retain(|id, obj| {
@@ -3321,9 +3361,10 @@ impl Pull<'_> {
                     }
                 }
                 let began = Instant::now();
-                let received = self
-                    .core
-                    .receive_community_as(obj, Some(self.peer), request);
+                let post = posts.get(id);
+                let received =
+                    self.core
+                        .receive_community_beside(obj, post, Some(self.peer), request);
                 self.core
                     .community_diag
                     .phase(PhaseKind::Intake, began.elapsed());
@@ -3331,6 +3372,9 @@ impl Pull<'_> {
                     Ok(Received::Stored { woke }) => {
                         pulled.stored += 1 + woke;
                         new_bytes += serde_json::to_vec(obj)?.len() as u64;
+                        if let Some(post) = post {
+                            new_bytes += serde_json::to_vec(post)?.len() as u64;
+                        }
                         authors.insert(obj.signer());
                     }
                     Ok(Received::Had | Received::Unneeded) => {}
