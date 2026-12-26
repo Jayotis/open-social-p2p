@@ -352,6 +352,7 @@ impl State {
                 Founding::PassOn => self.answer(req).await,
                 Founding::Without => CommunityResponse::Records {
                     records: Vec::new(),
+                    beside: Vec::new(),
                 },
                 Founding::Bad => badly_signed(self.answer(req).await),
                 Founding::Busy => {
@@ -383,12 +384,16 @@ impl State {
 
     async fn answer(&self, req: CommunityRequest) -> CommunityResponse {
         match req {
-            CommunityRequest::Ids { .. } | CommunityRequest::Get { .. } => self
-                .pass_on(&req)
-                .await
-                .unwrap_or_else(|| CommunityResponse::Error {
-                    message: "the node behind the stand-in didn't answer".into(),
-                }),
+            CommunityRequest::Ids { .. }
+            | CommunityRequest::Get { .. }
+            | CommunityRequest::Path { .. }
+            | CommunityRequest::Thread { .. } => {
+                self.pass_on(&req)
+                    .await
+                    .unwrap_or_else(|| CommunityResponse::Error {
+                        message: "the node behind the stand-in didn't answer".into(),
+                    })
+            }
             CommunityRequest::Introduce { .. } => CommunityResponse::Introduced {
                 outcome: Some(*lock(&self.introduced)),
             },
@@ -423,7 +428,7 @@ const BUSY: u32 = 503;
 /// `answer`, with each record's signature changed: its ID is the same, and
 /// it no longer verifies.
 fn badly_signed(answer: CommunityResponse) -> CommunityResponse {
-    let CommunityResponse::Records { records } = answer else {
+    let CommunityResponse::Records { records, beside } = answer else {
         return answer;
     };
     let records = records
@@ -439,7 +444,7 @@ fn badly_signed(answer: CommunityResponse) -> CommunityResponse {
             bad
         })
         .collect();
-    CommunityResponse::Records { records }
+    CommunityResponse::Records { records, beside }
 }
 
 async fn ask(conn: &Connection, req: &CommunityRequest) -> Option<CommunityResponse> {
@@ -453,6 +458,10 @@ fn kind_of(req: &CommunityRequest) -> (Kind, CommunityId) {
     match req {
         CommunityRequest::Ids { community, .. } => (Kind::Ids, *community),
         CommunityRequest::Get { community, .. } => (Kind::Get, *community),
+        // Lists as `ids` is, in a pull's connection.
+        CommunityRequest::Path { community, .. } | CommunityRequest::Thread { community, .. } => {
+            (Kind::Ids, *community)
+        }
         CommunityRequest::Peers { community } => (Kind::Peers, *community),
         CommunityRequest::Introduce { community } => (Kind::Introduce, *community),
         CommunityRequest::Have { community, .. } => (Kind::Have, *community),

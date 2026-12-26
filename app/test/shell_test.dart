@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:osp_app/node.dart';
+import 'package:osp_app/node_warning.dart';
 import 'package:osp_app/screens/activity_screen.dart';
 import 'package:osp_app/screens/advanced_screen.dart';
 import 'package:osp_app/screens/compose_screen.dart';
@@ -23,6 +24,16 @@ import 'package:osp_app/uploads.dart';
 
 import 'event_fixture.dart';
 import 'plain_words.dart';
+
+class _Notice implements NodeWarningNotice {
+  bool up = false;
+
+  @override
+  Future<bool> show(String title, String body) async => up = true;
+
+  @override
+  Future<void> clear() async => up = false;
+}
 
 /// The Rust side, as far as the app's places go.
 class FakeApp implements OspApp {
@@ -615,6 +626,43 @@ void main() {
     expect(find.byType(ComposeScreen), findsNothing);
     expect(find.text("Can't reach your node."), findsOne);
     expectPlainWords(tester);
+  });
+
+  testWidgets('the warning that the node is out of reach opens the node, and '
+      'goes once it answers', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('osp-warning');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final notice = _Notice();
+    node.warning = NodeWarning(dir.path, notice: notice);
+    // The Front Page off or on makes no difference to it.
+    node.frontPage = false;
+    // Two checks in the background had no answer.
+    await tester.runAsync(() async {
+      for (var i = 0; i < 2; i++) {
+        await node.warning!.check(
+          ask: () async => NodeAnswer.noAnswer,
+          hasInternet: () async => true,
+          onScreen: () => false,
+        );
+      }
+    });
+    expect(notice.up, isTrue);
+
+    app.statusError = Exception("the home node didn't answer");
+    await start(tester, Place.you);
+    node.showNode();
+    await tester.pumpAndSettle();
+    expect(find.byType(NodeSummaryScreen), findsOneWidget);
+    expect(find.text("Your phone can't reach it right now."), findsOne);
+    expect(notice.up, isTrue);
+    expectPlainWords(tester);
+
+    // The app asks every 20 seconds.
+    app.statusError = null;
+    await tester.runAsync(node.checkStatus);
+    await tester.pumpAndSettle();
+    expect(find.text('Your phone reaches it.'), findsOne);
+    expect(notice.up, isFalse);
   });
 
   testWidgets('the first run: this is you, your node, then the Universe', (

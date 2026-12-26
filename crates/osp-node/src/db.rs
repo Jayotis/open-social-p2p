@@ -859,8 +859,9 @@ const MIGRATIONS: &[&str] = &[
     // community record, by `seq`, this node's own order of arrival, which
     // peers' cursors count along. `scope` is NULL only for a delete whose
     // target hasn't arrived; `target` is set only on deletes. `epoch` changes
-    // if the records are ever rebuilt or trimmed, and `next_seq` hands out
-    // `seq`, so a delete can be given a new one when its scope is learned.
+    // if the tables are ever rebuilt, never when records are removed (ADR
+    // 0049, 6.0f), and `next_seq` hands out `seq`, so a delete can be given
+    // a new one when its scope is learned.
     // Records missing something they depend on wait in `community_pending`,
     // with what each waits for in `community_waits`. `community_cursors` and
     // `community_carried` are for sync (§2.4); subscriptions replaced the
@@ -2035,6 +2036,15 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (community, peer)
     );
     ALTER TABLE community_peers ADD COLUMN joined_ms INTEGER;",
+    // ADR 0049, 6.0a (change 1): links that make nothing essential, for
+    // stage 6's kinds, and the mark on a voucher standing let go while a
+    // held record is kept with it. The triggers that keep each
+    // community's record bytes are made again to read the mark.
+    community_budget::KEPT_WITH_STEP,
+    // ADR 0049, 6.0f (changes 5 and 6): where a structure record sits in
+    // its thread, for `path` and `thread`, and the records that waited
+    // out their 20 minutes from a peer, which that peer's list passes.
+    community::DISCUSSION_SYNC_STEP,
 ];
 
 /// What the community store derives from `community_records` alone (ADR
@@ -9728,6 +9738,8 @@ pub(crate) mod tests {
                      DROP TABLE community_recovery_asks; DROP TABLE community_announce_notes;
                      DROP TABLE community_contacts; DROP TABLE community_leads;
                      DROP TABLE community_anchors;
+                     DROP TABLE community_kept_with;
+                     DROP TABLE community_places; DROP TABLE community_passed;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

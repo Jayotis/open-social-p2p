@@ -14,10 +14,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use osp_client::{Client, ClientOptions, Pairing};
+use osp_client::{Client, ClientOptions, NodeCheck, Pairing};
 use osp_node::{BlobClass, Config, Node, SimSettings, simnet::TorDelay};
 use osp_proto::{
     Attachment, BlobHash,
+    framing::{read_frame, write_frame},
     rpc::{ClientRequest, ClientResponse, StatusInfo},
     universe::Layer,
 };
@@ -648,6 +649,141 @@ async fn requests_waiting_for_a_dial_share_its_failure_and_later_ones_dial_again
     let next = tokio::time::timeout(Duration::from_secs(1), ask()).await;
     assert!(next.is_err(), "{next:?}");
     phone.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_tells_a_node_that_answers_from_one_that_doesnt() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = start_node(dir.path(), "Alice").await;
+    let phone = Client::open(&dir.path().join("phone"), ClientOptions::local_test())
+        .await
+        .unwrap();
+    // No node to check: a fault of the phone's own, not of a node.
+    let unpaired = phone.check_node().await.unwrap_err();
+    assert!(unpaired.to_string().contains("not paired"), "{unpaired:#}");
+
+    phone
+        .pair(&new_pairing(&node).await, "Test phone")
+        .await
+        .unwrap();
+    assert_eq!(phone.check_node().await.unwrap(), NodeCheck::Answered);
+    // Over a connection of its own too, as in the background.
+    phone.disconnect().await;
+    assert_eq!(phone.check_node().await.unwrap(), NodeCheck::Answered);
+
+    // A node that forgot the phone answers, and says so.
+    let device = phone.device_id();
+    node.handle(ClientRequest::Unpair { device }).await;
+    phone.disconnect().await;
+    for _ in 0..2 {
+        assert_eq!(phone.check_node().await.unwrap(), NodeCheck::NotPaired);
+    }
+
+    // Paired again, and then off: no answer, also for a check that only
+    // waited for another's try to connect.
+    phone
+        .pair(&new_pairing(&node).await, "Test phone")
+        .await
+        .unwrap();
+    assert_eq!(phone.check_node().await.unwrap(), NodeCheck::Answered);
+    node.shutdown().await.unwrap();
+    let (first, second) = tokio::join!(phone.check_node(), phone.check_node());
+    for found in [first.unwrap(), second.unwrap()] {
+        match found {
+            NodeCheck::NoAnswer(why) => assert!(why.contains("didn't answer"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    phone.shutdown().await;
+}
+
+/// What a stand-in for a node does with each request.
+#[derive(Debug, Clone, Copy)]
+enum Reply {
+    /// Refuses it.
+    Error,
+    /// Sends what this phone can't read, as a newer node might.
+    Unknown,
+    /// Hangs up.
+    HangUp,
+}
+
+/// A phone paired with a stand-in that answers every request with `reply`.
+async fn phone_of_a_stand_in(dir: &Path, reply: Reply) -> (iroh::Endpoint, Arc<Client>) {
+    let node = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .alpns(vec![osp_proto::CLIENT_ALPN.to_vec()])
+        .relay_mode(iroh::RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let pairing = Pairing {
+        node: node.addr(),
+        identity: node.id(),
+        name: "Alice".into(),
+        paired: osp_proto::now_rfc3339(),
+        relays: None,
+    };
+    let dir = dir.join(format!("{reply:?}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("pairing.json"),
+        serde_json::to_vec(&pairing).unwrap(),
+    )
+    .unwrap();
+    let stand_in = node.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = stand_in.accept().await {
+            let conn = incoming.await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let _: ClientRequest = read_frame(&mut recv).await.unwrap();
+            match reply {
+                Reply::Error => {
+                    let message = "the disk is full".to_string();
+                    write_frame(&mut send, &ClientResponse::Error { message })
+                        .await
+                        .unwrap();
+                }
+                Reply::Unknown => {
+                    let said = serde_json::json!({ "something": "new" });
+                    write_frame(&mut send, &said).await.unwrap();
+                }
+                Reply::HangUp => conn.close(0u32.into(), b""),
+            }
+            send.finish().ok();
+            conn.closed().await;
+        }
+    });
+    let phone = Client::open(&dir, ClientOptions::local_test())
+        .await
+        .unwrap();
+    (node, phone)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_answers_with_an_error_is_not_out_of_reach() {
+    let dir = tempfile::tempdir().unwrap();
+    for (reply, reached) in [
+        (Reply::Error, true),
+        (Reply::Unknown, true),
+        (Reply::HangUp, false),
+    ] {
+        let (node, phone) = phone_of_a_stand_in(dir.path(), reply).await;
+        // An ordinary request fails in all three alike.
+        phone.request(&ClientRequest::Status).await.unwrap_err();
+        phone.disconnect().await;
+        let found = phone.check_node().await.unwrap();
+        assert_eq!(
+            found == NodeCheck::Answered,
+            reached,
+            "{reply:?}: {found:?}"
+        );
+        assert_ne!(found, NodeCheck::NotPaired, "{reply:?}");
+        phone.shutdown().await;
+        node.close().await;
+    }
 }
 
 /// Alice posts a video, and her node sends slowly, so it takes seconds to

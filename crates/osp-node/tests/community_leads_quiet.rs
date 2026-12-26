@@ -17,9 +17,10 @@
 //! it founded the community. Frank's and Kim's nodes then subscribe
 //! through hers. Each of the three has the 2 others to pull from, so each
 //! is short of leads for good. Over six days:
-//! - once each pulls from 2, which in a community that holds nothing but
-//!   its founding record takes until the second day, no owner is told
-//!   anything;
+//! - once each pulls from 2, no owner is told anything. That takes a few
+//!   rounds, though the community holds nothing but its founding record.
+//!   Before a check's founding record counted as served (amended
+//!   2026-12-26) it took until the second day;
 //! - each node's turns come, and take nothing: its contact is its peer;
 //! - no ask is repeated after a pull that brought nothing once a peer is
 //!   over a day old. What a node asks in its sixth day is what it asked
@@ -169,13 +170,14 @@ async fn with_nothing_published_a_second_contact_brings_peers_and_three_nodes_as
     // pull that brought nothing.
     let mut by_day = Vec::new();
     for day in 0..6 {
-        for _hour in 0..24 {
+        for hour in 0..24 {
             pass(HOUR);
             rounds(&three).await;
-            // From the third day each pulls from 2, and no owner is told
-            // anything, at any hour.
+            // From the seventh round each pulls from 2, and no owner is
+            // told anything, at any hour.
             for node in three {
-                assert!(day < 2 || !told(node, &birds));
+                let early = day == 0 && hour < 6;
+                assert!(early || !told(node, &birds), "day {day}, hour {hour}");
             }
         }
         by_day.push(three.map(|node| {

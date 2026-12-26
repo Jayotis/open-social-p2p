@@ -10,10 +10,11 @@ All networking is Rust: [`crates/osp-client`](../crates/osp-client/), reached th
 | `lib/screens/`, `lib/widgets/` | The UI |
 | `lib/uploads.dart` | Keeps a post's files in the app's own folder until the node has published it |
 | `lib/background_upload.dart`, `android/.../UploadService.kt`, `ios/Runner/BackgroundUpload.swift` | Keeps a post sending in the background, with a notification on Android and a Live Activity on an iPhone |
+| `lib/activity_notifications.dart`, `lib/node_warning.dart` | Android's check in the background: what's new in Activity, and the warning that the node can't be reached |
 | `lib/src/rust/` | Generated Dart bindings (don't edit) |
 | `rust/src/api/osp.rs` | The functions Dart calls |
 | `rust/src/frb_generated.rs` | Generated Rust side of the bindings (don't edit) |
-| `rust_builder/` | Cargokit, which builds the Rust library during the Flutter build (generated) |
+| `rust_builder/` | Cargokit, which builds the Rust library during the Flutter build (generated). `PhoneNetworkPlugin.java` in its Android part is ours |
 
 ## Build for Android
 

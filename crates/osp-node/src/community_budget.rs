@@ -495,11 +495,14 @@ impl Core {
     /// checking path: kept if it was stored or waits, given back otherwise;
     /// what was removed for it is counted, and the files no live record
     /// uses now go. A checked essential record with no room makes its
-    /// community out of date; an ordinary one passed over makes it behind.
+    /// community out of date; an ordinary one passed over makes it behind,
+    /// unless it's one of `discussion`'s: history a node doesn't keep isn't
+    /// a community that's out of date (ADR 0049, 6.0f and 6.0h).
     pub(crate) fn settle(
         &self,
         gate: &Gate,
         admitted: &Result<crate::db::community_budget::Admitted>,
+        discussion: bool,
     ) -> Result<()> {
         let received = admitted.as_ref().ok().map(|a| &a.received);
         match gate {
@@ -594,7 +597,7 @@ impl Core {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .extend(files);
                 if !kept && let Some(Received::NoRoom { essential: false }) = received {
-                    self.passed_over(community, admission.own)?;
+                    self.passed_over(community, admission.own, discussion)?;
                 }
             }
             Gate::Full {
@@ -610,7 +613,7 @@ impl Core {
                     );
                 }
                 Some(Received::NoRoom { essential: false }) => {
-                    self.passed_over(community, *own)?;
+                    self.passed_over(community, *own, discussion)?;
                 }
                 _ => {}
             },
@@ -619,8 +622,9 @@ impl Core {
     }
 
     /// An ordinary record found no room: its community is behind, or, for
-    /// the owner's own, she's told her community wants more room.
-    fn passed_over(&self, community: &CommunityId, own: bool) -> Result<()> {
+    /// the owner's own, she's told her community wants more room. One of
+    /// `discussion`'s is counted and marks nothing.
+    fn passed_over(&self, community: &CommunityId, own: bool, discussion: bool) -> Result<()> {
         if own {
             self.community_diag.own_refused();
             self.community_room
@@ -635,7 +639,9 @@ impl Core {
             );
         } else {
             self.community_diag.record_passed_over();
-            self.db.set_behind(community, true)?;
+            if !discussion {
+                self.db.set_behind(community, true)?;
+            }
         }
         Ok(())
     }

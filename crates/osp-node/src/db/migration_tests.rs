@@ -354,6 +354,13 @@ const COLUMNS_ADDED_SINCE: &[(&str, &str)] = &[
     ("community_peers", "joined_ms"),
 ];
 
+/// Columns a migration added since with a value that every row from
+/// before starts with, each with its table and that value. They're left
+/// out of what's compared too, and looked at on their own: each row holds
+/// the value.
+const COLUMNS_ADDED_SINCE_WITH_A_VALUE: &[(&str, &str, i64)] =
+    &[("community_walk", "handed_over", 0)];
+
 /// How many migrations those databases had run: main's when the cleanup
 /// began. Every migration since runs on them here.
 const MIGRATIONS_BEFORE_CLEANUP: usize = 88;
@@ -528,7 +535,16 @@ fn a_database_from_before_the_cleanup_opens_with_all_it_held() {
 fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<String>>) {
     let conn = open_raw(path);
     assert_eq!(version(&conn), MIGRATIONS.len() as i64, "{who}");
-    let after = contents_but(&conn, COLUMNS_ADDED_SINCE);
+    let added: Vec<(&str, &str)> = COLUMNS_ADDED_SINCE
+        .iter()
+        .copied()
+        .chain(
+            COLUMNS_ADDED_SINCE_WITH_A_VALUE
+                .iter()
+                .map(|(table, column, _)| (*table, *column)),
+        )
+        .collect();
+    let after = contents_but(&conn, &added);
     for (table, column) in COLUMNS_ADDED_SINCE {
         let filled: i64 = conn
             .query_row(
@@ -538,6 +554,16 @@ fn the_rest_is_as_it_was(who: &str, path: &Path, before: &BTreeMap<String, Vec<S
             )
             .unwrap();
         assert_eq!(filled, 0, "{who}: {table}.{column} was to start empty");
+    }
+    for (table, column, starts) in COLUMNS_ADDED_SINCE_WITH_A_VALUE {
+        let other: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{column}\" IS NOT ?1"),
+                [starts],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(other, 0, "{who}: {table}.{column} was to start as {starts}");
     }
     for (table, rows) in before {
         if DROPPED_BY_CLEANUP.contains(&table.as_str()) {

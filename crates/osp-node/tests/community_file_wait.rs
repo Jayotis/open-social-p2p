@@ -121,6 +121,11 @@ async fn time_passes(by: Duration) {
 /// 2 Mbit/s link; Alice's node is the other, as her profile names it,
 /// asked after every peer.
 ///
+/// Alice has posted a note before Kim subscribes, so Bob's node has her
+/// profile by then. A node asks one of its peers at random for an author's
+/// profile, and Kim's introduces itself in its first round: asked for only
+/// once a is posted, the question could go to hers, which hasn't got it.
+///
 /// Alice posts file a, which Bob's node claims without holding it. Kim's
 /// node asks Bob's, which says it doesn't hold it: the fetch brought
 /// nothing, so a waits 15 minutes, and Alice's node isn't asked
@@ -149,9 +154,12 @@ async fn a_file_waits_after_a_fetch_that_brought_nothing() {
         panic!("no community");
     };
     let alices = media(&alice).await;
+    alice.post_community_note(&id, "Hello", vec![]).unwrap();
     bob.set_community_quota(MB).await.unwrap();
     bob.subscribe_community(&id, Some(alices)).await.unwrap();
     bob.pull_communities().await.unwrap();
+    let profiles = bob.community_diag().profiles;
+    assert_eq!(profiles.taken, 1, "no profile of Alice's: {profiles:?}");
     let bobs = media(&bob).await;
     let kims = SimSettings {
         community_cycle_sources: 1,

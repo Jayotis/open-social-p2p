@@ -867,6 +867,35 @@ impl Db {
         })
     }
 
+    /// Whether `peer` is reachable and this node has never asked it for
+    /// names in `community`, by a turn of `take_referral_turn`. The first
+    /// ask follows the first pull that served, so what it served came
+    /// another way: by a check, which asks for the founding record alone
+    /// (ADR 0047, amended 2026-12-26). Or it was busy then, and that ask
+    /// is still to be made.
+    ///
+    /// True once at most for each peer: the turn that follows a pull that
+    /// served is then always an ask, which ends it. For that, a peer that
+    /// left the list and came back isn't one never asked while an ask of
+    /// it in the last day is kept, as that turn may not be due. It's in
+    /// the database, so a restart in between changes nothing.
+    pub(crate) fn never_asked(
+        &self,
+        community: &CommunityId,
+        peer: &EndpointId,
+        now: i64,
+    ) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM community_peers
+                            WHERE community = ?1 AND peer = ?2 AND kind = 'reachable'
+                              AND asked_ms IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM community_referral_asks
+                                WHERE community = ?1 AND peer = ?2 AND at_ms > ?3)",
+            params![community.to_string(), peer.to_string(), now - DAY_MS],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Whether to ask the reachable peer `peer` for referrals about
     /// `community` now, and if so notes the ask (ADR 0047 §4.2, amended
     /// 2026-12-07). Once it answered with a referral, a day later. After
@@ -889,7 +918,8 @@ impl Db {
     ///   no pull brings a record until the next day's check of the founding
     ///   record, and the names would wait for it;
     /// - an ask of it is on record and none was answered with a name: the
-    ///   first ask of a peer always follows a pull that served.
+    ///   first ask of a peer always follows a pull that served, or the
+    ///   first one after a check that did (`never_asked`).
     ///
     /// A peer of longer standing is asked after a served pull only, as
     /// before, so a node that is short for good, as every node of a
@@ -934,7 +964,7 @@ impl Db {
         if answered > 0 || last.is_some_and(|t| t > now - REFERRAL_RETRY_AFTER_MS) {
             return Ok(ReferralTurn::NotDue);
         }
-        // Nothing to repeat: its first ask follows a pull that served.
+        // Nothing to repeat: its first ask isn't `quiet`.
         if quiet && last.is_none() {
             return Ok(ReferralTurn::NotDue);
         }
@@ -2828,6 +2858,52 @@ mod tests {
             quietly(&db, &frogs, &frank, back + HOUR_MS),
             ReferralTurn::Ask { retry: 1, .. }
         ));
+    }
+
+    /// A peer is one never asked from when it first served until it's asked
+    /// for names, and a pull that served is then always followed by an ask
+    /// (ADR 0047, amended 2026-12-26). One that left the list and is back
+    /// is so again only once the last ask of it is a day old.
+    #[test]
+    fn a_peer_is_never_asked_until_its_first_ask() {
+        let (_dir, db) = open();
+        let gardeners = subscribed(&db, 1);
+        let bob = node(1);
+        assert!(!db.never_asked(&gardeners, &bob, T0).unwrap(), "unknown");
+        db.add_contact(&gardeners, &bob, T0).unwrap();
+        assert!(!db.never_asked(&gardeners, &bob, T0).unwrap(), "a lead");
+        db.note_served(&gardeners, &bob, T0).unwrap();
+        for hours in [0, 5, 30] {
+            let at = T0 + hours * HOUR_MS;
+            assert!(db.never_asked(&gardeners, &bob, at).unwrap());
+        }
+        let asked = T0 + 30 * HOUR_MS;
+        let ReferralTurn::Ask { id, retry: 0 } = ask(&db, &gardeners, &bob, asked) else {
+            panic!("the first ask");
+        };
+        for hours in [0, 1, 50] {
+            let at = asked + hours * HOUR_MS;
+            assert!(!db.never_asked(&gardeners, &bob, at).unwrap());
+        }
+
+        // Answered, and then dropped from the list and back on it. No ask
+        // is due until a day after the last, so he isn't one never asked:
+        // he would stay it, pull after pull.
+        db.note_referral_answer(id, true).unwrap();
+        db.conn()
+            .execute("DELETE FROM community_peers", [])
+            .unwrap();
+        db.add_contact(&gardeners, &bob, asked).unwrap();
+        db.note_served(&gardeners, &bob, asked).unwrap();
+        let day_on = asked + DAY_MS;
+        assert!(!db.never_asked(&gardeners, &bob, day_on - 1).unwrap());
+        assert_eq!(ask(&db, &gardeners, &bob, day_on - 1), ReferralTurn::NotDue);
+        assert!(db.never_asked(&gardeners, &bob, day_on).unwrap());
+        assert!(matches!(
+            ask(&db, &gardeners, &bob, day_on),
+            ReferralTurn::Ask { retry: 0, .. }
+        ));
+        assert!(!db.never_asked(&gardeners, &bob, day_on).unwrap());
     }
 
     /// Retries draw on the node's 64 a UTC day, every community together;

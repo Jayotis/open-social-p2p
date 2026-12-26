@@ -233,9 +233,9 @@ async fn a_nominated_reader_is_offered_writer_accepts_and_resigns() {
         },
     )
     .await;
-    // Two signed in the same millisecond are the very same record, which
-    // her node has already, so it isn't refused.
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    // Signed in the same millisecond, a second nomination is the first one
+    // over again, the same record, and nothing to refuse.
+    tokio::time::sleep(Duration::from_millis(2)).await;
     refused(
         &kim,
         ClientRequest::CommunityNominate {

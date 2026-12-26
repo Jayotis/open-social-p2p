@@ -159,9 +159,9 @@ Kim's node keeps three kinds of relationship, each established by something diff
 
 **A round's three places.** Each round, a community is pulled from up to three nodes: one partner, one reachable peer not worked with, and one potential peer due a try. A place with nobody of its kind goes to a reachable peer. A busy or absent node gives its place to the next, up to 3 candidates a place. A node that answers and serves nothing has used the place (added 2026-12-22, from the code).
 
-**Referrals.** Bob answers `peers` with up to 8 of his reachable peers that carry the community, the same 8 all day, and only to a node that is a reachable peer of his own. Any other asker gets an empty list, and becomes a lead of his if his node is short of them ([below](#a-node-short-of-leads)). Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node. Each ask follows a pull that brought a record, except that a node short of leads repeats an unanswered ask of a new peer after a pull that brought nothing ([below](#a-node-short-of-leads)).
+**Referrals.** Bob answers `peers` with up to 8 of his reachable peers that carry the community, the same 8 all day, and only to a node that is a reachable peer of his own. Any other asker gets an empty list, and becomes a lead of his if his node is short of them ([below](#a-node-short-of-leads)). Kim's node asks a peer once a day once it has answered with a referral. After an empty or failed answer it asks again an hour later, at most 7 asks of one peer a UTC day, and 64 retries a UTC day on the node. Each ask follows a pull that brought a record, or the first pull after a check (next paragraph). One exception: a node short of leads repeats an unanswered ask of a new peer after a pull that brought nothing ([below](#a-node-short-of-leads)).
 
-**Introductions.** So two newcomers with one contact in common can find each other, Kim's node sends `introduce` from its community media endpoint. Bob takes her as a potential peer only, at most 8 a community a UTC day from everyone together, counting the askers he takes as leads. Kim's node introduces itself only while it has fewer than 4 usable reachable peers, at most 7 times to one peer a UTC day, an hour apart, and not again for 24 hours to a peer that took her. For 24 hours after her subscription resumes from a pause it also does whatever the number of its peers ([a member back from a pause](#a-member-back-from-a-pause)).
+**Introductions.** So two newcomers with one contact in common can find each other, Kim's node sends `introduce` from its community media endpoint. It does so after a pull from Bob's node that brought a checked record. The first pull after a check in which his served the founding record counts as one, even if it brings nothing new, so her node introduces itself in its first round also where nothing is published yet (since 2026-12-26). Bob takes her as a potential peer only, at most 8 a community a UTC day from everyone together, counting the askers he takes as leads. Kim's node introduces itself only while it has fewer than 4 usable reachable peers, at most 7 times to one peer a UTC day, an hour apart, and not again for 24 hours to a peer that took her. For 24 hours after her subscription resumes from a pause it also does whatever the number of its peers ([a member back from a pause](#a-member-back-from-a-pause)).
 
 **A newcomer's way in** (2026-12-16). Bob tries the nodes that introduced themselves, or that his owner added, before the leads referrals brought, oldest first. Of his 256 tries a day, the last 8 are kept for those first tries. A referral that then introduces itself counts as an introduction. Kim's retries count by the UTC day, the day Bob counts his 8 by, so she can try again as soon as his day turns.
 
@@ -249,7 +249,7 @@ When it shows:
 - **A former subscriber who names no node** is active at once and short in its first round: it tries the nodes it worked with before. Until this, the community stayed unavailable to it.
 - **A community of fewer than 5 nodes** leaves each of its nodes short for good. Nothing more is sent for it: its turns find no anchor to take, and in a community of three with nothing published each node asks each peer for referrals once a day, as before. With 3 or 4 nodes no owner is told anything. With 2, each is told the community comes from 1 node, for as long as it has 2.
 - **A second contact in a community where nothing is published** brings 3 peers other than the first contact after 4 hours, with rounds an hour apart. Before the repeated ask it took 27.
-- **A new subscriber of a community that holds only its founding record** pulls from its contact alone until the next day's check, and is told so from its third hour. With any record to pull, it introduces itself in its first round.
+- **A new subscriber of a community that holds only its founding record** introduces itself in its first round, as in any other (since 2026-12-26). Three nodes that carry such a community and nothing else in it all know each other after 4 rounds, with rounds an hour apart. Before, they did only on the second day, and what a new subscriber posted [waited as long](#a-first-post-could-wait-a-day-where-nothing-was-published-yet-2026-12-25-corrected-2026-12-26).
 
 #### A pair that knows only each other: an accepted limitation
 
@@ -306,7 +306,7 @@ Added 2026-12-22, with the rule above. A paused node answers as one that has lef
 **After a resume, Bob's node:**
 - asks each peer for the founding record first, at its first pull. One that left meanwhile is found as above;
 - **introduces itself, for 24 hours, to each peer it pulls from, whatever the number of its usable peers,** until 4 nodes have taken it as a new lead. The limits for one peer hold: an hour apart, 7 a UTC day, and none for 24 hours once it was taken or known. An acknowledgement from before the resume doesn't hold one back;
-- **does so after a pull that brought a record and after one that brought nothing new,** once that peer has served the founding record since the resume. A node that is only short of peers introduces itself after a pull that brought a record, and no other. The difference is for a quiet community: there a peer has nothing new for Bob until someone publishes, so an introduction that was put off would not be sent again within the 24 hours. In a node test where every node had taken its 8 of the day when he resumed and nobody else published, his note reached nobody in 72 hours without this, and all four other nodes within 3 hours of the next UTC day with it;
+- **does so after a pull that brought a record and after one that brought nothing new,** once that peer has served the founding record since the resume. A node that is only short of peers introduces itself after a pull that brought a record, or its first pull from a peer after a check, and no other. The difference is for a quiet community: there a peer has nothing new for Bob until someone publishes, so an introduction that was put off would not be sent again within the 24 hours. In a node test where every node had taken its 8 of the day when he resumed and nobody else published, his note reached nobody in 72 hours without this, and all four other nodes within 3 hours of the next UTC day with it;
 - goes on with the same 24 hours after a restart. The count of 4 and the note of whom it told are in memory, and start again. Each peer it then pulls from is told once more. One that has it answers "known". Up to 4 more that didn't may take it, each using one of its 8 of the day: with six peers, 4 took him before a restart and the other 2 after. Never more nodes than it has peers, and none twice.
 
 **What Kim's node does with his introduction** depends on what she has of him:
@@ -383,6 +383,9 @@ Records are [ADR 0045](decisions/0045-community-records-and-sync.md)'s: signed, 
 - **Essential records** are the founding record, deletes, the owner's own declarations, and anything another kept record depends on. A fifth of a community's share is their reserve, inside the share.
 - **When records alone fill a community's room,** ordinary records are passed over and the community is marked behind. It catches up when room comes back. If an essential record finds no room, the community is out of date and shows nothing but its founding record until it has room and has caught up.
 - **A community whose records were removed shows nothing until it has caught up,** so a removed delete can't let old content back in.
+- **Removing records starts nobody's list over** (since 2026-12-25; [ADR 0049](decisions/0049-community-threads-and-replies.md#60f-sync-for-discussion), change 3). A record's place in a node's list comes from one counter that only goes up, so a removal leaves a gap, and a record taken back, or one the node may only serve from now, gets a later place. A peer's cursor stays right. Kim's own cursors for the community still start over when her node removes its records, so with room again it fetches what went.
+- **A record can be kept with another without making it essential** (since 2026-12-25; [ADR 0049](decisions/0049-community-threads-and-replies.md#change-1-links-that-make-nothing-essential-2026-12-25), change 1). That's a second kind of link, for stage 6's replies and placements: what such a record names stays while it does, and goes after it when room is wanted. A voucher standing lets go while such a record names it stays as an ordinary record until that record goes. No kind of record makes such a link yet.
+- **Sync is ready for discussion, and nothing uses it yet** (since 2026-12-25; [ADR 0049](decisions/0049-community-threads-and-replies.md#changes-5-to-7-sync-for-discussion-2026-12-25), changes 5 to 7). A sixth scope, pulled after content. A node asks for discussion from a date on, and each line of the list says who wrote the record and when, so it passes by what it won't keep without fetching it. It reads the records above a reply in pages and stores them top down. A record that waits 20 minutes for something its peer didn't bring is passed in that peer's list and offered again by the next. None of this marks a community behind. Replies (stage 6.2) are the first records in that scope.
 - **A community's history grows until it meets its share,** which is its bound: nothing trims records by age yet. Membership vouchers are most of the growth, about a third of a small subscriber's room after a week ([results](testing/p12-hosting.md#membership-vouchers-storage-2026-12-12)). At the bound, ordinary records are passed over, as above. If the essential records alone are over the share, the expired vouchers go, the oldest first, when that frees enough, and the owner is told the node keeps only recent membership history. When it doesn't free enough, the subscription is paused and its records are removed, the founding record kept if it fits. The node resumes it by itself once the community's share has a quarter more room than those essential records took. It resumes at most one a round and each at most once a day, and never one the owner paused ([ADR 0047, amended 2026-12-17](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-17-a-subscription-the-node-paused-for-room-resumes-once-room-returns)). Resumed, it catches up before it shows anything.
 - **Two later stages let history go.** Before stage 7.3 the only anchor of membership is the founding record, so the whole chain of vouchers back to it is kept. Stage 7.3's certified roster anchors will let the voucher evidence older than an anchor go. Stage 12 trims by age.
 
@@ -518,7 +521,34 @@ Stage 5 ([ADR 0048](decisions/0048-community-standing-and-sponsorship.md)) reads
 - Bad data in a community's file ends that endpoint's work eligibility with Kim's node for 30 days.
 - Membership vouchers and the records standing is derived from are community records: they take room in the budget as records do.
 
-**A dependency to review.** The budget and standing call into each other. Fitting the shares, which is distribution's, lets the oldest expired vouchers go when a community's essential records don't fit. Standing's own upkeep of the voucher chain removes records, and so changes what the budget counts. It's correct today, and the cleanup after stage 4.6 leaves it as it is (the maintainer, 2026-12-16). It's to have an architectural review of its own before threads (stage 6) and governance (stage 7) add record kinds that must also make room or give it up. One direction for that review to weigh: the budget owns making room, and asks each domain what it can let go.
+### The budget asks, each part answers (reviewed 2026-12-25)
+
+The budget and standing called into each other, and this document asked for a review of that before threads (stage 6) and governance (stage 7) add kinds of record that must also make room or give it up. The review was done with [ADR 0049](decisions/0049-community-threads-and-replies.md#change-4-the-budget-asks-each-part-answers-2026-12-25)'s change 4. It took the direction suggested here: the budget owns making room, and asks each part of a community's records what it can let go.
+
+**The rule now.** Only the budget decides that room is wanted, and how much. It never picks what goes. It asks a part, and the part answers by its own rules. There are three questions.
+
+1. **How many bytes do you hold, and in which part?** The store keeps this for every community as its records change: all its records' bytes, and the essential ones among them. Whatever a part holds is in those two numbers, so no part is asked again and no round adds records up to know them.
+2. **What would you let go next?**
+3. **Let go of this many bytes.**
+
+Two parts answer today. **The community's ordinary records** give their deleted targets first, then the oldest, others' before the owner's, and hers not at all when the room is for a record of her own. **Standing** gives its expired vouchers, the oldest first. Stage 6's discussion will be the third.
+
+**What the review looked at, and what became of each.**
+
+| Where the two met | What was found | Now |
+| --- | --- | --- |
+| The round's fit let standing's oldest expired vouchers go when a community's essential records didn't fit its share | The budget called standing's own removal, and the rule "enough to fit, or nothing and the community is paused" sat inside standing | Changed. The budget asks standing what it would give, decides, and then asks it to let go. The rule is the budget's |
+| A checked record that needs room removes ordinary records in its own transaction | It reached the removal directly, beside the round's fit | Changed. It asks the same part the round's fit asks |
+| Standing removes vouchers by rules of its own: one its walk refused, one that lost its period to a lower ID, one that no voucher names 60 days after its date | These aren't for room. Nobody but standing can say when they apply | Kept as standing's own. The budget isn't asked and needn't be told: each community's byte totals are kept in the transaction of any change to its records, whoever makes it |
+| The room each community has for records in a round is worked out once a round and held in memory | Between rounds, a removal by standing leaves it counting more than is held | Kept. Until the next round it may pass over a record that would have fit, or let an ordinary record go for an essential one when it needn't have. It never lets a community go over |
+| A voucher comes in as an ordinary record and becomes essential when its walk finds it valid | So essential bytes grow without passing the gate, and the reserve of a fifth doesn't bound them | Kept, as ADR 0048 has it. The share bounds them: past it, the round's fit asks standing, and pauses the community if that isn't enough |
+| The condition that says which records are essential reads standing's walk: its verdict and, since change 1, whether standing handed the voucher over | One condition in one place, and the kept totals follow it by triggers | Kept. A change to it needs a migration that makes the triggers again |
+| The owner is told when a node keeps only recent membership history | The budget's report reads a date on the subscription, which standing sets when it gives vouchers up and a pause for room clears | Kept |
+| A record with no room in the budget may take it from what other communities hold past their shares | It counts all of that as removable. Where part of it is essential the removal comes short, and the record is refused room until the round's fit has dealt with that community | Not changed. It corrects itself within a round, and nothing is lost or over the budget meanwhile |
+
+**What a part does beside removing is its own to say.** The ordinary records start the node's own cursors for the community again, so with room they're fetched back. Standing doesn't: the node keeps only recent membership history from then. Discussion won't either: its horizon moves forward instead ([ADR 0049](decisions/0049-community-threads-and-replies.md#60c-what-a-node-keeps), 6.0c).
+
+**Pausing a community for room, leaving one, and a former subscription's remains** aren't a part's to answer: they remove everything but what's named to stay, and stay the budget's own.
 
 ## The numbers in one place
 
@@ -718,6 +748,17 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 
 **Where it showed:** with four nodes, while stage 5.7's device check was prepared. Three of them were off for 6 minutes, which is the same to Kim's node as being offline itself. All five of her communities came back an hour after the three did. A post Bob wrote in that hour was on Cora's node after 20 seconds, and on Kim's after 39 minutes.
 
+**Seen again on a phone, 2026-12-25,** during stage 5.7's device check. One step switches off the two nodes that Kim's pulls Birds from, in turn: Cora's for half a minute, Bob's for 5 minutes, then Cora's for 4. Her node asked each of them while it was off. Bob's was back at 18:06:22 and Cora's at 18:10:08. After that nobody did anything, and both communities came back by themselves:
+
+| Community | Who else carries it | Didn't answer | Could be asked again from | Arrived again | Nobody to ask for |
+| --- | --- | --- | --- | --- | --- |
+| Walks | Bob | 18:02:00 | 19:02:00 | 19:04:23 | 62 minutes |
+| Birds | Bob and Cora | Bob's 18:06:21, Cora's 18:10:02 | 19:06:21, Bob's | 19:07:28, from Bob's | 57 minutes |
+
+The last minutes are the wait for her node's next round. When each arrived again was read every 10 seconds. The warning for Birds went from the page she had open. Activity and notifications said nothing of it, as they wait for 2 hours. The same step that morning had left Walks and Bees with nobody to ask from about 10:46 to 11:47.
+
+**What that adds:** her own connection needn't drop, and the others needn't all be off at once. One of Birds' two was on at almost every moment. It's enough that each is off for some minutes within the same hour, as when both restart for an update.
+
 **What it costs.** Nothing was lost: the posts come late. Until then the community's page says that her node has no node to pull it from, and offers *Add a contact*. A contact she adds is asked in the next round, unless it's a peer her node has just tried: that one waits out its hour.
 
 **Not only small communities, by the rules.** With 64 peers and a round every 3 minutes, 25 minutes or more offline would use up a full list the same way. That isn't measured.
@@ -726,6 +767,46 @@ The fix is to be designed with that amendment, and is handed to review with it, 
 - How a node can tell that its own connection was down. A round in which nobody at all answers is one sign.
 - Whether it should then leave those tries out of the hour's wait. That is proposed, not decided. What must stay is that a peer that is really gone isn't asked every round.
 - How often and for how long home connections drop, on real nodes.
+
+### A first post could wait a day where nothing was published yet (2026-12-25, corrected 2026-12-26)
+
+**Corrected on 2026-12-26** ([ADR 0047](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-26-the-founding-record-a-check-brought-counts-as-served)). It was recorded at the maintainer's request on 2026-12-25, to be resolved before [stage 6.1](42-p12-build-plan.md#stage-6--threads-and-nested-replies-docs-25-36-adr-0049) enables placements. A placement counts only with two receipts dated within 24 hours of it, and this wait could use those hours up. Part of it is left, below.
+
+**What it was.** Kim subscribes, through Alice's node, to a community that holds only its founding record. Kim's node introduced itself only after a pull that brought a checked record ([Peers](#peers)). The founding record came with the subscription's check, which isn't a pull. Nothing else was published, so no pull brought a record until the founding record was asked for again a day later. Until then no node knew of Kim's, and nobody pulled what she posted.
+
+**Where it showed.** During stage 5.7's device check, on real nodes:
+- With two nodes, five rounds after Kim posted, Alice's node didn't have the post and knew of nobody. Then Alice posted. Kim's node had Alice's post after 15 seconds, and Alice's had Kim's a minute later.
+- In another community nothing was published for a day. The node Kim had subscribed through first knew of hers 24 hours and 2 minutes after she subscribed.
+
+An earlier sign fits it: in a small simulated community on 2026-12-17 ([#522](https://github.com/Jayotis/open-social-p2p/pull/522)), a founder who hadn't posted still had no peer a day after founding, and had one within six minutes more.
+
+**What corrects it.** The first pull after a check in which a peer served the founding record counts as one that brought it. So Kim's node introduces itself in its first round, as where something is published. No limit changes. In the node test `community_first_post`, Alice's node has Kim's post after one round of each, and so has a third node that pulls from Alice's.
+
+**What is left, and what it means for 6.1** ([placements and receipts](decisions/0049-community-threads-and-replies.md#61-placements-and-receipts)). Read from the rules, as nothing of 6.1 is built.
+
+- **More than 8 subscribers through one node in a day.** Alice's node takes 8 introductions a community a UTC day, and names nobody to those it puts off. In the node test `community_first_day` twelve subscribe through hers at once. With a round an hour, she has the first eight's posts after 1 to 8 hours and the other four's after 33 to 36. If one of the four places a post meanwhile, it can't get two receipts in time. Her node may place it again when the 24 hours are over. It isn't lost, but it counts a day late or more. The limit is the same for any community, new or old, and [stage 9 takes it up](decisions/0047-community-subscriptions-and-hosting.md#decided-a-popular-door-goes-to-stage-9).
+- **Alone in a community, Alice has no witness.** Sponsoring a post and recognizing a Writer wait until her node has read a peer's membership list, and a witness must have read a peer's lists in the last hour. She has a peer to read them from once the first subscriber has introduced itself, no longer a day after. ADR 0049 doesn't say whether placing a post waits for that as well.
+- **Who isn't affected.** Someone who replies, or places a post with a sponsorship, has pulled a record to do it, so their node has introduced itself.
+
+**To settle with 6.1:** whether a placement should wait until a peer has taken the node's introduction, so that its 24 hours don't begin before anyone can hear of it.
+
+### Discovery isn't read from a node built before discussion (2026-12-25, to resolve before the discovery scope gains records)
+
+**Recorded at the maintainer's request on 2026-12-25. It harms nothing today: no kind of record sits in the discovery scope.** It must be resolved before any stage puts one there.
+
+**What it is.** A pull reads a community's scopes in a fixed order: administration, moderation, membership, content, discussion, discovery. Discussion was added for stage 6 ([ADR 0049](decisions/0049-community-threads-and-replies.md#changes-5-to-7-sync-for-discussion-2026-12-25), changes 5 to 7). A node built before that can't read a request for discussion and ends the connection on it. The pulling node takes that as the end of the pull, not as a failure, so long as that peer has never answered for discussion. Without that, every pull from an older node would count as failed after the peer had served all it has, and the peer would be set aside for an hour each time.
+
+**The limitation.** Discovery comes after discussion. So Kim's node, on the new build, never asks Bob's node, on the older one, for discovery. If discovery held records, Kim's node wouldn't get them from Bob's, with no failure shown.
+
+**Who isn't affected.** Two nodes on the new build. A node on the older build that pulls from a newer one: it asks for the five scopes it knows and is answered as before.
+
+**What to settle, before discovery gains records.** One of these:
+
+- No node of the older build is left on the network. Before any public release that's a matter of updating the nodes that exist.
+- Discovery moves ahead of discussion in the order of a pull. No reply needs a discovery record to be checked. Whether a discovery record will need discussion depends on the kinds put there, and none is defined. It would change [ADR 0049](decisions/0049-community-threads-and-replies.md#60f-sync-for-discussion), 6.0f, which places discussion "before discovery".
+- The pulling node opens a second connection for the scopes after discussion.
+
+**Held by:** `a_peer_built_before_stage_6_is_pulled_as_it_was` (`tests/community_discussion_sync.rs`) shows the pull ending without a failure. Nothing tests discovery from such a peer: there is nothing to list.
 
 ### Proposed: newcomer-assisted distribution (2026-12-20, not decided)
 
@@ -829,7 +910,7 @@ Recorded at the maintainer's request, beside the founder's mark and newcomers sh
 
 **The result (2026-12-21): the question isn't answered** ([the comparison](testing/p12-hosting.md#newcomer-assisted-distribution-step-1-before-and-after-2026-12-21)). Step 1 barely cut the announcements dropped, from 70% to 65% at 250 subscribers and from 34% to 30% at 100. Alice's first-hour copies a post went from 84 to 79 and from 30 to 27. Its signs go stale: at 250 a node replaces its whole list of peers about twice a day, while a sign is trusted for two days. #590 stays an open draft, not merged (the maintainer, 2026-12-21).
 
-**What came of it: [peer turnover](testing/p12-hosting.md#peer-turnover-what-the-saved-results-say-2026-12-21)** (2026-12-21, from saved results, at the maintainer's request). A full list of peers pushes out peers that work, within about 7 to 9 hours at 250 subscribers. About four nodes in ten there end up on almost nobody's list, with no way back, and almost none of them become members. Dropped announcements don't look like the main cause of Alice's part. Approved as a design on 2026-12-21, and built only as drafts: keep proven peers beside a rotating part for discovery, together with a way back in for a node few others list ([the amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in)). This document describes it only once it's in the code. Of its comparison, today's rules alone [have run](testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25), to 2026-12-25: at the end 110 of 250 subscribers couldn't be heard. Both parts together were authorized that day, as variant D.
+**What came of it: [peer turnover](testing/p12-hosting.md#peer-turnover-what-the-saved-results-say-2026-12-21)** (2026-12-21, from saved results, at the maintainer's request). A full list of peers pushes out peers that work, within about 7 to 9 hours at 250 subscribers. About four nodes in ten there end up on almost nobody's list, with no way back, and almost none of them become members. Dropped announcements don't look like the main cause of Alice's part. Approved as a design on 2026-12-21, and built only as drafts: keep proven peers beside a rotating part for discovery, together with a way back in for a node few others list ([the amendment](decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in)). This document describes it only once it's in the code. Of its comparison, today's rules [ran first](testing/p12-hosting.md#todays-rules-at-250-for-eight-days-variant-a-2026-12-25), to 2026-12-25: at the end 110 of 250 subscribers couldn't be heard. Both parts together [ran the day after](testing/p12-hosting.md#kept-peers-and-a-way-back-in-at-250-for-eight-days-variant-d-2026-12-26), to 2026-12-26: at the end all 250 could be heard, and every mark was met. Neither part has run alone, and none of it is in force.
 
 ### Consolidation decisions
 
@@ -848,7 +929,7 @@ Stage 4.6 closes with a smaller implementation, not another investigation. The m
 
 The plan is settled but for the conditional rows, and its scope isn't widened.
 
-**Not in this cleanup:** follower and community distribution stay two paths; the tables of evidence and the four waits aren't merged; and the relation between the budget and standing isn't redesigned ([above](#what-standing-reads-from-it)).
+**Not in this cleanup:** follower and community distribution stay two paths; the tables of evidence and the four waits aren't merged; and the relation between the budget and standing isn't redesigned ([above](#what-standing-reads-from-it)). It was reviewed on 2026-12-25, with stage 6's foundations ([The budget asks, each part answers](#the-budget-asks-each-part-answers-reviewed-2026-12-25)).
 
 **How it's done.**
 

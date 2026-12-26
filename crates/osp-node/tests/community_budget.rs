@@ -314,8 +314,8 @@ async fn records_filling_a_share_leave_room_only_for_essential_ones() {
 }
 
 /// Kim lowers her budget: her deleted targets go first, then her oldest
-/// notes, with a new epoch, the deletes kept. Raised again, her pulls bring
-/// back exactly the notes that went.
+/// notes, the deletes kept, and with no new epoch (ADR 0049, 6.0f). Raised
+/// again, her pulls bring back exactly the notes that went.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lowered_budget_removes_records_and_a_raised_one_brings_them_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -346,7 +346,7 @@ async fn a_lowered_budget_removes_records_and_a_raised_one_brings_them_back() {
     // Just under: one deleted target goes, nothing shown changes.
     let epoch = kim.community_epoch().unwrap();
     kim.set_community_quota(all - 1).await.unwrap();
-    assert_ne!(kim.community_epoch().unwrap(), epoch);
+    assert_eq!(kim.community_epoch().unwrap(), epoch);
     assert_eq!(content(&kim, &gardeners.id), live);
     let targets = notes[30..35]
         .iter()
@@ -408,10 +408,14 @@ async fn essential_records_that_dont_fit_pause_the_community_until_it_catches_up
     }
     kim.pull_communities().await.unwrap();
     let (_, essential) = kim.community_record_bytes(&gardeners.id).unwrap();
+    let epoch = kim.community_epoch().unwrap();
 
     kim.set_community_quota(essential - 1).await.unwrap();
     let shown = subscription(&kim, &gardeners.id);
     assert_eq!(shown.state, SubscriptionState::Paused);
+    // A pause for room removes the records and picks no new epoch (ADR
+    // 0049, 6.0f).
+    assert_eq!(kim.community_epoch().unwrap(), epoch);
     assert!(
         shown
             .problems
@@ -679,6 +683,7 @@ async fn a_thousand_subscriptions_leave_bounded_remains() {
     let kim = start(dir.path(), &net, "Kim").await;
     let quota = 64 * 1024;
     kim.set_community_quota(quota).await.unwrap();
+    let epoch = kim.community_epoch().unwrap();
     let mut made = Vec::new();
     for i in 0..1_000 {
         let ClientResponse::Community { id } = kim
@@ -721,6 +726,9 @@ async fn a_thousand_subscriptions_leave_bounded_remains() {
     let after = kim.community_record_bytes(&last).unwrap().0;
     assert!(after <= before + 64, "{before} then {after}");
     assert!(kim.community_subscriptions().unwrap().is_empty());
+    // Remains left, trimmed and pushed out by newer ones: none of it picked
+    // a new epoch (ADR 0049, 6.0f).
+    assert_eq!(kim.community_epoch().unwrap(), epoch);
 }
 
 /// A delete removed for room leaves a tombstone. Bob's node paused before
@@ -987,11 +995,14 @@ async fn at_a_full_budget_the_oldest_vouchers_go_and_the_owner_is_told() {
     node.walk_community_vouchers(&c).unwrap();
     let (all, essential) = node.community_record_bytes(&c).unwrap();
     assert_eq!(all, essential, "every record is essential");
+    let epoch = node.community_epoch().unwrap();
 
     node.set_community_quota(all - 1).await.unwrap();
     let (left, _) = node.community_record_bytes(&c).unwrap();
     assert!(left < all, "{left} of {all}");
     assert!(!node.community_stored(&a.id()).unwrap());
+    // Trimming expired vouchers picks no new epoch (ADR 0049, 6.0f).
+    assert_eq!(node.community_epoch().unwrap(), epoch);
     for v in [&b, &k, &j] {
         assert!(node.community_stored(&v.id()).unwrap());
     }

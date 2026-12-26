@@ -98,6 +98,7 @@ impl Scripted {
                 };
                 CommunityResponse::Records {
                     records: record.into_iter().cloned().collect(),
+                    beside: Vec::new(),
                 }
             }
             (_, CommunityRequest::Ids { .. }) => CommunityResponse::Ids {
