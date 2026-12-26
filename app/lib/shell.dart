@@ -93,6 +93,12 @@ class _AppShellState extends State<AppShell> {
         if (mounted) _open(ActivityScreen(node: node, open: _open));
       });
     }
+    // The warning that the node can't be reached was tapped.
+    if (node.takeNodeWanted()) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _open(NodeSummaryScreen(node: node, open: _open));
+      });
+    }
     final online = node.reachability == Reachability.online;
     final waiting = node.status?.activityUnread ?? 0;
     // The Front Page turned off while it was open.

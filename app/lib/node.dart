@@ -13,6 +13,7 @@ import 'connection_lights.dart';
 import 'device_key.dart';
 import 'format.dart';
 import 'network_events.dart';
+import 'node_warning.dart';
 import 'search_lights.dart';
 import 'src/rust/api/osp.dart';
 import 'terms.dart';
@@ -150,6 +151,13 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Set when a notification asks for Activity.
   bool activityWanted = false;
+
+  /// Set when the warning that the node can't be reached asks for the node.
+  bool nodeWanted = false;
+
+  /// That warning (Android), taken away as soon as the node answers.
+  @visibleForTesting
+  NodeWarning? warning;
 
   /// An OSP code an `osp:` link brought (ADR 0039 §4), until the shell
   /// opens it.
@@ -379,6 +387,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     }
     node._zoomHintShown = File('$dir/zoom-hint-shown');
     node._askedToNotify = File('$dir/asked-to-notify');
+    node.warning = NodeWarning(dir);
     node.zoomHintDue = !node._zoomHintShown!.existsSync();
     node._termsFile = File('$dir/terms-agreed');
     node._hideListFile = File('$dir/hide-list-answer');
@@ -538,11 +547,14 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     reachability = Reachability.online;
     lastContact = DateTime.now();
     lastError = null;
+    unawaited(warning?.answered());
   }
 
   void _failed(Object e) {
     reachability = Reachability.offline;
     lastError = describeError(e);
+    // It answers, but not this phone.
+    if (forgottenByNode) unawaited(warning?.answered());
   }
 
   /// What the node answers a phone it doesn't know, and what the phone says
@@ -770,6 +782,19 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
     return wanted;
   }
 
+  /// Opens the node's own screen, as a tap on the warning does.
+  void showNode() {
+    nodeWanted = true;
+    notifyListeners();
+  }
+
+  /// Takes the warning's wish to show the node.
+  bool takeNodeWanted() {
+    final wanted = nodeWanted;
+    nodeWanted = false;
+    return wanted;
+  }
+
   /// Opens an OSP code, as tapping an `osp:` link does.
   void openCode(String code) {
     codeWanted = code;
@@ -785,9 +810,13 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Starts Activity's notifications (Android), and asks once to show them.
   void _startNotices() {
+    void open(NoticeKind kind) => switch (kind) {
+      NoticeKind.activity => showActivity(),
+      NoticeKind.node => showNode(),
+    };
     unawaited(
-      startActivityChecks(onTap: showActivity).then((opened) {
-        if (opened) showActivity();
+      startActivityChecks(onTap: open).then((opened) {
+        if (opened != null) open(opened);
       }),
     );
     final asked = _askedToNotify;
@@ -895,6 +924,7 @@ class HomeNode extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> forget() async {
     _stop();
     await stopActivityChecks();
+    await warning?.answered();
     await app.forget();
     await uploads.clean();
     unsent = null;
