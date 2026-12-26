@@ -8,8 +8,12 @@
 //! subscribed through Zed's node, which then left the community. Her node
 //! holds the community and has nobody to pull it from, and she is told so.
 //!
-//! Vera subscribes through Iris's node, and is given four of the five as
-//! contacts. Her node names Iris's to them, as a peer that serves it.
+//! Vera subscribes through Alice's node, and is given three more of the
+//! five as contacts. Once her node has its 4 peers, she is given Iris's
+//! too. Subscribing through Iris's would end what this test is about: a
+//! new subscriber's node introduces itself to the node it starts from
+//! (amended 2026-12-26). Hers has its peers by now, so it doesn't, and it
+//! names Iris's to the five, as a peer that serves it.
 //! Each of them tries it, lists it, and goes on pulling from it, from a
 //! viewing endpoint. None introduces itself: each has its peers. Right
 //! after it lists Iris's node, each asks it for referrals, from its
@@ -106,8 +110,8 @@ fn told(node: &Node, community: &CommunityId) -> Option<u32> {
 /// What became of Iris's node in one world.
 #[derive(Debug)]
 struct Outcome {
-    /// Hours from Vera's subscribing to the first of the five listing
-    /// Iris's node.
+    /// Hours from Vera's being given Iris's node to the first of the five
+    /// listing it.
     listed: i64,
     /// Hours from then to Iris's node holding the note written while it
     /// was cut off, and to its having 4 peers.
@@ -242,17 +246,32 @@ async fn world(rule: bool, pair: bool) -> Outcome {
     assert!(group.iter().all(|n| holds(n, &note)));
     assert!(!holds(&iris, &note) && !holds(&ida, &note));
 
-    // Vera subscribes through Iris's node, and is given four of the five.
-    vera.subscribe_community(&gardeners, Some(iriss))
+    // Vera subscribes through Alice's node, and is given three more of the
+    // five. Once her node has its 4 peers, it's given Iris's.
+    vera.subscribe_community(&gardeners, Some(alices))
         .await
         .unwrap();
-    for endpoint in &ids[..4] {
+    for endpoint in &ids[1..4] {
         let contact = ClientRequest::CommunityContact {
             community: gardeners,
             endpoint: *endpoint,
         };
         ok(&vera, contact).await;
     }
+    let mut hours = 0;
+    while peers(&vera, &gardeners).len() < 4 {
+        hours += 1;
+        assert!(hours < 24, "Vera's node didn't get its peers");
+        pass(HOUR);
+        rounds(&[&vera]).await;
+        rounds(&group).await;
+        rounds(&cut_off).await;
+    }
+    let contact = ClientRequest::CommunityContact {
+        community: gardeners,
+        endpoint: iriss,
+    };
+    ok(&vera, contact).await;
 
     let listing = |nodes: &[&Node]| {
         nodes

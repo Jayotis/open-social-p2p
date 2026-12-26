@@ -28,7 +28,7 @@ use osp_client::{
         universe, BlobHash, CommunityId, EndpointId, FollowTicket, MediaKind, ObjectId, OspCode,
         ProfileLink, PublicKey,
     },
-    Client, ClientOptions, NoContact, Pairing, ProfilePicture,
+    Client, ClientOptions, NoContact, NodeCheck, Pairing, ProfilePicture,
 };
 use tokio::sync::oneshot;
 
@@ -859,6 +859,17 @@ pub struct PostProgress {
     pub no_contact: bool,
 }
 
+/// Whether the node answers (`check_node`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NodeAnswer {
+    /// It does, whatever it says.
+    Answered,
+    /// It does, but doesn't know this phone any more.
+    NotPaired,
+    /// It can't be reached, or says nothing.
+    NoAnswer,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum UnsentStage {
     /// The node doesn't have it: it never arrived, or was dropped after a
@@ -935,6 +946,19 @@ impl OspApp {
     /// (`osp unpair`) to revoke its access.
     pub async fn forget(&self) -> Result<()> {
         self.client.forget().await
+    }
+
+    /// Whether the node answers, for the check in the background. Fails on
+    /// a fault of the app's own, which says nothing of the node.
+    pub async fn check_node(&self) -> Result<NodeAnswer> {
+        Ok(match self.client.check_node().await? {
+            NodeCheck::Answered => NodeAnswer::Answered,
+            NodeCheck::NotPaired => NodeAnswer::NotPaired,
+            NodeCheck::NoAnswer(why) => {
+                tracing::warn!("the node didn't answer a check in the background: {why}");
+                NodeAnswer::NoAnswer
+            }
+        })
     }
 
     pub async fn status(&self) -> Result<NodeStatus> {

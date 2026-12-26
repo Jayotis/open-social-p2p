@@ -24,6 +24,9 @@ flutter:
     platforms:
       android:
         ffiPlugin: true
+        # Whether the phone's internet works (PhoneNetworkPlugin.java).
+        package: com.flutter_rust_bridge.osp_mobile
+        pluginClass: PhoneNetworkPlugin
       ios:
         ffiPlugin: true
       linux:

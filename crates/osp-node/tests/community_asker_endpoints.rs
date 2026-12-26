@@ -102,6 +102,7 @@ async fn only_a_request_for_referrals_makes_a_lead() {
             scope: Scope::Content,
             after: 0,
             epoch: String::new(),
+            since_ms: None,
         },
         CommunityRequest::Get {
             community: gardeners,

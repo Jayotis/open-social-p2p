@@ -2671,7 +2671,7 @@ With the rule on, the three also hold every post written before they were listed
 
 ### Today's rules at 250 for eight days: variant A (2026-12-25)
 
-[The comparison of 2026-12-21](../decisions/0047-community-subscriptions-and-hosting.md#validation) sets changes to a node's list of peers beside today's rules. **A** is today's rules. **B** keeps peers that work, **C** lets an overlooked node introduce itself again, and **D** does both. The maintainer authorized A alone on 2026-12-24. On its results D alone was authorized, on 2026-12-25, and it gets a section of its own. So nothing is judged here. A gives the figures the others are held against, and shows how today's rules do where a mark is a fixed number.
+[The comparison of 2026-12-21](../decisions/0047-community-subscriptions-and-hosting.md#validation) sets changes to a node's list of peers beside today's rules. **A** is today's rules. **B** keeps peers that work, **C** lets an overlooked node introduce itself again, and **D** does both. The maintainer authorized A alone on 2026-12-24. On its results D alone was authorized, on 2026-12-25, and it has [a section of its own](#kept-peers-and-a-way-back-in-at-250-for-eight-days-variant-d-2026-12-26). So nothing is judged here. A gives the figures the others are held against, and shows how today's rules do where a mark is a fixed number.
 
 **In short:**
 - **What the authors post reaches everyone, and fast.** Each of their 289 posts reached every subscriber. The text took 6 minutes to reach 95% of them, and the file 33 (medians).
@@ -2761,7 +2761,7 @@ A day's lists say whom a post could reach: every node that lists its author's no
 
 #### What it doesn't show
 
-- **What B, C or D would do.**
+- **What B or C would do.** What D does was measured [the day after](#kept-peers-and-a-way-back-in-at-250-for-eight-days-variant-d-2026-12-26).
 - **How much is chance.** It's one seed, run once. Six saved runs of this seed differ by up to 7 points in how many are on 5 lists or fewer.
 - **Why Alice's share is higher than in the saved runs.** On its fifth day A stood at 21.6%, where they had 18 to 19%. Slow lines, late joiners and a longer wait for silent peers all came in at once. From the third day on it rises by about half a point a day. One thing that adds to it: people open older files, and those come more and more from an author's own node, 63% of them on the third day and 75% on the eighth.
 - **The asker rule.** It acts only at a node with fewer than 4 usable peers. No subscriber was that short at any of the last four days' ends, so it should change little here. That isn't measured.
@@ -2769,3 +2769,100 @@ A day's lists say whom a post could reach: every node that lists its author's no
 **Checked apart from the harness's report.** A second script counted the figures of the first two tables again, from the raw hours, lists and posts. The credited days are the exception: those are the count of the harness's own judge, which read every event. The two agree but for one node on a slow line. It's on 6 lists, and one of those holds it as a peer that can't be pulled from at that moment. The second count leaves that list out, and so has 95 nodes on 5 or fewer, and 32 of the 50 slow ones on more. The harness's figures are given above.
 
 **Kept:** the run's results, read-only, with a checksum of every file. A second copy is on another drive, and all 266 files there match their checksums. The harness is on the branch `peer-places-harness`, which isn't merged.
+
+### Kept peers and a way back in, at 250 for eight days: variant D (2026-12-26)
+
+**D** is both parts of [the amendment of 2026-12-21](../decisions/0047-community-subscriptions-and-hosting.md#amendment-2026-12-21-peers-that-work-are-kept-and-an-overlooked-node-gets-back-in) together: a node keeps the peers that work, and one that few others list introduces itself again. The maintainer authorized it alone on 2026-12-25, on [A's results](#todays-rules-at-250-for-eight-days-variant-a-2026-12-25). B, the first part alone, and C, the second alone, haven't run and aren't authorized. **D's rules aren't in force:** they're drafts ([#613](https://github.com/Jayotis/open-social-p2p/pull/613), [#614](https://github.com/Jayotis/open-social-p2p/pull/614)).
+
+**In short:**
+- **Everyone can be heard.** At the end of the second day, the third, and each of the last four, a post by any subscriber could reach 95% of the network. Under today's rules it was 140 of 250 at the end.
+- **What anyone posts arrives.** All 50 notes by subscribers who aren't authors reached 95% of the others within 6 hours, the slowest in 47 minutes. In A it was 28.
+- **Nearly everyone becomes a member:** 243 of the 245 who joined, against 145.
+- **All 15 marks are met, and the requirement for slower nodes.** One is met only just: connections are up 4.9%, where 5% is allowed.
+- **What this doesn't settle:** which of the two parts does it, and how much one seed says.
+
+**How it ran.** As A in all but the two switches: the same program file, world, seed 7, settings and guards, with both parts on at all 251 nodes, as each told the harness. The world is described [with A](#todays-rules-at-250-for-eight-days-variant-a-2026-12-25). It ended by itself after 23.5 hours, with no error in its log.
+
+**The figures:**
+
+| | Mark | A | D | |
+| --- | --- | --- | --- | --- |
+| **Peers taken in from outside,** a node a day | At most 20 | 132 | 14 | Met |
+| **Subscribers on 5 lists or fewer** at the end | At most 10% | 94 of 250 (38%) | 1 of 250 (0.4%) | Met |
+| **Late joiners on more than 5 lists** after 48 hours | 22 of 25 | 11 | 25 | Met |
+| **Newcomers with 3 peers** within a day | All | 250 of 250 | 250 of 250 | Met |
+| **Members at hour 120,** of day 0's | 15 points above A | 110 of 220 (50%) | 207 of 220 (94%) | Met |
+| **Credited days not allowed** | None | None of 73,719 | None of 88,256 | Met |
+| **Alice's share of file bytes,** last day | No higher than A's | 23.7% | 16.4% | Met |
+| **Minutes for a post's file to reach 95%,** median | At most 6 more than A | 33 | 21 | Met |
+| **The same,** 90th percentile | At most 6 more than A | 36 | 24 | Met |
+| **Connections,** a subscriber a day | At most 5% over A | 1,974 | 2,072 (+4.9%) | Met |
+| **Failed asks,** a subscriber a day | At most 5% over A | 41 | 30 | Met |
+| **File bytes sent by the busiest tenth,** authors apart | At most 2 points above A | 24.6% | 25.4% | Met |
+| **Days' ends with nobody to pull from** | No more than in A | None | None | Met |
+| **Subscribers holding under 95% of the regular authors' posts** | No more than in A | None of 250 | None of 250: everyone holds every one | Met |
+| **Notes heard** by 95% within 6 hours | 45 of 50 | 28 | 50 | Met |
+| **Holding under 95% of all posts,** the count [as first written](../decisions/0047-community-subscriptions-and-hosting.md#posts-received-counted-on-the-regular-authors-posts-2026-12-25) | Reported, not judged | 250 of 250 | None of 250 | – |
+| **Alice's share,** against the founder's mark of 10% | Reported, not judged | Missed | Missed | – |
+
+**The 50 nodes on slow lines,** beside the other 170 of day 0 that aren't authors. The requirement asks that they do no worse than in A, and that the rest don't pull ahead of them by 10 points more than in A. It counts only if at least 25 of the 50 were ever found slow by a peer. All 50 were.
+
+| | Slow lines, A | Slow lines, D | The rest, A | The rest, D |
+| --- | --- | --- | --- | --- |
+| Members at hour 120 | 28 of 50 (56%) | 49 of 50 (98%) | 82 of 170 (48%) | 158 of 170 (93%) |
+| On more than 5 lists at the end | 33 of 50 (66%) | 50 of 50 | 109 of 170 (64%) | 170 of 170 |
+| Credited with work on 3 days by some node | 39 of 50 (78%) | 50 of 50 | 138 of 170 (81%) | 170 of 170 |
+
+They hold 20.6% of the kept places. An even share would be 20.1%.
+
+#### Who is heard, with both parts on
+
+Read from the lists at each day's end, [as in A](#who-is-heard):
+
+| At hour | 24 | 48 | 72 | 96 | 120 | 144 | 168 | 192 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Subscribers there | 225 | 225 | 225 | 250 | 250 | 250 | 250 | 250 |
+| **Whose post could reach 95% of the nodes** | 206 | 225 | 225 | 245 | 250 | 250 | 250 | 250 |
+| **The same, of those there** | 92% | 100% | 100% | 98% | 100% | 100% | 100% | 100% |
+| **In A** | 96% | 70% | 60% | 71% | 64% | 58% | 58% | 56% |
+| On 5 lists or fewer | 112 | 45 | 4 | 23 | 1 | 0 | 2 | 1 |
+| Members, the 5 founding members apart | 0 | 0 | 1 | 83 | 207 | 223 | 231 | 243 |
+
+- **The first day is slower than today's.** 19 of the 225 weren't heard at its end, against 9 in A, and 112 were on 5 lists or fewer, against 90. A day later all could be heard.
+- **Nobody who was heard at one day's end wasn't at the next.** In A, 58 dropped out on the second day alone.
+- **The late joiners** came in during day 3. At its end 20 of the 25 could be heard, and a day later all of them. 23 became members, 83 hours after joining at the median.
+- **For all 50 notes,** the lists at the day's end nearest in time say rightly that they'd be heard.
+
+#### What the two parts did
+
+- **Lists hold still.** At the end a kept peer had held its place for 114 hours at the median, and one in an open place for 12. In A, where every place is open, it was 4 hours.
+- **Files come from kept peers more than from any others:** 54%. 33% came from open places, and 13% from nodes on neither.
+- **Nodes introduced themselves again 1,296 times** for being overlooked. 1,161 were taken, 128 put off and 7 not answered. More than half of them were sent on the second and third days, and about 90 a day on the last three.
+- **What a node can tell of who lists it is good, not exact.** When it read a peer as not listing it, that was right every time at the days' ends. When it read one as listing it, 85% did. It couldn't tell of 17%.
+
+#### What to watch
+
+1. **Connections are just within the mark.** They're up 4.9% over the last two days, most of it pulls. Another seed could land on the other side.
+2. **The earliest nodes come out ahead.** The five founding members are on 168 to 197 of the lists, more than any node in A, and the 25 nodes on the most lists all joined within the first 10 hours. In A they are spread over everyone who joined. Of the pairs of nodes that worked together on 3 days, the busiest tenth hold 30%, against 20%. Neither has a mark, and the share of the file bytes that the busiest tenth send hardly moved. Whether this evens out over weeks can't be seen in 8 days.
+3. **More members means more records.** At the end every node held 12,131 vouchers, against 8,643 in A. A node's database was 103 MiB at the last count, against 81, and all nodes together sent 42% more bytes of records. It's the first of the [scaling concerns](p12-standing.md#scaling-concerns-outstanding-before-the-public-alpha) already recorded, and it comes sooner if D's rules are taken.
+4. **This desktop is near its limit for such a run.** On the last day 4.2% of the connections for pulls timed out, against 0.4% in A. In both runs that began once the simulator needed about 2,000 seconds of processor time for an hour of test clock: in A in the last hours, and in D a day and a half earlier, as the vouchers grew. So I put it down to the machine and not to the rules. It isn't proven. A pull that fails can hardly have helped D, whose marks are met all the same. A larger or longer run here would meet it sooner.
+
+#### What it took, with both parts on
+
+| | A | D |
+| --- | --- | --- |
+| Wall time, alone on 16 hardware threads | 23.5 hours | 23.5 hours |
+| Disk at the most | 64.6 GB | 70.8 GB: 40.7 of files, 26.2 of databases, 3.7 of event logs |
+| Memory at the most | 9.1 GiB, at the very end. 5.3 GiB until then | 9.5 GiB, at the very end. 5.2 GiB until then |
+| Processor time a node's round, on the last day | 0.37 s | 0.59 s |
+
+#### What D doesn't show
+
+- **Which part does it.** Only B and C would tell. [The order of choice](../decisions/0047-community-subscriptions-and-hosting.md#how-its-read) was fixed beforehand: the simplest that meets every mark, C before B before D. C can't, [as said with A](#what-a-says-about-the-marks). B could, and nobody knows until it runs. So D qualifies, and isn't chosen by that rule yet.
+- **How much is chance.** It's one seed, run once. Six saved runs of this seed under today's rules differ by up to 7 points in how many are on 5 lists or fewer. D's 37 points are far outside that. Its 4.9% of connections may not be.
+- **Weeks.** At most 2 kept places a node change hands a day, so 8 days show little of that.
+- **A smaller or larger community.** 100 subscribers and a second seed are the comparison's second step, for the variant that's chosen.
+
+**Checked apart from the harness's report.** The second script counted D's figures again from the raw hours, lists and posts, as it did A's, and they agree. The median time for a file comes out 3 seconds longer by its way of taking a middle. The credited days are the harness's own judge's count, which read every one of 9.2 million events.
+
+**Kept:** D's results, read-only, with a checksum of every file. A second copy is on another drive with the report and the program that ran, and all 266 files there match their checksums.

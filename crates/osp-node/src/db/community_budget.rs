@@ -5,7 +5,8 @@
 //! record, deletes, the owner's own declarations, and any record a kept
 //! record depends on (`community_deps`). The rest are ordinary.
 //!
-//! **Removing records** (`remove_ordinary_records`): only ordinary ones, and
+//! **Removing records** (`OrdinaryRecords`, asked by the budget as every
+//! part that gives room is: `GivesRoom`): only ordinary ones, and
 //! none a kept record depends on; others' before the owner's, which never
 //! go for a record of her own (ADR 0047, amended 2026-12-11); deleted
 //! records' targets first, as they're never shown anyway, then the oldest.
@@ -13,10 +14,12 @@
 //! even the essential records don't fit, the subscription is paused and all
 //! the community's records go, the founding record last, and it too if it
 //! doesn't fit (`pause_for_room`).
-//! Each removal is one transaction and picks one new epoch, so peers
-//! pulling from this node list from the start, and resets this node's own
-//! cursors for the community, so with room again its pulls fetch only what
-//! went.
+//! Each removal is one transaction, and resets this node's own cursors
+//! for the community, so with room again its pulls fetch only what went.
+//! It picks no new epoch (ADR 0049, 6.0f): a record's place in this node's
+//! list comes from a counter that only goes up, so a removal leaves a gap
+//! behind a peer's cursor, and a record taken back gets a later place,
+//! ahead of it.
 //!
 //! **Copies for records** (`release_copies_in`): records come before
 //! copies (amended 2026-12-11), so a checked record that fits its
@@ -79,6 +82,92 @@ pub(crate) struct Admission {
     pub check_only: bool,
 }
 
+/// A part of a community's records that gives room back when the budget
+/// asks (ADR 0049, 6.0d; Doc 43, "The budget asks, each part answers").
+///
+/// The budget alone decides when room is wanted and how much. It never
+/// reaches into a part to pick what goes: it asks, and the part answers by
+/// its own rules. There are three questions.
+///
+/// 1. **How many bytes it holds, and in which part.** The store keeps this
+///    for every community as its records change (`community_record_totals`,
+///    read by `Db::community_record_bytes`): all its records' bytes, and the
+///    essential ones among them. Whatever a part holds is in those two
+///    numbers already, so no part is asked again, and no round adds up
+///    records to know them.
+/// 2. **What it would let go next** (`would_give`).
+/// 3. **Let go of this many bytes** (`give`).
+///
+/// The parts today are the community's ordinary records
+/// ([`OrdinaryRecords`]) and standing's expired vouchers
+/// (`community_walk::ExpiredVouchers`). Stage 6's discussion is the third.
+///
+/// What a part does beside removing is its own to say, in `give`. Ordinary
+/// records start this node's cursors for the community again, so with room
+/// they're fetched back. Vouchers don't: the node keeps only recent
+/// membership history from then. Discussion won't either: its horizon
+/// moves forward instead (ADR 0049, 6.0c).
+pub(crate) trait GivesRoom {
+    /// What the part would let go if asked for `need` bytes of
+    /// `community`'s now, in bytes, and nothing goes: `need` or more if it
+    /// has that much to give, and otherwise all it has. It's never less
+    /// than `give` would then free.
+    fn would_give(&self, tx: &Transaction, community: &str, need: u64) -> Result<u64>;
+
+    /// Lets go of at least `need` bytes of `community`'s, or of all it has
+    /// to give, in the part's own order.
+    fn give(&self, tx: &Transaction, community: &str, need: u64) -> Result<Given>;
+}
+
+/// What a part gave when the budget asked it for room.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Given {
+    /// Bytes of the records it removed.
+    pub removed: u64,
+    /// Bytes of records still held that it handed over to the records kept
+    /// with them: essential before, and ordinary from now (ADR 0049, 6.0a).
+    /// Only standing's vouchers are ever handed over.
+    pub handed_over: u64,
+}
+
+/// A community's ordinary records, as a part the budget asks for room:
+/// deleted targets first, then the oldest, others' before the owner's
+/// (`owner`), and hers not at all when the room is for a record of her own
+/// (`keep_owner`). See `remove_ordinary_in`.
+pub(crate) struct OrdinaryRecords<'a> {
+    pub owner: Option<&'a str>,
+    pub keep_owner: bool,
+}
+
+impl GivesRoom for OrdinaryRecords<'_> {
+    /// All it may give, whatever is asked: its records go whole, and which
+    /// go first depends on what names what, so the bytes one request would
+    /// free aren't known without making it.
+    fn would_give(&self, tx: &Transaction, community: &str, _need: u64) -> Result<u64> {
+        let ordinary = format!(
+            "SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
+             WHERE r.community = ?1 AND NOT {ESSENTIAL}"
+        );
+        let bytes: i64 = match self.owner.filter(|_| self.keep_owner) {
+            Some(owner) => tx.query_row(
+                &format!("{ordinary} AND r.actor <> ?2"),
+                params![community, owner],
+                |r| r.get(0),
+            )?,
+            None => tx.query_row(&ordinary, params![community], |r| r.get(0))?,
+        };
+        Ok(bytes.max(0) as u64)
+    }
+
+    fn give(&self, tx: &Transaction, community: &str, need: u64) -> Result<Given> {
+        let removed = remove_ordinary_in(tx, community, need, self.owner, self.keep_owner)?;
+        Ok(Given {
+            removed,
+            handed_over: 0,
+        })
+    }
+}
+
 /// What became of an admitted record, and the bytes removed for it.
 #[derive(Debug)]
 pub(crate) struct Admitted {
@@ -127,14 +216,31 @@ pub(crate) const CATCH_UP_SCOPES: [Scope; 3] =
 /// (§5.4), or a sponsorship withdrawal, without which a withdrawn
 /// sponsorship would let placements through again (§5.5; the sponsorship
 /// it names is kept with it, as a dependency). Expired vouchers among those go before the community is
-/// paused for room (`trim_voucher_chain`).
+/// paused for room (`community_walk::ExpiredVouchers`).
+///
+/// Two things are never read here (ADR 0049, 6.0a). A link in
+/// `community_kept_with` makes nothing essential: those are the links of
+/// stage 6's kinds. And a voucher standing has let go, which stays only
+/// because a held record is kept with it (`community_walk.handed_over`),
+/// isn't essential whatever names it or whatever its walk found.
+///
+/// The triggers of `KEPT_WITH_STEP` say the same in SQL of their own.
 const ESSENTIAL: &str = "(r.id = r.community
     OR r.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
                   'membership_reactivation', 'writer_recognition', 'writer_acceptance',
                   'writer_resignation', 'sponsorship_withdrawal')
-    OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
-    OR (r.kind = 'membership_voucher'
-        AND EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.verdict = 'valid')))";
+    OR ((EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = r.id)
+         OR (r.kind = 'membership_voucher'
+             AND EXISTS (SELECT 1 FROM community_walk w
+                         WHERE w.id = r.id AND w.verdict = 'valid')))
+        AND NOT EXISTS (SELECT 1 FROM community_walk w WHERE w.id = r.id AND w.handed_over)))";
+
+/// Whether a held record is kept with `community_records r`: `r` is named
+/// by a link that makes nothing essential and still keeps it here, as a
+/// reply keeps its parent and the vouchers it names (ADR 0049, 6.0a and
+/// 6.0c). Such a record isn't removed for room while the one that names
+/// it stays, so what's kept together goes from its tips.
+const KEPT_WITH_ONE: &str = "EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = r.id)";
 
 /// The migration that starts keeping each community's record bytes as its
 /// records change (ADR 0052): `community_record_bytes` reads one row where
@@ -160,7 +266,8 @@ const ESSENTIAL: &str = "(r.id = r.community
 ///   leave the totals wrong, so it is refused.
 ///
 /// A migration's text is fixed: if `ESSENTIAL` ever changes, a new
-/// migration makes these triggers again and fills the table again. A test
+/// migration makes these triggers again and fills the table again
+/// (`KEPT_WITH_STEP` is the first). A test
 /// build compares the kept totals with the sums at every read
 /// (`community_record_bytes`), and a node does once each time it starts.
 pub(super) const RECORD_TOTALS_STEP: &str = "
@@ -382,6 +489,253 @@ pub(super) const RECORD_TOTALS_STEP: &str = "
         SELECT RAISE(ABORT, 'a tombstone keeps its community');
     END;";
 
+/// The migration for links that make nothing essential (ADR 0049, 6.0a,
+/// change 1), which stage 6's kinds are built on.
+///
+/// - `community_kept_with` has, for a record, what's kept with it: what it
+///   names that must be here while it is, as `community_deps` has, but
+///   `ESSENTIAL` never reads it. No kind writes a row before stage 6.1.
+/// - `community_walk.handed_over` marks a voucher that standing let go,
+///   at its 60 days or for room, while a held record was kept with it. It
+///   stays for that record, not essential, and goes when nothing is kept
+///   with it any more. Its verdict stays: a record signed while it was
+///   valid is still checked by it.
+/// - A voucher whose last such record goes is looked at by the next sweep
+///   (`community_sweep_again`), as one whose last dependent went is.
+/// - The triggers that keep `community_record_totals` read `ESSENTIAL`,
+///   which now reads `handed_over`, so those that read a walk are made
+///   again, and four are new: the mark set, the mark cleared, a row
+///   added with it and a row removed with it. A statement that changes a
+///   row's verdict and its mark together is counted as the mark changing
+///   first: the mark's triggers read the verdict as it was, the verdict's
+///   the mark as it is. No row is marked when this runs, so the totals
+///   stand as they are.
+pub(super) const KEPT_WITH_STEP: &str = "
+    CREATE TABLE community_kept_with (
+        record TEXT NOT NULL,
+        needs  TEXT NOT NULL,
+        PRIMARY KEY (needs, record)
+    ) WITHOUT ROWID;
+    CREATE INDEX community_kept_with_by_record ON community_kept_with(record);
+    CREATE TRIGGER community_kept_with_fixed BEFORE UPDATE ON community_kept_with
+    BEGIN
+        SELECT RAISE(ABORT, 'what a community record is kept with is added or removed, never changed');
+    END;
+    ALTER TABLE community_walk ADD COLUMN handed_over INTEGER NOT NULL DEFAULT 0;
+    CREATE TRIGGER community_sweep_kept_out AFTER DELETE ON community_kept_with
+    WHEN NOT EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = OLD.needs)
+    BEGIN
+        INSERT OR IGNORE INTO community_sweep_again (id)
+        SELECT OLD.needs WHERE EXISTS (SELECT 1 FROM community_walk w
+                                       WHERE w.id = OLD.needs AND w.handed_over);
+    END;
+
+    DROP TRIGGER community_totals_record_in;
+    DROP TRIGGER community_totals_record_out;
+    DROP TRIGGER community_totals_dep_in;
+    DROP TRIGGER community_totals_dep_out;
+    DROP TRIGGER community_totals_walk_in;
+    DROP TRIGGER community_totals_walk_valid;
+    DROP TRIGGER community_totals_walk_not_valid;
+    DROP TRIGGER community_totals_walk_out;
+
+    CREATE TRIGGER community_totals_record_in AFTER INSERT ON community_records
+    BEGIN
+        INSERT OR IGNORE INTO community_record_totals (community) VALUES (NEW.community);
+        UPDATE community_record_totals
+           SET records = records + NEW.bytes,
+               essential = essential + CASE WHEN (NEW.id = NEW.community
+            OR NEW.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+            OR ((EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = NEW.id)
+                 OR (NEW.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = NEW.id AND w.verdict = 'valid')))
+                AND NOT EXISTS (SELECT 1 FROM community_walk w
+                                WHERE w.id = NEW.id AND w.handed_over)))
+                   THEN NEW.bytes ELSE 0 END
+         WHERE community = NEW.community;
+    END;
+    CREATE TRIGGER community_totals_record_out BEFORE DELETE ON community_records
+    BEGIN
+        UPDATE community_record_totals
+           SET records = records - OLD.bytes,
+               essential = essential - CASE WHEN (OLD.id = OLD.community
+            OR OLD.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+            OR ((EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = OLD.id)
+                 OR (OLD.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = OLD.id AND w.verdict = 'valid')))
+                AND NOT EXISTS (SELECT 1 FROM community_walk w
+                                WHERE w.id = OLD.id AND w.handed_over)))
+                   THEN OLD.bytes ELSE 0 END
+         WHERE community = OLD.community;
+    END;
+
+    CREATE TRIGGER community_totals_dep_in AFTER INSERT ON community_deps
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.needs)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_deps d
+                           WHERE d.needs = NEW.needs AND d.record <> NEW.record)
+           AND NOT EXISTS (SELECT 1 FROM community_walk w
+                           WHERE w.id = NEW.needs AND w.handed_over)
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.needs AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR (x.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = x.id AND w.verdict = 'valid'))));
+    END;
+    CREATE TRIGGER community_totals_dep_out AFTER DELETE ON community_deps
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = OLD.needs)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = OLD.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_deps d
+                           WHERE d.needs = OLD.needs)
+           AND NOT EXISTS (SELECT 1 FROM community_walk w
+                           WHERE w.id = OLD.needs AND w.handed_over)
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = OLD.needs AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR (x.kind = 'membership_voucher'
+                     AND EXISTS (SELECT 1 FROM community_walk w
+                                 WHERE w.id = x.id AND w.verdict = 'valid'))));
+    END;
+
+    CREATE TRIGGER community_totals_walk_in AFTER INSERT ON community_walk
+        WHEN NEW.verdict = 'valid' AND NOT NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_valid AFTER UPDATE OF verdict ON community_walk
+        WHEN NEW.verdict = 'valid' AND OLD.verdict <> 'valid' AND NOT NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_not_valid AFTER UPDATE OF verdict ON community_walk
+        WHEN OLD.verdict = 'valid' AND NEW.verdict <> 'valid' AND NOT NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = NEW.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = NEW.id AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+    CREATE TRIGGER community_totals_walk_out AFTER DELETE ON community_walk
+        WHEN OLD.verdict = 'valid' AND NOT OLD.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = OLD.id)
+         WHERE community = (SELECT x.community FROM community_records x
+                            WHERE x.id = OLD.id AND x.kind = 'membership_voucher')
+           AND NOT EXISTS (SELECT 1 FROM community_records x
+                           WHERE x.id = OLD.id AND (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal')
+                 OR EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)));
+    END;
+
+    CREATE TRIGGER community_totals_walk_handed AFTER UPDATE OF handed_over ON community_walk
+        WHEN NEW.handed_over AND NOT OLD.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.id)
+           AND EXISTS (SELECT 1 FROM community_records x
+                       WHERE x.id = NEW.id AND NOT (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal'))
+                         AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)
+                              OR (x.kind = 'membership_voucher' AND OLD.verdict = 'valid')));
+    END;
+    CREATE TRIGGER community_totals_walk_not_handed AFTER UPDATE OF handed_over ON community_walk
+        WHEN OLD.handed_over AND NOT NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.id)
+           AND EXISTS (SELECT 1 FROM community_records x
+                       WHERE x.id = NEW.id AND NOT (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal'))
+                         AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)
+                              OR (x.kind = 'membership_voucher' AND OLD.verdict = 'valid')));
+    END;
+    CREATE TRIGGER community_totals_walk_in_handed AFTER INSERT ON community_walk
+        WHEN NEW.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential -
+               (SELECT x.bytes FROM community_records x WHERE x.id = NEW.id)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = NEW.id)
+           AND EXISTS (SELECT 1 FROM community_records x
+                       WHERE x.id = NEW.id AND NOT (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal'))
+                         AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)
+                              OR (x.kind = 'membership_voucher' AND 0)));
+    END;
+    CREATE TRIGGER community_totals_walk_out_handed AFTER DELETE ON community_walk
+        WHEN OLD.handed_over
+    BEGIN
+        UPDATE community_record_totals
+           SET essential = essential +
+               (SELECT x.bytes FROM community_records x WHERE x.id = OLD.id)
+         WHERE community = (SELECT x.community FROM community_records x WHERE x.id = OLD.id)
+           AND EXISTS (SELECT 1 FROM community_records x
+                       WHERE x.id = OLD.id AND NOT (x.id = x.community
+                 OR x.kind IN ('delete', 'participation', 'withdrawal', 'membership_withdrawal',
+                'membership_reactivation', 'writer_recognition', 'writer_acceptance',
+                'writer_resignation', 'sponsorship_withdrawal'))
+                         AND (EXISTS (SELECT 1 FROM community_deps d WHERE d.needs = x.id)
+                              OR (x.kind = 'membership_voucher' AND 0)));
+    END;";
+
 /// What a former subscription may keep at most: its founding record, the
 /// owner's own declarations and, from 5.3c, the owner's own membership
 /// withdrawals and reactivations (ADR 0047 §4.5 item 6).
@@ -578,25 +932,51 @@ impl Db {
         Ok(bytes.map(|b| b.max(0) as u64))
     }
 
+    /// The budget asks `part` for `need` bytes of `community`'s room
+    /// (`GivesRoom`), in one transaction. First what the part would give:
+    /// if that's nothing, or it's short of `need` and only the `whole` of
+    /// it helps, nothing goes and the answer is None. Otherwise the part
+    /// lets go, and says what it gave.
+    pub(crate) fn ask_for_room(
+        &self,
+        part: &dyn GivesRoom,
+        community: &CommunityId,
+        need: u64,
+        whole: bool,
+    ) -> Result<Option<Given>> {
+        if need == 0 {
+            return Ok(None);
+        }
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        let c = community.to_string();
+        let would = part.would_give(&tx, &c, need)?;
+        if would == 0 || (whole && would < need) {
+            return Ok(None);
+        }
+        let given = part.give(&tx, &c, need)?;
+        tx.commit()?;
+        Ok(Some(given))
+    }
+
     /// Removes `community`'s ordinary records, others' before the owner's
     /// (`owner`), deleted targets first, then the oldest, never one a kept
-    /// record depends on, until at least `need` bytes are freed or none is
-    /// left. One transaction and, if anything went, one new epoch. Returns
-    /// the bytes freed.
+    /// record depends on or is kept with, until at least `need` bytes are
+    /// freed or none is left. One transaction. Returns the bytes freed.
+    /// What the budget does by `ask_for_room`, for the tests.
+    #[cfg(test)]
     pub(crate) fn remove_ordinary_records(
         &self,
         community: &CommunityId,
         need: u64,
         owner: Option<&str>,
     ) -> Result<u64> {
-        let conn = self.conn();
-        let tx = conn.unchecked_transaction()?;
-        let freed = remove_ordinary_in(&tx, &community.to_string(), need, owner, false)?;
-        if freed > 0 {
-            next_epoch(&tx)?;
-        }
-        tx.commit()?;
-        Ok(freed)
+        let ordinary = OrdinaryRecords {
+            owner,
+            keep_owner: false,
+        };
+        let given = self.ask_for_room(&ordinary, community, need, false)?;
+        Ok(given.map_or(0, |g| g.removed))
     }
 
     /// Pauses the subscription to `community` because its essential records
@@ -636,9 +1016,6 @@ impl Db {
             "0"
         };
         let freed = remove_all_but(&tx, &c, keep, keep_founding)?;
-        if freed.is_some() {
-            next_epoch(&tx)?;
-        }
         begin_catch_up(&tx, &c)?;
         tx.commit()?;
         Ok(freed.unwrap_or(0))
@@ -712,7 +1089,7 @@ impl Db {
             ),
             None => "r.id = r.community OR r.id IN (SELECT id FROM membership_own)".to_string(),
         };
-        let mut removed = remove_all_but(&tx, &c, &keep, true)?.is_some();
+        remove_all_but(&tx, &c, &keep, true)?;
         tx.execute(
             "INSERT INTO community_former (community, ended_ms) VALUES (?1, ?2)
              ON CONFLICT (community) DO UPDATE SET ended_ms = excluded.ended_ms",
@@ -730,10 +1107,7 @@ impl Db {
                 "DELETE FROM community_former WHERE community = ?1",
                 params![o],
             )?;
-            removed |= remove_all_but(&tx, &o, "0", false)?.is_some();
-        }
-        if removed {
-            next_epoch(&tx)?;
+            remove_all_but(&tx, &o, "0", false)?;
         }
         tx.commit()?;
         Ok(())
@@ -758,12 +1132,8 @@ impl Db {
             ))?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let mut removed = false;
         for c in untrimmed {
-            removed |= remove_all_but(&tx, &c, REMAINS, true)?.is_some();
-        }
-        if removed {
-            next_epoch(&tx)?;
+            remove_all_but(&tx, &c, REMAINS, true)?;
         }
         let rows: Vec<(String, i64)> = tx
             .prepare(
@@ -789,9 +1159,7 @@ impl Db {
     pub(crate) fn remove_former(&self, community: &CommunityId) -> Result<()> {
         let conn = self.conn();
         let tx = conn.unchecked_transaction()?;
-        if remove_former_in(&tx, &community.to_string())?.is_some() {
-            next_epoch(&tx)?;
-        }
+        remove_former_in(&tx, &community.to_string())?;
         tx.commit()?;
         Ok(())
     }
@@ -951,8 +1319,7 @@ fn begin_catch_up(tx: &Transaction, community: &str) -> Result<()> {
 /// last, and resets this node's cursors for it. With `tombstones`, each
 /// delete removed leaves its target's and author's IDs, so what it deleted
 /// never shows again; without, the community's tombstones go too. The
-/// bytes freed, if anything went: the caller picks the transaction's one
-/// new epoch.
+/// bytes freed, if anything went.
 fn remove_all_but(
     tx: &Transaction,
     community: &str,
@@ -1007,7 +1374,7 @@ fn remove_all_but(
 
 /// Removes a former subscription's remains, and the bytes they freed, if
 /// any went; only a former one, never a community subscribed to
-/// meanwhile. The caller picks the new epoch.
+/// meanwhile.
 pub(super) fn remove_former_in(tx: &Transaction, community: &str) -> Result<Option<u64>> {
     let former = tx.execute(
         "DELETE FROM community_former WHERE community = ?1
@@ -1029,8 +1396,13 @@ pub(super) fn remove_former_in(tx: &Transaction, community: &str) -> Result<Opti
 /// Removes `community`'s ordinary records, deleted targets first, then the
 /// oldest, never one a kept record depends on, until at least `need` bytes
 /// are freed or none is left, and resets this node's cursors for it if any
-/// went. Returns the bytes freed; the caller picks the new epoch.
-pub(super) fn remove_ordinary_in(
+/// went. Returns the bytes freed.
+///
+/// A record that a held one is kept with isn't essential, and doesn't go
+/// before the one that names it (ADR 0049, 6.0a): of records kept
+/// together, the one nothing names goes first, and then what it named
+/// can. So a chain of them goes from its tip, whatever their dates.
+fn remove_ordinary_in(
     tx: &Transaction,
     community: &str,
     need: u64,
@@ -1047,7 +1419,7 @@ pub(super) fn remove_ordinary_in(
     };
     let sql = format!(
         "SELECT r.id, r.bytes FROM community_records r
-         WHERE r.community = ?1 AND NOT {ESSENTIAL} {keep}
+         WHERE r.community = ?1 AND NOT {ESSENTIAL} AND NOT {KEPT_WITH_ONE} {keep}
          ORDER BY r.actor = ?2,
                   EXISTS (SELECT 1 FROM community_records d
                           WHERE d.kind = 'delete' AND d.target = r.id
@@ -1139,6 +1511,11 @@ pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Resu
     tx.execute("DELETE FROM community_live WHERE id = ?1", params![id])?;
     tx.execute("DELETE FROM community_media WHERE record = ?1", params![id])?;
     tx.execute("DELETE FROM community_deps WHERE record = ?1", params![id])?;
+    tx.execute(
+        "DELETE FROM community_kept_with WHERE record = ?1",
+        params![id],
+    )?;
+    tx.execute("DELETE FROM community_places WHERE id = ?1", params![id])?;
     if id == community {
         tx.execute(
             "DELETE FROM community_founding WHERE community = ?1",
@@ -1149,16 +1526,6 @@ pub(super) fn remove_record(tx: &Transaction, community: &str, id: &str) -> Resu
             params![community],
         )?;
     }
-    Ok(())
-}
-
-/// A new epoch for the node, so peers list from the start: once a
-/// transaction, however much it removed.
-pub(super) fn next_epoch(tx: &Transaction) -> Result<()> {
-    tx.execute(
-        "UPDATE community_state SET epoch = lower(hex(randomblob(16)))",
-        [],
-    )?;
     Ok(())
 }
 
@@ -1180,12 +1547,13 @@ mod tests {
     use crate::db::community::Draw;
 
     /// The kept totals are the sums of the rows after every change, over
-    /// 3,000 changes made at random to each of 5 databases: records of
+    /// 4,000 changes made at random to each of 5 databases: records of
     /// every kind stored and removed in three communities, records named
     /// as needed before and after they come and no longer needed,
-    /// vouchers walked to every verdict and back, records waiting, and
-    /// tombstones. A total that follows one order of changes and not
-    /// another shows here.
+    /// vouchers walked to every verdict and back, handed over by standing
+    /// and taken back, alone and in one statement with a verdict, records
+    /// kept with others, records waiting, and tombstones. A total that
+    /// follows one order of changes and not another shows here.
     #[test]
     fn the_kept_totals_are_the_sums_after_any_changes_in_any_order() {
         const KINDS: [&str; 8] = [
@@ -1214,10 +1582,10 @@ mod tests {
                     format!("r{n}")
                 }
             };
-            let (mut seq, mut mixed) = (0, false);
-            for step in 0..3000 {
+            let (mut seq, mut mixed, mut handed) = (0, false, false);
+            for step in 0..4000 {
                 let n = draw.below(40);
-                let done = match draw.below(11) {
+                let done = match draw.below(14) {
                     0..=2 => {
                         seq += 1;
                         let community = if n < 3 {
@@ -1243,15 +1611,19 @@ mod tests {
                         "INSERT OR IGNORE INTO community_deps (record, needs) VALUES (?1, ?2)",
                         params![id(draw.below(40)), id(n)],
                     ),
-                    6 => conn.execute(
+                    6 if draw.one_in(2) => conn.execute(
                         "DELETE FROM community_deps WHERE needs = ?1 AND record = ?2",
                         params![id(n), id(draw.below(40))],
                     ),
+                    // Every record that needs it at once: one pair at a
+                    // time, few records are ever left with none again.
+                    6 => conn.execute("DELETE FROM community_deps WHERE needs = ?1", [id(n)]),
                     7 => conn.execute(
                         "INSERT OR IGNORE INTO community_walk
-                             (id, community, issuer, subject, period, published_ms, basis, verdict)
-                         VALUES (?1, 'c0', 'i', 's', 0, 0, '', ?2)",
-                        params![id(n), VERDICTS[draw.below(5) as usize]],
+                             (id, community, issuer, subject, period, published_ms, basis, verdict,
+                              handed_over)
+                         VALUES (?1, 'c0', 'i', 's', 0, 0, '', ?2, ?3)",
+                        params![id(n), VERDICTS[draw.below(5) as usize], draw.one_in(4)],
                     ),
                     8 if draw.one_in(3) => {
                         conn.execute("DELETE FROM community_walk WHERE id = ?1", [id(n)])
@@ -1282,14 +1654,31 @@ mod tests {
                             params![format!("p{n}"), draw.below(500) as i64, draw.one_in(2)],
                         ),
                     },
-                    _ if draw.one_in(2) => conn.execute(
+                    10 if draw.one_in(2) => conn.execute(
                         "INSERT OR IGNORE INTO community_tombstones (community, target, actor)
                          VALUES (?1, ?2, 'a')",
                         params![communities[draw.below(3) as usize], id(n)],
                     ),
-                    _ => conn.execute(
+                    10 => conn.execute(
                         "DELETE FROM community_tombstones WHERE target = ?1",
                         [id(n)],
+                    ),
+                    11 if draw.one_in(2) => conn.execute(
+                        "UPDATE community_walk SET handed_over = ?2 WHERE id = ?1",
+                        params![id(n), draw.one_in(2)],
+                    ),
+                    11 => conn.execute(
+                        "UPDATE community_walk SET handed_over = ?2, verdict = ?3 WHERE id = ?1",
+                        params![id(n), draw.one_in(2), VERDICTS[draw.below(5) as usize]],
+                    ),
+                    12 => conn.execute(
+                        "INSERT OR IGNORE INTO community_kept_with (record, needs)
+                         VALUES (?1, ?2)",
+                        params![id(draw.below(40)), id(n)],
+                    ),
+                    _ => conn.execute(
+                        "DELETE FROM community_kept_with WHERE needs = ?1 AND record = ?2",
+                        params![id(n), id(draw.below(40))],
                     ),
                 };
                 done.unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
@@ -1308,12 +1697,26 @@ mod tests {
                     )
                     .unwrap()
                     > 0;
+                // A voucher that would be essential but for standing having
+                // let it go: what the mark changes.
+                handed |= conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM community_walk w
+                         JOIN community_records r ON r.id = w.id
+                         WHERE w.handed_over AND w.verdict = 'valid'
+                           AND r.kind = 'membership_voucher'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap()
+                    > 0;
             }
             // Not a comparison of nothing with nothing.
             assert!(
                 mixed,
                 "seed {seed}: no community had every kind of row at once"
             );
+            assert!(handed, "seed {seed}: no valid voucher was ever handed over");
         }
     }
 

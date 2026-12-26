@@ -2153,7 +2153,9 @@ mod tests {
             db.note_served(&gardeners, &node(3), T0 + 50).unwrap();
             db.add_referral(&gardeners, &node(90), &node(3), T0)
                 .unwrap();
-            // Back to the migration before, as that build left it.
+            // Back to before the migration that makes them, as that build
+            // left it, and that migration run again alone: found by what
+            // it makes, so those after it aren't run a second time.
             let conn = db.conn();
             conn.execute_batch(
                 "DROP TABLE community_contacts; DROP TABLE community_leads;
@@ -2161,7 +2163,15 @@ mod tests {
                  ALTER TABLE community_peers DROP COLUMN joined_ms;",
             )
             .unwrap();
-            conn.pragma_update(None, "user_version", crate::db::MIGRATIONS.len() as i64 - 1)
+            let all = crate::db::MIGRATIONS;
+            let made = all
+                .iter()
+                .position(|m| m.contains("CREATE TABLE community_contacts"))
+                .expect("the migration that makes the contacts");
+            conn.pragma_update(None, "user_version", made as i64)
+                .unwrap();
+            crate::db::run_migrations(&conn, &all[..=made], crate::db::migration_step).unwrap();
+            conn.pragma_update(None, "user_version", all.len() as i64)
                 .unwrap();
         }
         let db = Db::open(&path).unwrap();

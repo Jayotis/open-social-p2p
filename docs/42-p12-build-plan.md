@@ -198,7 +198,7 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 
 ## Stage 6 — threads and nested replies (Docs 25, 36; ADR 0049)
 
-- **6.1 Placements.** The author signs the placement. It's eligible through Writer status or a sponsorship, checked against the community's state at publication. Two established members sign receipts automatically (decision 33).
+- **6.1 Placements.** The author signs the placement. It's eligible through Writer status or a sponsorship, checked against the community's state at publication. Two established members sign receipts automatically (decision 33). **To resolve first** (the maintainer, 2026-12-25), corrected on 2026-12-26: [a first post could wait a day](43-p12-community-distribution-as-built.md#a-first-post-could-wait-a-day-where-nothing-was-published-yet-2026-12-25-corrected-2026-12-26) in a community where nothing was published yet, and a receipt has to come within 24 hours. What is left of it, more than 8 subscribers through one node in a day, is described there.
 - **6.2 Replies.** A community reply record names community, thread, parent, author and text, within its limits. Parent and child links are indexed; replies waiting for a missing parent are bounded; cycles and links across threads are refused; deleted parents leave placeholders.
 - **6.3 Deletion and state.** A root delete applies across all placements, and a reply's author can delete their own reply. Authors can withdraw and reinstate a placement. Threads can be closed and reopened, by inherited moderator authority for now; stage 10 adds the full rules.
 - **6.4 Sync and reading.** Discussion priorities, recent threads first when joining, older history on demand. Visitors read through the private viewing endpoint, without showing their identity.
@@ -208,6 +208,8 @@ Trial code lives on a branch that is never merged, outside the workspace, so the
 **Exit:** Doc 25's table.
 
 **Decided in the spec:** community replies are text only to start (leaning: 4,000 bytes, as in ADR 0028); oldest-first sibling order by default; the receipt rules.
+
+**Carried forward from stage 6's foundations** (the maintainer, 2026-12-25): [discovery isn't read from a node built before discussion](43-p12-community-distribution-as-built.md#discovery-isnt-read-from-a-node-built-before-discussion-2026-12-25-to-resolve-before-the-discovery-scope-gains-records). It harms nothing while the discovery scope is empty, and must be resolved before any stage puts a kind of record there. And for 6.2's tombstones: [a delete a node passed by, whose record it later takes from a peer that hasn't heard of the delete](decisions/0049-community-threads-and-replies.md#for-change-10-a-delete-passed-by-and-its-record-from-another-peer). A list's unsigned entry alone must never keep legitimate content out.
 
 **[ADR 0049](decisions/0049-community-threads-and-replies.md), accepted 2026-12-16,** is that spec. It puts foundations (6.0a to 6.0i) ahead of 6.1, amends decision 35 (a new subscriber replies with emoji at once, and with text once one member's node has vouched for theirs), and hands one thing on to stage 12.2.
 

@@ -45,7 +45,8 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion 19
+        // The app's own, by Flutter's default. PhoneNetworkPlugin needs 23.
+        minSdkVersion 24
     }
 }
 
