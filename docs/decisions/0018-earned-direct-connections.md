@@ -115,7 +115,7 @@ No new endpoint or protocol is needed. New: the rule, the check behind it, the r
 
 ### Asked at setup
 
-Offered once its tests pass, with yes recommended. It's one question for direct links and for using hops, as both show the node's address to machines that worked for it ([ADR 0017](0017-one-hop-forwarding.md#asked-at-setup)). Existing nodes keep their rule until the owner changes it. ADR 0014 left the default to measuring, and [the same measurement](#building-it) applies here.
+Offered once its tests pass, with yes recommended. It's one question for direct links and for using hops, as both show the node's address to machines that worked for it ([ADR 0017](0017-one-hop-forwarding.md#told-at-setup)). Existing nodes keep their rule until the owner changes it. ADR 0014 left the default to measuring, and [the same measurement](#building-it) applies here.
 
 > Nodes that have worked well with yours for a while can connect to it directly, or carry its video as the machine next to it, which makes video cheaper and faster for everyone. They'll see your internet address, and can keep it or pass it on. Turning this off later can't take it back. Nobody else gets it this way, and machines new to yours never do. If your node carries video for others, the nodes it asks for a link learn which machine name is yours. You answer for what your node shares. For more privacy, use an alias or a VPN, or run your node away from home.
 
