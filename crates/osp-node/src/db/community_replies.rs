@@ -794,9 +794,11 @@ impl Db {
     /// Whether carrying the stored record `id` to a node that lacked it is
     /// work (ADR 0049, 6.0i; change 12). Carrying a record that no
     /// recognized member's standing is behind never is: a reply whose own
-    /// basis didn't show a member, the delete of one, or a declaration
-    /// held as a reply's evidence. Free identities can make any number of
-    /// those, and a need made for nothing isn't a need the community has.
+    /// basis didn't show a member, the delete of one, a declaration
+    /// held as a reply's evidence, or a carried delete of a placement,
+    /// which a key made for it signed (6.0g). Free identities can make
+    /// any number of those, and a need made for nothing isn't a need the
+    /// community has.
     /// Read from the reply's own basis, as this node judged it, never
     /// from the part of the room it's counted in.
     pub(crate) fn community_work_to_carry(&self, id: &ObjectId) -> Result<bool> {
@@ -811,6 +813,9 @@ impl Db {
                          (SELECT q.standing = 'member' FROM community_replies q
                           WHERE q.id = r.target), 1)
                      WHEN r.kind = 'participation' THEN 0
+                     WHEN r.kind = 'delete' AND r.with_target THEN COALESCE(
+                         (SELECT t.actor = r.actor FROM community_records t
+                          WHERE t.id = r.target), 1)
                      ELSE 1 END
                  FROM community_records r WHERE r.id = ?1",
             )?
