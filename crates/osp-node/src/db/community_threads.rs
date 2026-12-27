@@ -1963,6 +1963,47 @@ mod tests {
         assert_eq!(state(&db, &t, &t.w.bob), Some(PostState::Deleted));
     }
 
+    /// The limit stated for 6.3: Mallory, nobody in the community, signs
+    /// a placement of a post of hers and a delete of it. The node can't
+    /// take the placement, and keeps a tombstone for it as it would for
+    /// an honest author's: in the newcomers' part, where enough of them
+    /// push out the oldest.
+    #[test]
+    fn a_strangers_placement_and_its_delete_leave_a_tombstone_in_the_newcomers_part() {
+        let t = pictured();
+        let c = t.w.c;
+        let (_dir, db) = node(&t.w);
+        let now = at(1) + HOUR;
+        db.refresh_standing(&c, now).unwrap();
+        let hers = post_with(&t.w.mallory, "Buy seeds", at(1), Vec::new());
+        let placed = place(&t.w.mallory, c, &hers, writer(), None, at(1));
+        let gone = own_delete(&t.w.mallory, &t, &placed, now);
+        // Her delete first: it waits for what it deletes, as any delete
+        // does from someone who is neither founder nor member.
+        assert!(matches!(
+            from_peer(&db, &gone, now).unwrap(),
+            Received::Waiting { .. }
+        ));
+        assert_eq!(db.post_tombstones(&c).unwrap(), 0);
+        // Then the placement, which nothing here lets the node take.
+        assert!(matches!(
+            db_take(&db, &placed, &hers, now),
+            Received::Waiting { .. }
+        ));
+        assert!(!held(&db, &placed));
+        let newcomers: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM community_reply_tombstones
+                 WHERE community = ?1 AND post AND newcomer",
+                params![c.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(newcomers, 1);
+        db.discussion_bytes(&c).unwrap();
+    }
+
     fn closure(by: &SecretKey, t: &Talk, after: Option<&SignedObject>, at: i64) -> SignedObject {
         let body = CommunityBody::ThreadClosure(ThreadClosure {
             thread: t.thread,
