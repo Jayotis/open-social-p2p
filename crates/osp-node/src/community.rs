@@ -3254,7 +3254,8 @@ impl Pull<'_> {
                 {
                     return Ok((held_back, Some(e)));
                 }
-                ids.retain(|id| !first.contains(id) && !early.contains(id));
+                let came: HashSet<ObjectId> = first.iter().chain(&early).copied().collect();
+                ids.retain(|id| !came.contains(id));
             }
         }
         if let Err(e) = self
