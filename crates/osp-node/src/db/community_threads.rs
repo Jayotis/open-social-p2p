@@ -1139,7 +1139,6 @@ mod tests {
         placement::PlacementWithdrawal,
         types::Delete,
     };
-    use tempfile::TempDir;
 
     use super::*;
     use crate::community::Received;

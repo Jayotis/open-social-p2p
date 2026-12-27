@@ -746,7 +746,7 @@ impl Db {
             )?
             .query_row(params![id.to_string()], |r| r.get(0))
             .optional()?;
-        Ok(named.map(|n| n.parse()).transpose()?)
+        named.map(|n| n.parse()).transpose()
     }
 
     /// The placements of `post` held in `community`, oldest first by their
