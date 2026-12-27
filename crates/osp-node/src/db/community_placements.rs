@@ -33,8 +33,9 @@
 //! that the receipts are its proof.
 //!
 //! **Receipts kept.** One a witness, and four a placement: the lowest
-//! IDs. A receipt whose basis names vouchers still being walked is kept
-//! and doesn't count yet.
+//! IDs. A receipt whose basis names vouchers still being walked is kept,
+//! and doesn't count and isn't served until they're found valid: a node
+//! passes on only what it has checked, as with vouchers.
 //!
 //! What a node keeps here beyond its records is what only it knows: that
 //! it took a placement in its first day and found its authority good.
@@ -477,18 +478,26 @@ pub(super) fn confirm(tx: &Transaction, community: &CommunityId, id: &ObjectId) 
         params![id.to_string()],
     )?;
     if !shown {
-        let seq = super::community::next_seq(tx)?;
-        tx.execute(
-            "UPDATE community_records SET seq = ?2 WHERE id = ?1",
-            params![id.to_string(), seq],
-        )?;
-        tx.execute(
-            "UPDATE community_live SET seq = ?2 WHERE id = ?1",
-            params![id.to_string(), seq],
-        )?;
+        new_place(tx, id)?;
         super::community::add_media(tx, id, &record, community)?;
     }
     Ok(true)
+}
+
+/// Gives the record `id` a new place in the node's list, after every
+/// peer's cursor (ADR 0049, 6.0f): the node serves it from now, and a
+/// peer that passed its old place wouldn't be listed it otherwise.
+fn new_place(tx: &Transaction, id: &ObjectId) -> Result<()> {
+    let seq = super::community::next_seq(tx)?;
+    tx.execute(
+        "UPDATE community_records SET seq = ?2 WHERE id = ?1",
+        params![id.to_string(), seq],
+    )?;
+    tx.execute(
+        "UPDATE community_live SET seq = ?2 WHERE id = ?1",
+        params![id.to_string(), seq],
+    )?;
+    Ok(())
 }
 
 /// What a round's look at a community's placements did.
@@ -664,6 +673,8 @@ impl Db {
                         "UPDATE community_receipts SET counts = 1 WHERE id = ?1",
                         params![id],
                     )?;
+                    // Served from now.
+                    new_place(&tx, &r.id)?;
                     if confirm(&tx, community, &r.placement)? {
                         round.confirmed += 1;
                     }
@@ -1818,7 +1829,7 @@ mod tests {
         ));
         take(&db, &va, now).unwrap();
         take(&db, &vb, now).unwrap();
-        assert!(held(&db, &by_jo));
+        assert!(held(&db, &by_jo) && !served(&db, &c, &by_jo));
         let state_now = state(&db, &placed);
         assert!(
             !state_now.confirmed && state_now.receipts == 2,
@@ -1834,6 +1845,8 @@ mod tests {
             }
         );
         assert!(state(&db, &placed).confirmed);
+        // Checked, Jo's receipt is passed on, at a new place in the list.
+        assert_eq!(listed(&db, &c).last(), Some(&by_jo.id()));
 
         // The same essential bytes as on a node that holds the
         // sponsorship and the two vouchers, and no placement or receipt.

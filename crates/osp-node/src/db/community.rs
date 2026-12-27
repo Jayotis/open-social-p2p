@@ -1187,8 +1187,9 @@ impl Db {
 /// hours aren't over. So is one a held placement names in `after`: a
 /// record is served only with what it's kept with, so whoever is offered
 /// the later one can take the earlier from the same peer. Its receipts
-/// are served while they're held, so one that comes late still reaches
-/// the nodes that hold the placement; a node that doesn't passes it by.
+/// are served once this node has found that they count, whether or not
+/// the placement is shown, so one that comes late still reaches the
+/// nodes that hold the placement; a node that doesn't passes it by.
 ///
 /// A structure record that its author deleted is still served (ADR 0049,
 /// 6.0b; change 7): the record says who wrote, when and under what, and
@@ -1211,6 +1212,9 @@ pub(super) const SERVABLE: &str =
          OR EXISTS (SELECT 1 FROM community_kept_with k
                     JOIN community_placements q ON q.id = k.record
                     WHERE k.needs = r.id))
+    AND (r.kind != 'receipt'
+         OR EXISTS (SELECT 1 FROM community_receipts c
+                    WHERE c.id = r.id AND c.counts = 1))
     AND r.community IN (SELECT community FROM community_subscriptions WHERE state = 'active')
     AND (r.id = r.community
          OR (r.community NOT IN (SELECT community FROM community_catch_up)
