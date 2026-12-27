@@ -3222,10 +3222,10 @@ impl Pull<'_> {
             let mut first = Vec::new();
             for r in lacking.iter().filter(|r| r.kind == "reply") {
                 let Some(author) = r.author else { continue };
-                if let std::collections::hash_map::Entry::Vacant(new) = heard.entry(author) {
-                    if !*new.insert(db.discussion_heard(self.community, &author)?) {
-                        first.push(r.id);
-                    }
+                if let std::collections::hash_map::Entry::Vacant(new) = heard.entry(author)
+                    && !*new.insert(db.discussion_heard(self.community, &author)?)
+                {
+                    first.push(r.id);
                 }
             }
             if !first.is_empty() {

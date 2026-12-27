@@ -637,9 +637,8 @@ pub(crate) struct HeldReply {
     pub text: Option<String>,
 }
 
-fn held_reply(
-    r: &rusqlite::Row,
-) -> rusqlite::Result<(
+/// A row of `HELD_REPLY`, as the database gives it.
+type HeldRow = (
     String,
     String,
     Option<String>,
@@ -647,7 +646,9 @@ fn held_reply(
     i64,
     String,
     Option<String>,
-)> {
+);
+
+fn held_reply(r: &rusqlite::Row) -> rusqlite::Result<HeldRow> {
     Ok((
         r.get(0)?,
         r.get(1)?,
@@ -661,17 +662,7 @@ fn held_reply(
 
 const HELD_REPLY: &str = "id, thread, parent, author, published_ms, standing, text";
 
-fn into_held(
-    row: (
-        String,
-        String,
-        Option<String>,
-        String,
-        i64,
-        String,
-        Option<String>,
-    ),
-) -> Result<HeldReply> {
+fn into_held(row: HeldRow) -> Result<HeldReply> {
     let (id, thread, parent, author, published_ms, standing, text) = row;
     Ok(HeldReply {
         id: id.parse()?,

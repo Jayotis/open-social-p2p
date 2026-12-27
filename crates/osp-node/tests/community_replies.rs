@@ -13,8 +13,12 @@
 //! every other node when it hears. The record stays, so Jo's answer keeps
 //! its place under it. Jo can't take Kim's reply back.
 //!
-//! Jo's node signs ten replies a day for her and no more, and no node
-//! holds an eleventh. Bob's node, which holds her ten, is told by a
+//! Carrying a member's reply to a node that lacked it is work for the
+//! node that served it. Carrying a newcomer's reply, its delete or a
+//! declaration is nobody's (6.0i).
+//!
+//! Jo's node signs ten replies a day for her and no more, one she took
+//! back still counted, and no node holds an eleventh. Bob's node, which holds her ten, is told by a
 //! lying peer that she wrote Kim's newest reply as well. It passes that
 //! reply by in that peer's list without asking for it, and takes it from
 //! Alice's node, whose list says who wrote it.
@@ -28,8 +32,22 @@ mod discussion;
 mod replies;
 
 use discussion::{Liar, Lie, media, pass, rows, start};
-use osp_node::simnet::SimNet;
+use osp_node::{Node, community::StandingEvent, simnet::SimNet};
+use osp_proto::PublicKey;
 use replies::*;
+
+/// The authors whose records' carrying `node` noted as work since the
+/// test last looked.
+fn worked_for(node: &Node) -> Vec<PublicKey> {
+    node.take_standing_events()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            StandingEvent::WorkNoted { authors, .. } => Some(authors),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_is_answered_and_reads_the_same_on_every_node() {
@@ -100,7 +118,14 @@ async fn a_thread_is_answered_and_reads_the_same_on_every_node() {
     // from Alice's. Jo's declaration comes with her first reply.
     hears(&alice, community, &[&jo]).await;
     hears(&kim, community, &[&alice]).await;
+    // Jimmy's node lacked all three, and both declarations. Jo's replies
+    // and the declarations are nobody's work: no member's standing is
+    // behind them. Nor is Kim's reply this once: it had to wait for her
+    // declaration, and a record let in from waiting is nobody's, as
+    // before this stage.
+    jimmy.take_standing_events();
     hears(&jimmy, community, &[&alice]).await;
+    assert_eq!(worked_for(&jimmy), vec![]);
     let whole = vec![
         member(lovely, None, "Lovely. How many plants?"),
         newcomer(seedling, None, "🌱"),
@@ -140,6 +165,15 @@ async fn a_thread_is_answered_and_reads_the_same_on_every_node() {
     }
     refused(&jo, say(community, tomatoes, None, "🍅"), "ten a day").await;
     assert_eq!(lines(&jo, community, tomatoes).await.len(), 11);
+    // Taking one back gives her no place back: it took one of the day's.
+    // Carrying her delete is nobody's work either.
+    unsay(&jo, community, seedling).await;
+    refused(&jo, say(community, tomatoes, None, "🍅"), "ten a day").await;
+    alice.take_standing_events();
+    hears(&alice, community, &[&jo]).await;
+    assert_eq!(text_of(&alice, community, tomatoes, seedling).await, None);
+    let credited = worked_for(&alice);
+    assert!(!credited.contains(&jo.identity()), "{credited:?}");
 
     // Bob subscribes through Alice's node and holds Jo's ten.
     hears(&alice, community, &[&jo]).await;
@@ -172,6 +206,14 @@ async fn a_thread_is_answered_and_reads_the_same_on_every_node() {
         Some("Six of mine made it")
     );
     assert!(!mallory.fetched().contains(&six));
+    // Jimmy's node holds Kim's declaration by now. Her new reply is work
+    // for the node that serves it. Jo's eight, and her delete, aren't.
+    jimmy.take_standing_events();
+    hears(&jimmy, community, &[&alice]).await;
+    assert!(in_thread(&jimmy, community, tomatoes, six).await);
+    let credited = worked_for(&jimmy);
+    assert!(credited.contains(&kim.identity()), "{credited:?}");
+    assert!(!credited.contains(&jo.identity()), "{credited:?}");
     // Nothing waits anywhere, and no node holds more than it showed.
     for node in [&alice, &kim, &jimmy, &jo, &bob] {
         assert_eq!(rows(node, "community_pending"), 0);

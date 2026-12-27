@@ -80,6 +80,8 @@ async fn talk_past_a_nodes_room_goes_oldest_first_and_pauses_nothing() {
     let jo = start(dir.path(), &net, "Jo").await;
     let (community, tomatoes) = open_thread(&alice, &kim, &jimmy).await;
 
+    let (_, essential) = alice.community_record_bytes(&community).unwrap();
+
     // Ninety replies of nearly 4,000 bytes, a second between rounds.
     let filler = "and another thing about tomatoes ".repeat(118);
     let mut said = Vec::new();
@@ -94,6 +96,12 @@ async fn talk_past_a_nodes_room_goes_oldest_first_and_pauses_nothing() {
     hears(&alice, community, &[&kim, &jimmy]).await;
     let all: Vec<usize> = (0..90).collect();
     assert_eq!(holds(&alice, community, tomatoes, &said).await, all);
+    // None of it is essential: what a node can't do without is what it
+    // was before anyone spoke.
+    assert_eq!(
+        alice.community_record_bytes(&community).unwrap().1,
+        essential
+    );
     let dated: Vec<i64> = {
         let thread = thread(&alice, community, tomatoes).await;
         said.iter()
