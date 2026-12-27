@@ -677,29 +677,34 @@ pub(super) fn explained(
 }
 
 /// The placements that wait in the pending table for `p` and may follow
-/// it, each with when it came: those that name it, and those that name a
-/// withdrawal of it that waits here too (6.3).
+/// it, each with when it came and whether its post waits with it: those
+/// that name it, and those that name a withdrawal of it that waits here
+/// too (6.3).
 pub(super) fn later_waiting(
     conn: &Connection,
     community: &CommunityId,
     p: &PlacementFacts,
-) -> Result<Vec<(PlacementFacts, i64)>> {
+) -> Result<Vec<(PlacementFacts, i64, bool)>> {
     let c = community.to_string();
-    let arrived = |id: &ObjectId| -> Result<i64> {
+    let arrived = |id: &ObjectId| -> Result<(i64, bool)> {
         Ok(conn
-            .prepare_cached("SELECT arrived_ms FROM community_pending WHERE id = ?1")?
-            .query_row(params![id.to_string()], |r| r.get(0))?)
+            .prepare_cached(
+                "SELECT arrived_ms, beside IS NOT NULL FROM community_pending WHERE id = ?1",
+            )?
+            .query_row(params![id.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?)
     };
     let mut later = Vec::new();
     for (id, record) in waiting_for(conn, &c, &p.id)? {
         if let Some(q) = PlacementFacts::of(id, &record) {
             if q.follows(p) {
-                later.push((q, arrived(&id)?));
+                let (came, with_post) = arrived(&id)?;
+                later.push((q, came, with_post));
             }
         } else if let Some(w) = WithdrawalFacts::of(id, &record).filter(|w| w.withdraws(p)) {
             for (rid, back) in waiting_for(conn, &c, &w.id)? {
                 if let Some(q) = PlacementFacts::of(rid, &back).filter(|q| q.returns_after(&w, p)) {
-                    later.push((q, arrived(&rid)?));
+                    let (came, with_post) = arrived(&rid)?;
+                    later.push((q, came, with_post));
                 }
             }
         }
@@ -1863,10 +1868,85 @@ mod tests {
         }
     }
 
+    /// A placement that comes without its post is never taken on its
+    /// authority alone, however fresh (found on review). Bob, a Writer,
+    /// placed his post three hours ago and has withdrawn it, or deleted
+    /// it, since. A node is offered the placement without the post, with
+    /// no receipts and no later placement. It can tell why the post is
+    /// missing, so the placement may wait; it can't check whose post the
+    /// placement names, so it isn't taken, and shows no thread. With two
+    /// receipts it's taken, as withdrawn or deleted. The same placement
+    /// with its post, on a node that knows of no withdrawal or delete, is
+    /// taken on Bob's authority: the control.
+    #[test]
+    fn a_fresh_placement_without_its_post_is_not_taken_on_its_authority() {
+        let t = pictured();
+        let c = t.w.c;
+        let now = at(1) + 3 * HOUR;
+        let peer = Some(key(99).public());
+        let receipts = [
+            receipt(&t.w.kim, c, &t.placed, at(1) + HOUR),
+            receipt(&t.w.jo, c, &t.placed, at(1) + HOUR),
+        ];
+        // The control: with its post, taken at once and shown.
+        let (_dir, control) = node(&t.w);
+        assert_eq!(
+            db_take(&control, &t.placed, &t.post, now),
+            Received::Stored { woke: 0 }
+        );
+        assert_eq!(state(&control, &t, &t.w.bob), Some(PostState::Shown));
+        assert!(control.thread_shown(&c, &t.thread).unwrap());
+
+        let out = withdrawal(&t.w.bob, &t, &t.placed, at(1) + 2 * HOUR);
+        let own = own_delete(&t.w.bob, &t, &t.placed, at(1) + 2 * HOUR);
+        let bobs = ordinary_delete(&t.w.bob, &t.post, at(1) + 2 * HOUR);
+        let carried = carried(1, &t, &t.placed, &bobs, at(1) + 2 * HOUR);
+        for (why, after) in [
+            (&out, PostState::Withdrawn),
+            (&own, PostState::Deleted),
+            (&carried, PostState::Deleted),
+        ] {
+            let (_dir, db) = node(&t.w);
+            // What says why comes first, as a pull hands it over.
+            from_peer(&db, why, now).unwrap();
+            let came = db
+                .receive_community(&t.placed, peer, now, |o| o.verify())
+                .unwrap();
+            assert!(
+                matches!(came, Received::Waiting { .. }),
+                "{after:?}: {came:?}"
+            );
+            assert!(!held(&db, &t.placed), "{after:?}");
+            assert!(!db.thread_shown(&c, &t.thread).unwrap(), "{after:?}");
+            assert_eq!(state(&db, &t, &t.w.bob), None, "{after:?}");
+            // Two members' receipts, and it's taken: without the post.
+            for r in &receipts {
+                from_peer(&db, r, now).unwrap();
+            }
+            assert!(held(&db, &t.placed), "{after:?}");
+            assert_eq!(state(&db, &t, &t.w.bob), Some(after));
+            assert!(!post_here(&db, &t.placed));
+            assert_eq!(files_wanted(&db, &t.placed), 0);
+        }
+
+        // With nothing more, it waits out its 20 minutes and is gone.
+        let (_dir, db) = node(&t.w);
+        from_peer(&db, &out, now).unwrap();
+        db.receive_community(&t.placed, peer, now, |o| o.verify())
+            .unwrap();
+        db.expire_community_pending(now + 21 * MINUTE).unwrap();
+        assert_eq!(waiting(&db), 0);
+        assert!(!held(&db, &t.placed) && !held(&db, &out));
+    }
+
     /// Alice, who may place posts, signs a placement of Bob's post and
-    /// takes it out. It can come without the post, so nothing holds it
-    /// against the post's author. It's a chain of its own: Bob's post
-    /// stands as it did, and her delete of hers deletes nothing of his.
+    /// takes it out. With the post beside it, it's refused. Without, the
+    /// node can't hold it against the post's author, and doesn't take it
+    /// on her authority: she opens no thread on his post that way. Two
+    /// members who sign receipts for it could have it taken, which is
+    /// the limit ADR 0049 states for any two who collude. Even then it's
+    /// a chain of its own: Bob's post stands as it did, and her delete
+    /// of hers deletes nothing of his.
     #[test]
     fn another_authors_placement_of_the_post_touches_nothing_of_its_authors() {
         let t = pictured();
@@ -1882,14 +1962,29 @@ mod tests {
             take_placed(&db, &hers, &t.post, now),
             "by different identities",
         );
-        // Without it, and with her withdrawal waiting: taken, as a
-        // withdrawn placement of some post of hers would be.
+        // Without it, and with her withdrawal waiting to say why: fresh,
+        // and she's a founder, and still it only waits.
         let out = withdrawal(&t.w.alice, &t, &hers, now + MINUTE);
         assert!(matches!(
             from_peer(&db, &out, now + MINUTE).unwrap(),
             Received::Waiting { .. }
         ));
-        from_peer(&db, &hers, now + MINUTE).unwrap();
+        assert!(matches!(
+            from_peer(&db, &hers, now + MINUTE).unwrap(),
+            Received::Waiting { .. }
+        ));
+        assert!(!held(&db, &hers) && !held(&db, &out));
+        assert_eq!(state(&db, &t, &t.w.alice), None);
+        // On a node that holds nothing of Bob's, she has opened no thread.
+        let (_dir, bare) = node(&t.w);
+        from_peer(&bare, &out, now + MINUTE).unwrap();
+        from_peer(&bare, &hers, now + MINUTE).unwrap();
+        assert!(!bare.thread_shown(&c, &t.thread).unwrap());
+
+        // Kim and Jo sign for it all the same.
+        for witness in [&t.w.kim, &t.w.jo] {
+            from_peer(&db, &receipt(witness, c, &hers, now + MINUTE), now + MINUTE).unwrap();
+        }
         assert!(held(&db, &hers) && held(&db, &out));
         assert_eq!(state(&db, &t, &t.w.alice), Some(PostState::Withdrawn));
         assert_eq!(state(&db, &t, &t.w.bob), Some(PostState::Shown));

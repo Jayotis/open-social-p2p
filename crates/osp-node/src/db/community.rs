@@ -646,6 +646,9 @@ impl Db {
                 Freed::default(),
             ));
         }
+        // Whether its post came beside it, held against it above: only
+        // then may the placement be taken on its authority.
+        let with_post = post.is_some();
         let post = if gone { None } else { post };
         // A delete this node has checked against a placement it can't
         // take yet leaves a tombstone at once: if the placement never
@@ -717,11 +720,13 @@ impl Db {
         // two receipts that count (6.1). Until either, it waits for its
         // receipts as a record waits for its evidence.
         let shown = match &placed {
-            Some(p) => match community_placements::taking(&tx, &community, p, arrived, now)? {
-                Taking::Shown => true,
-                Taking::Proved | Taking::Named => false,
-                Taking::Unproved => return waiting.park(tx, admission, Vec::new(), no_room),
-            },
+            Some(p) => {
+                match community_placements::taking(&tx, &community, p, with_post, arrived, now)? {
+                    Taking::Shown => true,
+                    Taking::Proved | Taking::Named => false,
+                    Taking::Unproved => return waiting.park(tx, admission, Vec::new(), no_room),
+                }
+            }
             None => false,
         };
         // A reply: who may, under what, standing on what, carrying what,

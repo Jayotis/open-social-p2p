@@ -310,25 +310,38 @@ fn proved_waiting(
 pub(super) const MAX_CHAIN: usize = 16;
 
 /// How the node takes `p`, which came at `arrived`, at `now`.
+/// `with_post`: its post came beside it and was held against it.
+///
+/// A placement is taken on its authority only with its post (6.3,
+/// corrected on review). Without the post the node can't tell whose post
+/// the placement names, so a Writer could open a thread on anyone's post
+/// by placing its ID and taking it out again. One that came without its
+/// post needs two receipts, whose witnesses held the post, or a later
+/// link that is taken.
 pub(super) fn taking(
     tx: &Transaction,
     community: &CommunityId,
     p: &PlacementFacts,
+    with_post: bool,
     arrived: i64,
     now: i64,
 ) -> Result<Taking> {
-    taking_at(tx, community, p, arrived, now, 1)
+    taking_at(tx, community, p, with_post, arrived, now, 1)
 }
 
 fn taking_at(
     tx: &Transaction,
     community: &CommunityId,
     p: &PlacementFacts,
+    with_post: bool,
     arrived: i64,
     now: i64,
     link: usize,
 ) -> Result<Taking> {
-    if placement::fresh(p.published_ms, arrived) && authority_good(tx, community, p, now)? {
+    if with_post
+        && placement::fresh(p.published_ms, arrived)
+        && authority_good(tx, community, p, now)?
+    {
         return Ok(Taking::Shown);
     }
     let proved = proved_waiting(tx, community, &p.id)?;
@@ -339,8 +352,9 @@ fn taking_at(
     // taken itself: this one is held with it. So is one whose withdrawal
     // waits here with the placement that put the post back (6.3).
     if link < MAX_CHAIN {
-        for (later, came) in community_threads::later_waiting(tx, community, p)? {
-            if taking_at(tx, community, &later, came, now, link + 1)? != Taking::Unproved {
+        for (later, came, with_post) in community_threads::later_waiting(tx, community, p)? {
+            if taking_at(tx, community, &later, with_post, came, now, link + 1)? != Taking::Unproved
+            {
                 return Ok(Taking::Named);
             }
         }
