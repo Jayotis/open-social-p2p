@@ -82,7 +82,9 @@ async fn talk_past_a_nodes_room_goes_oldest_first_and_pauses_nothing() {
 
     let (_, essential) = alice.community_record_bytes(&community).unwrap();
 
-    // Ninety replies of nearly 4,000 bytes, a second between rounds.
+    // Ninety replies of nearly 4,000 bytes, a second apart: a node orders
+    // replies by their dates, then their IDs, and two written in one
+    // millisecond would go in the IDs' order and not the test's.
     let filler = "and another thing about tomatoes ".repeat(118);
     let mut said = Vec::new();
     for n in 0..30 {
@@ -90,8 +92,8 @@ async fn talk_past_a_nodes_room_goes_oldest_first_and_pauses_nothing() {
             let text = format!("{n:02} from {name}: {filler}");
             assert!(text.len() > 3_900 && text.len() <= 4_000);
             said.push(reply(node, community, tomatoes, None, &text).await);
+            pass(1000);
         }
-        pass(1000);
     }
     hears(&alice, community, &[&kim, &jimmy]).await;
     let all: Vec<usize> = (0..90).collect();
