@@ -6,17 +6,20 @@
 //! takes the thread from Alice's node, and then hears from nobody: it's
 //! the peer that's out of date.
 //!
-//! Kim follows Alice, outside the community. Alice deletes the post from
+//! Sam subscribes too: a newcomer, with a declaration and nothing more.
+//! Sam follows Alice, outside the community. Alice deletes the post from
 //! her profile, and her node goes off before its next round in the
 //! community: it never writes the community's delete itself.
 //!
-//! - Kim's node has Alice's signed delete from her profile. It drops the
+//! - Sam's node has Alice's signed delete from her profile. It drops the
 //!   post in Gardeners at once, and in its next round writes a delete of
 //!   the placement that carries Alice's own as its proof, signed with a
-//!   key made for that one record: neither Kim's identity nor Alice's.
-//! - Jimmy's node hears it from Kim's and drops the post. The thread
-//!   stays on both, Kim's reply with it, and Jimmy's answer under it is
-//!   taken.
+//!   key made for that one record: neither Sam's identity nor Alice's.
+//!   A newcomer's node can: the proof decides, and nothing about the
+//!   carrier is read.
+//! - Kim's node hears it from Sam's, and Jimmy's from Kim's: each drops
+//!   the post. The thread stays, Kim's reply with it, and Jimmy's answer
+//!   under it is taken.
 //! - Jo's node subscribes two days later and hears from Kim's: it takes
 //!   the placement with the delete beside it, and the replies, and never
 //!   holds the post. Then it hears from Lee's node, which offers the
@@ -76,6 +79,7 @@ async fn a_deleted_post_is_never_restored_by_a_peer_that_has_not_heard() {
     let kim = start(dir.path(), &net, "Kim").await;
     let jimmy = start(dir.path(), &net, "Jimmy").await;
     let lee = start(dir.path(), &net, "Lee").await;
+    let sam = start(dir.path(), &net, "Sam").await;
     let jo = start(dir.path(), &net, "Jo").await;
     let bob = start(dir.path(), &net, "Bob").await;
     let (community, tomatoes) = open_thread(&alice, &kim, &jimmy).await;
@@ -96,12 +100,23 @@ async fn a_deleted_post_is_never_restored_by_a_peer_that_has_not_heard() {
     );
     assert_eq!(posts_kept(&lee), 1);
 
-    // Kim follows Alice. Alice deletes the post from her profile.
+    // Sam subscribes: a newcomer. Sam follows Alice, outside Gardeners.
+    sam.subscribe_community(&community, Some(media(&alice).await))
+        .await
+        .unwrap();
+    hears(&sam, community, &[&alice]).await;
+    hears(&sam, community, &[&alice]).await;
+    assert_eq!(
+        state(&sam, community, tomatoes).await,
+        Some(PostState::Shown)
+    );
     let ClientResponse::Ticket { ticket } = call(&alice, ClientRequest::Invite).await else {
         panic!("no ticket");
     };
-    call(&kim, ClientRequest::Follow { ticket }).await;
-    call(&kim, ClientRequest::Sync).await;
+    call(&sam, ClientRequest::Follow { ticket }).await;
+    call(&sam, ClientRequest::Sync).await;
+
+    // Alice deletes the post from her profile.
     call(&alice, ClientRequest::Delete { id: tomatoes }).await;
     // Gone from Gardeners on her own node at once.
     assert_eq!(
@@ -110,44 +125,46 @@ async fn a_deleted_post_is_never_restored_by_a_peer_that_has_not_heard() {
     );
     assert_eq!(posts_kept(&alice), 0);
 
-    // Kim's node has the delete from Alice's profile, and Alice's node
+    // Sam's node has the delete from Alice's profile, and Alice's node
     // goes off before its round in the community.
-    call(&kim, ClientRequest::Sync).await;
-    assert!(kim.knows_deleted(&tomatoes).unwrap());
+    call(&sam, ClientRequest::Sync).await;
+    assert!(sam.knows_deleted(&tomatoes).unwrap());
     let alices = alice.identity();
     alice.shutdown().await.unwrap();
     assert_eq!(
-        state(&kim, community, tomatoes).await,
+        state(&sam, community, tomatoes).await,
         Some(PostState::Deleted)
     );
-    assert_eq!(posts_kept(&kim), 0);
-    assert_eq!(
-        state(&jimmy, community, tomatoes).await,
-        Some(PostState::Shown)
-    );
+    assert_eq!(posts_kept(&sam), 0);
+    for node in [&kim, &jimmy] {
+        assert_eq!(
+            state(node, community, tomatoes).await,
+            Some(PostState::Shown)
+        );
+    }
 
-    // Kim's node carries it into the community in its next round, and
+    // Sam's node carries it into the community in its next round, and
     // writes it once.
-    let records = rows(&kim, "community_records");
-    kim.pull_communities().await.unwrap();
-    assert_eq!(rows(&kim, "community_records"), records + 1);
-    kim.pull_communities().await.unwrap();
-    assert_eq!(rows(&kim, "community_records"), records + 1);
+    let records = rows(&sam, "community_records");
+    sam.pull_communities().await.unwrap();
+    assert_eq!(rows(&sam, "community_records"), records + 1);
+    sam.pull_communities().await.unwrap();
+    assert_eq!(rows(&sam, "community_records"), records + 1);
 
-    // Jimmy's node hears. What came is a delete with Alice's own as its
+    // Kim's node hears. What came is a delete with Alice's own as its
     // proof, under a key that is nobody's identity.
-    came(&jimmy);
-    hears(&jimmy, community, &[&kim]).await;
+    came(&kim);
+    hears(&kim, community, &[&sam]).await;
     let mut carried = 0;
-    for (id, _) in came(&jimmy) {
-        let record = jimmy.community_record(&id).unwrap().expect("stored");
+    for (id, _) in came(&kim) {
+        let record = kim.community_record(&id).unwrap().expect("stored");
         let Ok(Payload::Community(r)) = record.verify() else {
             panic!("not a community record");
         };
         if let CommunityBody::Delete(d) = &r.body {
             let proof = d.proof.as_ref().expect("a carried delete has a proof");
             assert_eq!(proof.signer(), alices);
-            for known in [&kim, &jimmy, &lee] {
+            for known in [&sam, &kim, &jimmy, &lee] {
                 assert_ne!(r.actor, known.identity());
             }
             assert_ne!(r.actor, alices);
@@ -155,15 +172,19 @@ async fn a_deleted_post_is_never_restored_by_a_peer_that_has_not_heard() {
         }
     }
     assert_eq!(carried, 1);
-    assert_eq!(
-        state(&jimmy, community, tomatoes).await,
-        Some(PostState::Deleted)
-    );
-    assert_eq!(posts_kept(&jimmy), 0);
-    // Jimmy's node writes no delete of its own: it holds one.
-    let records = rows(&jimmy, "community_records");
-    jimmy.pull_communities().await.unwrap();
-    assert_eq!(rows(&jimmy, "community_records"), records);
+    // Jimmy's hears it from Kim's.
+    hears(&jimmy, community, &[&kim]).await;
+    for node in [&kim, &jimmy] {
+        assert_eq!(
+            state(node, community, tomatoes).await,
+            Some(PostState::Deleted)
+        );
+        assert_eq!(posts_kept(node), 0);
+        // Neither writes a delete of its own: each holds one.
+        let records = rows(node, "community_records");
+        node.pull_communities().await.unwrap();
+        assert_eq!(rows(node, "community_records"), records);
+    }
 
     // The conversation survives: Kim's reply is on both, and Jimmy's
     // answer is taken.
@@ -230,7 +251,7 @@ async fn a_deleted_post_is_never_restored_by_a_peer_that_has_not_heard() {
     hears(&bob, community, &[&lee]).await;
     assert_eq!(posts_kept(&bob), 0);
 
-    for node in [kim, jimmy, lee, jo, bob] {
+    for node in [kim, jimmy, lee, sam, jo, bob] {
         node.shutdown().await.unwrap();
     }
     osp_proto::clock::reset();

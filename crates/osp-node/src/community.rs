@@ -450,11 +450,14 @@ impl Core {
         );
         self.settle(&gate, &admitted, discussion)?;
         let received = admitted?.received;
-        // A delete, or records woken by one, may leave a file no live
-        // record of the community uses: its hold goes at once (§4.3).
+        // A delete, a post's withdrawal, or records woken by one, may
+        // leave a file no live record of the community uses: its hold
+        // goes at once (§4.3; ADR 0049, 6.3).
         if let Received::Stored { woke } = received
             && let Ok(Payload::Community(record)) = obj.stored_payload()
-            && (record.deletes().is_some() || woke > 0)
+            && (record.deletes().is_some()
+                || matches!(record.body, CommunityBody::PlacementWithdrawal(_))
+                || woke > 0)
         {
             let freed = self
                 .db
