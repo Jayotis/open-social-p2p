@@ -32,10 +32,13 @@
 //! (`placement::counts`). That's kept, and nothing later undoes it: after
 //! that the receipts are its proof.
 //!
-//! **Receipts kept.** One a witness, and four a placement: the lowest
-//! IDs. A receipt whose basis names vouchers still being walked is kept,
-//! and doesn't count and isn't served until they're found valid: a node
-//! passes on only what it has checked, as with vouchers.
+//! **Receipts kept.** One a witness, and four a placement: those the
+//! node has checked first, then the lowest IDs. A receipt whose basis
+//! names vouchers still being walked is kept, and doesn't count and isn't
+//! served until they're found valid: a node passes on only what it has
+//! checked, as with vouchers. Anyone can sign a receipt that never will
+//! be checked, so one stands in for no witness, never takes a checked
+//! receipt's place, and gives its own up to one.
 //!
 //! What a node keeps here beyond its records is what only it knows: that
 //! it took a placement in its first day and found its authority good.
@@ -79,6 +82,15 @@ pub(super) const RECEIPT: &str = "receipt";
 /// last read to its end. A witness signs nothing unless that was within
 /// the last hour in each scope authority is read from.
 ///
+/// `community_placing`: a placement the owner asked for that this node
+/// hasn't signed yet. Only the post and when: what it names is read when
+/// it's signed.
+///
+/// `community_list_served`: when some node last read this node's list of
+/// a community's posts to its end. An author's node signs a placement
+/// only if that was in the last 24 hours. One time a community: nothing
+/// of who asked.
+///
 /// `community_pending.beside`: the post that came beside a placement that
 /// waits.
 pub(super) const PLACEMENTS_STEP: &str = "
@@ -121,9 +133,21 @@ pub(super) const PLACEMENTS_STEP: &str = "
         at_ms     INTEGER NOT NULL,
         PRIMARY KEY (community, scope)
     ) WITHOUT ROWID;
+    CREATE TABLE community_placing (
+        community    TEXT NOT NULL,
+        post         TEXT NOT NULL,
+        requested_ms INTEGER NOT NULL,
+        PRIMARY KEY (community, post)
+    ) WITHOUT ROWID;
+    CREATE TABLE community_list_served (
+        community TEXT PRIMARY KEY,
+        at_ms     INTEGER NOT NULL
+    ) WITHOUT ROWID;
     CREATE TRIGGER community_lists_read_forget AFTER DELETE ON community_subscriptions
     BEGIN
         DELETE FROM community_lists_read WHERE community = OLD.community;
+        DELETE FROM community_placing WHERE community = OLD.community;
+        DELETE FROM community_list_served WHERE community = OLD.community;
     END;
     ALTER TABLE community_pending ADD COLUMN beside TEXT;
 ";
@@ -137,6 +161,10 @@ pub(crate) const AUTHORITY_SCOPES: [Scope; 4] = [
     Scope::Membership,
     Scope::Content,
 ];
+
+/// How often at most the time in `community_list_served` is written: a
+/// busy node answers that list many times a minute.
+const LIST_SERVED_EVERY_MS: i64 = 10 * 60 * 1000;
 
 /// How a node takes a placement that has passed its checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,39 +379,47 @@ fn taking_at(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Keeping {
     Kept,
-    /// Kept in place of this one, of the same witness or the highest ID of
+    /// Kept in place of this one: its witness's other, or the last of
     /// four.
     InPlaceOf(ObjectId),
-    /// Not kept: the node holds one of its witness's with a lower ID, or
-    /// four with lower IDs.
+    /// Not kept: the node holds one of its witness's that comes before
+    /// it, or four that do.
     NotKept,
 }
 
-/// Whether the node keeps `r` (6.1): one a witness and four a placement,
-/// the lowest IDs.
-pub(super) fn keeping(tx: &Transaction, r: &ReceiptFacts) -> Result<Keeping> {
-    let mut held: Vec<(ObjectId, PublicKey)> = Vec::new();
-    for (id, witness) in tx
-        .prepare("SELECT id, witness FROM community_receipts WHERE placement = ?1")?
+/// Whether the node keeps `r` (6.1): one a witness and four a placement.
+/// Those it has checked come first, then the lowest IDs. `counts`: `r`'s
+/// basis holds.
+///
+/// A receipt whose basis the node can't check yet is kept, so that it
+/// counts once its vouchers are walked. Anyone can sign one that never
+/// will be checked, with as low an ID as they like, so one never takes a
+/// checked receipt's place, and gives its own up to one.
+pub(super) fn keeping(tx: &Transaction, r: &ReceiptFacts, counts: bool) -> Result<Keeping> {
+    // Checked first, then by ID: the lowest comes first.
+    type Rank = (bool, ObjectId);
+    let mut held: Vec<(Rank, PublicKey)> = Vec::new();
+    for (id, witness, counted) in tx
+        .prepare("SELECT id, witness, counts FROM community_receipts WHERE placement = ?1")?
         .query_map(params![r.placement.to_string()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?
     {
-        held.push((id.parse()?, witness.parse()?));
+        held.push(((!counted, id.parse()?), witness.parse()?));
     }
-    if let Some((same, _)) = held.iter().find(|(_, w)| *w == r.witness) {
-        return Ok(match r.id < *same {
-            true => Keeping::InPlaceOf(*same),
-            false => Keeping::NotKept,
-        });
-    }
-    if held.len() < placement::MAX_RECEIPTS {
-        return Ok(Keeping::Kept);
-    }
-    let highest = held.iter().map(|(id, _)| *id).max().context("four held")?;
-    Ok(match r.id < highest {
-        true => Keeping::InPlaceOf(highest),
+    let rank: Rank = (!counts, r.id);
+    let last = match held.iter().find(|(_, w)| *w == r.witness) {
+        Some((same, _)) => *same,
+        None if held.len() < placement::MAX_RECEIPTS => return Ok(Keeping::Kept),
+        None => held.iter().map(|(k, _)| *k).max().context("four held")?,
+    };
+    Ok(match rank < last {
+        true => Keeping::InPlaceOf(last.1),
         false => Keeping::NotKept,
     })
 }
@@ -568,6 +604,106 @@ impl Db {
         Ok(read == AUTHORITY_SCOPES.len() as i64)
     }
 
+    /// Some node read this node's list of `community`'s posts to its end
+    /// at `now`. Written at most every 10 minutes, so the time kept is at
+    /// most that much earlier than the last read. Nothing of who asked is
+    /// kept.
+    pub(crate) fn list_served(&self, community: &CommunityId, now: i64) -> Result<()> {
+        if self.list_served_since(community, now - LIST_SERVED_EVERY_MS)? {
+            return Ok(());
+        }
+        self.conn()
+            .prepare_cached(
+                "INSERT INTO community_list_served (community, at_ms)
+                 SELECT ?1, ?2
+                 WHERE EXISTS (SELECT 1 FROM community_subscriptions WHERE community = ?1)
+                 ON CONFLICT (community) DO UPDATE SET at_ms = excluded.at_ms",
+            )?
+            .execute(params![community.to_string(), now])?;
+        Ok(())
+    }
+
+    /// Sets when this node's list of `community`'s posts was last read,
+    /// as if that were `at`.
+    #[cfg(test)]
+    pub(crate) fn set_list_served(&self, community: &CommunityId, at: i64) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO community_list_served (community, at_ms) VALUES (?1, ?2)",
+            params![community.to_string(), at],
+        )?;
+        Ok(())
+    }
+
+    /// Whether some node read this node's list of `community`'s posts to
+    /// its end after `since`.
+    pub(crate) fn list_served_since(&self, community: &CommunityId, since: i64) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT EXISTS (SELECT 1 FROM community_list_served
+                                WHERE community = ?1 AND at_ms > ?2)",
+            )?
+            .query_row(params![community.to_string(), since], |r| r.get(0))?)
+    }
+
+    /// The owner asked at `now` for `post` to be placed in `community`.
+    /// Asked again, the first time stays.
+    pub(crate) fn ask_placing(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+        now: i64,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR IGNORE INTO community_placing (community, post, requested_ms)
+             VALUES (?1, ?2, ?3)",
+            params![community.to_string(), post.to_string(), now],
+        )?;
+        Ok(())
+    }
+
+    /// The posts the owner asked to be placed in `community` whose
+    /// placement isn't signed yet, the first asked first.
+    pub(crate) fn placing_asked(&self, community: &CommunityId) -> Result<Vec<ObjectId>> {
+        let posts: Vec<String> = self
+            .conn()
+            .prepare_cached(
+                "SELECT post FROM community_placing WHERE community = ?1
+                 ORDER BY requested_ms, post",
+            )?
+            .query_map(params![community.to_string()], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        posts.into_iter().map(|p| p.parse()).collect()
+    }
+
+    /// When the owner asked for `post` to be placed in `community`, if its
+    /// placement isn't signed yet.
+    pub(crate) fn placing_asked_at(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT requested_ms FROM community_placing WHERE community = ?1 AND post = ?2",
+            )?
+            .query_row(params![community.to_string(), post.to_string()], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Forgets that the owner asked for `post` to be placed in
+    /// `community`: signed, taken back, or the post is gone. True if it
+    /// was waiting.
+    pub(crate) fn forget_placing(&self, community: &CommunityId, post: &ObjectId) -> Result<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM community_placing WHERE community = ?1 AND post = ?2",
+            params![community.to_string(), post.to_string()],
+        )? > 0)
+    }
+
     /// The post a held placement names, as signed, to send beside it.
     pub(crate) fn community_post_beside(&self, id: &ObjectId) -> Result<Option<SignedObject>> {
         let json: Option<String> = self
@@ -712,10 +848,13 @@ impl Db {
     /// receipt for at `now` (6.1), each with the basis the receipt would
     /// name: dated at most 24 hours back and 10 minutes ahead, their
     /// authority good by this node's records, fewer than two receipts held
-    /// for them, none of them the owner's, and neither written nor
-    /// sponsored by the owner. None unless the owner is a recognized
+    /// for them that count, none held of the owner's, and neither written
+    /// nor sponsored by the owner. None unless the owner is a recognized
     /// member now. That the node has read its peers' lists is the
     /// caller's to check (`authority_lists_read`).
+    ///
+    /// A receipt the node can't check yet stands in for no witness: anyone
+    /// can sign two that never will be checked.
     pub(crate) fn placements_to_witness(
         &self,
         community: &CommunityId,
@@ -730,7 +869,8 @@ impl Db {
                  JOIN community_records r ON r.id = p.id
                  WHERE p.community = ?1 AND p.confirmed = 0 AND p.author <> ?2
                    AND p.published_ms >= ?3 AND p.published_ms <= ?4
-                   AND (SELECT COUNT(*) FROM community_receipts c WHERE c.placement = p.id) < ?5
+                   AND (SELECT COUNT(*) FROM community_receipts c
+                        WHERE c.placement = p.id AND c.counts = 1) < ?5
                    AND NOT EXISTS (SELECT 1 FROM community_receipts c
                                    WHERE c.placement = p.id AND c.witness = ?2)
                  ORDER BY r.seq",
@@ -1781,6 +1921,241 @@ mod tests {
             let s = state(&db, &placed);
             assert!(s.confirmed && s.receipts == 4, "{s:?}");
         }
+    }
+
+    /// What a node keeps of its list of posts being read is the
+    /// community and a time, written at most every 10 minutes: nothing
+    /// of who read it. Nothing for a community it doesn't subscribe to,
+    /// and it goes with the subscription, as what the owner asked to be
+    /// placed there does.
+    #[test]
+    fn a_read_of_the_list_of_posts_keeps_a_time_and_nothing_else() {
+        let w = world();
+        let (_dir, db) = node(&w);
+        let c = w.c;
+        let kept = |db: &Db| -> Vec<(String, i64)> {
+            db.conn()
+                .prepare("SELECT * FROM community_list_served")
+                .unwrap()
+                .query_map([], |r| {
+                    assert_eq!(r.as_ref().column_count(), 2);
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let t = at(1);
+        assert!(!db.list_served_since(&c, 0).unwrap());
+        db.list_served(&c, t).unwrap();
+        assert_eq!(kept(&db), vec![(c.to_string(), t)]);
+        db.list_served(&c, t + 9 * 60 * 1000).unwrap();
+        assert_eq!(kept(&db), vec![(c.to_string(), t)]);
+        db.list_served(&c, t + 10 * 60 * 1000).unwrap();
+        assert_eq!(kept(&db), vec![(c.to_string(), t + 10 * 60 * 1000)]);
+        // Read after a moment, as an author's node asks.
+        let read = t + 10 * 60 * 1000;
+        assert!(db.list_served_since(&c, read - 1).unwrap());
+        assert!(!db.list_served_since(&c, read).unwrap());
+
+        // A community the node doesn't subscribe to.
+        let other = CommunityId::of_founding(post(&w.alice, "x", t).id());
+        db.list_served(&other, t).unwrap();
+        assert_eq!(kept(&db).len(), 1);
+
+        let p = post(&w.bob, "Tomatoes", t);
+        db.ask_placing(&c, &p.id(), t).unwrap();
+        db.ask_placing(&c, &p.id(), t + HOUR).unwrap();
+        assert_eq!(db.placing_asked_at(&c, &p.id()).unwrap(), Some(t));
+        assert!(db.end_subscription(&c).unwrap().is_some());
+        assert!(kept(&db).is_empty());
+        assert_eq!(db.placing_asked(&c).unwrap(), Vec::new());
+    }
+
+    /// A receipt a node keeps and can't check, by `by`, who is nobody
+    /// in Gardeners: its basis names two vouchers for them by keys of
+    /// their own, `friends`, whose own basis names vouchers that never
+    /// come. So the walk waits on those for good, and the receipt neither
+    /// counts nor is refused. Keys are free, so anyone can make one. With
+    /// `below`, its date is moved a millisecond at a time until its ID is
+    /// lower than those: a few thousand signatures at most.
+    fn unchecked(
+        db: &Db,
+        w: &World,
+        by: &SecretKey,
+        friends: [u8; 2],
+        placed: &SignedObject,
+        below: &[ObjectId],
+        t: i64,
+    ) -> SignedObject {
+        let never = [
+            voucher(&key(90), w.c, &key(friends[0]), &[], 2),
+            voucher(&key(91), w.c, &key(friends[0]), &[], 2),
+        ];
+        let named: Vec<&SignedObject> = never.iter().collect();
+        let vouchers: Vec<ObjectId> = friends
+            .iter()
+            .map(|f| {
+                let v = voucher(&key(*f), w.c, by, &named, 3);
+                take(db, &v, t).unwrap();
+                v.id()
+            })
+            .collect();
+        walk_all(db, &w.c);
+        let basis = IssuerBasis::Vouchers { vouchers };
+        (0..20_000)
+            .map(|ms| receipt_on(by, w.c, placed, basis.clone(), t + ms))
+            .find(|r| below.iter().all(|b| r.id() < *b))
+            .expect("an ID below the others")
+    }
+
+    fn counts(db: &Db, r: &SignedObject) -> bool {
+        db.conn()
+            .query_row(
+                "SELECT counts FROM community_receipts WHERE id = ?1",
+                params![r.id().to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Bob's placement is on Kim's node, an hour old. Mallory, nobody in
+    /// Gardeners, sends the node two receipts it can't check. They stand
+    /// for nothing: Kim's node still finds the placement one to witness.
+    #[test]
+    fn receipts_a_node_cant_check_dont_stand_in_for_witnesses() {
+        let w = world();
+        let (_dir, db) = node(&w);
+        let c = w.c;
+        let p = post(&w.bob, "Tomatoes", at(5));
+        let placed = place(&w.bob, c, &p, writer(), None, at(5));
+        let now = at(5) + HOUR;
+        take_placed(&db, &placed, &p, now).unwrap();
+        let due = |db: &Db| -> Vec<ObjectId> {
+            db.placements_to_witness(&c, &w.kim.public(), now)
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        assert_eq!(due(&db), vec![placed.id()]);
+
+        for (who, friends) in [(&w.mallory, [30, 31]), (&key(7), [32, 33])] {
+            let r = unchecked(&db, &w, who, friends, &placed, &[], now);
+            assert_eq!(take(&db, &r, now).unwrap(), Received::Stored { woke: 0 });
+            assert!(held(&db, &r) && !counts(&db, &r) && !served(&db, &c, &r));
+        }
+        let s = state(&db, &placed);
+        assert!(!s.confirmed && s.receipts == 2, "{s:?}");
+        assert_eq!(due(&db), vec![placed.id()]);
+
+        // Kim's and Jo's: confirmed, and nothing left to witness.
+        take(&db, &receipt(&w.kim, c, &placed, now), now).unwrap();
+        take(&db, &receipt(&w.jo, c, &placed, now), now).unwrap();
+        assert!(state(&db, &placed).confirmed);
+        assert!(due(&db).is_empty());
+    }
+
+    /// Kim's node holds Bob's placement, confirmed by Kim's and Jo's
+    /// receipts. Mallory sends it four receipts it can't check, each with
+    /// a lower ID than theirs. Kim's and Jo's stay, and are what the node
+    /// passes on: a node that meets the placement two weeks later takes
+    /// it from what Kim's node serves. And on a node Mallory's four
+    /// reached first, Kim's and Jo's still take their places and
+    /// confirm it. Four are kept, one a witness, as before.
+    #[test]
+    fn receipts_a_node_cant_check_dont_take_a_checked_one_s_place() {
+        let w = world();
+        let (_dir, db) = node(&w);
+        let c = w.c;
+        let p = post(&w.bob, "Tomatoes", at(5));
+        let placed = place(&w.bob, c, &p, writer(), None, at(5));
+        let now = at(5) + HOUR;
+        take_placed(&db, &placed, &p, now).unwrap();
+        let honest = [
+            receipt(&w.kim, c, &placed, now),
+            receipt(&w.jo, c, &placed, now),
+        ];
+        for r in &honest {
+            take(&db, r, now).unwrap();
+        }
+        assert!(state(&db, &placed).confirmed);
+        let below: Vec<ObjectId> = honest.iter().map(|r| r.id()).collect();
+        let hers: Vec<SignedObject> = [
+            (w.mallory.clone(), [30, 31]),
+            (key(7), [32, 33]),
+            (key(8), [34, 35]),
+            (key(9), [36, 37]),
+        ]
+        .iter()
+        .map(|(who, friends)| {
+            let r = unchecked(&db, &w, who, *friends, &placed, &below, now);
+            take(&db, &r, now).unwrap();
+            r
+        })
+        .collect();
+
+        for r in &honest {
+            assert!(held(&db, r) && served(&db, &c, r), "a checked receipt went");
+        }
+        let s = state(&db, &placed);
+        assert!(
+            s.confirmed && s.receipts == placement::MAX_RECEIPTS,
+            "{s:?}"
+        );
+        assert_eq!(hers.iter().filter(|r| held(&db, r)).count(), 2);
+
+        // Jo's cousin's node subscribes two weeks later and is sent what
+        // Kim's node serves for the placement.
+        let (_dir2, late) = node(&w);
+        let later = at(19);
+        assert!(matches!(
+            take_placed(&late, &placed, &p, later).unwrap(),
+            Received::Waiting { .. }
+        ));
+        for r in honest.iter().chain(&hers) {
+            if served(&db, &c, r) {
+                take(&late, r, later).unwrap();
+            }
+        }
+        late.retry_unproved(&c, later, |o| o.verify()).unwrap();
+        assert!(state(&late, &placed).confirmed);
+
+        // Mallory's four first, on another node.
+        let (_dir3, other) = node(&w);
+        take_placed(&other, &placed, &p, now).unwrap();
+        for (who, friends) in [
+            (&w.mallory, [30, 31]),
+            (&key(7), [32, 33]),
+            (&key(8), [34, 35]),
+            (&key(9), [36, 37]),
+        ] {
+            // The same four: the vouchers they name come to this node too.
+            unchecked(&other, &w, who, friends, &placed, &below, now);
+        }
+        for r in &hers {
+            assert_eq!(take(&other, r, now).unwrap(), Received::Stored { woke: 0 });
+        }
+        for r in &honest {
+            assert_eq!(take(&other, r, now).unwrap(), Received::Stored { woke: 0 });
+        }
+        let s = state(&other, &placed);
+        assert!(
+            s.confirmed && s.receipts == placement::MAX_RECEIPTS,
+            "{s:?}"
+        );
+        assert_eq!(hers.iter().filter(|r| held(&other, r)).count(), 2);
+
+        // One a witness still: a second of Kim's with a lower ID takes
+        // her first one's place, and a higher one isn't kept.
+        let again = (1..20_000)
+            .map(|ms| receipt(&w.kim, c, &placed, now + ms))
+            .find(|r| r.id() < honest[0].id())
+            .unwrap();
+        take(&other, &again, now).unwrap();
+        assert!(held(&other, &again) && !held(&other, &honest[0]));
+        assert_eq!(take(&other, &honest[0], now).unwrap(), Received::Unneeded);
+        assert_eq!(state(&other, &placed).receipts, placement::MAX_RECEIPTS);
     }
 
     /// Jo isn't a founding member here: Alice and Bob vouched for her.

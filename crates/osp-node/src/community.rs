@@ -694,6 +694,16 @@ impl Core {
                 )?;
                 let more = records.len() > MAX_IDS_PAGE;
                 records.truncate(MAX_IDS_PAGE);
+                // Some node has read this one's list of the community's
+                // posts to its end: an author's node signs a placement
+                // only where a witness could see it (ADR 0049, 6.1). The
+                // time is kept, and nothing of who asked.
+                if *scope == Scope::Content
+                    && !more
+                    && let Err(e) = self.db.list_served(community, now_ms())
+                {
+                    debug!("noting that a list was read: {e:#}");
+                }
                 Ok(CommunityResponse::Ids {
                     epoch: mine,
                     records,

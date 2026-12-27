@@ -9744,6 +9744,7 @@ pub(crate) mod tests {
                      DROP TABLE community_places; DROP TABLE community_passed;
                      DROP TABLE community_content; DROP TABLE community_placements;
                      DROP TABLE community_receipts; DROP TABLE community_lists_read;
+                     DROP TABLE community_placing; DROP TABLE community_list_served;
                      PRAGMA user_version = 24;",
                 )
                 .unwrap();

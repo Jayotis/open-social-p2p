@@ -53,11 +53,17 @@ pub const AHEAD_MS: i64 = 10 * 60 * 1000;
 pub const UNCONFIRMED_FOR_MS: i64 = 3 * DAY_MS;
 /// Receipts a placement needs to count, from different members.
 pub const WITNESSES: usize = 2;
-/// Most receipts a node keeps for one placement: the lowest IDs.
+/// Most receipts a node keeps for one placement: those it has checked
+/// first, then the lowest IDs.
 pub const MAX_RECEIPTS: usize = 4;
 /// An author's node signs a new placement of a post no sooner than this
 /// after the last, which wasn't confirmed.
 pub const PLACE_AGAIN_AFTER_MS: i64 = DAY_MS;
+/// An author's node signs a placement only if some node has read its
+/// list of the community's posts to the end at most this long ago: a
+/// witness has [`WITNESS_WITHIN_MS`] from the placement's date, and no
+/// node can see one that none pulls.
+pub const LIST_READ_WITHIN_MS: i64 = DAY_MS;
 /// A witness has read a peer's list to its end at most this long ago, in
 /// each scope authority is read from (provisional).
 pub const LISTS_READ_WITHIN_MS: i64 = 60 * 60 * 1000;

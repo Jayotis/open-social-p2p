@@ -503,11 +503,14 @@ impl Db {
             },
             None => false,
         };
-        // A receipt: one a witness and four a placement, the lowest IDs.
+        // A receipt: one a witness and four a placement, those whose
+        // basis holds first, then the lowest IDs.
         let receipt = ReceiptFacts::of(id, &record);
         let mut in_place_of = None;
+        let mut counts = false;
         if let Some(r) = &receipt {
-            match community_placements::keeping(&tx, r)? {
+            counts = community_placements::receipt_basis(&tx, &community, r)? == BasisCheck::Holds;
+            match community_placements::keeping(&tx, r, counts)? {
                 Keeping::Kept => {}
                 Keeping::InPlaceOf(other) => in_place_of = Some(other),
                 Keeping::NotKept => return Ok((Received::Unneeded, Freed::default())),
@@ -675,8 +678,6 @@ impl Db {
                     &other.to_string(),
                 )?;
             }
-            let counts =
-                community_placements::receipt_basis(&tx, &community, r)? == BasisCheck::Holds;
             community_placements::stored_receipt(&tx, r, counts)?;
             if counts {
                 community_placements::confirm(&tx, &community, &r.placement)?;

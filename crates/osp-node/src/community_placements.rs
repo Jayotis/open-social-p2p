@@ -8,46 +8,109 @@
 //! names why its author may start a thread: what makes them a Writer, or
 //! the sponsorship they hold. It goes to peers with the post beside it.
 //!
+//! **When it's signed.** A receipt counts only if it's dated within 24
+//! hours of the placement, so a placement no node pulls in its first day
+//! can never count: a founder's first post in a community nobody has
+//! subscribed to yet, or a newcomer's whose node no other has heard of.
+//! So the node holds what the owner asked for, unsigned, until some node
+//! has read its list of the community's posts to the end in the last 24
+//! hours, and signs then, with that moment's date. It doesn't wait for a
+//! witness, which would wait for the placement in turn; it waits to be
+//! pulled from, which it sees itself. What it keeps of that is one time a
+//! community, and nothing of who asked. The request is kept across
+//! restarts, the owner can take it back, and everything is checked again
+//! when it's signed: the post isn't deleted, the community is active
+//! here, the owner is still a Writer or the sponsorship still stands.
+//!
 //! **Witnessing.** Each round, after the community's lists are pulled, the
 //! node signs a receipt for each placement it could have refused: one it
 //! holds with its post, dated in the last 24 hours, whose authority is
-//! good by the node's records now, that fewer than two receipts are held
-//! for. Only if the owner is a recognized member, is neither its author
-//! nor its sponsor, and the node isn't behind: a node that hasn't read a
-//! peer's lists to their end in the last hour, or that's catching up,
-//! signs nothing, so it can't put its name to a placement whose
-//! sponsorship was withdrawn while it was away.
+//! good by the node's records now, that fewer than two receipts that
+//! count are held for. Only if the owner is a recognized member, is
+//! neither its author nor its sponsor, and the node isn't behind: a node
+//! that hasn't read a peer's lists to their end in the last hour, or
+//! that's catching up, signs nothing, so it can't put its name to a
+//! placement whose sponsorship was withdrawn while it was away.
 
 use anyhow::{Context, Result, ensure};
 use osp_proto::{
-    CommunityBody, ObjectId, Payload,
-    community::CommunityId,
+    CommunityBody, ObjectId, Payload, SignedObject,
+    community::{CommunityId, CommunityMedia},
     placement::{self, Placement, Receipt},
-    rpc::{PlacementInfo, SubscriptionState},
+    rpc::{PlacementInfo, PlacementWaiting, SubscriptionState},
 };
 use tracing::{debug, info};
 
 use crate::{
     community::NO_ROOM_FOR_OWN,
-    db::{community::Received, now_ms},
+    db::{community::Received, community_placements::Placing, now_ms},
     node::Core,
 };
 
+/// Why a placement waits while nothing else is in its way.
+const NO_NODE_HAS_READ: &str = "no node has read your node's list of this community's posts in \
+    the last 24 hours. Your node signs the placement once one does, so that members' nodes have \
+    their day to see it";
+
 impl Core {
-    /// The owner places their `post` in `community` as a thread.
-    pub(crate) fn place(&self, community: &CommunityId, post: ObjectId) -> Result<ObjectId> {
-        self.membership_ready(community)?;
-        let owner = self.signer.identity();
+    /// The owner asks for their `post` to be placed in `community` as a
+    /// thread. Everything is checked now, so the owner is told at once
+    /// why not. Then the node signs it if some node has read its list of
+    /// the community's posts in the last 24 hours; if none has, it waits
+    /// (module docs), and the answer is none.
+    ///
+    /// One thing can't be checked yet on a new subscription: whether the
+    /// owner may, while the node hasn't read a peer's membership list and
+    /// so hasn't learnt the owner's own chain (ADR 0048, "Rejoining"). A
+    /// node that subscribes where no other node is yet stays there until
+    /// one comes. The request waits for that as well, and is checked
+    /// then.
+    pub(crate) fn place(
+        &self,
+        community: &CommunityId,
+        post: ObjectId,
+    ) -> Result<Option<ObjectId>> {
+        let now = now_ms();
+        self.placeable(&post)?;
+        self.writer_ready(community)?;
+        if self.db.membership_settled(community)? {
+            self.db
+                .check_place(community, &self.signer.identity(), &post, now)?;
+        }
+        self.db.ask_placing(community, &post, now)?;
+        let signed = self.sign_waiting(community, now)?;
+        Ok(signed
+            .into_iter()
+            .find(|(p, _)| *p == post)
+            .map(|(_, id)| id))
+    }
+
+    /// Takes back a placement of `post` the owner asked for that isn't
+    /// signed yet.
+    pub(crate) fn cancel_placing(&self, community: &CommunityId, post: &ObjectId) -> Result<()> {
+        ensure!(
+            self.db.forget_placing(community, post)?,
+            "no placement of that post is waiting to be signed there"
+        );
+        info!(%community, post = %post.fmt_short(), "a waiting placement was taken back");
+        Ok(())
+    }
+
+    /// Whether `post` is one the owner can place: theirs, held, not
+    /// deleted, an original post, with no more files than a placement
+    /// lists. With the post and those files. Nothing but deleting it
+    /// changes the answer.
+    fn placeable(&self, post: &ObjectId) -> Result<(SignedObject, Vec<CommunityMedia>)> {
         let signed = self
             .db
-            .get_object(&post)?
+            .get_object(post)?
             .context("this node doesn't hold that post")?;
         ensure!(
-            signed.signer() == owner,
+            signed.signer() == self.signer.identity(),
             "only a post's author can place it: that one isn't yours"
         );
         ensure!(
-            !self.db.is_tombstoned(&post)?,
+            !self.db.is_tombstoned(post)?,
             "you deleted that post: it can't be placed"
         );
         let Payload::Note(note) = signed.stored_payload()? else {
@@ -62,7 +125,79 @@ impl Core {
             media.len() <= placement::MAX_PLACEMENT_MEDIA,
             "that post uses more files than a placement can list"
         );
-        let placing = self.db.check_place(community, &owner, &post, now_ms())?;
+        Ok((signed, media))
+    }
+
+    /// Whether the owner may place `post` in `community` at `now`, and
+    /// what the placement names: the community is active here and the
+    /// owner's membership settled, and they're a Writer with standing or
+    /// hold a sponsorship of the post that still stands
+    /// (`Db::check_place`).
+    fn may_place(&self, community: &CommunityId, post: &ObjectId, now: i64) -> Result<Placing> {
+        self.membership_ready(community)?;
+        self.db
+            .check_place(community, &self.signer.identity(), post, now)
+    }
+
+    /// Signs the placements the owner asked for in `community` that wait,
+    /// if some node has read this node's list of its posts to the end in
+    /// the last 24 hours. Each is checked again, here, immediately before
+    /// it's signed, as when it was asked for. One whose post is gone is
+    /// forgotten; one the owner may not place now goes on waiting, and
+    /// `placements` says why. Returns each post with its placement.
+    fn sign_waiting(&self, community: &CommunityId, now: i64) -> Result<Vec<(ObjectId, ObjectId)>> {
+        let mut waiting = Vec::new();
+        for post in self.db.placing_asked(community)? {
+            match self.placeable(&post) {
+                Ok(_) => waiting.push(post),
+                Err(e) => {
+                    self.db.forget_placing(community, &post)?;
+                    info!(%community, post = %post.fmt_short(), "a waiting placement was dropped: {e:#}");
+                }
+            }
+        }
+        if waiting.is_empty()
+            || !self
+                .db
+                .list_served_since(community, now - placement::LIST_READ_WITHIN_MS)?
+        {
+            return Ok(Vec::new());
+        }
+        let mut placed = Vec::new();
+        for post in waiting {
+            // Everything again, with nothing between it and the signature.
+            let checked = self.placeable(&post).and_then(|(signed, media)| {
+                Ok((signed, media, self.may_place(community, &post, now)?))
+            });
+            let (signed, media, placing) = match checked {
+                Ok(checked) => checked,
+                Err(e) => {
+                    debug!(%community, post = %post.fmt_short(), "a placement still waits: {e:#}");
+                    continue;
+                }
+            };
+            match self.sign_placement(community, post, &signed, media, placing) {
+                Ok(id) => {
+                    self.db.forget_placing(community, &post)?;
+                    placed.push((post, id));
+                }
+                Err(e) => {
+                    debug!(%community, post = %post.fmt_short(), "a placement wasn't signed: {e:#}")
+                }
+            }
+        }
+        Ok(placed)
+    }
+
+    /// Signs and stores the owner's placement of `post`, dated now.
+    fn sign_placement(
+        &self,
+        community: &CommunityId,
+        post: ObjectId,
+        signed: &SignedObject,
+        media: Vec<CommunityMedia>,
+        placing: Placing,
+    ) -> Result<ObjectId> {
         let obj = self.sign_community_record(
             community,
             CommunityBody::Placement(Placement {
@@ -72,7 +207,7 @@ impl Core {
                 after: placing.after,
             }),
         )?;
-        match self.receive_community_beside(&obj, Some(&signed), None, None)? {
+        match self.receive_community_beside(&obj, Some(signed), None, None)? {
             Received::Stored { .. } | Received::Had => {}
             Received::NoRoom { .. } => anyhow::bail!(NO_ROOM_FOR_OWN),
             other => anyhow::bail!("the placement wasn't stored: {other:?}"),
@@ -82,13 +217,14 @@ impl Core {
     }
 
     /// The placements of `post` this node holds in `community`, oldest
-    /// first.
+    /// first, and the one the owner asked for that isn't signed yet, with
+    /// why.
     pub(crate) fn placements(
         &self,
         community: &CommunityId,
         post: &ObjectId,
-    ) -> Result<Vec<PlacementInfo>> {
-        Ok(self
+    ) -> Result<(Vec<PlacementInfo>, Option<PlacementWaiting>)> {
+        let held = self
             .db
             .placements_of(community, post)?
             .into_iter()
@@ -99,16 +235,49 @@ impl Core {
                 shown: p.shown && !p.confirmed,
                 receipts: p.receipts as u32,
             })
-            .collect())
+            .collect();
+        Ok((held, self.placement_waiting(community, post)?))
+    }
+
+    /// The placement of `post` the owner asked for in `community` that
+    /// isn't signed yet, and why not: the first thing in its way now.
+    pub(crate) fn placement_waiting(
+        &self,
+        community: &CommunityId,
+        post: &ObjectId,
+    ) -> Result<Option<PlacementWaiting>> {
+        let Some(requested_ms) = self.db.placing_asked_at(community, post)? else {
+            return Ok(None);
+        };
+        let now = now_ms();
+        let allowed = self
+            .placeable(post)
+            .and_then(|_| self.may_place(community, post, now));
+        let why = match allowed {
+            Err(e) => format!("{e:#}"),
+            Ok(_)
+                if self
+                    .db
+                    .list_served_since(community, now - placement::LIST_READ_WITHIN_MS)? =>
+            {
+                "your node signs it in its next round".into()
+            }
+            Ok(_) => NO_NODE_HAS_READ.into(),
+        };
+        Ok(Some(PlacementWaiting { requested_ms, why }))
     }
 
     /// A round's work on `community`'s placements, after its lists were
-    /// pulled: those that wait for their receipts are looked at again,
-    /// receipts whose vouchers were walked since are counted, those shown
-    /// for 72 hours without two receipts stop being shown, and the owner's
-    /// receipts are signed.
+    /// pulled: the owner's own that wait are signed if a node has read
+    /// this one's list, those that wait for their receipts are looked at
+    /// again, receipts whose vouchers were walked since are counted, those
+    /// shown for 72 hours without two receipts stop being shown, and the
+    /// owner's receipts are signed.
     pub(crate) fn placements_round(&self, community: &CommunityId) -> Result<()> {
         let now = now_ms();
+        if let Err(e) = self.sign_waiting(community, now) {
+            debug!(%community, "the owner's waiting placements: {e:#}");
+        }
         let taken = self
             .db
             .retry_unproved(community, now, |o| self.verify_received(o))?;
@@ -165,10 +334,11 @@ impl Core {
 #[cfg(all(test, feature = "sim"))]
 mod tests {
     use osp_proto::{
-        CommunityRecord, Note, SecretKey, SignedObject,
+        CommunityRecord, Note, PublicKey, SecretKey,
         community::{Beside, CommunityRequest, CommunityResponse, FixtureFounding, Scope},
         placement::Authority,
-        sponsorship::WriterBasis,
+        rpc::{ClientRequest, ClientResponse},
+        sponsorship::{Sponsorship, SponsorshipWithdrawal, WriterBasis},
         standing::IssuerBasis,
     };
 
@@ -252,6 +422,290 @@ mod tests {
             .unwrap();
         assert!(matches!(got, Received::Stored { .. }), "{got:?}");
         (c, placement)
+    }
+
+    const HOUR: i64 = 60 * 60 * 1000;
+
+    async fn spawn(home: &std::path::Path, net: &SimNet) -> Node {
+        let sim = SimSettings {
+            network: Some(net.link(Link::default())),
+            ..SimSettings::default()
+        };
+        Node::spawn_sim(home, sim).await.unwrap()
+    }
+
+    /// A community Alice founds now with these founders and founding
+    /// members, that the node subscribes to, its membership settled.
+    async fn founded(
+        node: &Node,
+        alice: &SecretKey,
+        name: &str,
+        founders: Vec<PublicKey>,
+        members: Vec<PublicKey>,
+    ) -> CommunityId {
+        let found = signed(
+            alice,
+            None,
+            CommunityBody::FixtureFounding(FixtureFounding {
+                name: name.into(),
+                members,
+                rules: String::new(),
+                founders,
+                writers: Vec::new(),
+                restricted: Vec::new(),
+            }),
+        );
+        let c = CommunityId::of_founding(found.id());
+        node.core.receive_community(&found, None).unwrap();
+        node.subscribe_community(&c, None).await.unwrap();
+        node.core.db.membership_read(&c).unwrap();
+        c
+    }
+
+    /// A post the node's owner writes.
+    async fn posted(node: &Node, text: &str) -> ObjectId {
+        let req = ClientRequest::Post {
+            content: text.into(),
+            attachments: vec![],
+            uploads: vec![],
+            upload: None,
+        };
+        match node.handle(req).await {
+            ClientResponse::Posted { id } => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Some node, one this node has never seen, reads its list of the
+    /// community's records in `scope` to the end.
+    fn list_is_read(node: &Node, community: CommunityId, scope: Scope) {
+        let stranger = SecretKey::generate().public();
+        let req = CommunityRequest::Ids {
+            community,
+            scope,
+            after: 0,
+            epoch: String::new(),
+            since_ms: None,
+        };
+        let listed = node.core.answer_community(&req, &stranger).unwrap();
+        assert!(matches!(listed, CommunityResponse::Ids { more: false, .. }));
+    }
+
+    /// The placements of `post` the node holds, and why one waits.
+    fn stands(
+        node: &Node,
+        c: &CommunityId,
+        post: &ObjectId,
+    ) -> (Vec<PlacementInfo>, Option<String>) {
+        let (held, waiting) = node.core.placements(c, post).unwrap();
+        (held, waiting.map(|w| w.why))
+    }
+
+    /// Kim founds Gardeners on her node and places its first post before
+    /// any other node has subscribed. No node could witness it in its
+    /// first day, so her node holds it, unsigned: through its rounds,
+    /// through a list read 25 hours ago, through a read of another list,
+    /// and through a restart. Once some node has read its list of the
+    /// community's posts to the end, the next round signs it, dated then.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_placement_waits_unsigned_until_a_node_reads_the_list_of_posts() {
+        let dir = tempfile::tempdir().unwrap();
+        let net = SimNet::new(614);
+        let mut config = Config::local_test("Kim");
+        config.endpoints.enabled = true;
+        Node::init(dir.path(), &config).unwrap();
+        let kim = spawn(dir.path(), &net).await;
+        let me = kim.identity();
+        let c = founded(
+            &kim,
+            &SecretKey::generate(),
+            "Gardeners",
+            vec![me],
+            vec![me],
+        )
+        .await;
+        let tomatoes = posted(&kim, "Tomatoes").await;
+
+        let asked = now_ms();
+        assert_eq!(kim.core.place(&c, tomatoes).unwrap(), None);
+        let (held, why) = stands(&kim, &c, &tomatoes);
+        assert!(held.is_empty());
+        assert!(why.unwrap().contains("no node has read"));
+        // Asked again: the same request, as first asked.
+        assert_eq!(kim.core.place(&c, tomatoes).unwrap(), None);
+        let first_asked = kim
+            .core
+            .db
+            .placing_asked_at(&c, &tomatoes)
+            .unwrap()
+            .unwrap();
+        assert!(first_asked >= asked);
+
+        kim.core.placements_round(&c).unwrap();
+        kim.core
+            .db
+            .set_list_served(&c, now_ms() - 25 * HOUR)
+            .unwrap();
+        kim.core.placements_round(&c).unwrap();
+        list_is_read(&kim, c, Scope::Membership);
+        kim.core.placements_round(&c).unwrap();
+        assert!(stands(&kim, &c, &tomatoes).0.is_empty());
+
+        kim.shutdown().await.unwrap();
+        let kim = spawn(dir.path(), &net).await;
+        kim.core.placements_round(&c).unwrap();
+        let (held, why) = stands(&kim, &c, &tomatoes);
+        assert!(held.is_empty());
+        assert!(why.unwrap().contains("no node has read"));
+        assert_eq!(
+            kim.core.db.placing_asked_at(&c, &tomatoes).unwrap(),
+            Some(first_asked)
+        );
+
+        // The read alone signs nothing: the node's next round does.
+        let read = now_ms();
+        list_is_read(&kim, c, Scope::Content);
+        let (held, why) = stands(&kim, &c, &tomatoes);
+        assert!(held.is_empty());
+        assert!(why.unwrap().contains("next round"));
+        kim.core.placements_round(&c).unwrap();
+        let (held, why) = stands(&kim, &c, &tomatoes);
+        assert_eq!(why, None);
+        let [placed] = &held[..] else {
+            panic!("{held:?}");
+        };
+        assert!(placed.shown && !placed.confirmed && placed.published_ms >= read);
+        assert_eq!(kim.core.db.placing_asked(&c).unwrap(), Vec::new());
+
+        // With a node reading its list, the next is signed as it's asked
+        // for.
+        let beans = posted(&kim, "Beans").await;
+        assert!(kim.core.place(&c, beans).unwrap().is_some());
+        assert_eq!(stands(&kim, &c, &beans).1, None);
+        kim.shutdown().await.unwrap();
+    }
+
+    /// Kim is a Reader in Bakers, where Alice and Bob are the founders,
+    /// and Alice sponsors five posts of hers. No node reads Kim's yet, so
+    /// each placement she asks for waits. She takes the first back. She
+    /// deletes the second post. Alice withdraws the third's sponsorship.
+    /// Then a node reads Kim's list, and her node's round checks each
+    /// again before it signs: only the fourth and fifth are placed. The
+    /// second's request is dropped; the third's goes on waiting and says
+    /// why, and is placed once Bob sponsors the post. Leaving the
+    /// community forgets what still waits.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_waiting_placement_is_checked_again_when_it_is_signed() {
+        let dir = tempfile::tempdir().unwrap();
+        let net = SimNet::new(615);
+        let mut config = Config::local_test("Kim");
+        config.endpoints.enabled = true;
+        Node::init(dir.path(), &config).unwrap();
+        let kim = spawn(dir.path(), &net).await;
+        let core = &kim.core;
+        let (alice, bob) = (SecretKey::generate(), SecretKey::generate());
+        let me = kim.identity();
+        let founders = vec![alice.public(), bob.public()];
+        let members = vec![alice.public(), bob.public(), me];
+        let c = founded(&kim, &alice, "Bakers", founders, members).await;
+        let sponsor = |by: &SecretKey, post: ObjectId| {
+            let s = signed(
+                by,
+                Some(c),
+                CommunityBody::Sponsorship(Sponsorship {
+                    post,
+                    author: me,
+                    writer_basis: WriterBasis::Founding,
+                    member_basis: IssuerBasis::Founding,
+                }),
+            );
+            let got = core.receive_community(&s, None).unwrap();
+            assert!(matches!(got, Received::Stored { .. }), "{got:?}");
+            s
+        };
+        let mut posts = Vec::new();
+        let mut sponsorships = Vec::new();
+        for text in ["Rye", "Wheat", "Spelt", "Oats", "Barley"] {
+            let post = posted(&kim, text).await;
+            // Unsponsored, it isn't even asked for.
+            let err = core.place(&c, post).unwrap_err();
+            assert!(format!("{err:#}").contains("no sponsorship"), "{err:#}");
+            sponsorships.push(sponsor(&alice, post));
+            assert_eq!(core.place(&c, post).unwrap(), None);
+            posts.push(post);
+        }
+        let [rye, wheat, spelt, oats, barley] = posts[..] else {
+            unreachable!();
+        };
+        assert_eq!(core.db.placing_asked(&c).unwrap(), posts);
+
+        // Taken back, once.
+        core.cancel_placing(&c, &rye).unwrap();
+        assert!(core.cancel_placing(&c, &rye).is_err());
+        // Deleted.
+        let deleted = kim.handle(ClientRequest::Delete { id: wheat }).await;
+        assert!(matches!(deleted, ClientResponse::Ok), "{deleted:?}");
+        // Its sponsorship withdrawn.
+        let withdrawal = signed(
+            &alice,
+            Some(c),
+            CommunityBody::SponsorshipWithdrawal(SponsorshipWithdrawal {
+                sponsorship: sponsorships[2].id(),
+            }),
+        );
+        core.receive_community(&withdrawal, None).unwrap();
+
+        list_is_read(&kim, c, Scope::Content);
+        core.placements_round(&c).unwrap();
+        assert_eq!(stands(&kim, &c, &rye), (Vec::new(), None));
+        assert_eq!(stands(&kim, &c, &wheat), (Vec::new(), None));
+        let (held, why) = stands(&kim, &c, &spelt);
+        assert!(held.is_empty());
+        assert!(why.unwrap().contains("no sponsorship"));
+        for (post, sponsorship) in [(oats, &sponsorships[3]), (barley, &sponsorships[4])] {
+            let (held, why) = stands(&kim, &c, &post);
+            assert_eq!(why, None);
+            let [placed] = &held[..] else {
+                panic!("{held:?}");
+            };
+            let record = core
+                .db
+                .community_record(&placed.placement)
+                .unwrap()
+                .unwrap();
+            let Ok(Payload::Community(record)) = record.verify() else {
+                panic!("not a community record");
+            };
+            let CommunityBody::Placement(p) = record.body else {
+                panic!("not a placement");
+            };
+            assert_eq!(
+                p.authority,
+                Authority::Sponsorship {
+                    sponsorship: sponsorship.id(),
+                    sponsor: alice.public(),
+                }
+            );
+        }
+        assert_eq!(core.db.placing_asked(&c).unwrap(), vec![spelt]);
+
+        // Bob sponsors it: placed in the next round, under his.
+        sponsor(&bob, spelt);
+        core.placements_round(&c).unwrap();
+        let (held, why) = stands(&kim, &c, &spelt);
+        assert!(held.len() == 1 && why.is_none(), "{held:?} {why:?}");
+
+        // What still waits is forgotten with the subscription. The last
+        // read of the list is 25 hours old by now.
+        core.db.set_list_served(&c, now_ms() - 25 * HOUR).unwrap();
+        let rice = posted(&kim, "Rice").await;
+        sponsor(&alice, rice);
+        assert_eq!(core.place(&c, rice).unwrap(), None);
+        assert_eq!(core.db.placing_asked(&c).unwrap(), vec![rice]);
+        core.unsubscribe(&c).await.unwrap();
+        assert_eq!(core.db.placing_asked(&c).unwrap(), Vec::new());
+        assert!(!core.db.list_served_since(&c, 0).unwrap());
+        kim.shutdown().await.unwrap();
     }
 
     fn receipts(kim: &Node, placement: &SignedObject) -> usize {

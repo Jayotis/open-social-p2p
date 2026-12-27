@@ -153,6 +153,8 @@ table community_kept_with on community_kept_with: CREATE TABLE community_kept_wi
   index sqlite_autoindex_community_kept_with_1 unique=1 origin=pk partial=0: needs asc BINARY, record asc BINARY
 table community_leads on community_leads: CREATE TABLE community_leads ( community TEXT PRIMARY KEY, few_since_ms INTEGER, one_since_ms INTEGER, well_since_ms INTEGER, turns INTEGER NOT NULL DEFAULT 0, next_ms INTEGER, told INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, day_taken INTEGER NOT NULL DEFAULT 0 )
   index sqlite_autoindex_community_leads_1 unique=1 origin=pk partial=0: community asc BINARY
+table community_list_served on community_list_served: CREATE TABLE community_list_served ( community TEXT PRIMARY KEY, at_ms INTEGER NOT NULL ) WITHOUT ROWID
+  index sqlite_autoindex_community_list_served_1 unique=1 origin=pk partial=0: community asc BINARY
 table community_lists_read on community_lists_read: CREATE TABLE community_lists_read ( community TEXT NOT NULL, scope TEXT NOT NULL, at_ms INTEGER NOT NULL, PRIMARY KEY (community, scope) ) WITHOUT ROWID
   index sqlite_autoindex_community_lists_read_1 unique=1 origin=pk partial=0: community asc BINARY, scope asc BINARY
 table community_live on community_live: CREATE TABLE community_live ( id TEXT PRIMARY KEY, community TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, actor TEXT NOT NULL, published_ms INTEGER NOT NULL, seq INTEGER NOT NULL )
@@ -173,6 +175,8 @@ table community_placements on community_placements: CREATE TABLE community_place
   index sqlite_autoindex_community_placements_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_places on community_places: CREATE TABLE community_places ( id TEXT PRIMARY KEY, thread TEXT NOT NULL, parent TEXT NOT NULL ) WITHOUT ROWID
   index sqlite_autoindex_community_places_1 unique=1 origin=pk partial=0: id asc BINARY
+table community_placing on community_placing: CREATE TABLE community_placing ( community TEXT NOT NULL, post TEXT NOT NULL, requested_ms INTEGER NOT NULL, PRIMARY KEY (community, post) ) WITHOUT ROWID
+  index sqlite_autoindex_community_placing_1 unique=1 origin=pk partial=0: community asc BINARY, post asc BINARY
 table community_receipts on community_receipts: CREATE TABLE community_receipts ( id TEXT PRIMARY KEY, placement TEXT NOT NULL, community TEXT NOT NULL, witness TEXT NOT NULL, counts INTEGER NOT NULL DEFAULT 0 ) WITHOUT ROWID
   index sqlite_autoindex_community_receipts_1 unique=1 origin=pk partial=0: id asc BINARY
 table community_recognitions on community_recognitions: CREATE TABLE community_recognitions ( id TEXT PRIMARY KEY, community TEXT NOT NULL, moderator TEXT NOT NULL, subject TEXT NOT NULL, published_ms INTEGER NOT NULL )
@@ -389,7 +393,7 @@ table vouches on vouches: CREATE TABLE vouches ( kind TEXT NOT NULL, post TEXT N
 table withdrawn_people on withdrawn_people: CREATE TABLE withdrawn_people ( actor TEXT PRIMARY KEY, published_ms INTEGER NOT NULL, noted_ms INTEGER NOT NULL )
   index sqlite_autoindex_withdrawn_people_1 unique=1 origin=pk partial=0: actor asc BINARY
 trigger community_kept_with_fixed on community_kept_with: CREATE TRIGGER community_kept_with_fixed BEFORE UPDATE ON community_kept_with BEGIN SELECT RAISE(ABORT, 'what a community record is kept with is added or removed, never changed'); END
-trigger community_lists_read_forget on community_subscriptions: CREATE TRIGGER community_lists_read_forget AFTER DELETE ON community_subscriptions BEGIN DELETE FROM community_lists_read WHERE community = OLD.community; END
+trigger community_lists_read_forget on community_subscriptions: CREATE TRIGGER community_lists_read_forget AFTER DELETE ON community_subscriptions BEGIN DELETE FROM community_lists_read WHERE community = OLD.community; DELETE FROM community_placing WHERE community = OLD.community; DELETE FROM community_list_served WHERE community = OLD.community; END
 trigger community_placements_forget on community_records: CREATE TRIGGER community_placements_forget AFTER DELETE ON community_records BEGIN DELETE FROM community_content WHERE record = OLD.id; DELETE FROM community_placements WHERE id = OLD.id; DELETE FROM community_receipts WHERE id = OLD.id; END
 trigger community_recognitions_forget on community_records: CREATE TRIGGER community_recognitions_forget AFTER DELETE ON community_records WHEN OLD.kind = 'writer_recognition' BEGIN DELETE FROM community_recognitions WHERE id = OLD.id; END
 trigger community_standing_link_waits on community_pending_links: CREATE TRIGGER community_standing_link_waits AFTER INSERT ON community_pending_links BEGIN INSERT OR IGNORE INTO community_standing_dirty VALUES (NEW.community, NEW.author); END

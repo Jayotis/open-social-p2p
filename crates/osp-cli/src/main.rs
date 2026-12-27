@@ -616,8 +616,16 @@ enum CommunityCommand {
     /// Place a post of yours in the community as a thread. You must be a
     /// Writer, moderator or founder there, or hold a sponsorship of the
     /// post from the last 14 days. It stays once two other members' nodes
-    /// have seen it
+    /// have seen it. Your node signs the placement once some node has read
+    /// the community's posts from it in the last 24 hours; until then it
+    /// waits
     Place {
+        community: osp_proto::CommunityId,
+        post: osp_proto::ObjectId,
+    },
+    /// Take back a placement you asked for that your node hasn't signed
+    /// yet
+    Unplace {
         community: osp_proto::CommunityId,
         post: osp_proto::ObjectId,
     },
@@ -1144,6 +1152,10 @@ async fn main() -> Result<()> {
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Place { community, post }) => {
             ClientRequest::CommunityPlace { community, post }
+        }
+        #[cfg(feature = "community-fixtures")]
+        Command::Community(CommunityCommand::Unplace { community, post }) => {
+            ClientRequest::CommunityPlaceCancel { community, post }
         }
         #[cfg(feature = "community-fixtures")]
         Command::Community(CommunityCommand::Placements { community, post }) => {
@@ -2770,9 +2782,22 @@ fn print(resp: ClientResponse, json: bool) -> Result<()> {
                  `osp community placements` shows where it stands."
             );
         }
-        ClientResponse::Placements { placements } => {
-            if placements.is_empty() {
+        ClientResponse::PlacementWaits { waiting } => {
+            println!(
+                "Waiting to be placed: {}. To take it back: osp community unplace <community> \
+                 <post>",
+                plain(&waiting.why)
+            );
+        }
+        ClientResponse::Placements {
+            placements,
+            waiting,
+        } => {
+            if placements.is_empty() && waiting.is_none() {
                 println!("Your node holds no placement of that post there.");
+            }
+            if let Some(waiting) = &waiting {
+                println!("Waiting to be placed: {}.", plain(&waiting.why));
             }
             for p in &placements {
                 let state = match (p.confirmed, p.shown) {

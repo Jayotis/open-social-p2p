@@ -216,13 +216,27 @@ pub enum ClientRequest {
     /// standing, or hold a sponsorship of the post from the last 14 days.
     /// It's confirmed once two other members' nodes have seen it. A post
     /// whose placement wasn't confirmed can be placed again after 24
-    /// hours. Answered with `Placed`.
+    /// hours.
+    ///
+    /// The node signs the placement, with that moment's date, once some
+    /// node has read its list of the community's posts to the end in the
+    /// last 24 hours: a witness has a day from the placement's date, and
+    /// none can see one no node pulls. Until then the request waits, and
+    /// the node checks everything again when it signs. Answered with
+    /// `Placed`, or `PlacementWaits`.
     CommunityPlace {
         community: crate::community::CommunityId,
         post: ObjectId,
     },
+    /// Takes back a placement of `post` the owner asked for that the node
+    /// hasn't signed yet. One that's signed isn't taken back here.
+    CommunityPlaceCancel {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
     /// The placements of `post` this node holds in the community, oldest
-    /// first. Answered with `Placements`.
+    /// first, and the one that waits to be signed. Answered with
+    /// `Placements`.
     CommunityPlacements {
         community: crate::community::CommunityId,
         post: ObjectId,
@@ -891,8 +905,16 @@ pub enum ClientResponse {
     Placed {
         placement: ObjectId,
     },
+    /// The placement the owner asked for isn't signed yet: the node signs
+    /// it by itself once it can.
+    PlacementWaits {
+        waiting: PlacementWaiting,
+    },
     Placements {
         placements: Vec<PlacementInfo>,
+        /// The one the owner asked for that isn't signed yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<PlacementWaiting>,
     },
     Ok,
     Posted {
@@ -2227,6 +2249,16 @@ pub struct PlacementInfo {
     pub shown: bool,
     /// Receipts held for it here.
     pub receipts: u32,
+}
+
+/// A placement the owner asked for that their node hasn't signed yet (ADR
+/// 0049, 6.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementWaiting {
+    /// When the owner asked, in Unix milliseconds.
+    pub requested_ms: i64,
+    /// Why it isn't signed yet, in plain words.
+    pub why: String,
 }
 
 /// Someone a moderator might recognize as a Writer (ADR 0048 §5.4): a
