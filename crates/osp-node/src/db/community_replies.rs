@@ -573,9 +573,10 @@ pub(super) fn drop_unnamed_evidence(tx: &Transaction, community: &str, now: i64)
              WHERE r.community = ?1 AND r.evidence AND r.received_ms <= ?2
                AND NOT EXISTS (SELECT 1 FROM community_kept_with k WHERE k.needs = r.id)",
         )?
-        .query_map(params![community, now - super::community::PENDING_FOR_MS], |r| {
-            r.get(0)
-        })?
+        .query_map(
+            params![community, now - super::community::PENDING_FOR_MS],
+            |r| r.get(0),
+        )?
         .collect::<rusqlite::Result<_>>()?;
     for id in &unnamed {
         super::community_budget::remove_record(tx, community, id)?;
@@ -624,7 +625,159 @@ pub(super) fn text(conn: &Connection, id: &ObjectId) -> Result<Option<ReplyText>
         .optional()?)
 }
 
+/// A held reply, as its thread lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldReply {
+    pub id: ObjectId,
+    pub thread: String,
+    pub parent: Option<ObjectId>,
+    pub author: iroh::PublicKey,
+    pub published_ms: i64,
+    pub standing: String,
+    pub text: Option<String>,
+}
+
+fn held_reply(
+    r: &rusqlite::Row,
+) -> rusqlite::Result<(
+    String,
+    String,
+    Option<String>,
+    String,
+    i64,
+    String,
+    Option<String>,
+)> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+    ))
+}
+
+const HELD_REPLY: &str = "id, thread, parent, author, published_ms, standing, text";
+
+fn into_held(
+    row: (
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
+        String,
+        Option<String>,
+    ),
+) -> Result<HeldReply> {
+    let (id, thread, parent, author, published_ms, standing, text) = row;
+    Ok(HeldReply {
+        id: id.parse()?,
+        thread,
+        parent: parent.map(|p| p.parse()).transpose()?,
+        author: author.parse()?,
+        published_ms,
+        standing,
+        text,
+    })
+}
+
 impl Db {
+    /// The replies this node holds in `thread` of `community`, oldest
+    /// first by signed date, then by ID (6.2, "Order").
+    pub(crate) fn thread_replies(
+        &self,
+        community: &CommunityId,
+        thread: &osp_proto::community::ThreadId,
+    ) -> Result<Vec<HeldReply>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {HELD_REPLY} FROM community_replies
+             WHERE community = ?1 AND thread = ?2 ORDER BY published_ms, id"
+        ))?;
+        let rows = stmt
+            .query_map(
+                params![community.to_string(), thread.to_string()],
+                held_reply,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter().map(into_held).collect()
+    }
+
+    /// The held reply `id`.
+    pub(crate) fn held_reply(&self, id: &ObjectId) -> Result<Option<HeldReply>> {
+        let row = self
+            .conn()
+            .prepare_cached(&format!(
+                "SELECT {HELD_REPLY} FROM community_replies WHERE id = ?1"
+            ))?
+            .query_row(params![id.to_string()], held_reply)
+            .optional()?;
+        row.map(into_held).transpose()
+    }
+
+    /// Whether this node shows `thread` of `community`, or counts it: what
+    /// a reply to it needs here.
+    pub(crate) fn thread_shown(
+        &self,
+        community: &CommunityId,
+        thread: &osp_proto::community::ThreadId,
+    ) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT 1 FROM community_placements
+                 WHERE community = ?1 AND thread = ?2 AND (confirmed OR shown) LIMIT 1",
+            )?
+            .query_row(params![community.to_string(), thread.to_string()], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_some())
+    }
+
+    /// What a reply of `owner`'s signed at `now` names as its basis: as a
+    /// voucher would name it if they're a recognized member, founding
+    /// standing or their counted vouchers; otherwise the latest valid
+    /// voucher for them; otherwise nothing, and the reply is emoji (6.2).
+    pub(crate) fn reply_basis(
+        &self,
+        community: &CommunityId,
+        owner: &iroh::PublicKey,
+        now: i64,
+    ) -> Result<Option<osp_proto::standing::IssuerBasis>> {
+        let conn = self.conn();
+        let tx = conn.unchecked_transaction()?;
+        if let Some(basis) = super::community_vouching::owner_basis(&tx, community, owner, now)? {
+            return Ok(Some(basis));
+        }
+        let one: Option<String> = tx
+            .prepare_cached(
+                "SELECT id FROM community_walk
+                 WHERE community = ?1 AND subject = ?2 AND verdict = 'valid'
+                   AND published_ms < ?3 AND published_ms > ?3 - ?4
+                 ORDER BY published_ms DESC, id LIMIT 1",
+            )?
+            .query_row(
+                params![
+                    community.to_string(),
+                    owner.to_string(),
+                    now,
+                    osp_proto::standing::VOUCHER_VALID_MS
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match one {
+            Some(id) => Some(osp_proto::standing::IssuerBasis::Vouchers {
+                vouchers: vec![id.parse()?],
+            }),
+            None => None,
+        })
+    }
+
     /// Whether this node holds `id` as a reply.
     pub(crate) fn community_is_reply(&self, id: &ObjectId) -> Result<bool> {
         Ok(self
@@ -920,7 +1073,15 @@ pub(in crate::db) mod tests {
         assert_eq!(waiting(&db), 0);
 
         let later = at(1) + 4 * HOUR;
-        let (second, _) = say(&t.w.kim, &t, None, &declared, founding(), "Beans too", later);
+        let (second, _) = say(
+            &t.w.kim,
+            &t,
+            None,
+            &declared,
+            founding(),
+            "Beans too",
+            later,
+        );
         let other = ReplyText::new([7; reply::SALT_BYTES], "Buy my seeds");
         refused(
             db.receive_reply(&second, &other, peer(), later, |o| o.verify()),
@@ -936,10 +1097,7 @@ pub(in crate::db) mod tests {
         hear(&db, &early, later).unwrap();
         from_peer(&db, &jo_s, later).unwrap();
         assert!(!held(&db, &early.0) && waiting(&db) == 0);
-        refused(
-            hear(&db, &early, later),
-            "names its author's participation",
-        );
+        refused(hear(&db, &early, later), "names its author's participation");
     }
 
     /// Jimmy only subscribes. With no basis his reply carries emoji and
@@ -1011,15 +1169,7 @@ pub(in crate::db) mod tests {
         let for_kim = voucher(&t.w.alice, c, &t.w.kim, &[], 2);
         take(&db, &for_kim, day).unwrap();
         db.walk_vouchers(&c, WALK, day).unwrap();
-        let hers = say(
-            jimmy,
-            &t,
-            None,
-            &declared,
-            on(&[&for_kim]),
-            "Not mine",
-            day,
-        );
+        let hers = say(jimmy, &t, None, &declared, on(&[&for_kim]), "Not mine", day);
         refused(hear(&db, &hers, day), "basis doesn't hold");
         let before = say(
             jimmy,
@@ -1135,7 +1285,12 @@ pub(in crate::db) mod tests {
         let (_d2, late) = node(&t.w);
         take_placed(&late, &t.placed, &t.post, now).unwrap();
         for witness in [&t.w.kim, jo] {
-            take(&late, &receipt(witness, c, &t.placed, at(1) + 2 * HOUR), now).unwrap();
+            take(
+                &late,
+                &receipt(witness, c, &t.placed, at(1) + 2 * HOUR),
+                now,
+            )
+            .unwrap();
         }
         assert!(held(&late, &t.placed));
 
@@ -1153,7 +1308,10 @@ pub(in crate::db) mod tests {
             }
         );
         from_peer(&late, &declared, now).unwrap();
-        assert_eq!(from_peer(&late, &by_alice, now).unwrap(), Received::Unneeded);
+        assert_eq!(
+            from_peer(&late, &by_alice, now).unwrap(),
+            Received::Unneeded
+        );
         assert_eq!(retry(&late, &c, now), 0);
         assert!(!held(&late, &old.0) && !held(&late, &under.0));
         assert_eq!(hear(&late, &beside, now).unwrap(), stored());
@@ -1345,7 +1503,15 @@ pub(in crate::db) mod tests {
         let (kim_s, jo_s) = (declare(kim, &t, at(1)), declare(jo, &t, at(1)));
         let now = at(2) + 6 * HOUR;
         let top = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(2));
-        let under = say(jo, &t, Some(&top), &jo_s, founding(), "Aren't they", at(2) + HOUR);
+        let under = say(
+            jo,
+            &t,
+            Some(&top),
+            &jo_s,
+            founding(),
+            "Aren't they",
+            at(2) + HOUR,
+        );
 
         assert_eq!(
             hear(&db, &under, now).unwrap(),
@@ -1357,17 +1523,42 @@ pub(in crate::db) mod tests {
         assert_eq!(hear_with(&db, &top, &kim_s, now).unwrap(), stored());
         assert!(held(&db, &under.0));
 
-        let sooner = say(jo, &t, Some(&top), &jo_s, founding(), "Before you", at(2) - HOUR);
+        let sooner = say(
+            jo,
+            &t,
+            Some(&top),
+            &jo_s,
+            founding(),
+            "Before you",
+            at(2) - HOUR,
+        );
         refused(hear(&db, &sooner, now), "dated no later than it");
         let placed = (t.placed.clone(), top.1.clone());
-        let on_post = say(jo, &t, Some(&placed), &jo_s, founding(), "On the post", at(2) + HOUR);
+        let on_post = say(
+            jo,
+            &t,
+            Some(&placed),
+            &jo_s,
+            founding(),
+            "On the post",
+            at(2) + HOUR,
+        );
         refused(hear(&db, &on_post, now), "isn't a reply");
 
         // Bob's second post, placed on day 2: another thread.
         let beans = post(&t.w.bob, "Beans", at(2));
         let beans_placed = place(&t.w.bob, c, &beans, writer(), None, at(2));
         let other = thread_id(&c, &beans.id());
-        let said = say_in(kim, &t, other, None, &kim_s, founding(), "And beans", at(2) + HOUR);
+        let said = say_in(
+            kim,
+            &t,
+            other,
+            None,
+            &kim_s,
+            founding(),
+            "And beans",
+            at(2) + HOUR,
+        );
         let across = say_in(
             jo,
             &t,
@@ -1438,7 +1629,15 @@ pub(in crate::db) mod tests {
             "Mine are late",
             at(2) + HOUR,
         );
-        let answer = say(kim, &t, Some(&text), &kim_s, founding(), "Give them time", at(2) + HOUR);
+        let answer = say(
+            kim,
+            &t,
+            Some(&text),
+            &kim_s,
+            founding(),
+            "Give them time",
+            at(2) + HOUR,
+        );
         let hers = say(kim, &t, None, &kim_s, founding(), "Lovely tomatoes", at(2));
         hear_with(&db, &sprout, &jimmy_s, now).unwrap();
         hear(&db, &text, now).unwrap();

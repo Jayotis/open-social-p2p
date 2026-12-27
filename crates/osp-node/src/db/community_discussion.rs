@@ -284,14 +284,10 @@ pub(super) fn summed(conn: &Connection, community: &str) -> Result<DiscussionByt
             "/* check */ SELECT COALESCE(SUM(bytes), 0) FROM community_records
              WHERE community = ?1 AND evidence",
         )?,
-        tombstones: n(
-            "/* check */ SELECT COUNT(*) FROM community_reply_tombstones
-             WHERE community = ?1 AND NOT newcomer",
-        )?,
-        tombstones_newcomers: n(
-            "/* check */ SELECT COUNT(*) FROM community_reply_tombstones
-             WHERE community = ?1 AND newcomer",
-        )?,
+        tombstones: n("/* check */ SELECT COUNT(*) FROM community_reply_tombstones
+             WHERE community = ?1 AND NOT newcomer")?,
+        tombstones_newcomers: n("/* check */ SELECT COUNT(*) FROM community_reply_tombstones
+             WHERE community = ?1 AND newcomer")?,
     })
 }
 
@@ -453,10 +449,7 @@ fn level_cut(
                      UNION ALL SELECT ?2, ?3)
                  GROUP BY author ORDER BY SUM(held) DESC, author = ?2 DESC LIMIT 1",
             )?
-            .query_row(
-                params![community, author, size as i64],
-                |r| r.get(0),
-            )
+            .query_row(params![community, author, size as i64], |r| r.get(0))
             .optional()?;
         let Some(most) = most else { break };
         if owner == Some(most.as_str()) {
@@ -704,7 +697,9 @@ pub(super) fn bring_up(tx: &Transaction, parent: &ObjectId) -> Result<()> {
 /// back.
 pub(super) fn entombed(conn: &Connection, target: &str, author: &str) -> Result<bool> {
     Ok(conn
-        .prepare_cached("SELECT 1 FROM community_reply_tombstones WHERE target = ?1 AND actor = ?2")?
+        .prepare_cached(
+            "SELECT 1 FROM community_reply_tombstones WHERE target = ?1 AND actor = ?2",
+        )?
         .query_row(params![target, author], |_| Ok(()))
         .optional()?
         .is_some())
@@ -774,16 +769,16 @@ impl Db {
         let conn = self.conn();
         let c = community.to_string();
         let row: Option<(bool, Option<i64>)> = conn
-            .prepare_cached("SELECT started, since_ms FROM community_discussion WHERE community = ?1")?
+            .prepare_cached(
+                "SELECT started, since_ms FROM community_discussion WHERE community = ?1",
+            )?
             .query_row(params![c], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         if let Some((true, since)) = row {
             return Ok(since);
         }
         let founder: bool = conn
-            .prepare_cached(
-                "SELECT 1 FROM community_founding WHERE community = ?1 AND actor = ?2",
-            )?
+            .prepare_cached("SELECT 1 FROM community_founding WHERE community = ?1 AND actor = ?2")?
             .query_row(params![c, owner.to_string()], |_| Ok(()))
             .optional()?
             .is_some();
@@ -871,9 +866,10 @@ impl Db {
                 "SELECT COUNT(*), COALESCE(SUM(standing = 'member'), 0) FROM community_replies
                  WHERE community = ?1 AND author = ?2 AND day = ?3",
             )?
-            .query_row(params![community.to_string(), author.to_string(), day], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
+            .query_row(
+                params![community.to_string(), author.to_string(), day],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
         if held < Standing::Newcomer.a_day() as i64 {
             return Ok(false);
         }
@@ -1130,13 +1126,24 @@ mod tests {
         let now = at(9);
         let blob = |n: u8| BlobHash::from_bytes([n; 32]);
         for n in 1..=3u8 {
-            db.put_blob(&blob(n), BlobHold::community(&c), 1000).unwrap();
+            db.put_blob(&blob(n), BlobHold::community(&c), 1000)
+                .unwrap();
             db.note_community_fetched(&c, &blob(n), now + i64::from(n))
                 .unwrap();
         }
         // Kim opened file 3: inside half of the 10 KB for media.
         db.note_community_opened(&c, &blob(3), now).unwrap();
-        let words = |n: i64| say(kim, &t, None, &kim_s, founding(), &format!("Row {n}"), at(2) + n);
+        let words = |n: i64| {
+            say(
+                kim,
+                &t,
+                None,
+                &kim_s,
+                founding(),
+                &format!("Row {n}"),
+                at(2) + n,
+            )
+        };
         let said: Vec<Said> = (1..=6).map(words).collect();
         let one = size(&said[0]);
         hear_with(&db, &said[0], &kim_s, now).unwrap();
@@ -1214,8 +1221,21 @@ mod tests {
         let emoji = |by: &SecretKey, d: &SignedObject, n: usize, under: Option<&Said>| {
             say(by, &t, under, d, None, &"🌱".repeat(n), at(3) + n as i64)
         };
-        let word = |n: i64| say(kim, &t, None, &kim_s, founding(), &format!("Row {n}"), at(2) + n);
-        let (j1, j2) = (emoji(jimmy, &jimmy_s, 1, None), emoji(jimmy, &jimmy_s, 2, None));
+        let word = |n: i64| {
+            say(
+                kim,
+                &t,
+                None,
+                &kim_s,
+                founding(),
+                &format!("Row {n}"),
+                at(2) + n,
+            )
+        };
+        let (j1, j2) = (
+            emoji(jimmy, &jimmy_s, 1, None),
+            emoji(jimmy, &jimmy_s, 2, None),
+        );
         let (x1, x2, x3) = (
             emoji(mallory, &mallory_s, 1, None),
             emoji(mallory, &mallory_s, 2, None),
@@ -1253,10 +1273,16 @@ mod tests {
 
         // Mallory takes room that's free, past the tenth: held, and the
         // first to go when Kim's fourth wants room.
-        let (x4, x5) = (emoji(mallory, &mallory_s, 4, None), emoji(mallory, &mallory_s, 5, None));
+        let (x4, x5) = (
+            emoji(mallory, &mallory_s, 4, None),
+            emoji(mallory, &mallory_s, 5, None),
+        );
         assert!(taken(&db, &x4, empty, now) && taken(&db, &x5, empty, now));
         assert!(taken(&db, &m4, full, now));
-        assert!(held(&db, &m2.0) && held(&db, &m3.0), "no member's reply went");
+        assert!(
+            held(&db, &m2.0) && held(&db, &m3.0),
+            "no member's reply went"
+        );
         let d = db.discussion_bytes(&c).unwrap();
         assert!(d.newcomers <= sure + size(&x5), "{d:?}");
         assert!(!held(&db, &j1.0), "the oldest newcomer's tip went first");
@@ -1308,7 +1334,10 @@ mod tests {
             let owner = owner.public();
             assert_eq!(db.discussion_since(&c, &owner, now).unwrap(), starts);
             // Asked again a day later, it's where it was.
-            assert_eq!(db.discussion_since(&c, &owner, now + 86_400_000).unwrap(), starts);
+            assert_eq!(
+                db.discussion_since(&c, &owner, now + 86_400_000).unwrap(),
+                starts
+            );
             hear_with(&db, &said, &kim_s, now).unwrap();
             for scope in ["content", "discussion"] {
                 db.conn()
@@ -1372,7 +1401,8 @@ mod tests {
         };
         let verify = |o: &SignedObject| o.verify();
 
-        let unsigned = |_: &SignedObject| -> Result<Payload> { bail!("the signature doesn't hold") };
+        let unsigned =
+            |_: &SignedObject| -> Result<Payload> { bail!("the signature doesn't hold") };
         assert!(db.entomb_unheld(&gone, at(3), unsigned).is_err());
         assert!(tombstones(&db).is_empty());
         assert!(db.entomb_unheld(&gone, at(3), verify).unwrap());
@@ -1389,7 +1419,11 @@ mod tests {
             hear_with(&db, &his, &jo_s, later).unwrap(),
             Received::Stored { .. }
         ));
-        let text = |said: &Said| db.community_text_beside(&said.0.id()).unwrap().map(|t| t.text);
+        let text = |said: &Said| {
+            db.community_text_beside(&said.0.id())
+                .unwrap()
+                .map(|t| t.text)
+        };
         assert_eq!(text(&hers), None);
         assert_eq!(text(&his).as_deref(), Some("Aren't they"));
         assert!(!served(&db, &c, &hers.0) && served(&db, &c, &his.0));

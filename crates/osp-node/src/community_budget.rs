@@ -54,8 +54,7 @@ use crate::{
     community_copies::{Budget, CommunityDecision, shares_of},
     db::{
         community_budget::Admission, community_discussion::DiscussionRoom,
-        membership_outbox::MembershipProblem, now_ms,
-        subscriptions::Subscription,
+        membership_outbox::MembershipProblem, now_ms, subscriptions::Subscription,
     },
     node::Core,
 };

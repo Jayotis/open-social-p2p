@@ -207,6 +207,21 @@ impl Core {
                 self.cancel_placing(&community, &post)?;
                 ClientResponse::Ok
             }
+            ClientRequest::CommunityReply {
+                community,
+                post,
+                parent,
+                text,
+            } => ClientResponse::Replied {
+                reply: self.community_reply(&community, post, parent, text)?,
+            },
+            ClientRequest::CommunityReplyDelete { community, reply } => {
+                self.community_reply_delete(&community, reply)?;
+                ClientResponse::Ok
+            }
+            ClientRequest::CommunityThread { community, post } => ClientResponse::CommunityThread {
+                replies: self.community_thread(&community, &post)?,
+            },
             ClientRequest::CommunityPlacements { community, post } => {
                 let (placements, waiting) = self.placements(&community, &post)?;
                 ClientResponse::Placements {

@@ -1107,7 +1107,12 @@ pub(in crate::db) mod tests {
         post_with(by, text, t, Vec::new())
     }
 
-    pub(in crate::db) fn post_with(by: &SecretKey, text: &str, t: i64, attachment: Vec<Attachment>) -> SignedObject {
+    pub(in crate::db) fn post_with(
+        by: &SecretKey,
+        text: &str,
+        t: i64,
+        attachment: Vec<Attachment>,
+    ) -> SignedObject {
         SignedObject::sign(
             by,
             &Payload::Note(Note {
@@ -1172,7 +1177,12 @@ pub(in crate::db) mod tests {
     }
 
     /// A receipt by a founding member.
-    pub(in crate::db) fn receipt(by: &SecretKey, c: CommunityId, placed: &SignedObject, t: i64) -> SignedObject {
+    pub(in crate::db) fn receipt(
+        by: &SecretKey,
+        c: CommunityId,
+        placed: &SignedObject,
+        t: i64,
+    ) -> SignedObject {
         receipt_on(by, c, placed, IssuerBasis::Founding, t)
     }
 

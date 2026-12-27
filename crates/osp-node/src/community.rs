@@ -3287,7 +3287,9 @@ impl Pull<'_> {
                 match db.entomb_unheld(&obj, now_ms(), |o| self.core.verify_received(o)) {
                     Ok(true) => pulled.tombstones += 1,
                     Ok(false) => {}
-                    Err(e) => debug!(id = %obj.id().fmt_short(), "a listed delete was refused: {e:#}"),
+                    Err(e) => {
+                        debug!(id = %obj.id().fmt_short(), "a listed delete was refused: {e:#}")
+                    }
                 }
             }
         }

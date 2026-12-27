@@ -48,8 +48,8 @@ use crate::{
     db::{
         community_announce::SOURCE_ANNOUNCED_FOR_MS,
         community_budget::{MAX_FORMER, OrdinaryRecords, RecordBytes},
-        community_discussion::Discussion,
         community_copies::{CLAIM_FRESH_MS, CONFIRMED_FOR_MS, Evidence},
+        community_discussion::Discussion,
         community_walk::ExpiredVouchers,
         now_ms,
     },

@@ -925,7 +925,8 @@ mod tests {
             let conn = db.conn();
             let tx = conn.unchecked_transaction().unwrap();
             let gone =
-                crate::db::community_budget::release_copies_in(&tx, &c, need, u64::MAX, false).unwrap();
+                crate::db::community_budget::release_copies_in(&tx, &c, need, u64::MAX, false)
+                    .unwrap();
             tx.commit().unwrap();
             gone
         };
@@ -1020,7 +1021,8 @@ mod tests {
         // A record's copies go in the same order.
         let conn = db.conn();
         let tx = conn.unchecked_transaction().unwrap();
-        let gone = crate::db::community_budget::release_copies_in(&tx, &c, 16_000, 10_000, false).unwrap();
+        let gone =
+            crate::db::community_budget::release_copies_in(&tx, &c, 16_000, 10_000, false).unwrap();
         tx.commit().unwrap();
         drop(conn);
         let released: Vec<u8> = gone.released.iter().map(|(b, _)| b.as_bytes()[0]).collect();

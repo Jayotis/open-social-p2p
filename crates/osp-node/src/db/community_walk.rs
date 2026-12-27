@@ -2893,10 +2893,8 @@ pub(super) mod tests {
         keep_with(&db, &reply, &k);
         walk_all(&db, &c);
         assert_eq!(verdict(&db, &k).as_deref(), Some("valid"));
-        let founding = db.community_record_bytes(&c).unwrap().essential
-            - size(&a)
-            - size(&b)
-            - size(&k);
+        let founding =
+            db.community_record_bytes(&c).unwrap().essential - size(&a) - size(&b) - size(&k);
 
         // Day 71: Kim's is past its 60 days, and so are those it names.
         db.walk_vouchers(&c, WALK, T0 + 71 * DAY_MS).unwrap();

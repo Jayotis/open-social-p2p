@@ -243,6 +243,31 @@ pub enum ClientRequest {
         community: crate::community::CommunityId,
         post: ObjectId,
     },
+    /// The owner answers in the thread `post` starts in the community
+    /// (ADR 0049, 6.2): the post itself, or the reply `parent`. Anyone
+    /// subscribed may, in emoji. Text opens once a member's node has
+    /// vouched for the owner's, and the node names that by itself.
+    /// Answered with `Replied`.
+    CommunityReply {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<ObjectId>,
+        text: String,
+    },
+    /// The owner takes back a reply of theirs: its text goes on every node
+    /// that hears of it, and the reply stays as a deleted one, with what
+    /// answered it under it. Answered with `Ok`.
+    CommunityReplyDelete {
+        community: crate::community::CommunityId,
+        reply: ObjectId,
+    },
+    /// The replies this node holds in the thread `post` starts in the
+    /// community, oldest first. Answered with `CommunityThread`.
+    CommunityThread {
+        community: crate::community::CommunityId,
+        post: ObjectId,
+    },
     /// A follow ticket for this node's identity.
     Invite,
     /// A follow ticket for someone, for an OSP code (ADR 0039 §4): the
@@ -911,6 +936,15 @@ pub enum ClientResponse {
     /// it by itself once it can.
     PlacementWaits {
         waiting: PlacementWaiting,
+    },
+    /// A reply just signed.
+    Replied {
+        reply: ObjectId,
+    },
+    /// The replies this node holds in a community's thread, oldest
+    /// first.
+    CommunityThread {
+        replies: Vec<ThreadReply>,
     },
     Placements {
         placements: Vec<PlacementInfo>,
@@ -2235,6 +2269,25 @@ pub struct WriterOffer {
     pub published_ms: i64,
     /// The last moment it can be accepted.
     pub open_until_ms: i64,
+}
+
+/// A reply in a community's thread, as this node holds it (ADR 0049,
+/// 6.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadReply {
+    pub reply: ObjectId,
+    /// The reply it answers. Absent when it answers the post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ObjectId>,
+    pub author: PublicKey,
+    /// Its signed date, in Unix milliseconds.
+    pub published_ms: i64,
+    /// What its basis showed at that date: `newcomer`, `vouched` or
+    /// `member`.
+    pub standing: String,
+    /// Absent once its author took it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// A placement of a post in a community, as this node holds it (ADR 0049,

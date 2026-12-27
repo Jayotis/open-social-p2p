@@ -46,7 +46,7 @@ use osp_proto::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{community_discussion::DISCUSSION, Db, community_holds::NOT_OWN, refresh_class};
+use super::{Db, community_discussion::DISCUSSION, community_holds::NOT_OWN, refresh_class};
 
 /// Most former subscriptions whose remains are kept.
 pub(crate) const MAX_FORMER: usize = 100;
