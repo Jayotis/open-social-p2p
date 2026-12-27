@@ -2832,6 +2832,13 @@ impl Db {
             )
             .optional()?;
         if already.is_some() {
+            // A tombstone under this ID may be someone else's, kept from
+            // an outbox this node syncs. Her own delete still takes her
+            // post out of the communities she placed it in (ADR 0049,
+            // 6.0g): placements are read by post and author.
+            if community_threads::post_deleted_ordinarily(&tx, &d.object, &d.actor, now_ms())? {
+                tx.commit()?;
+            }
             return Ok(None);
         }
         let held: Option<(String, String)> = tx

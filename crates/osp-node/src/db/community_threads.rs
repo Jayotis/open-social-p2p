@@ -1598,6 +1598,23 @@ mod tests {
         assert!(!post_here(&jo, &t.placed) && !live(&jo, &t.placed));
         assert_eq!(files_wanted(&jo, &t.placed), 0);
         assert_eq!(jo.placements_to_delete(&t.w.c).unwrap().len(), 1);
+
+        // Lee's node follows Mallory, who signed a delete of Bob's post
+        // before he did. It deletes nothing of his: the post in Gardeners
+        // stays. Bob's own delete, when it comes, still takes it out,
+        // though the node already keeps a tombstone under that ID.
+        let (_dir, lee) = node(&t.w);
+        take_placed(&lee, &t.placed, &t.post, at(1) + HOUR).unwrap();
+        let hers = ordinary_delete(&t.w.mallory, &t.post, at(1) + 2 * HOUR);
+        let Ok(Payload::Delete(m)) = hers.verify() else {
+            panic!("not a delete");
+        };
+        lee.apply_delete(&hers, &m, true, &t.w.jo.public()).unwrap();
+        assert_eq!(state(&lee, &t, &t.w.bob), Some(PostState::Shown));
+        assert!(post_here(&lee, &t.placed));
+        lee.apply_delete(&bobs, &d, true, &t.w.jo.public()).unwrap();
+        assert_eq!(state(&lee, &t, &t.w.bob), Some(PostState::Deleted));
+        assert!(!post_here(&lee, &t.placed) && !live(&lee, &t.placed));
     }
 
     /// What a node may be given, in the tests of arrival order.
