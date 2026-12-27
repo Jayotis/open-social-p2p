@@ -125,9 +125,7 @@ fn take_back(
     community: CommunityId,
     target: &SignedObject,
 ) -> SignedObject {
-    let body = CommunityBody::Delete(CommunityDelete {
-        object: target.id(),
-    });
+    let body = CommunityBody::Delete(CommunityDelete::own(target.id()));
     let d = sign(alice, Some(community), body, 0);
     write(node, &d);
     d

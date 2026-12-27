@@ -133,7 +133,7 @@ impl Core {
         );
         self.sign_community(
             community,
-            CommunityBody::Delete(CommunityDelete { object: reply }),
+            CommunityBody::Delete(CommunityDelete::own(reply)),
         )?;
         Ok(())
     }

@@ -7,6 +7,7 @@
 
 pub mod binding;
 pub mod clock;
+pub mod closing;
 pub mod code;
 pub mod community;
 pub mod connected;

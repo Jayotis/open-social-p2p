@@ -4425,7 +4425,7 @@ impl Node {
         community: &CommunityId,
         object: ObjectId,
     ) -> Result<ObjectId> {
-        let body = CommunityBody::Delete(osp_proto::community::CommunityDelete { object });
+        let body = CommunityBody::Delete(osp_proto::community::CommunityDelete::own(object));
         self.core.sign_community(community, body)
     }
 
@@ -4821,7 +4821,7 @@ mod tests {
             actor: kim.public(),
             published: rfc3339_from_ms(1_000),
             community: Some(CommunityId::of_founding(ObjectId::from_bytes([9; 32]))),
-            body: CommunityBody::Delete(osp_proto::community::CommunityDelete { object: said }),
+            body: CommunityBody::Delete(osp_proto::community::CommunityDelete::own(said)),
         });
         let delete = SignedObject::sign(&kim, &payload).unwrap();
         let entry = |target| HeldRecord {

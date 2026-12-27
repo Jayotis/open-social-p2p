@@ -624,20 +624,51 @@ pub fn follows(link: &LinkFacts, named: &LinkFacts) -> bool {
 /// one before. Where links fork, the lowest ID is taken at each step and the
 /// others count for nothing. The same whatever order they came in.
 pub fn chain(identity: &PublicKey, links: &[LinkFacts]) -> Vec<LinkFacts> {
-    let mine: Vec<&LinkFacts> = links.iter().filter(|l| l.author == *identity).collect();
-    let first = mine
+    let mine: Vec<LinkFacts> = links
         .iter()
-        .filter(|l| l.kind == LinkKind::Withdrawal && l.names.is_none())
-        .min_by_key(|l| l.id);
-    let mut chain: Vec<LinkFacts> = first.into_iter().map(|l| (*l).clone()).collect();
-    while let Some(last) = chain.last() {
-        let next = mine
+        .filter(|l| l.author == *identity)
+        .cloned()
+        .collect();
+    chain_of(
+        &mine,
+        |l| l.id,
+        |l| l.kind == LinkKind::Withdrawal && l.names.is_none(),
+        follows,
+        usize::MAX,
+    )
+}
+
+/// A chain read from records alone (ADR 0048 §5.3; ADR 0049, 6.3 and
+/// change 16): the link that `starts` it with the lowest ID, then at each
+/// step the link with the lowest ID that `follows` the last, up to `most`
+/// links. Where links fork, the others count for nothing, and so does
+/// whatever names them. The answer is read from the set of links, so it's
+/// the same whatever order they came in.
+///
+/// It serves one identity's leaving and rejoining ([`chain`]), a thread's
+/// placements and withdrawals ([`crate::placement::thread_chain`]) and its
+/// closures and reopenings ([`crate::closing::chain`]). `follows` must
+/// hold only for a link that names the other: a record can't name one
+/// that names it, since each is named by the hash of its bytes, so the
+/// chain can't come round.
+pub fn chain_of<L: Clone>(
+    links: &[L],
+    id: impl Fn(&L) -> ObjectId,
+    starts: impl Fn(&L) -> bool,
+    follows: impl Fn(&L, &L) -> bool,
+    most: usize,
+) -> Vec<L> {
+    let first = links.iter().filter(|l| starts(l)).min_by_key(|l| id(l));
+    let mut chain: Vec<L> = first.into_iter().cloned().collect();
+    while chain.len() < most
+        && let Some(last) = chain.last()
+    {
+        match links
             .iter()
             .filter(|l| follows(l, last))
-            .min_by_key(|l| l.id);
-        match next {
-            // Dated strictly later each step, so it can't come round.
-            Some(l) => chain.push((*l).clone()),
+            .min_by_key(|l| id(l))
+        {
+            Some(l) => chain.push(l.clone()),
             None => break,
         }
     }

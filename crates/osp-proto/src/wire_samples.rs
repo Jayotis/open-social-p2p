@@ -22,6 +22,7 @@ use crate::{
     BlobHash, BoundEndpoint, CommunityBody, CommunityId, CommunityRecord, EndpointAddr, EndpointId,
     ObjectId, Payload, SecretKey, SignedObject,
     binding::{EndpointBinding, EndpointKind},
+    closing::{ThreadClosure, ThreadReopening},
     community::{
         Beside, CommunityDelete, CommunityRequest, CommunityResponse, HeldRecord,
         IntroductionOutcome, Participation, Scope, ThreadId, Withdrawal,
@@ -35,7 +36,7 @@ use crate::{
         MachineRequest, MachineResponse,
     },
     object::CertifiedKey,
-    placement::{Authority, Placement, Receipt},
+    placement::{Authority, Placement, PlacementWithdrawal, Receipt},
     reply::{Reply, ReplyText},
     social::{
         CarriedVouch, CircuitOffer, HostingReshare, OutboxEntry, PlacedAt, ReplyState,
@@ -383,7 +384,7 @@ fn community_samples() -> Vec<Sample> {
         (
             "Delete",
             ALICE,
-            CommunityBody::Delete(CommunityDelete { object: id(33) }),
+            CommunityBody::Delete(CommunityDelete::own(id(33))),
         ),
         (
             "Participation",
@@ -634,6 +635,53 @@ fn community_samples() -> Vec<Sample> {
                 text: ReplyText::new([7; 16], "It looks like blight.")
                     .hash()
                     .unwrap(),
+            }),
+        ),
+        // Stage 6.3 (ADR 0049): a post taken out of a community, a
+        // thread closed and reopened, and a post's own signed delete
+        // carried by another node, under a key made for it.
+        (
+            "PlacementWithdrawal",
+            KIM,
+            CommunityBody::PlacementWithdrawal(PlacementWithdrawal { placement: id(57) }),
+        ),
+        (
+            "ThreadClosure",
+            ALICE,
+            CommunityBody::ThreadClosure(ThreadClosure {
+                thread: ThreadId::from_bytes([55; 32]),
+                after: None,
+            }),
+        ),
+        (
+            "ThreadClosure after a reopening",
+            ALICE,
+            CommunityBody::ThreadClosure(ThreadClosure {
+                thread: ThreadId::from_bytes([55; 32]),
+                after: Some(id(58)),
+            }),
+        ),
+        (
+            "ThreadReopening",
+            ALICE,
+            CommunityBody::ThreadReopening(ThreadReopening { closure: id(59) }),
+        ),
+        (
+            "Delete carried",
+            ALICE,
+            CommunityBody::Delete(CommunityDelete {
+                object: id(57),
+                proof: Some(Box::new(
+                    SignedObject::sign(
+                        &key(KIM),
+                        &Payload::Delete(Delete {
+                            actor: key(KIM).public(),
+                            object: id(49),
+                            published: at(5),
+                        }),
+                    )
+                    .unwrap(),
+                )),
             }),
         ),
     ];
@@ -1100,7 +1148,7 @@ fn message_samples() -> Vec<Sample> {
                         record(
                             ALICE,
                             Some(c),
-                            CommunityBody::Delete(CommunityDelete { object: id(33) }),
+                            CommunityBody::Delete(CommunityDelete::own(id(33))),
                         )
                         .unwrap(),
                     ),

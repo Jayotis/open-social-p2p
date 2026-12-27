@@ -7089,7 +7089,7 @@ pub(crate) mod tests {
             actor: alice.public(),
             published,
             community: Some(CommunityId::from_bytes([7; 32])),
-            body: osp_proto::CommunityBody::Delete(CommunityDelete { object: target }),
+            body: osp_proto::CommunityBody::Delete(CommunityDelete::own(target)),
         });
         for payload in [like, record] {
             let obj = SignedObject::sign(&alice, &payload).unwrap();

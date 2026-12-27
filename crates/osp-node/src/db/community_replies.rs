@@ -927,9 +927,7 @@ pub(in crate::db) mod tests {
     }
 
     pub(in crate::db) fn take_back(by: &SecretKey, t: &Talk, said: &Said, at: i64) -> SignedObject {
-        let body = CommunityBody::Delete(CommunityDelete {
-            object: said.0.id(),
-        });
+        let body = CommunityBody::Delete(CommunityDelete::own(said.0.id()));
         sign_at(by, Some(t.w.c), body, at)
     }
 

@@ -2694,9 +2694,7 @@ mod tests {
     }
 
     fn delete(by: &SecretKey, community: CommunityId, target: &SignedObject) -> SignedObject {
-        let body = CommunityBody::Delete(CommunityDelete {
-            object: target.id(),
-        });
+        let body = CommunityBody::Delete(CommunityDelete::own(target.id()));
         sign(by, Some(community), body)
     }
 
@@ -3477,9 +3475,7 @@ mod tests {
         let long_gone = sign_dated(
             &kim,
             Some(gardeners),
-            CommunityBody::Delete(CommunityDelete {
-                object: old_too.id(),
-            }),
+            CommunityBody::Delete(CommunityDelete::own(old_too.id())),
             osp_proto::rfc3339_from_ms((T0 - 35 * DAY) as u64),
         );
         let all = [
