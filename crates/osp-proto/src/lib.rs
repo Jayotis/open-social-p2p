@@ -10,6 +10,7 @@ pub mod clock;
 pub mod code;
 pub mod community;
 pub mod connected;
+pub mod emoji;
 pub mod framing;
 pub mod governance;
 pub mod lists;
