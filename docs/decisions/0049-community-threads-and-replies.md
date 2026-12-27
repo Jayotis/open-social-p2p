@@ -418,7 +418,7 @@ The first draft cut by when a node had held the closure for 72 hours, which made
 
 ### 6.5 The measured run
 
-Report: `docs/testing/p12-threads.md`. Its marks are written after exploratory small worlds have sized the provisional numbers here, and before the formal run, as [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation) asks. The tiers are the usual ones: node tests, small worlds of 20 to 50, scaling worlds of 100 to 250, and one formal run. The simulator and the tests keep the fixture note, and read files from it until placements exist. Each aim above gets at least one part:
+Report: [`docs/testing/p12-threads.md`](../testing/p12-threads.md), which holds a validation plan proposed for review on 2026-12-27; nothing has run. Its marks are written after exploratory small worlds have sized the provisional numbers here, and before the formal run, as [Doc 25 G](../25-p12-5-thread-admission-and-nested-replies.md#p125g--simulation-and-validation) asks. The tiers are the usual ones: node tests, small worlds of 20 to 50, scaling worlds of 100 to 250, and one formal run. The simulator and the tests keep the fixture note, and read files from it until placements exist. Each aim above gets at least one part:
 
 | Aim | Part |
 | --- | --- |
@@ -1094,7 +1094,7 @@ With real nodes on the simulated network, everything asked through the app's req
 
 ### 6.4: reading (2026-12-27)
 
-**Accepted for the prototype** (the maintainer, 2026-12-27, after an external review of #636): the architecture as built, with [what a visitor's node checks](#decided-what-a-visitors-node-checks) and all five [departures](#departures-from-64-as-written). Two findings of that review were [corrected before it merged](#corrected-on-review-one-nodes-view-and-the-caches-room). It holds: opening an older thread a page at a time, the half of discussion's room that older threads keep to, what the owner is told about what her node keeps (6.0h), and a visitor's reading with its private cache. No simulation was run.
+**Accepted for the prototype** (the maintainer, 2026-12-27, after an external review of #636): the architecture as built, with [what a visitor's node checks](#decided-what-a-visitors-node-checks) and all five [departures](#departures-from-64-as-written). Two findings of that review were [corrected before it merged](#corrected-on-review-one-nodes-view-and-the-caches-room). **Closed** the same day: the maintainer accepted every implementation choice in those corrections. It holds: opening an older thread a page at a time, the half of discussion's room that older threads keep to, what the owner is told about what her node keeps (6.0h), and a visitor's reading with its private cache. No simulation was run.
 
 **What a node does now.**
 
