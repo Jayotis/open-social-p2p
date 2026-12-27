@@ -30,7 +30,7 @@ use osp_proto::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Db, community_walk};
+use super::{Db, community_discussion, community_discussion::Part, community_walk};
 
 pub(super) const REPLY: &str = "reply";
 
@@ -38,7 +38,9 @@ pub(super) const REPLY: &str = "reply";
 ///
 /// `community_replies`: a row for each reply held, which comes and goes
 /// with its record. `salt` and `text` are null once its author took it
-/// back, or if it came already deleted.
+/// back, or if it came already deleted. `bytes` is its record's size and
+/// `text_bytes` its salt's and text's, and `part` the part of discussion's
+/// room it's counted in (`community_discussion`).
 ///
 /// `community_records.evidence` marks a participation declaration taken
 /// from a peer because a reply names it (change 8). Until now a node
@@ -69,9 +71,13 @@ pub(super) const REPLIES_STEP: &str = "
         day          INTEGER NOT NULL,
         published_ms INTEGER NOT NULL,
         standing     TEXT NOT NULL,
+        part         TEXT NOT NULL,
+        bytes        INTEGER NOT NULL,
+        text_bytes   INTEGER NOT NULL,
         salt         TEXT,
         text         TEXT
     ) WITHOUT ROWID;
+    CREATE INDEX community_replies_by_age ON community_replies (community, published_ms, id);
     CREATE INDEX community_replies_by_day ON community_replies (community, author, day);
     CREATE INDEX community_replies_by_thread ON community_replies (community, thread);
     CREATE INDEX community_replies_by_parent ON community_replies (parent)
@@ -410,15 +416,12 @@ pub(super) fn taken_back(tx: &Transaction, r: &ReplyFacts) -> Result<bool> {
     if tx
         .prepare_cached(
             "SELECT 1 FROM community_records
-             WHERE kind = 'delete' AND target = ?1 AND actor = ?2 AND community = ?3
-             UNION ALL
-             SELECT 1 FROM community_tombstones
-             WHERE target = ?1 AND actor = ?2 AND community = ?3
-             LIMIT 1",
+             WHERE kind = 'delete' AND target = ?1 AND actor = ?2 AND community = ?3",
         )?
         .query_row(params![id, author, community], |_| Ok(()))
         .optional()?
         .is_some()
+        || community_discussion::entombed(tx, &id, &author)?
     {
         return Ok(true);
     }
@@ -517,17 +520,22 @@ pub(super) fn check(
     Ok(Checked::Take { standing, text })
 }
 
-/// Keeps what the node decided of the stored reply `r`.
+/// Keeps what the node decided of the stored reply `r`, whose record is
+/// `bytes` long. A member's reply brings the newcomers' replies above it
+/// into the members' part with it (6.0d).
 pub(super) fn stored(
     tx: &Transaction,
     r: &ReplyFacts,
     standing: Standing,
     text: Option<&ReplyText>,
+    bytes: usize,
 ) -> Result<()> {
+    let part = Part::of(standing);
     tx.prepare_cached(
         "INSERT INTO community_replies
-         (id, community, thread, parent, author, day, published_ms, standing, salt, text)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         (id, community, thread, parent, author, day, published_ms, standing, salt, text,
+          part, bytes, text_bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?
     .execute(params![
         r.id.to_string(),
@@ -540,7 +548,13 @@ pub(super) fn stored(
         standing.as_str(),
         text.map(|t| t.salt.as_str()),
         text.map(|t| t.text.as_str()),
+        part.as_str(),
+        bytes as i64,
+        text.map_or(0, ReplyText::bytes) as i64,
     ])?;
+    if let (Part::Members, Some(parent)) = (part, &r.parent) {
+        community_discussion::bring_up(tx, parent)?;
+    }
     Ok(())
 }
 
@@ -573,10 +587,25 @@ pub(super) fn drop_unnamed_evidence(tx: &Transaction, community: &str, now: i64)
 /// record stays (6.0b).
 pub(super) fn take_back(tx: &Connection, id: &ObjectId, author: &str) -> Result<()> {
     tx.prepare_cached(
-        "UPDATE community_replies SET salt = NULL, text = NULL WHERE id = ?1 AND author = ?2",
+        "UPDATE community_replies SET salt = NULL, text = NULL, text_bytes = 0
+         WHERE id = ?1 AND author = ?2",
     )?
     .execute(params![id.to_string(), author])?;
     Ok(())
+}
+
+/// The part the held reply `id` is counted in, and the bytes its text and
+/// salt take, which its author's delete frees.
+pub(super) fn part_and_text(conn: &Connection, id: &ObjectId) -> Result<(Part, u64)> {
+    let row: Option<(String, i64)> = conn
+        .prepare_cached("SELECT part, text_bytes FROM community_replies WHERE id = ?1")?
+        .query_row(params![id.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(match row {
+        Some((part, text)) if part == "members" => (Part::Members, text.max(0) as u64),
+        Some((_, text)) => (Part::Newcomers, text.max(0) as u64),
+        None => (Part::Newcomers, 0),
+    })
 }
 
 /// The text of the reply `id`, if this node holds it live.
@@ -596,6 +625,16 @@ pub(super) fn text(conn: &Connection, id: &ObjectId) -> Result<Option<ReplyText>
 }
 
 impl Db {
+    /// Whether this node holds `id` as a reply.
+    pub(crate) fn community_is_reply(&self, id: &ObjectId) -> Result<bool> {
+        Ok(self
+            .conn()
+            .prepare_cached("SELECT 1 FROM community_replies WHERE id = ?1")?
+            .query_row(params![id.to_string()], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
     /// The text of the reply `id`, to send beside it, if this node holds
     /// it live (6.0b).
     pub(crate) fn community_text_beside(&self, id: &ObjectId) -> Result<Option<ReplyText>> {

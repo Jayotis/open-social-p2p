@@ -46,7 +46,7 @@ use osp_proto::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Db, community_holds::NOT_OWN, refresh_class};
+use super::{community_discussion::DISCUSSION, Db, community_holds::NOT_OWN, refresh_class};
 
 /// Most former subscriptions whose remains are kept.
 pub(crate) const MAX_FORMER: usize = 100;
@@ -80,6 +80,10 @@ pub(crate) struct Admission {
     pub own: bool,
     /// No room at all: check it, store nothing, and say whether it passed.
     pub check_only: bool,
+    /// The record is discussion's, and this is its community's room
+    /// for it this round: the store makes the room by discussion's own
+    /// rules, once the record has passed its checks (ADR 0049, 6.0d).
+    pub discussion: Option<super::community_discussion::DiscussionRoom>,
 }
 
 /// A part of a community's records that gives room back when the budget
@@ -133,7 +137,9 @@ pub(crate) struct Given {
 /// A community's ordinary records, as a part the budget asks for room:
 /// deleted targets first, then the oldest, others' before the owner's
 /// (`owner`), and hers not at all when the room is for a record of her own
-/// (`keep_owner`). See `remove_ordinary_in`.
+/// (`keep_owner`). See `remove_ordinary_in`. Discussion's records aren't
+/// among them: it answers for itself (`community_discussion::Discussion`),
+/// and is asked first.
 pub(crate) struct OrdinaryRecords<'a> {
     pub owner: Option<&'a str>,
     pub keep_owner: bool,
@@ -146,7 +152,7 @@ impl GivesRoom for OrdinaryRecords<'_> {
     fn would_give(&self, tx: &Transaction, community: &str, _need: u64) -> Result<u64> {
         let ordinary = format!(
             "SELECT COALESCE(SUM(r.bytes), 0) FROM community_records r
-             WHERE r.community = ?1 AND NOT {ESSENTIAL}"
+             WHERE r.community = ?1 AND NOT {ESSENTIAL} AND NOT {DISCUSSION}"
         );
         let bytes: i64 = match self.owner.filter(|_| self.keep_owner) {
             Some(owner) => tx.query_row(
@@ -774,8 +780,11 @@ fn kept_record_bytes(conn: &Connection, community: &CommunityId) -> Result<Recor
         )
         .optional()?;
     let (all, essential) = kept.unwrap_or((0, 0));
+    // With what discussion holds beside its records: replies' texts and
+    // its tombstones (ADR 0049, 6.0d). None of it is essential.
+    let beside = super::community_discussion::held(conn, &community.to_string())?.beside_records();
     Ok(RecordBytes {
-        all: all.max(0) as u64,
+        all: all.max(0) as u64 + beside,
         essential: essential.max(0) as u64,
     })
 }
@@ -802,8 +811,10 @@ fn summed_record_bytes(conn: &Connection, community: &CommunityId) -> Result<Rec
         params![community.to_string(), TOMBSTONE_BYTES as i64],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let beside =
+        super::community_discussion::summed(conn, &community.to_string())?.beside_records();
     Ok(RecordBytes {
-        all: all.max(0) as u64,
+        all: all.max(0) as u64 + beside,
         essential: essential.max(0) as u64,
     })
 }
@@ -1343,7 +1354,7 @@ fn remove_all_but(
                 "INSERT OR IGNORE INTO community_tombstones (community, target, actor)
                  SELECT r.community, r.target, r.actor FROM community_records r
                  WHERE r.community = ?1 AND r.kind = 'delete' AND r.target IS NOT NULL
-                   AND NOT ({keep})"
+                   AND r.scope IS NOT 'discussion' AND NOT ({keep})"
             ),
             params![community],
         )?;
@@ -1353,6 +1364,13 @@ fn remove_all_but(
             params![community],
         )?;
     }
+    // Discussion's tombstones go with it: they're its own, bounded by its
+    // room, and a community with no records has none (ADR 0049, 6.0a:
+    // stage 6 adds nothing that outlasts a pause).
+    tx.execute(
+        "DELETE FROM community_reply_tombstones WHERE community = ?1",
+        params![community],
+    )?;
     let rows: Vec<(String, i64)> = tx
         .prepare(&format!(
             "SELECT r.id, r.bytes FROM community_records r
@@ -1430,7 +1448,8 @@ fn remove_ordinary_in(
     };
     let sql = format!(
         "SELECT r.id, r.bytes FROM community_records r
-         WHERE r.community = ?1 AND NOT {ESSENTIAL} AND NOT {KEPT_WITH_ONE} {keep}
+         WHERE r.community = ?1 AND NOT {ESSENTIAL} AND NOT {KEPT_WITH_ONE}
+           AND NOT {DISCUSSION} {keep}
          ORDER BY r.actor = ?2,
                   EXISTS (SELECT 1 FROM community_records d
                           WHERE d.kind = 'delete' AND d.target = r.id
@@ -1467,12 +1486,15 @@ fn remove_ordinary_in(
 /// records come before copies). The files the owner opened within their
 /// share of `media_room`, the community's room less its records, go last;
 /// those past it go with the automatic copies (amended 2026-12-12). The
-/// owner's own files stay, as ever. Returns what went.
+/// owner's own files stay, as ever. With `spare_opened`, those opened
+/// files within their share stay too: discussion never takes their place
+/// (ADR 0049, 6.0d). Returns what went.
 pub(super) fn release_copies_in(
     tx: &Transaction,
     community: &CommunityId,
     need: u64,
     media_room: u64,
+    spare_opened: bool,
 ) -> Result<LetGo> {
     let mut gone = LetGo {
         community: *community,
@@ -1497,6 +1519,9 @@ pub(super) fn release_copies_in(
         .collect::<rusqlite::Result<_>>()?;
     // Stable: each group keeps the least lately used first.
     rows.sort_by_key(|(hash, _, _)| in_place.contains(hash));
+    if spare_opened {
+        rows.retain(|(hash, _, _)| !in_place.contains(hash));
+    }
     for (hash, size, used_ms) in rows {
         if gone.bytes >= need {
             break;

@@ -41,7 +41,7 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 use anyhow::{Result, ensure};
 use osp_proto::{
     Payload, SignedObject,
-    community::CommunityId,
+    community::{CommunityBody, CommunityId},
     rpc::{
         CatchUp, CommunityBudgetInfo, CommunitySubscription, SubscriptionCondition,
         SubscriptionState,
@@ -53,7 +53,8 @@ use crate::{
     community::Received,
     community_copies::{Budget, CommunityDecision, shares_of},
     db::{
-        community_budget::Admission, membership_outbox::MembershipProblem, now_ms,
+        community_budget::Admission, community_discussion::DiscussionRoom,
+        membership_outbox::MembershipProblem, now_ms,
         subscriptions::Subscription,
     },
     node::Core,
@@ -100,6 +101,12 @@ pub(crate) struct RecordRoom {
     /// opened keep their place within their share of it (ADR 0047, amended
     /// 2026-12-12).
     pub media: u64,
+    /// Its share of the budget this round, all it holds, and of that what
+    /// its discussion holds: what discussion's room is reckoned from
+    /// (ADR 0049, 6.0d).
+    pub share: u64,
+    pub held: u64,
+    pub discussion: u64,
 }
 
 /// Every community's room for records, and the budget left.
@@ -314,12 +321,25 @@ impl Core {
                 // Parts aren't copies: no record takes their room.
                 copies: s.held.saturating_sub(s.records.all + s.parts),
                 media: s.share.saturating_sub(s.records.all),
+                share: s.share,
+                held: s.held,
+                discussion: s.discussion,
             };
+            // Discussion's upkeep for the round: its tombstones inside
+            // their tenth, and its horizon back where lack of room pushed
+            // it from, once the community has room again (6.0c).
+            self.db.discussion_round(c, s.discussion_half())?;
             // Its copies count: they go for its records.
             let free = room
                 .room
                 .saturating_sub(room.records)
                 .min(budget.left + room.copies);
+            if free >= SMALL_RECORD.max(room.room / 10)
+                && self.db.discussion_pushed(c)?
+                && self.db.discussion_room_given(c, now_ms())?
+            {
+                debug!(community = %c.fmt_short(), "room again: discussion is listed from further back");
+            }
             if free >= SMALL_RECORD.max(room.room / 10) && self.db.behind(c)? {
                 self.db.catch_up_passed_over(c)?;
                 debug!(community = %c.fmt_short(), "room again: what was passed over is fetched");
@@ -361,6 +381,51 @@ impl Core {
         // With what came beside it: a placement's post is counted with it
         // (ADR 0049, 6.0b).
         let size = serde_json::to_string(obj)?.len() as u64 + beside;
+        // A record of discussion is given its community's room for
+        // discussion, and the store makes the room by discussion's own
+        // rules once the record has passed its checks (ADR 0049, 6.0d):
+        // which part a reply is in is read from its basis, and that's
+        // checked there. A community not given room yet goes on below.
+        let talk = match &record.body {
+            CommunityBody::Reply(_) => true,
+            CommunityBody::Participation(_) => !own,
+            CommunityBody::Delete(d) => self.db.community_is_reply(&d.object)?,
+            _ => false,
+        };
+        if talk {
+            let mut rooms = self
+                .community_room
+                .records
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = rooms.by.get(&community).copied() {
+                let room = DiscussionRoom {
+                    half: r
+                        .share
+                        .saturating_sub(r.records.saturating_sub(r.discussion))
+                        / 2,
+                    free: rooms.left.min(r.share.saturating_sub(r.held)),
+                    media_room: r.media,
+                    woken: false,
+                };
+                rooms.note(&community, size, false);
+                if let Some(r) = rooms.by.get_mut(&community) {
+                    r.held += size;
+                    r.discussion += size;
+                }
+                return Ok(Gate::Reserved {
+                    community,
+                    size,
+                    essential: false,
+                    admission: Admission {
+                        discussion: Some(room),
+                        owner: Some(self.signer.identity().to_string()),
+                        own,
+                        ..Admission::default()
+                    },
+                });
+            }
+        }
         let (given, from_others) = {
             let mut rooms = self
                 .community_room
@@ -532,6 +597,22 @@ impl Core {
                         .unwrap_or_else(|e| e.into_inner());
                     if !kept {
                         rooms.unreserve(community, *size, *essential);
+                    }
+                    // Discussion's own: what the store let go for it was
+                    // promised nowhere, and its bytes are counted as
+                    // discussion's until the round reads them again.
+                    if admission.discussion.is_some() {
+                        for gone in copies {
+                            rooms.copies_settled(&gone.community, 0, gone.bytes);
+                        }
+                        let freed: u64 = admitted
+                            .as_ref()
+                            .map_or(0, |a| a.freed.iter().map(|(_, b)| b).sum());
+                        if let Some(r) = rooms.by.get_mut(community) {
+                            let back = if kept { freed } else { freed + size };
+                            r.held = r.held.saturating_sub(back);
+                            r.discussion = r.discussion.saturating_sub(back);
+                        }
                     }
                     for (c, promised) in &admission.copies {
                         let gone = copies
@@ -937,6 +1018,7 @@ mod tests {
             essential,
             copies: 0,
             media: 0,
+            ..RecordRoom::default()
         };
         (
             c,

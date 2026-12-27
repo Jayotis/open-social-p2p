@@ -20,7 +20,7 @@ use osp_proto::{
     placement::{self, PlacementFacts, ReceiptFacts},
     reply::{ReplyFacts, ReplyText},
     sponsorship::{self, SponsorshipFacts, SponsorshipWithdrawalFacts},
-    standing::{self, BasisCheck, LinkFacts, VoucherFacts},
+    standing::{self, BasisCheck, IssuerBasis, LinkFacts, VoucherFacts},
     writer::{self, AnswerFacts, ModeratorBasis, NominationFacts, RecognitionFacts},
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -31,6 +31,7 @@ use super::{
     community_budget::{
         Admission, Admitted, Freed, GivesRoom, OrdinaryRecords, release_copies_in, remove_former_in,
     },
+    community_discussion::{self, DiscussionRoom, Parked, Part},
     community_placements::{self, Keeping, Taking},
     community_replies::{self, Checked},
     community_sponsorship, community_standing, community_walk,
@@ -317,6 +318,17 @@ impl Db {
             verify(post).context("the post beside a placement doesn't check")?;
         }
         let payload = verify(&ready.obj)?;
+        // A record of discussion is stored by discussion's rules for
+        // room, in the room it was given when it came (6.0d).
+        let admission = ready.parked.as_ref().map(|p| Admission {
+            discussion: Some(DiscussionRoom {
+                woken: true,
+                ..p.room
+            }),
+            owner: p.owner.clone(),
+            own: p.own,
+            ..Admission::default()
+        });
         self.check_and_store(
             &ready.obj,
             payload,
@@ -324,7 +336,7 @@ impl Db {
             ready.from,
             ready.arrived_ms,
             now,
-            None,
+            admission.as_ref(),
         )
     }
 
@@ -711,7 +723,7 @@ impl Db {
                 }
             }
             for (c, need) in &a.copies {
-                let gone = release_copies_in(&tx, c, *need, a.media_room)?;
+                let gone = release_copies_in(&tx, c, *need, a.media_room, false)?;
                 if gone.bytes < *need {
                     // Dropping `tx` undoes what went.
                     return Ok((no_room, Freed::default()));
@@ -733,12 +745,54 @@ impl Db {
             }
         }
 
+        let signed = serde_json::to_string(obj)?;
+        // Discussion makes its own room, by its own rules, once the record
+        // has passed its checks (ADR 0049, 6.0d): a reply by the part its
+        // basis put it in, a declaration by what the reply waiting for it
+        // claims, and a delete only for what it adds past the text it
+        // takes away.
+        if let Some(a) = admission
+            && let Some(room) = &a.discussion
+        {
+            let talk = if let Some((standing, text)) = &replied {
+                let size = signed.len() + text.as_ref().map_or(0, ReplyText::bytes);
+                Some((Part::of(*standing), size as u64))
+            } else if deletes_reply && let Some(t) = &target {
+                let (part, frees) = community_replies::part_and_text(&tx, t)?;
+                (frees < signed.len() as u64).then(|| (part, signed.len() as u64 - frees))
+            } else if evidence {
+                Some((claimed_part(&tx, &id)?, signed.len() as u64))
+            } else {
+                None
+            };
+            if let Some((part, size)) = talk {
+                let made = community_discussion::make_room(
+                    &tx,
+                    &community,
+                    part,
+                    &record.actor.to_string(),
+                    size,
+                    room,
+                    a.owner.as_deref(),
+                    a.own,
+                    now,
+                )?;
+                match made {
+                    Some(gone) => {
+                        freed.records.extend(gone.records);
+                        freed.copies.extend(gone.copies);
+                    }
+                    // Dropping `tx` undoes what went.
+                    None => return Ok((no_room, Freed::default())),
+                }
+            }
+        }
+
         let scope = match record.body.scope() {
             KindScope::Is(scope) => Some(scope.as_str().to_string()),
             KindScope::SameAs(_) => target_row.as_ref().and_then(|t| t.scope.clone()),
         };
         let seq = next_seq(&tx)?;
-        let signed = serde_json::to_string(obj)?;
         // A placement's post is counted with it, and goes with it (6.0b).
         let bytes = signed.len() + post.as_ref().map_or(0, String::len);
         tx.execute(
@@ -765,7 +819,7 @@ impl Db {
             community_placements::stored_placement(&tx, p, post, shown)?;
         }
         if let (Some(r), Some((standing, text))) = (&reply, &replied) {
-            community_replies::stored(&tx, r, *standing, text.as_ref())?;
+            community_replies::stored(&tx, r, *standing, text.as_ref(), signed.len())?;
         }
         // What it needs beyond its founding record, which stays while any
         // of the community's records do: none of these is removed while
@@ -861,6 +915,7 @@ impl Db {
         }
         // A delete back again: its tombstone isn't needed.
         if let Some(t) = target {
+            community_discussion::disentomb(&tx, &t.to_string(), &record.actor.to_string())?;
             tx.execute(
                 "DELETE FROM community_tombstones
                  WHERE community = ?1 AND target = ?2 AND actor = ?3",
@@ -1566,21 +1621,27 @@ struct Ready {
     arrived_ms: i64,
     /// What came beside it: a placement's post, a reply's text.
     beside: Option<Came>,
+    /// For a record of discussion, the room it was given when it came.
+    parked: Option<Parked>,
 }
 
 /// Takes the row `id` out of the pending table, if it's there.
 fn take_pending(tx: &Transaction, id: &str) -> Result<Option<Ready>> {
-    let row: Option<(Option<String>, i64, String, Option<String>)> = tx
+    type Row = (Option<String>, i64, String, Option<String>, Option<String>);
+    let row: Option<Row> = tx
         .query_row(
             "DELETE FROM community_pending WHERE id = ?1
-             RETURNING from_node, arrived_ms, signed, beside",
+             RETURNING from_node, arrived_ms, signed, beside, room",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let Some((from, arrived_ms, signed, beside)) = row else {
+    let Some((from, arrived_ms, signed, beside, room)) = row else {
         return Ok(None);
     };
+    let parked = room
+        .map(|r| serde_json::from_str(&r).context("corrupt room beside a pending record"))
+        .transpose()?;
     let obj: SignedObject = serde_json::from_str(&signed).context("corrupt pending record")?;
     let is_reply = matches!(
         obj.stored_payload(),
@@ -1600,6 +1661,7 @@ fn take_pending(tx: &Transaction, id: &str) -> Result<Option<Ready>> {
         from: from.map(|f| f.parse()).transpose()?,
         arrived_ms,
         beside,
+        parked,
     }))
 }
 
@@ -1650,10 +1712,22 @@ impl Waiting<'_> {
         }
         let signed = serde_json::to_string(self.obj)?;
         let bytes = signed.len() + self.beside.map_or(0, str::len);
+        // The room a record of discussion was given goes with it, so it's
+        // stored by discussion's rules when what it waits for comes.
+        let room = admission
+            .and_then(|a| {
+                a.discussion.map(|room| Parked {
+                    room,
+                    owner: a.owner.clone(),
+                    own: a.own,
+                })
+            })
+            .map(|p| serde_json::to_string(&p))
+            .transpose()?;
         tx.execute(
             "INSERT INTO community_pending
-             (id, community, from_node, arrived_ms, signed, bytes, essential, beside)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (id, community, from_node, arrived_ms, signed, bytes, essential, beside, room)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 self.id.to_string(),
                 self.community.to_string(),
@@ -1662,7 +1736,8 @@ impl Waiting<'_> {
                 signed,
                 bytes as i64,
                 self.essential,
-                self.beside
+                self.beside,
+                room
             ],
         )?;
         // A link waiting leaves its author's standing unknown (ADR 0048
@@ -1699,6 +1774,34 @@ fn awaited(conn: &Connection, id: &ObjectId) -> Result<bool> {
         )
         .optional()?
         .is_some())
+}
+
+/// The part a declaration that came as evidence is given room in: the
+/// members' if a reply waiting for it names a basis that could show a
+/// member, founding standing or two vouchers, and the newcomers' if none
+/// does. The reply's own check decides what it stands on; this only says
+/// whose room its declaration may take meanwhile.
+fn claimed_part(tx: &Transaction, id: &ObjectId) -> Result<Part> {
+    let waiting: Vec<String> = tx
+        .prepare_cached(
+            "SELECT p.signed FROM community_waits w JOIN community_pending p ON p.id = w.waiting
+             WHERE w.missing = ?1",
+        )?
+        .query_map(params![id.to_string()], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for signed in waiting {
+        let obj: SignedObject = serde_json::from_str(&signed).context("corrupt pending record")?;
+        if let Ok(Payload::Community(record)) = obj.stored_payload()
+            && let CommunityBody::Reply(r) = &record.body
+            && r.basis.as_ref().is_some_and(|b| match b {
+                IssuerBasis::Founding => true,
+                IssuerBasis::Vouchers { vouchers } => vouchers.len() >= 2,
+            })
+        {
+            return Ok(Part::Members);
+        }
+    }
+    Ok(Part::Newcomers)
 }
 
 fn has_record(conn: &Connection, id: &ObjectId) -> Result<bool> {
@@ -2184,6 +2287,9 @@ fn update_views(
              WHERE kind = ?1 AND target = ?2 AND actor = ?3 AND community = ?4
              UNION ALL
              SELECT 1 FROM community_tombstones
+             WHERE target = ?2 AND actor = ?3 AND community = ?4
+             UNION ALL
+             SELECT 1 FROM community_reply_tombstones
              WHERE target = ?2 AND actor = ?3 AND community = ?4",
                 params![
                     DELETE,
@@ -2405,7 +2511,10 @@ fn rebuild_views(tx: &Connection) -> Result<()> {
                    AND d.actor = r.actor AND d.community = r.community)
                AND NOT EXISTS (
                  SELECT 1 FROM community_tombstones t
-                 WHERE t.target = r.id AND t.actor = r.actor AND t.community = r.community)))"
+                 WHERE t.target = r.id AND t.actor = r.actor AND t.community = r.community)
+               AND NOT EXISTS (
+                 SELECT 1 FROM community_reply_tombstones t
+                 WHERE t.target = r.id AND t.actor = r.actor)))"
         ),
         params![DELETE],
     )?;

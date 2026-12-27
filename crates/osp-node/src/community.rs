@@ -135,6 +135,9 @@ pub struct Pulled {
     /// Records that came and weren't what the peer's list said of them:
     /// bad data from that peer.
     pub false_hints: usize,
+    /// Tombstones kept from signed deletes of records this node doesn't
+    /// hold (ADR 0049, 6.0g).
+    pub tombstones: usize,
 }
 
 /// What the owner is told when a record of her own finds no room: what the
@@ -578,15 +581,28 @@ impl Core {
     }
 
     /// The date `community`'s discussion is listed after on this node, its
-    /// horizon, if it has one (ADR 0049, 6.0c). Kept in memory and set by
-    /// nothing but tests until replies bring its rule (6.2).
+    /// horizon, if it has one (ADR 0049, 6.0c): 30 days before the node
+    /// first listed it, moved forward when discussion gave room and back
+    /// when room was given, and none on a founder's node
+    /// (`Db::discussion_since`). A test may set one in memory, which is
+    /// read first.
     pub(crate) fn discussion_since(&self, community: &CommunityId) -> Option<i64> {
-        self.community_room
+        let set = self
+            .community_room
             .horizons
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(community)
-            .copied()
+            .copied();
+        if set.is_some() {
+            return set;
+        }
+        self.db
+            .discussion_since(community, &self.signer.identity(), now_ms())
+            .unwrap_or_else(|e| {
+                tracing::warn!(%community, "discussion's horizon can't be read: {e:#}");
+                None
+            })
     }
 
     /// Whether this node answers `asker` for its communities' records and
@@ -3114,6 +3130,16 @@ impl Pull<'_> {
                 pulled.passed_by += 1;
                 continue;
             }
+            // A reply whose author's day is full here, by the replies this
+            // node holds (6.0e): not held if fetched, so not fetched.
+            if discussion
+                && r.kind == "reply"
+                && let (Some(author), Some(published_ms)) = (r.author, r.published_ms)
+                && db.discussion_day_full(self.community, &author, published_ms)?
+            {
+                pulled.passed_by += 1;
+                continue;
+            }
             if full
                 && !crate::community_budget::essential_on_arrival(self.community, &r.id, &r.kind)
             {
@@ -3142,11 +3168,18 @@ impl Pull<'_> {
         // such a delete would wait for its record and bring it in, and the
         // records above it. If it fetches that record later, the delete
         // comes beside it.
+        //
+        // Of a delete it passes by it keeps a tombstone (6.0g, change 10),
+        // made from the signed delete and never from the entry: the
+        // delete is fetched by itself, with nothing it names, its
+        // signature checked, and the tombstone is under its signer.
+        let mut unheld = Vec::new();
         for (r, target) in deletes {
             if db.community_has(&target)? || lacking.iter().any(|l| l.id == target) {
                 lacking.push(r);
             } else {
                 pulled.passed_by += 1;
+                unheld.push((r.id, target));
             }
         }
         if passed_over {
@@ -3167,6 +3200,9 @@ impl Pull<'_> {
             .fetch(&ids, &hints, pulled, &mut held_back, &mut missing)
             .await
         {
+            return Ok((held_back, Some(e)));
+        }
+        if let Err(e) = self.fetch_tombstones(&unheld, pulled).await {
             return Ok((held_back, Some(e)));
         }
         // A listed record of discussion that waits for the record it's
@@ -3212,6 +3248,50 @@ impl Pull<'_> {
             return Ok((held_back, Some(e)));
         }
         Ok((held_back, None))
+    }
+
+    /// Fetches the signed deletes this peer listed of records this node
+    /// doesn't hold, each named with the record its entry said it
+    /// deletes, and keeps a tombstone from each (ADR 0049, 6.0g; change
+    /// 10). Nothing else is fetched for them: not the record, nor what's
+    /// above it. A delete that isn't of the record its entry named is bad
+    /// data from this peer and makes nothing. One the peer doesn't send
+    /// is left: its list's entry alone keeps nothing out.
+    async fn fetch_tombstones(
+        &self,
+        unheld: &[(ObjectId, ObjectId)],
+        pulled: &mut Pulled,
+    ) -> Result<()> {
+        let db = &self.core.db;
+        for asked in unheld.chunks(MAX_GET_IDS) {
+            let req = CommunityRequest::Get {
+                community: *self.community,
+                ids: asked.iter().map(|(id, _)| *id).collect(),
+            };
+            let CommunityResponse::Records { records, .. } = self.ask(&req).await? else {
+                bail!("it answered `get` with something else");
+            };
+            for obj in records {
+                let Some((_, target)) = asked.iter().find(|(id, _)| *id == obj.id()) else {
+                    continue;
+                };
+                pulled.fetched += 1;
+                let named = match obj.stored_payload() {
+                    Ok(Payload::Community(record)) => record.deletes(),
+                    _ => None,
+                };
+                if named != Some(*target) {
+                    pulled.false_hints += 1;
+                    continue;
+                }
+                match db.entomb_unheld(&obj, now_ms(), |o| self.core.verify_received(o)) {
+                    Ok(true) => pulled.tombstones += 1,
+                    Ok(false) => {}
+                    Err(e) => debug!(id = %obj.id().fmt_short(), "a listed delete was refused: {e:#}"),
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Reads the path above `record`, which waits for the record it's
